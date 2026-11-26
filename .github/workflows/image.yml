@@ -15,9 +15,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: the committed CA bundle is Mozilla's, as pinned
+        run: echo "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285  packages/machine/image/apt/cacert.pem" | sha256sum -c -
       - name: build
-        run: docker build --pull -t sbgpu-machine:ci packages/machine/image
+        run: |
+          set -o pipefail
+          docker build --pull --progress=plain -t sbgpu-machine:ci packages/machine/image 2>&1 | tee build.log
+      - name: no live archive was contacted
+        run: |
+          if grep -nE '(archive|security|ports)\.ubuntu\.com' build.log; then echo "the build reached a live archive"; exit 1; fi
+          grep -qE 'https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z noble' build.log
       - name: smoke
         run: docker run --rm --entrypoint /bin/sh sbgpu-machine:ci /opt/sbgpu/smoke.sh
-      - name: size
-        run: docker image inspect sbgpu-machine:ci --format '{{.Size}}'
+      - name: size (the launch disk floor)
+        run: |
+          docker image inspect sbgpu-machine:ci --format 'image bytes: {{.Size}}'
+          docker run --rm --entrypoint /bin/sh sbgpu-machine:ci -c 'du -sxb / 2>/dev/null | cut -f1 | sed "s/^/root fs bytes: /"; df -B1 /'

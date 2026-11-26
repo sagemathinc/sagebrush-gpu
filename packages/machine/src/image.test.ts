@@ -2,7 +2,11 @@
 // and the smoke test inside it run in CI (.github/workflows/image.yml).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+
+/** Mozilla's CA bundle (curl.se, as of 2026-11-05), committed for apt's HTTPS to the snapshot. */
+const CA_SHA256 = "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285";
 
 const read = (f: string) => readFileSync(new URL(`../image/${f}`, import.meta.url), "utf8");
 const DOCKERFILE = read("Dockerfile");
@@ -22,18 +26,42 @@ function lock(text: string): Map<string, { version: string; hashes: number }> {
   return out;
 }
 
-test("the base image is pinned by digest, and apt reads one fixed snapshot", () => {
+test("the base image is pinned by digest, and apt reads only one signed snapshot, failing on any index error", () => {
   const from = instructions.filter((l) => l.startsWith("FROM "));
   assert.equal(from.length, 1);
   assert.match(from[0]!, /^FROM [a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/);
   assert.match(DOCKERFILE, /^ARG APT_SNAPSHOT=\d{8}T\d{6}Z$/m);
-  const apt = instructions.filter((l) => /apt-get (update|install)/.test(l));
-  assert.ok(apt.length > 0);
-  for (const l of apt) {
-    for (const call of l.split("&&").filter((c) => /apt-get (update|install)/.test(c))) {
-      assert.match(call, /--snapshot "\$APT_SNAPSHOT"/, call.trim());
-    }
-  }
+  // every live archive source is removed before apt runs, and the one source written is the snapshot
+  const run = instructions.find((l) => l.includes("apt-get") && l.startsWith("RUN "))!;
+  assert.ok(run);
+  const steps = run.slice(4).split("&&").map((c) => c.trim());
+  assert.equal(steps[0], "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*");
+  const source = steps[1]!;
+  assert.match(source, /"URIs: https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\$APT_SNAPSHOT"/);
+  assert.match(source, /'Signed-By: \/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg'/);
+  assert.match(source, /> \/etc\/apt\/sources\.list\.d\/snapshot\.sources$/);
+  const apt = steps.filter((c) => c.startsWith("apt-get"));
+  assert.deepEqual(apt.map((c) => c.split(" ").slice(0, 3).join(" ")), [
+    "apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
+    "apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
+  ]);
+  assert.match(apt[0]!, / update --error-on=any$/);
+  assert.match(apt[1]!, / install -y --no-install-recommends /);
+  assert.equal(steps.indexOf(apt[0]!), 2); // (removal, the source, then the first apt call)
+  assert.doesNotMatch(DOCKERFILE, /(archive|security|ports)\.ubuntu\.com/);
+  assert.doesNotMatch(DOCKERFILE, /trusted=yes|AllowInsecure|allow-unauthenticated|Acquire::Check-Date|Verify-Peer/i);
+  assert.match(DOCKERFILE, /^COPY apt\/cacert\.pem \/opt\/sbgpu\/apt-ca\.pem$/m);
+});
+
+test("the committed CA bundle is the one pinned, and the workflow checks the same hash", () => {
+  const pem = readFileSync(new URL("../image/apt/cacert.pem", import.meta.url));
+  const sha = createHash("sha256").update(pem).digest("hex");
+  assert.equal(sha, CA_SHA256);
+  const workflow = readFileSync(new URL("../../../.github/workflows/image.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes(`${CA_SHA256}  packages/machine/image/apt/cacert.pem" | sha256sum -c -`));
+  // (the build log is checked for any live archive, and for the snapshot actually used)
+  assert.ok(workflow.includes(String.raw`grep -nE '(archive|security|ports)\.ubuntu\.com' build.log`));
+  assert.match(workflow, /set -o pipefail\n\s+docker build --pull --progress=plain .* 2>&1 \| tee build\.log/);
 });
 
 test("every Python install is hash-checked, from a lock file, with nothing fetched by a pipe to a shell", () => {
@@ -75,4 +103,6 @@ test("the smoke test checks each pin against the lock files and the launcher's t
   assert.match(smoke, /want torch env\.txt/);
   assert.match(smoke, /want sagebrush env\.txt/);
   assert.match(smoke, /want uv tools\.txt/);
+  assert.match(smoke, /\[ "\$\(ls \/etc\/apt\/sources\.list\.d\)" = snapshot\.sources \]/);
+  assert.match(smoke, /grep -rqE '\(archive\|security\|ports\)\\\.ubuntu\\\.com' \/etc\/apt/);
 });

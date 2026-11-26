@@ -20,4 +20,10 @@ assert version("sagebrush") == want_sb, version("sagebrush")
 print("torch", torch.__version__, "cuda", torch.version.cuda, "sagebrush", want_sb)
 PY
 sagebrush remote --help >/dev/null
+# apt: the snapshot is the only source, and nothing names a live archive
+[ ! -e /etc/apt/sources.list ] || { echo "sources.list present" >&2; exit 1; }
+[ "$(ls /etc/apt/sources.list.d)" = snapshot.sources ] || { echo "another apt source" >&2; exit 1; }
+if grep -rqE '(archive|security|ports)\.ubuntu\.com' /etc/apt; then echo "a live archive in /etc/apt" >&2; exit 1; fi
+grep -qE '^URIs: https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z$' /etc/apt/sources.list.d/snapshot.sources ||
+  { echo "the snapshot source" >&2; exit 1; }
 echo "SMOKE OK"

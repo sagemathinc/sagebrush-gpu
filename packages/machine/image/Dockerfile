@@ -1,7 +1,8 @@
 # The machine image for container mode (RunPod) and the userland for VM mode: CUDA (from the PyTorch wheels), PyTorch,
 # uv, and `sagebrush remote`, every byte pinned.  DESIGN.md section 4.3; lock.sh regenerates the two lock files.
 #   base:   ubuntu 24.04, by digest
-#   apt:    from snapshot.ubuntu.com at one fixed instant, so a rebuild gets the same packages
+#   apt:    ONLY snapshot.ubuntu.com at one fixed instant (the live archives removed), signed as usual, over HTTPS
+#           checked against a committed CA bundle (apt/cacert.pem, Mozilla's, by sha256); any index failure is fatal
 #   tools:  uv, hash-pinned (tools.txt), in its own venv
 #   env:    /opt/sbgpu/env, torch for CUDA 12.6 and the sagebrush CLI, hash-pinned (env.txt)
 # The launcher needs only python3, sh, curl (or its python fallback), tar, gzip, sha256sum, wc, timeout and env, all
@@ -11,8 +12,15 @@ FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1
 ARG APT_SNAPSHOT=20261126T000000Z
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
-RUN apt-get update --snapshot "$APT_SNAPSHOT" \
- && apt-get install -y --no-install-recommends --snapshot "$APT_SNAPSHOT" \
+# (Check-Valid-Until: no, because a snapshot's Release files outlive their Valid-Until; the instant in the URI is the
+# freshness pin, and the Ubuntu archive signature is still required.)
+COPY apt/cacert.pem /opt/sbgpu/apt-ca.pem
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT" \
+      'Suites: noble noble-updates noble-security' 'Components: main universe' 'Check-Valid-Until: no' \
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/snapshot.sources \
+ && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update --error-on=any \
+ && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem install -y --no-install-recommends \
       python3 python3-venv ca-certificates curl tar gzip coreutils \
  && rm -rf /var/lib/apt/lists/*
 
