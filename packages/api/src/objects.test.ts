@@ -25,6 +25,7 @@ import {
   PROVISION_TOKEN_MAX_BYTES,
   REMOTE_ID_PATTERN,
   parseProvisionResponse,
+  parseProvisionRequest,
 } from "./objects.ts";
 
 test("project role order", () => {
@@ -156,14 +157,14 @@ test("provisioning: the failure outcomes, the handoff cap and the remote id's sh
   }
 });
 
-test("provisioning: the response is exactly a token for a handoff in range, or the ack", () => {
+test("provisioning: the response is exactly a token for a handoff in range, or the enrolled ack", () => {
   const tok = "t".repeat(PROVISION_TOKEN_MAX_BYTES);
-  assert.deepEqual(parseProvisionResponse({ kind: "acknowledged" }), { kind: "acknowledged" });
+  assert.deepEqual(parseProvisionResponse({ kind: "enrolled", remoteId: "r1" }), { kind: "enrolled", remoteId: "r1" });
   for (const handoff of [1, 2, 3]) assert.deepEqual(parseProvisionResponse({ kind: "token", token: "x", handoff }), { kind: "token", token: "x", handoff });
   assert.deepEqual(parseProvisionResponse({ kind: "token", token: tok, handoff: 1 }), { kind: "token", token: tok, handoff: 1 });
   for (const bad of [
-    null, [], "x", {}, { kind: "other" },
-    { kind: "acknowledged", token: "x" }, { kind: "acknowledged", handoff: 1 },
+    null, [], "x", {}, { kind: "other" }, { kind: "acknowledged" },
+    { kind: "enrolled" }, { kind: "enrolled", remoteId: "x1" }, { kind: "enrolled", remoteId: "r1", token: "x" }, { kind: "enrolled", remoteId: "r1", handoff: 1 },
     { kind: "token", token: "x" }, { kind: "token", handoff: 1 }, { token: "x", handoff: 1 },
     { kind: "token", token: "x", handoff: 1, extra: 1 },
     { kind: "token", token: "x", handoff: 0 }, { kind: "token", token: "x", handoff: 4 }, { kind: "token", token: "x", handoff: 1.5 },
@@ -171,5 +172,31 @@ test("provisioning: the response is exactly a token for a handoff in range, or t
     { kind: "token", token: tok + "t", handoff: 1 }, { kind: "token", token: "é".repeat(2049), handoff: 1 },
   ]) {
     assert.equal(parseProvisionResponse(bad), null, JSON.stringify(bad)?.slice(0, 80));
+  }
+});
+
+test("provisioning: the request names its handoff, and is exactly one of the reports", () => {
+  const ok: [unknown, unknown][] = [
+    [{ incarnation: 1, handoff: null, report: null }, null],
+    [{ incarnation: 2, handoff: 3, report: null }, null],
+    [{ incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1" } }, { outcome: "enrolled", remoteId: "r1" }],
+    ...(["refused", "unknown", "token-used"] as const).map((outcome) => [{ incarnation: 1, handoff: 2, report: { outcome } }, { outcome }] as [unknown, unknown]),
+  ];
+  for (const [req, report] of ok) {
+    const r = req as { incarnation: number; handoff: number | null };
+    assert.deepEqual(parseProvisionRequest(req), { incarnation: r.incarnation, handoff: r.handoff, report }, JSON.stringify(req));
+  }
+  for (const bad of [
+    null, [], {}, { incarnation: 1, report: null }, { handoff: null, report: null }, { incarnation: 1, handoff: null },
+    { incarnation: 1, handoff: null, report: null, extra: 1 },
+    { incarnation: 0, handoff: null, report: null }, { incarnation: 1.5, handoff: null, report: null }, { incarnation: "1", handoff: null, report: null },
+    { incarnation: 1, handoff: 0, report: null }, { incarnation: 1, handoff: 4, report: null }, { incarnation: 1, handoff: 1.5, report: null },
+    { incarnation: 1, handoff: null, report: { outcome: "refused" } }, { incarnation: 1, handoff: null, report: { outcome: "enrolled", remoteId: "r1" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "other" } }, { incarnation: 1, handoff: 1, report: { outcome: "refused", why: "x" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "enrolled" } }, { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "xr1" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1", extra: 1 } }, { incarnation: 1, handoff: 1, report: [] },
+    { incarnation: 1, handoff: 1, report: "refused" },
+  ]) {
+    assert.equal(parseProvisionRequest(bad), null, JSON.stringify(bad));
   }
 });

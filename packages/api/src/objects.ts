@@ -666,49 +666,89 @@ export interface AgentWorkspaceTokenResponse {
  * agent uses a pipe's FD), unlinked or closed before the daemon's first request, and never in argv, the environment,
  * user data or a log; and it reports how that went on the same route.
  *
- * - `report: null` asks for the first token.
- * - `{outcome: "enrolled", remoteId}` acks the daemon's remote id: once, and idempotent (the same id again is
- *   accepted; another id is refused). The answer is `{kind: "acknowledged"}`.
- * - `{outcome: "refused" | "unknown" | "token-used"}` says the last handoff's token didn't enroll (the daemon's exit
- *   10, 11 or 13). The token is never re-sent; the answer is a fresh one, for a fresh handoff, at most
- *   AGENT_PROVISION_HANDOFFS in all. Past that, or with the machine terminating, control refuses and replaces or ends
- *   the machine.
+ * Every request names the handoff it is about: `handoff` is the latest handoff the agent holds (1..3), or null when
+ * it holds none. Handoffs are numbered per machine incarnation, and control records each one bound to (machine,
+ * incarnation, member, n) before answering it.
+ * - `report: null` asks for a token. With `handoff: null` (none held, or a lost answer) or the latest handoff,
+ *   control mints handoff n+1. Minting n+1 kills handoff n's token first: its record is marked dead, and the remote
+ *   side's redemption refuses a dead token (the hub's revoke is remote-compute's, not this route's).
+ * - `{outcome: "refused" | "unknown" | "token-used"}` with `handoff: n` says handoff n's token didn't enroll (the
+ *   daemon's exit 10, 11 or 13). Only the latest handoff, not yet acked, is reported on; control then mints n+1. A
+ *   token is never re-sent.
+ * - `{outcome: "enrolled", remoteId}` with `handoff: n` acks the daemon's remote id for the latest handoff: once,
+ *   and idempotent (the same handoff and id again are accepted; another id is refused). The answer is
+ *   `{kind: "enrolled", remoteId}`.
  *
- * Control mints a token only for a machine whose enroll passed its eradication checks or gate, and which isn't
- * terminating; the provisioning record binds the token, the machine and the member before it is answered.
+ * Refusals, so the agent can tell "stop, and wait to be replaced or ended" from "retry":
+ * - `invalidState` (409): the machine isn't enrolled (its eradication checks or gate not passed), is terminating, or
+ *   its member is no longer active (removed; a member moved to another team keeps their machine); a stale handoff
+ *   (not the latest); any report after the enrolled ack but the same ack again; an ack with another remote id; or a
+ *   mint past AGENT_PROVISION_HANDOFFS. The agent stops; control replaces or ends the machine.
+ * - `badRequest` (400): the body isn't exactly this shape. The agent stops.
+ * - A network failure or a 5xx: the agent may retry the same request (it names the same handoff, so a retry can't
+ *   spend a second handoff on one report).
  */
 export interface AgentProvisionRequest {
   incarnation: number;
+  /** The latest handoff the agent holds, or null for none. Must be a number with any report but null. */
+  handoff: number | null;
   report: null | { outcome: "enrolled"; remoteId: string } | { outcome: AgentProvisionFailure };
 }
 export const AGENT_PROVISION_FAILURES = ["refused", "unknown", "token-used"] as const;
 export type AgentProvisionFailure = (typeof AGENT_PROVISION_FAILURES)[number];
-/** Token handoffs per machine, the first included. */
+/** Token handoffs per machine incarnation, the first included. */
 export const AGENT_PROVISION_HANDOFFS = 3;
 /** A remote id as the daemon prints it. */
 export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;
 /** The longest provisioned token the agent hands over (the daemon refuses more). */
 export const PROVISION_TOKEN_MAX_BYTES = 4096;
 
+function isHandoff(x: unknown): x is number {
+  return typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= AGENT_PROVISION_HANDOFFS;
+}
+
+/** The request if it is exactly AgentProvisionRequest's shape (see there), else null (control answers badRequest). */
+export function parseProvisionRequest(x: unknown): AgentProvisionRequest | null {
+  if (typeof x !== "object" || x === null || Array.isArray(x)) return null;
+  const o = x as Record<string, unknown>;
+  if (Object.keys(o).sort().join(",") !== "handoff,incarnation,report") return null;
+  if (typeof o.incarnation !== "number" || !Number.isSafeInteger(o.incarnation) || o.incarnation < 1) return null;
+  if (o.handoff !== null && !isHandoff(o.handoff)) return null;
+  const r = o.report;
+  if (r === null) return { incarnation: o.incarnation, handoff: o.handoff, report: null };
+  if (o.handoff === null || typeof r !== "object" || Array.isArray(r)) return null;
+  const rep = r as Record<string, unknown>;
+  const keys = Object.keys(rep).sort().join(",");
+  if (rep.outcome === "enrolled") {
+    if (keys !== "outcome,remoteId" || typeof rep.remoteId !== "string" || !REMOTE_ID_PATTERN.test(rep.remoteId)) return null;
+    return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: "enrolled", remoteId: rep.remoteId } };
+  }
+  if (keys !== "outcome" || !(AGENT_PROVISION_FAILURES as readonly unknown[]).includes(rep.outcome)) return null;
+  return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: rep.outcome as AgentProvisionFailure } };
+}
+
 /**
  * Exactly one of two answers, and a parser (control's and the agent's) accepts nothing else: a token for a handoff
- * (`report: null`, or a failure report), with `handoff` an integer in 1..AGENT_PROVISION_HANDOFFS and `token` a
- * non-empty string of at most PROVISION_TOKEN_MAX_BYTES bytes; or the ack of an enrolled report. No other key,
+ * (to `report: null`, or a failure report), with `handoff` in 1..AGENT_PROVISION_HANDOFFS and `token` a non-empty
+ * string of at most PROVISION_TOKEN_MAX_BYTES UTF-8 bytes; or the enrolled ack, echoing the remote id. No other key,
  * and neither alternative's keys on the other.
  */
 export type AgentProvisionResponse =
   | { kind: "token"; token: string; handoff: number }
-  | { kind: "acknowledged" };
+  | { kind: "enrolled"; remoteId: string };
 
 /** The response if it is exactly one of AgentProvisionResponse's alternatives (see there), else null. */
 export function parseProvisionResponse(x: unknown): AgentProvisionResponse | null {
   if (typeof x !== "object" || x === null || Array.isArray(x)) return null;
   const o = x as Record<string, unknown>;
   const keys = Object.keys(o).sort().join(",");
-  if (o.kind === "acknowledged") return keys === "kind" ? { kind: "acknowledged" } : null;
+  if (o.kind === "enrolled") {
+    if (keys !== "kind,remoteId" || typeof o.remoteId !== "string" || !REMOTE_ID_PATTERN.test(o.remoteId)) return null;
+    return { kind: "enrolled", remoteId: o.remoteId };
+  }
   if (o.kind !== "token" || keys !== "handoff,kind,token") return null;
   const { token, handoff } = o;
-  if (typeof handoff !== "number" || !Number.isInteger(handoff) || handoff < 1 || handoff > AGENT_PROVISION_HANDOFFS) return null;
+  if (!isHandoff(handoff)) return null;
   if (typeof token !== "string" || token.length === 0 || new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES) return null;
   return { kind: "token", token, handoff };
 }
