@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import type { AgentAbortRequest, AgentEnrollRequest, AgentHeartbeatRequest, AgentSaveStatusRequest, SaveStatus } from "@sbgpu/api";
-import { AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS, finalSaveReserveSeconds } from "@sbgpu/api";
 import { ENV_COPY_ALLOWLIST, ENV_FIXED } from "./boot/boot.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("../agent/sbgpu-agent/", import.meta.url));
@@ -77,4 +77,16 @@ from sbgpu_agent import eradication
 print(json.dumps([list(eradication.ENV_FIXED), list(eradication.ENV_COPY_ALLOWLIST)]))
 `) as [string[], string[]];
   assert.deepEqual(got, [[...ENV_FIXED], [...ENV_COPY_ALLOWLIST]]);
+});
+
+test("the agent's drain budget is the ledger's final-save reserve", () => {
+  const sizes = [0, 1, 19_999_999, 20_000_000, 20_000_001, 123_456_789_012, 1e15];
+  const got = py(`
+import json
+from sbgpu_agent import provision as P
+print(json.dumps([[P.FINAL_SAVE_BYTES_PER_SECOND, P.FINAL_SAVE_FIXED_SECONDS, P.FINAL_SAVE_MAX_SECONDS],
+                  [P.final_save_reserve_seconds(n) for n in ${JSON.stringify(sizes)}]]))
+`) as [number[], number[]];
+  assert.deepEqual(got[0], [FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS]);
+  assert.deepEqual(got[1], sizes.map((n) => finalSaveReserveSeconds(n)));
 });

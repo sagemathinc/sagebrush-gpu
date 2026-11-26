@@ -191,6 +191,20 @@ A training run with no terminal attached keeps the GPU busy, so the machine isn'
 
 `SaveStatus`: `{state: "idle"|"saving"|"failed", lastSavedAt|null, progress: {bytesDone, bytesTotal}|null, error|null, snapshotId|null}`.
 
+### 3.4 One member's `sagebrush remote --provisioned` (classroom GPU, item 2)
+
+Each machine serves one member, through `sagebrush remote --provisioned` (the remote-compute stack: notebooks, sync, the Native Python kernel, save-to-cloud). The agent (`sbgpu_agent/provision.py`):
+1. **The member's user.** It makes the member's ordinary user, `student` (never uid or gid 0), and `/run/user/<uid>` (0700, theirs).
+2. **The token.** It gets the one provisioned token from control, on an agent route after enroll.
+3. **The daemon.** It starts `sagebrush remote --provisioned --token-fd N` as that user (their uid and gid, no supplementary groups) in an environment built from nothing.
+   - The token goes into a pipe whose read end only the daemon inherits. It is never in argv, the environment, a file or a log, and the agent zeroes its own copy once the pipe has it.
+4. **The remote id.** It reads the daemon's one `{"event":"enrolled","remote_id"}` line (bounded in lines, bytes and time) and reports the remote id to control once.
+5. **Supervision.** It supervises the daemon:
+   - A refused or spent token (exit 10, 11 or 13) gets a fresh token through a fresh handoff, at most 3 handoffs in all; then control replaces the machine.
+   - Any other early exit is final.
+
+**Before a planned stop**, the agent runs `sagebrush remote drain` as the member. Its budget is the final-save reserve for the last reported dirty bytes (the ledger's own formula, pinned by a test), less the stop's grace. The agent then stops the daemon: SIGTERM, then SIGKILL. `dirtyBytes` in the heartbeat is pending sync plus what pending saves still have to send, from `sagebrush remote status --json`.
+
 ## 4. The relay
 
 The relay is part of the control Worker: the Worker's routes (`src/relay/routes.ts`) hand each connection to the machine's Durable Object, `MachineRelay` (`src/relay/relay.ts`), one per machine. It is adapted from Sagebrush's relay, our own code, noted as such in its header, with no dependency on that repository. From the original it keeps: one peer leg (the agent) and its page legs, generation-prefixed text frames, the strict control grammar, per-receiver windows proved by receipts, per-leg rates, dead-leg alarms, and peer replacement. What's different here is authentication (SEC ruling, Nov 24), the per-machine bounds (LIMITS ruling, Nov 24), and no byte leases.

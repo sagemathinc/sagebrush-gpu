@@ -3394,5 +3394,179 @@
   "old": "            try:\n                sock = socket.socket(family, socket.SOCK_STREAM)\n            except OSError as e:\n                error = e  # (this family can't be used here, e.g. no IPv6: the next address, if any)\n                continue\n",
   "new": "            sock = socket.socket(family, socket.SOCK_STREAM)\n",
   "note": "PR C: connect: socket creation outside the per-address handling"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            token[:] = bytes(len(token))\n",
+  "new": "",
+  "note": "provisioning: the agent's copy of the token not zeroed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "return popen([sagebrush, \"remote\", \"--provisioned\", \"--token-fd\", str(r)], pass_fds=(r,),",
+  "new": "return popen([sagebrush, \"remote\", \"--provisioned\", \"--token-fd\", str(r)], pass_fds=(r, w),",
+  "note": "provisioning: the write end inherited too"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        kw.update(user=member.uid, group=member.gid, extra_groups=[])\n",
+  "new": "",
+  "note": "provisioning: the daemon not run as the member"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        kw.update(user=member.uid, group=member.gid, extra_groups=[])",
+  "new": "        kw.update(user=member.uid, group=member.gid)",
+  "note": "provisioning: the agent's groups kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    kw = {\"env\": member_env(member), \"cwd\": member.home,",
+  "new": "    kw = {\"env\": dict(os.environ, **member_env(member)), \"cwd\": member.home,",
+  "note": "provisioning: the agent's environment inherited"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if pw.pw_uid == 0 or pw.pw_gid == 0:",
+  "new": "    if pw.pw_uid == 0:",
+  "note": "provisioning: a member in group 0 accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if pw.pw_uid == 0 or pw.pw_gid == 0:",
+  "new": "    if pw.pw_gid == 0:",
+  "note": "provisioning: a root member accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    chmod(member.runtime_dir, 0o700)\n",
+  "new": "",
+  "note": "provisioning: the runtime directory's mode not forced"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if not isinstance(token, bytearray) or not 0 < len(token) <= TOKEN_MAX",
+  "new": "    if not isinstance(token, bytearray) or not 0 < len(token) <= TOKEN_MAX + 1",
+  "note": "provisioning: an oversized token handed over"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "MAX_TOKENS = 3",
+  "new": "MAX_TOKENS = 4",
+  "note": "provisioning: a fourth handoff"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "FRESH_TOKEN = (\"fresh-token\", \"token-used\")",
+  "new": "FRESH_TOKEN = (\"fresh-token\",)",
+  "note": "provisioning: token_used final, not a fresh token"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    11: \"fresh-token\",",
+  "new": "    11: \"unknown\",",
+  "note": "provisioning: an unknown outcome not given a fresh token"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    3: \"revoked\",",
+  "new": "    3: \"fresh-token\",",
+  "note": "provisioning: a revoked daemon given a fresh token"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_-]{1,127}\")",
+  "new": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_ -]{1,127}\")",
+  "note": "provisioning: a remote id with a space accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_-]{1,127}\")",
+  "new": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_-]{1,128}\")",
+  "note": "provisioning: a 129-byte remote id accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if len(buf) > LINE_MAX:\n            raise ProvisionError(\"enroll-line\")\n",
+  "new": "",
+  "note": "provisioning: a line read without bound"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    for _ in range(ENROLL_LINES_MAX):",
+  "new": "    for _ in range(ENROLL_LINES_MAX + 1):",
+  "note": "provisioning: one more line read"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        report_remote(rid)\n",
+  "new": "",
+  "note": "provisioning: the remote id not reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            stop(proc)\n            if e.outcome in FRESH_TOKEN:",
+  "new": "            if e.outcome in FRESH_TOKEN:",
+  "note": "provisioning: a failed daemon left running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if not _nonneg(sync) or not isinstance(saves, list):",
+  "new": "        if not isinstance(saves, list):",
+  "note": "provisioning: a bad pending_sync accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            left += max(0, s[\"bytes\"] - s[\"done_bytes\"])",
+  "new": "            left += s[\"bytes\"]",
+  "note": "provisioning: a save's done bytes not subtracted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return type(x) is int and x >= 0",
+  "new": "    return isinstance(x, int) and x >= 0",
+  "note": "provisioning: a bool counted as bytes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if r.returncode != 0 or len(r.stdout) > limit:",
+  "new": "    if r.returncode != 0:",
+  "note": "provisioning: status read without bound"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    budget = max(1, final_save_reserve_seconds(dirty) - 2 * grace)",
+  "new": "    budget = max(1, final_save_reserve_seconds(dirty))",
+  "note": "provisioning: the drain given the whole reserve"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    out = _run_bounded([sagebrush, \"remote\", \"drain\", \"--timeout\", str(budget), \"--json\"], kw, STATUS_MAX,\n                       budget + grace)",
+  "new": "    out = _run_bounded([sagebrush, \"remote\", \"drain\", \"--timeout\", str(budget), \"--json\"], kw, STATUS_MAX,\n                       None)",
+  "note": "provisioning: the drain not killed at its budget"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):",
+  "new": "    for sig, wait in ((signal.SIGTERM, grace),):",
+  "note": "provisioning: no SIGKILL after the grace"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "FINAL_SAVE_FIXED_SECONDS = 60",
+  "new": "FINAL_SAVE_FIXED_SECONDS = 61",
+  "note": "provisioning: the reserve's fixed time not the ledger's"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // FINAL_SAVE_BYTES_PER_SECOND), FINAL_SAVE_MAX_SECONDS)",
+  "new": "    return min(FINAL_SAVE_FIXED_SECONDS + dirty // FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_MAX_SECONDS)",
+  "note": "provisioning: the reserve rounded down"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "FINAL_SAVE_BYTES_PER_SECOND = 20_000_000",
+  "new": "FINAL_SAVE_BYTES_PER_SECOND = 25_000_000",
+  "note": "provisioning: the reserve's rate not the ledger's"
  }
 ]
