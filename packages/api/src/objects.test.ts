@@ -24,6 +24,7 @@ import {
   AGENT_PROVISION_HANDOFFS,
   PROVISION_TOKEN_MAX_BYTES,
   REMOTE_ID_PATTERN,
+  parseProvisionResponse,
 } from "./objects.ts";
 
 test("project role order", () => {
@@ -150,5 +151,25 @@ test("provisioning: the failure outcomes, the handoff cap and the remote id's sh
   assert.equal(AGENT_PROVISION_HANDOFFS, 3);
   assert.equal(PROVISION_TOKEN_MAX_BYTES, 4096);
   for (const ok of ["r1", "rABC_9-x", "r" + "a".repeat(127)]) assert.ok(REMOTE_ID_PATTERN.test(ok), ok);
-  for (const bad of ["", "r", "x1", "r1 2", "r" + "a".repeat(128), "r1\n", "R1"]) assert.ok(!REMOTE_ID_PATTERN.test(bad), bad);
+  for (const bad of ["", "r", "x1", "r1 2", "r" + "a".repeat(128), "r1\n", "R1", "xr1", "../r1", " r1", "r1.2", "r.."]) {
+    assert.ok(!REMOTE_ID_PATTERN.test(bad), bad);
+  }
+});
+
+test("provisioning: the response is exactly a token for a handoff in range, or the ack", () => {
+  const tok = "t".repeat(PROVISION_TOKEN_MAX_BYTES);
+  assert.deepEqual(parseProvisionResponse({ kind: "acknowledged" }), { kind: "acknowledged" });
+  for (const handoff of [1, 2, 3]) assert.deepEqual(parseProvisionResponse({ kind: "token", token: "x", handoff }), { kind: "token", token: "x", handoff });
+  assert.deepEqual(parseProvisionResponse({ kind: "token", token: tok, handoff: 1 }), { kind: "token", token: tok, handoff: 1 });
+  for (const bad of [
+    null, [], "x", {}, { kind: "other" },
+    { kind: "acknowledged", token: "x" }, { kind: "acknowledged", handoff: 1 },
+    { kind: "token", token: "x" }, { kind: "token", handoff: 1 }, { token: "x", handoff: 1 },
+    { kind: "token", token: "x", handoff: 1, extra: 1 },
+    { kind: "token", token: "x", handoff: 0 }, { kind: "token", token: "x", handoff: 4 }, { kind: "token", token: "x", handoff: 1.5 },
+    { kind: "token", token: "x", handoff: "1" }, { kind: "token", token: "", handoff: 1 }, { kind: "token", token: 7, handoff: 1 },
+    { kind: "token", token: tok + "t", handoff: 1 }, { kind: "token", token: "é".repeat(2049), handoff: 1 },
+  ]) {
+    assert.equal(parseProvisionResponse(bad), null, JSON.stringify(bad)?.slice(0, 80));
+  }
 });

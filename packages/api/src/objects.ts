@@ -662,13 +662,15 @@ export interface AgentWorkspaceTokenResponse {
 /**
  * Provisioning the machine's one member (classroom GPU; enrollment design r11, remote-compute's PROVISIONED r2).
  * After enroll, the agent asks for the member's single-use `sagebrush remote --provisioned` token, hands it to the
- * daemon through a pipe (never argv, env, a file or a log), and reports how that went on the same route.
+ * daemon through the handoff the enrollment design (r11) allows, a private handoff file or an inherited FD (this
+ * agent uses a pipe's FD), unlinked or closed before the daemon's first request, and never in argv, the environment,
+ * user data or a log; and it reports how that went on the same route.
  *
  * - `report: null` asks for the first token.
  * - `{outcome: "enrolled", remoteId}` acks the daemon's remote id: once, and idempotent (the same id again is
- *   accepted; another id is refused). The answer then has no token.
+ *   accepted; another id is refused). The answer is `{kind: "acknowledged"}`.
  * - `{outcome: "refused" | "unknown" | "token-used"}` says the last handoff's token didn't enroll (the daemon's exit
- *   10, 11 or 13). The token is never re-sent; the answer carries a fresh one through a fresh handoff, at most
+ *   10, 11 or 13). The token is never re-sent; the answer is a fresh one, for a fresh handoff, at most
  *   AGENT_PROVISION_HANDOFFS in all. Past that, or with the machine terminating, control refuses and replaces or ends
  *   the machine.
  *
@@ -688,11 +690,27 @@ export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;
 /** The longest provisioned token the agent hands over (the daemon refuses more). */
 export const PROVISION_TOKEN_MAX_BYTES = 4096;
 
-export interface AgentProvisionResponse {
-  /** The single-use token for this handoff (absent once enrolled). */
-  token?: string;
-  /** Which handoff this is, 1..AGENT_PROVISION_HANDOFFS. */
-  handoff?: number;
+/**
+ * Exactly one of two answers, and a parser (control's and the agent's) accepts nothing else: a token for a handoff
+ * (`report: null`, or a failure report), with `handoff` an integer in 1..AGENT_PROVISION_HANDOFFS and `token` a
+ * non-empty string of at most PROVISION_TOKEN_MAX_BYTES bytes; or the ack of an enrolled report. No other key,
+ * and neither alternative's keys on the other.
+ */
+export type AgentProvisionResponse =
+  | { kind: "token"; token: string; handoff: number }
+  | { kind: "acknowledged" };
+
+/** The response if it is exactly one of AgentProvisionResponse's alternatives (see there), else null. */
+export function parseProvisionResponse(x: unknown): AgentProvisionResponse | null {
+  if (typeof x !== "object" || x === null || Array.isArray(x)) return null;
+  const o = x as Record<string, unknown>;
+  const keys = Object.keys(o).sort().join(",");
+  if (o.kind === "acknowledged") return keys === "kind" ? { kind: "acknowledged" } : null;
+  if (o.kind !== "token" || keys !== "handoff,kind,token") return null;
+  const { token, handoff } = o;
+  if (typeof handoff !== "number" || !Number.isInteger(handoff) || handoff < 1 || handoff > AGENT_PROVISION_HANDOFFS) return null;
+  if (typeof token !== "string" || token.length === 0 || new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES) return null;
+  return { kind: "token", token, handoff };
 }
 
 export interface AgentSaveStatusRequest {

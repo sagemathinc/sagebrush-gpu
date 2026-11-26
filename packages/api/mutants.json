@@ -1552,12 +1552,6 @@
  },
  {
   "file": "src/objects.ts",
-  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
-  "new": "export const REMOTE_ID_PATTERN = /r[A-Za-z0-9_-]{1,127}/;",
-  "note": "provision: the remote id unanchored"
- },
- {
-  "file": "src/objects.ts",
   "old": "export const PROVISION_TOKEN_MAX_BYTES = 4096;",
   "new": "export const PROVISION_TOKEN_MAX_BYTES = 4097;",
   "note": "provision: the token cap"
@@ -1609,5 +1603,65 @@
   "old": "  \"maxGpusPerTeam\",\n  \"idleStopMinutes\",",
   "new": "  \"idleStopMinutes\",",
   "note": "team GPU cap an unknown field"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /r[A-Za-z0-9_-]{1,127}$/;",
+  "note": "provision: the remote id's start unanchored"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_.-]{1,127}$/;",
+  "note": "provision: a dot in a remote id"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.kind === \"acknowledged\") return keys === \"kind\" ? { kind: \"acknowledged\" } : null;",
+  "new": "  if (o.kind === \"acknowledged\") return { kind: \"acknowledged\" };",
+  "note": "provision: an ack with extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.kind !== \"token\" || keys !== \"handoff,kind,token\") return null;",
+  "new": "  if (o.kind !== \"token\") return null;",
+  "note": "provision: a token answer with missing or extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "handoff < 1 || handoff > AGENT_PROVISION_HANDOFFS) return null;",
+  "new": "handoff < 0 || handoff > AGENT_PROVISION_HANDOFFS) return null;",
+  "note": "provision: handoff 0"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "handoff < 1 || handoff > AGENT_PROVISION_HANDOFFS) return null;",
+  "new": "handoff < 1 || handoff > AGENT_PROVISION_HANDOFFS + 1) return null;",
+  "note": "provision: handoff 4"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": " || !Number.isInteger(handoff) ||",
+  "new": " ||",
+  "note": "provision: a fractional handoff"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "token.length === 0 || ",
+  "new": "",
+  "note": "provision: an empty token"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES",
+  "new": "token.length > PROVISION_TOKEN_MAX_BYTES",
+  "note": "provision: the token cap counted in characters, not bytes"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /r[A-Za-z0-9_-]{1,127}/;",
+  "note": "provision: the remote id unanchored"
  }
 ]
