@@ -8166,14 +8166,14 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "new": "    if (false) {",
   "note": "back-off: a refused orphan asked again every run"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
-  "new": "    if (before === undefined || now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
+  "new": "    if (before === undefined || env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "note": "back-off: a new orphan's first attempt delayed"
  },
  {
@@ -8397,5 +8397,11 @@
   "old": "      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);\n",
   "new": "",
   "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "new": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "note": "Y05 H1: a claim stamped with the run's start time"
  }
 ]

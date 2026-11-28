@@ -376,3 +376,29 @@ test("Y05 F1: two sweeps at once over one new orphan: one claims it and calls th
   assert.equal(rp.callsById.get("pod-race"), 2);
   assert.equal((await rows()).get("pod-race")!.attempts, 2);
 });
+
+test("Y05 (TESTS H1): a later orphan's back-off runs from when it was claimed, not from when the sweep began", async () => {
+  const T = w.clock.t;
+  rp.add("slow-first", name(newId("machine")));
+  rp.add("later", name(newId("machine")));
+  rp.terminateFails.add("later");
+  // the first termination takes 4 s of the run's time
+  const terminate = rp.terminate.bind(rp);
+  rp.terminate = async (id: string) => {
+    await terminate(id);
+    if (id === "slow-first") {
+      w.clock.t += 4_000;
+      elapsed += 4_000;
+    }
+  };
+  await assert.rejects(runContainerSweep(env()), /later: its termination wasn't taken/);
+  assert.deepEqual((await rows()).get("later"), { attempts: 1, last_ms: T + 4_000 }, "stamped when it was claimed");
+  // a sweep 56 s after the later pod was tried: still within its 60 s back-off
+  w.clock.t = T + 60_000;
+  elapsed = 0;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("later"), 1);
+  w.clock.t = T + 64_000;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("later"), 2, "and tried again once its 60 s have passed");
+});

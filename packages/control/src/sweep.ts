@@ -86,7 +86,6 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   const liveOurs = new Set(
     list.filter((s) => s.parsedName !== null && s.state !== "terminated" && s.parsedName.installation === env.installation).map((s) => s.providerMachineId),
   );
-  const now = env.clock();
   // (read once a pod of ours is listed: a run with none touches no table)
   let tried: Map<string, { attempts: number; last_ms: number }> | null = null;
   const attemptsSoFar = async () =>
@@ -116,7 +115,9 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
       kept.add(s.providerMachineId);
       continue;
     }
-    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {
+    // (the time is read here, and again at the claim: a run's earlier provider calls take time, and an
+    // orphan's back-off runs from when it was actually tried)
+    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {
       waiting++;
       mostAttempts = Math.max(mostAttempts, before.attempts);
       continue;
@@ -134,7 +135,7 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
     // only the one whose claim changed the row calls the provider; the other sees it waiting.
     const claim = await env.db.run(
       SWEEP_CLAIM,
-      [SWEEP_PROVIDER, s.providerMachineId, now, SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],
+      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],
     );
     if (claim.changes !== 1) {
       // (another run claimed it meanwhile: at least one attempt more than we read)
