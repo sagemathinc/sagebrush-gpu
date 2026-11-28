@@ -343,12 +343,16 @@ test("a machine live before 0017 (no keys) blocks every restore claim in its pro
     upgrade: {
       at: "0017",
       seed(raw) {
-        raw.exec("PRAGMA foreign_keys = OFF");
+        // (its project and allocation exist: a later migration that rebuilds machines puts its rows
+        // back with foreign keys checked, as D1 has them)
+        const org = newId("org");
+        raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
+        raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
+        raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
         raw.prepare(
           `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
            VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'running', 1, 0)`,
         ).run(old, P, M);
-        raw.exec("PRAGMA foreign_keys = ON");
       },
     },
   });

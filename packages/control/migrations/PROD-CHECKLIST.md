@@ -35,3 +35,4 @@ PR (a test checks that every file in this directory is listed).
 | 0027_org_payments.sql | Organization payments through Stripe, credited net (money; with #125). |
 | 0028_pending_checks.sql | When the pending top-up re-fetch last asked Stripe about each marker. Holds no money; nothing credits from it. |
 | 0030_sweep_attempts.sql | When the orphan sweep last tried to end each orphan machine, for its back-off. Scheduling only: holds no money; nothing launches or charges from it. |
+| 0031_vast_providers.sql | Vast is a provider control knows: 'vast' admitted wherever a provider is checked (container mode only), by rebuilding those tables with every row, index and trigger kept. Every row is put back with its foreign keys checked, so a row whose parent is missing fails the whole file and changes nothing; `PRAGMA foreign_key_check` (read-only) shows none beforehand. |
