@@ -153,7 +153,7 @@ test("0032 over a filled database: every row and object kept, foreign keys hold,
   const beforeSchema = schema();
   for (const t of counted) assert.equal((beforeRows[t] as unknown[]).length, 1, t);
 
-  applyMigrationsFrom(raw, "0032");
+  applyMigrationsFrom(raw, "0032", "0033");
 
   assert.deepEqual(rows(), beforeRows, "every row carried, column for column");
   assert.deepEqual(schema(), beforeSchema, "every table, index and trigger kept, by name");

@@ -27,9 +27,13 @@ function applyMigration(raw: DatabaseSync, file: string): void {
   }
 }
 
-/** The migrations from `at` on (a file name prefix), each in its own transaction: the rest of a `before` database. */
-export function applyMigrationsFrom(raw: DatabaseSync, at: string): void {
-  for (const f of migrationFiles()) if (f >= at) applyMigration(raw, f);
+/**
+ * The migrations from `at` on (a file name prefix), up to but not including `before` if given, each in its own
+ * transaction: the rest of a `before` database. An upgrade test of one migration passes both, so a later
+ * migration never changes what it compares.
+ */
+export function applyMigrationsFrom(raw: DatabaseSync, at: string, before?: string): void {
+  for (const f of migrationFiles()) if (f >= at && (before === undefined || f < before)) applyMigration(raw, f);
 }
 
 /** D1's limit: SQL variables (bound parameters) in one statement. */

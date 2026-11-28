@@ -99,7 +99,7 @@ test("0031 over a filled database: every row, index and trigger is kept, foreign
   for (const t of ["machines", "machine_accruals", "launches", "ledger_entries"]) assert.ok((before[t] as unknown[]).length > 0, `${t} has rows to carry`);
 
   raw.exec("PRAGMA foreign_keys = ON");
-  applyMigrationsFrom(raw, "0031");
+  applyMigrationsFrom(raw, "0031", "0032");
 
   assert.deepEqual(rows(), before, "every row carried, column for column");
   assert.deepEqual(schema(), beforeSchema, "every table, index and trigger kept, by name");
