@@ -1118,3 +1118,9 @@ test("Y05 F2: a price that rounds to no micro-dollar is no offer, and a launch o
   await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && /no price/.test(e.message));
   assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
 });
+
+test("Y05: one Vast price too large to hold is skipped, and the rest of the listing stands", async () => {
+  const { a } = adapter([ok({ offers: [offer({ dph_total: 1e13 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 0.5 })] })]);
+  const got = await a.listOffers({ gpuCount: 1 });
+  assert.deepEqual(got.map((o) => o.providerCostPerHour), [500_000]);
+});

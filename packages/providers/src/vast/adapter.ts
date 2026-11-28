@@ -499,8 +499,14 @@ export class VastAdapter implements ProviderAdapter {
     const best = new Map<string, Offer>();
     for (const o of found) {
       const key = `${o.gpuType}\u0000${o.dataCenter}`;
-      // (never free: a price that rounds to no micro-dollar is no offer; Codex audit Y05 F2)
-      const cost = usdToMicros(o.usdPerHour);
+      // (never free: a price that rounds to no micro-dollar is no offer, and one too large to hold is
+      // skipped, not the whole listing; Codex audit Y05 F2)
+      let cost: number;
+      try {
+        cost = usdToMicros(o.usdPerHour);
+      } catch {
+        continue;
+      }
       if (cost <= 0) continue;
       const prev = best.get(key);
       if (prev !== undefined && prev.providerCostPerHour <= cost) continue;

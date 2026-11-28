@@ -5475,5 +5475,11 @@
   "old": "    if (askCost <= 0) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");\n",
   "new": "",
   "note": "Y05 F2: a Vast launch on a free ask"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      try {\n        cost = usdToMicros(o.usdPerHour);\n      } catch {\n        continue;\n      }",
+  "new": "      cost = usdToMicros(o.usdPerHour);",
+  "note": "Y05: one unholdable Vast price fails the whole listing"
  }
 ]
