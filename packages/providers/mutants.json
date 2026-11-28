@@ -61,11 +61,6 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (!policy.allowedGpuTypes.includes(request.gpuType)) return [];",
-  "new": ""
- },
- {
-  "file": "src/placement.ts",
   "old": "a.providerCostPerHour - b.providerCostPerHour ||",
   "new": "b.providerCostPerHour - a.providerCostPerHour ||"
  },
@@ -441,13 +436,15 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (e.providerMachineId !== null) {",
-  "new": "if (false) {"
+  "old": "for (const id of e.machinesLeft) {",
+  "new": "for (const id of [] as string[]) {",
+  "note": "no machine left behind is cleaned up"
  },
  {
   "file": "src/placement.ts",
-  "old": "          if (!gone) {",
-  "new": "          if (false) {"
+  "old": "        if (notGone.length > 0) {",
+  "new": "        if (false) {",
+  "note": "a machine not confirmed gone is ignored"
  },
  {
   "file": "src/placement.ts",
@@ -2425,8 +2422,8 @@
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "  if (typeof kind !== \"string\" || !LAUNCH_ERROR_KINDS.has(kind)) return { left, outcomeUnknown: true, launchError: driverError };",
-  "new": "  if (typeof kind !== \"string\") return { left, outcomeUnknown: true, launchError: driverError };",
+  "old": "  if (typeof kind !== \"string\" || !LAUNCH_ERROR_KINDS.has(kind)) return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };",
+  "new": "  if (typeof kind !== \"string\") return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };",
   "note": "launchError driver-error"
  },
  {
@@ -2491,13 +2488,13 @@
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "  } catch {\n    return { left: null, outcomeUnknown: true, launchError: driverError };\n  }\n  let kind",
-  "new": "  } catch (x) {\n    throw x;\n  }\n  let kind",
+  "old": "  } catch {\n    return { left: null, alsoLeft: [], outcomeUnknown: true, launchError: driverError };\n  }\n  let alsoLeft",
+  "new": "  } catch (x) {\n    throw x;\n  }\n  let alsoLeft",
   "note": "id catch"
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "    kind = err.kind;\n  } catch {\n    return { left, outcomeUnknown: true, launchError: driverError };\n  }",
+  "old": "    kind = err.kind;\n  } catch {\n    return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };\n  }",
   "new": "    kind = err.kind;\n  } catch (x) {\n    throw x;\n  }",
   "note": "kind catch"
  },
@@ -2637,12 +2634,6 @@
   "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
   "new": "      if (ssh[k] === null) continue;",
   "note": "proxy accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
-  "new": "      if (ssh[k] === null || proxyOk) continue;",
-  "note": "only proxy accepted"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -4241,8 +4232,9 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (found.length === 0) throw cause;",
-  "new": "if (found.length === 0) return \"0\";"
+  "old": "      if (found.length === 1) return found[0]!.providerMachineId;",
+  "new": "      if (found.length <= 1) return found[0]?.providerMachineId ?? \"0\";",
+  "note": "an empty list taken as a machine"
  },
  {
   "file": "src/vast/adapter.ts",
@@ -5197,6 +5189,120 @@
   "old": "new Set([204, 205]);",
   "new": "new Set([204]);",
   "note": "205 forgotten"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
+  "new": "      if (ssh[k] === null || k === \"proxy\") continue;",
+  "note": "a proxy route accepted beside a direct route, ports or startSsh (replaces an equivalent mutant: proxyOk implies direct is null)"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "[...new Set([providerMachineId, ...alsoLeft])]",
+  "new": "[providerMachineId]",
+  "note": "G03-1: only the first machine left"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "[...new Set([providerMachineId, ...alsoLeft])]",
+  "new": "[providerMachineId, ...alsoLeft]",
+  "note": "G03-1: a machine named twice"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "    if (alsoLeft.length > 0 && providerMachineId === null) throw new RangeError(\"machines left need a first one\");\n",
+  "new": "",
+  "note": "G03-1: the rest without a first, silently dropped"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "`${ids.length} instances carry label ${label}: ${ids.join(\", \")}`, null, null, ids[0]!, null, null, ids.slice(1));",
+  "new": "`${ids.length} instances carry label ${label}: ${ids.join(\", \")}`, null, null, ids[0]!);",
+  "note": "G03-1: Vast names only the first"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "        throw new ProviderError(\"vast\", \"outcome_unknown\", `${cause.message}; no instance labeled ${label} yet`, cause.httpStatus);",
+  "new": "        throw cause;",
+  "note": "G03-2: an empty list rethrows a transient 5xx, which placement retries"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      if (i >= RECOVERY_WAITS_MS.length || stop?.() === true) {",
+  "new": "      if (true) {",
+  "note": "G03-2: one immediate list only"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      if (i >= RECOVERY_WAITS_MS.length || stop?.() === true) {",
+  "new": "      if (i >= RECOVERY_WAITS_MS.length) {",
+  "note": "G03-2: the window outlives the caller's deadline"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "Object.freeze([2_000, 5_000, 10_000])",
+  "new": "Object.freeze([2_000, 2_000, 2_000])",
+  "note": "G03-2: no growing back-off"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "null, null, ids[0]!, null, null, ids.slice(1));",
+  "new": "null, null, ids[0]!);",
+  "note": "G03-1: Hyperstack names only the first"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "for (const id of e.machinesLeft) {",
+  "new": "for (const id of e.machinesLeft.slice(0, 1)) {",
+  "note": "G03-1: placement cleans only the first"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "notGone.push(id);",
+  "new": "{ notGone.push(id); break; }",
+  "note": "G03-1: one unconfirmed stops the others' cleanup"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      for (const other of alsoLeft ?? []) {",
+  "new": "      for (const other of [] as string[]) {",
+  "note": "#134 N1: the probe ends only the first machine left"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if ((unconfirmed !== null || alsoLeft === null) && r.exposure === null) {",
+  "new": "      if (alsoLeft === null && r.exposure === null) {",
+  "note": "#134 N1: an other machine not confirmed gone reported as terminated"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if ((unconfirmed !== null || alsoLeft === null) && r.exposure === null) {",
+  "new": "      if (unconfirmed !== null && r.exposure === null) {",
+  "note": "#134 N1: unreadable others reported as terminated"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if (x !== left && !alsoLeft.includes(x)) alsoLeft.push(x);",
+  "new": "      alsoLeft.push(x);",
+  "note": "#134 N1: the first machine (or one twice) ended again as an other"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if (typeof x !== \"string\" || x === \"\") throw new TypeError(\"machinesLeft\");\n",
+  "new": "",
+  "note": "#134 N1: a malformed other machine accepted"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "        if (stop?.() === true) {\n          throw new ProviderError(\"vast\", \"outcome_unknown\", `${cause.message}; stopped at the caller's deadline; no instance labeled ${label} yet`, cause.httpStatus);\n        }\n",
+  "new": "",
+  "note": "#134 N2: a wait outlives the caller's stop"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "export const RECOVERY_SLICE_MS = 500;",
+  "new": "export const RECOVERY_SLICE_MS = 10_000;",
+  "note": "#134 N2: slices as long as a whole wait"
  },
  {
   "file": "src/hyperstack/adapter.ts",
