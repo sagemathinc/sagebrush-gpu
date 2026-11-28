@@ -27,13 +27,20 @@ function applyMigration(raw: DatabaseSync, file: string): void {
   }
 }
 
-/** The migrations from `at` on (a file name prefix), each in its own transaction: the rest of a `before` database. */
-export function applyMigrationsFrom(raw: DatabaseSync, at: string): void {
-  for (const f of migrationFiles()) if (f >= at) applyMigration(raw, f);
+/**
+ * The migrations from `at` on (a file name prefix), up to but not including `before` if given, each in its own
+ * transaction: the rest of a `before` database. An upgrade test of one migration passes both, so a later
+ * migration never changes what it compares.
+ */
+export function applyMigrationsFrom(raw: DatabaseSync, at: string, before?: string): void {
+  for (const f of migrationFiles()) if (f >= at && (before === undefined || f < before)) applyMigration(raw, f);
 }
 
 /** D1's limit: SQL variables (bound parameters) in one statement. */
 export const D1_MAX_VARIABLES = 100;
+
+/** D1's limit: bytes in one LIKE or GLOB pattern (a longer one fails with "LIKE or GLOB pattern too complex"). */
+export const D1_MAX_PATTERN_BYTES = 50;
 
 export interface TestDb extends Db {
   raw: DatabaseSync;
@@ -45,9 +52,12 @@ export interface TestDb extends Db {
  * `seed` runs on that older schema, then the rest. `before` stops short: only the files before it
  * are applied, so a test can fill the older schema through the app and then apply the rest itself
  * (applyMigrationsFrom). Each file runs in its own transaction, as D1 runs a migration.
+ *
+ * The database has D1's limits, so a statement D1 can't run fails here too. `longPatterns` lifts the pattern
+ * limit, only for a test that fills a schema from before 0032 (whose area-key CHECKs D1 can't evaluate).
  */
-export function sqliteDb(o: { upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string } = {}): TestDb {
-  const raw = new DatabaseSync(":memory:", { limits: { variableNumber: D1_MAX_VARIABLES } });
+export function sqliteDb(o: { upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true } = {}): TestDb {
+  const raw = new DatabaseSync(":memory:", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });
   raw.exec("PRAGMA foreign_keys = ON");
   let seeded = false;
   for (const f of migrationFiles()) {

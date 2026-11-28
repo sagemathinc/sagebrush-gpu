@@ -33,9 +33,9 @@ export interface World {
 }
 
 export async function world(
-  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; credentialSecrets?: { keks?: string; fingerprintKey?: string } } = {},
+  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; credentialSecrets?: { keks?: string; fingerprintKey?: string } } = {},
 ): Promise<World> {
-  const db = sqliteDb({ ...(o.upgrade ? { upgrade: o.upgrade } : {}), ...(o.before !== undefined ? { before: o.before } : {}) });
+  const db = sqliteDb({ ...(o.upgrade ? { upgrade: o.upgrade } : {}), ...(o.before !== undefined ? { before: o.before } : {}), ...(o.longPatterns ? { longPatterns: o.longPatterns } : {}) });
   const pending: Promise<unknown>[] = [];
   const alerts: string[] = [];
   const clock = { t: T0 };
