@@ -11,6 +11,27 @@ import type { Db, SqlValue, Stmt } from "../db.ts";
 
 export const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "migrations");
 
+export function migrationFiles(): string[] {
+  return readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
+}
+
+/** One migration file in one transaction, as D1 runs it (so PRAGMA defer_foreign_keys holds to its end). */
+function applyMigration(raw: DatabaseSync, file: string): void {
+  raw.exec("BEGIN");
+  try {
+    raw.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
+    raw.exec("COMMIT");
+  } catch (e) {
+    raw.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+/** The migrations from `at` on (a file name prefix), each in its own transaction: the rest of a `before` database. */
+export function applyMigrationsFrom(raw: DatabaseSync, at: string): void {
+  for (const f of migrationFiles()) if (f >= at) applyMigration(raw, f);
+}
+
 /** D1's limit: SQL variables (bound parameters) in one statement. */
 export const D1_MAX_VARIABLES = 100;
 
@@ -21,18 +42,21 @@ export interface TestDb extends Db {
 /**
  * A fresh database with every migration applied. `upgrade` tests a migration over existing
  * data: the files before `upgrade.at` (a file name prefix such as "0006") are applied, then
- * `seed` runs on that older schema, then the rest.
+ * `seed` runs on that older schema, then the rest. `before` stops short: only the files before it
+ * are applied, so a test can fill the older schema through the app and then apply the rest itself
+ * (applyMigrationsFrom). Each file runs in its own transaction, as D1 runs a migration.
  */
-export function sqliteDb(o: { upgrade?: { at: string; seed(raw: DatabaseSync): void } } = {}): TestDb {
+export function sqliteDb(o: { upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string } = {}): TestDb {
   const raw = new DatabaseSync(":memory:", { limits: { variableNumber: D1_MAX_VARIABLES } });
   raw.exec("PRAGMA foreign_keys = ON");
   let seeded = false;
-  for (const f of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort()) {
+  for (const f of migrationFiles()) {
+    if (o.before !== undefined && f >= o.before) break;
     if (o.upgrade && !seeded && f >= o.upgrade.at) {
       o.upgrade.seed(raw);
       seeded = true;
     }
-    raw.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf8"));
+    applyMigration(raw, f);
   }
   if (o.upgrade && !seeded) throw new Error(`no migration at or after ${o.upgrade.at}`);
   return {
