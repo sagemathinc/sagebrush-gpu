@@ -155,7 +155,7 @@ async function checkTeamWrite(db: Db, actor: ProjectRole, projectId: string, tea
  * TARGET_CHANGED) if, now, a listed person outside the caller's reach would change team, or (for a
  * replaced list or a delete) one in the team would leave it. Empty for an owner.
  */
-function teamGuards(actor: ProjectRole, projectId: string, teamId: string, listed: string[], keepers: string[] | null): Stmt[] {
+export function teamGuards(actor: ProjectRole, projectId: string, teamId: string, listed: string[], keepers: string[] | null): Stmt[] {
   const not = unmanaged(actor);
   if (not === null) return [];
   const out: Stmt[] = [];
