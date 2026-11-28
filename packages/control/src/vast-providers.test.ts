@@ -70,7 +70,7 @@ test("0031: every provider CHECK in the schema lists 'vast' (except VM mode's), 
 });
 
 test("0031 over a filled database: every row, index and trigger is kept, foreign keys hold, and the triggers still fire", async () => {
-  const w = await world({ before: "0031" });
+  const w = await world({ before: "0031", longPatterns: true });
   const raw = w.db.raw;
   // fill the older schema through the app: a member's machine, its container launch (rate, token),
   // its id batch (the accrual), billed minutes (ledger entries), and rows in the other checked tables
