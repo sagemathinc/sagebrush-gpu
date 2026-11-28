@@ -7587,6 +7587,12 @@
  },
  {
   "file": "src/spend.ts",
+  "old": "const usd = (micros: number): CsvDecimal => csvDecimal(usdDecimal(micros));",
+  "new": "const usd = (micros: number): CsvValue => usdDecimal(micros);",
+  "note": "money cells written as text"
+ },
+ {
+  "file": "src/spend.ts",
   "old": "mb.team_id IS NOT t.holder_id OR mb.status = 'removed')",
   "new": "mb.status = 'removed')",
   "note": "a moved member not former"
