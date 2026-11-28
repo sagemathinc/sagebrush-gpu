@@ -12,7 +12,9 @@ Dates, against the Feb 1, 2027 pilot:
 - **Packet to William, Mon Jan 11, 2027.** For each file: its DEV evidence. With them, the pinned list and the
   PROD script's hash. From Jan 11, no new migrations except fixes; a fix sent after the packet needs its own OK.
 - **PROD, Mon Jan 18, 2027.** Control's first PROD deploy applies every file below, in name order, each with
-  William's OK. This comes before the Jan 18–29 load run and drills.
+  William's OK. The PROD script, at the hash in the packet, stops unless PROD has applied none of them and
+  its pending files are exactly the pinned list, and it records a restore point before applying. This comes
+  before the Jan 18–29 load run and drills.
 
 | File | What it does |
 |---|---|
