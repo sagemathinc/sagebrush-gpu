@@ -499,7 +499,9 @@ export class VastAdapter implements ProviderAdapter {
     const best = new Map<string, Offer>();
     for (const o of found) {
       const key = `${o.gpuType}\u0000${o.dataCenter}`;
+      // (never free: a price that rounds to no micro-dollar is no offer; Codex audit Y05 F2)
       const cost = usdToMicros(o.usdPerHour);
+      if (cost <= 0) continue;
       const prev = best.get(key);
       if (prev !== undefined && prev.providerCostPerHour <= cost) continue;
       best.set(key, {
@@ -578,7 +580,9 @@ export class VastAdapter implements ProviderAdapter {
     }
     const ask = offers.find((o) => o.gpuType === spec.gpuType && o.dataCenter === spec.dataCenter);
     if (ask === undefined) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
-    if (usdToMicros(ask.usdPerHour) > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
+    const askCost = usdToMicros(ask.usdPerHour);
+    if (askCost <= 0) throw new ProviderError("vast", "unplaceable", "Vast: the offer has no price now");
+    if (askCost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
     if (stop?.() === true) throw new ProviderError("vast", "unknown", "stopped at the caller's deadline before launching");
 
     let id: string;

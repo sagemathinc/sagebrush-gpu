@@ -341,3 +341,38 @@ test("back-off: the waiting line names the most attempts, and says when an orpha
   await runContainerSweep(env());
   assert.deepEqual(alerts, ["2 orphan pod(s) waiting to be tried again (back-off; most attempts 9, at the hourly cap)"]);
 });
+
+test("Y05 F1: two sweeps at once over one new orphan: one claims it and calls the provider once; the other sees it waiting", async () => {
+  rp.add("pod-race", name(newId("machine")));
+  rp.terminateFails.add("pod-race");
+  // both runs read the pod list (and, with it, no attempt row) before either claims
+  let arrived = 0;
+  let release!: () => void;
+  const both = new Promise<void>((ok) => (release = ok));
+  const list = rp.listMachines.bind(rp);
+  rp.listMachines = async () => {
+    const out = await list();
+    if (++arrived === 2) release();
+    await both;
+    return out;
+  };
+  alerts = [];
+  const results = await Promise.allSettled([runContainerSweep(env()), runContainerSweep(env())]);
+  assert.equal(rp.callsById.get("pod-race"), 1, "one provider call between the two runs");
+  assert.deepEqual((await rows()).get("pod-race"), { attempts: 1, last_ms: w.clock.t });
+  assert.deepEqual(results.map((r) => (r.status === "rejected" ? String(r.reason) : r.value)).sort(), [0, "Error: pod-race: its termination wasn't taken"].sort(), "the claiming run reports the refusal; the other ends cleanly");
+  assert.ok(alerts.includes("1 orphan pod(s) waiting to be tried again (back-off; most attempts 1)"), "the other sees it waiting");
+  // and a due orphan claimed by two runs at once: still one call
+  w.clock.t += SWEEP_BACKOFF_BASE_MS;
+  arrived = 0;
+  const both2 = new Promise<void>((ok) => (release = ok));
+  rp.listMachines = async () => {
+    const out = await list();
+    if (++arrived === 2) release();
+    await both2;
+    return out;
+  };
+  await Promise.allSettled([runContainerSweep(env()), runContainerSweep(env())]);
+  assert.equal(rp.callsById.get("pod-race"), 2);
+  assert.equal((await rows()).get("pod-race")!.attempts, 2);
+});

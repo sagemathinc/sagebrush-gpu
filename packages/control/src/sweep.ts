@@ -40,6 +40,15 @@ export const SWEEP_BACKOFF_CAP_MS = 60 * 60_000;
 /** The provider this sweep's attempts are recorded under (container mode is RunPod's). */
 const SWEEP_PROVIDER = "runpod";
 
+/**
+ * An orphan's attempt claimed, re-checking the back-off in the database: 1 change when this run may
+ * call the provider, 0 when another run's claim (or the back-off) says to wait. Params: provider,
+ * machine id, now, the cap, the base.
+ */
+export const SWEEP_CLAIM = `INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES (?, ?, 1, ?)
+       ON CONFLICT (provider, provider_machine_id) DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms
+       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;
+
 /** How long after an orphan's n-th attempt (n >= 1) the next may be made: deterministic, capped. */
 export function backoffMs(attempts: number): number {
   if (!Number.isSafeInteger(attempts) || attempts < 1) throw new RangeError("attempts is a count of at least 1");
@@ -120,12 +129,20 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
       problems.push("the run's time was spent with orphans left");
       break;
     }
-    attempted++; // (before the call: whatever the outcome, it may have ended the pod)
-    await env.db.run(
-      `INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES (?, ?, 1, ?)
-       ON CONFLICT (provider, provider_machine_id) DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms`,
-      [SWEEP_PROVIDER, s.providerMachineId, now],
+    // The attempt is claimed before the call, whatever its outcome (it may have ended the pod), and the
+    // claim itself re-checks the back-off in the database (Codex audit Y05 F1): of two runs at once,
+    // only the one whose claim changed the row calls the provider; the other sees it waiting.
+    const claim = await env.db.run(
+      SWEEP_CLAIM,
+      [SWEEP_PROVIDER, s.providerMachineId, now, SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],
     );
+    if (claim.changes !== 1) {
+      // (another run claimed it meanwhile: at least one attempt more than we read)
+      waiting++;
+      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);
+      continue;
+    }
+    attempted++;
     const took = await withDeadline(() => p.terminate(s.providerMachineId).then(() => true), false);
     if (took) {
       ended++;
@@ -135,7 +152,7 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
     }
   }
   if (foreign > 0) env.alert(`${foreign} pod(s) of another installation; left as they are`);
-  if (waiting > 0) env.alert(`${waiting} orphan pod(s) waiting to be tried again (back-off; most attempts ${mostAttempts}${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? ", at the hourly cap" : ""})`);
+  if (waiting > 0) env.alert(`${waiting} orphan pod(s) waiting to be tried again (back-off; most attempts ${mostAttempts}${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? ", at the hourly cap" : ""})`);
   // Forgotten only when proved no orphan: not listed live at all, or kept by its launch (once a pod of
   // ours was listed; a run with none leaves the rows for the next that has one).
   const gone = tried === null ? [] : [...(tried as Map<string, unknown>).keys()].filter((id) => !liveOurs.has(id) || kept.has(id));

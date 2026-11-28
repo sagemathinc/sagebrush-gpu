@@ -1108,3 +1108,13 @@ test("offers: the search uses Vast's canonical on-demand type", async () => {
   await a.listOffers({ gpuCount: 1 });
   assert.equal(JSON.parse(calls[0]!.init.body!).type, "on-demand");
 });
+
+test("Y05 F2: a price that rounds to no micro-dollar is no offer, and a launch on one is refused before any create", async () => {
+  const list = adapter([ok({ offers: [offer({ dph_total: 0.0000004 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 0.5 })] })]);
+  const got = await list.a.listOffers({ gpuCount: 1 });
+  assert.ok(got.every((o) => o.providerCostPerHour > 0));
+  assert.ok(!got.some((o) => o.providerCostPerHour === 0));
+  const { a, calls } = adapter([ok({ offers: [offer({ dph_total: 0.0000004 })] })]);
+  await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && /no price/.test(e.message));
+  assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+});

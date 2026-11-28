@@ -5595,8 +5595,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    attempted++; // (before the call: whatever the outcome, it may have ended the pod)\n",
-  "new": "",
+  "old": "      continue;\n    }\n    attempted++;\n",
+  "new": "      continue;\n    }\n",
   "note": "attempts never counted"
  },
  {
@@ -8268,7 +8268,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "old": "${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
   "new": "",
   "note": "N2: an orphan at the cap not said"
  },
@@ -8373,5 +8373,29 @@
   "old": "      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
   "new": "      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
   "note": "a team's allocation without its write-time guard"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "\n       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;",
+  "new": "`;",
+  "note": "Y05 F1: the claim without its back-off check"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (claim.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "Y05 F1: a lost claim still calls the provider"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "last_ms + min(?, ? * (1 << min(attempts - 1, 30)))",
+  "new": "last_ms + min(?, ? * 1)",
+  "note": "Y05 F1: the claim's back-off not doubling"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);\n",
+  "new": "",
+  "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
  }
 ]

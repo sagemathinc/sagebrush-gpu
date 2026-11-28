@@ -261,8 +261,8 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "providerCostPerHour: perGpu * query.gpuCount,",
-  "new": "providerCostPerHour: perGpu,"
+  "old": "      const total = perGpu * query.gpuCount;",
+  "new": "      const total = perGpu;"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -4217,7 +4217,7 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (usdToMicros(ask.usdPerHour) > spec.maxProviderCostPerHour) throw",
+  "old": "if (askCost > spec.maxProviderCostPerHour) throw",
   "new": "if (false) throw"
  },
  {
@@ -5439,5 +5439,41 @@
   "old": "      // (again after keep, which awaits: no request after the caller's stop)\n      if (shouldStop?.() === true) break;\n",
   "new": "",
   "note": "TESTS H1: the sweep deletes after a stop during keep"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total)) continue;",
+  "new": "      if (!Number.isSafeInteger(total)) continue;",
+  "note": "Y05 F2: a price rounding to 0 offered free"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total)) continue;",
+  "new": "      if (perGpu <= 0) continue;",
+  "note": "Y05 F3: an unsafe product offered"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      try {\n        perGpu = usdToMicros(price);\n      } catch {\n        continue;\n      }",
+  "new": "      perGpu = usdToMicros(price);",
+  "note": "Y05 F3: one unholdable price fails the whole listing"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "query.gpuCount < 1 || query.gpuCount > MAX_GPU_COUNT) {",
+  "new": "query.gpuCount < 1) {",
+  "note": "Y05 F3: any GPU count accepted"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      if (cost <= 0) continue;\n",
+  "new": "",
+  "note": "Y05 F2: a Vast price rounding to 0 offered free"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "    if (askCost <= 0) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");\n",
+  "new": "",
+  "note": "Y05 F2: a Vast launch on a free ask"
  }
 ]

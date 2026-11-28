@@ -886,3 +886,19 @@ test("#call: a 400 whose body stream is locked is still HTTP 400 unplaceable", a
     await assert.rejects(call(), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && e.httpStatus === 400);
   }
 });
+
+test("Y05: a price that rounds to no micro-dollar is no offer; an unholdable price or product is skipped, the rest listed; the count is 1 to 16", async () => {
+  const gpu = (id: string, secure: number) => ({ id, name: id, secure: true, price: { secure, community: 0.3 }, dataCenters: [{ id: "EU-FR-1", name: "EU-FR-1", availability: "HIGH" }] });
+  const list = (gpus: unknown[], gpuCount = 1) => adapter([{ status: 200, body: { gpus } }]).a.listOffers({ gpuCount });
+  // F2: positive, but rounds to 0 micro-USD: never a free offer
+  assert.deepEqual(await list([gpu("NVIDIA A40", 0.0000004)]), []);
+  assert.equal((await list([gpu("NVIDIA A40", 0.0000005)]))[0]!.providerCostPerHour, 1, "half a micro rounds up: a price");
+  // F3: a per-GPU price usdToMicros can't hold, or a product past the safe range, is skipped; others still listed
+  const huge = await list([gpu("NVIDIA A40", 1e13), gpu("NVIDIA L4", 0.69)]);
+  assert.deepEqual(huge.map((o) => [o.gpuType, o.providerCostPerHour]), [["L4", 690_000]]);
+  const product = await list([gpu("NVIDIA A40", 9_000_000_000), gpu("NVIDIA L4", 0.69)], 16);
+  assert.deepEqual(product.map((o) => [o.gpuType, o.providerCostPerHour]), [["L4", 16 * 690_000]]);
+  for (const o of [...huge, ...product]) assert.ok(Number.isSafeInteger(o.providerCostPerHour));
+  for (const n of [17, Number.MAX_SAFE_INTEGER, 2 ** 53]) await assert.rejects(adapter([]).a.listOffers({ gpuCount: n }), RangeError, String(n));
+  assert.equal((await list([gpu("NVIDIA L4", 0.69)], 16))[0]!.gpuCount, 16);
+});
