@@ -134,6 +134,17 @@ WHEN EXISTS (SELECT 1 FROM org_payment_txns WHERE txn_id = NEW.txn_id
   AND NOT (org_id = NEW.org_id AND stripe_key = NEW.stripe_key AND amount = NEW.amount AND fee = NEW.fee))
 BEGIN SELECT RAISE(ABORT, 'a balance transaction funds one credit, once'); END;
 
+-- SQLite's own row identity (rowid) is a key as well: a raw INSERT OR REPLACE naming a kept row's rowid would delete
+-- that row without meeting any declared key (Codex P2 on #125). An insert that lets SQLite choose the rowid sees
+-- NEW.rowid as -1 here, which no kept row has; so only an explicit rowid can meet one, and it is refused. (org_payments'
+-- rowid is its seq, guarded above; credit_events' is guarded with 0006's table below.)
+CREATE TRIGGER stripe_org_customers_rowid_kept BEFORE INSERT ON stripe_org_customers
+WHEN EXISTS (SELECT 1 FROM stripe_org_customers WHERE rowid = NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'a kept org Customer row is never replaced'); END;
+CREATE TRIGGER org_payment_txns_rowid_kept BEFORE INSERT ON org_payment_txns
+WHEN EXISTS (SELECT 1 FROM org_payment_txns WHERE rowid = NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'a kept balance transaction row is never replaced'); END;
+
 CREATE TRIGGER stripe_org_customers_immutable BEFORE UPDATE ON stripe_org_customers BEGIN SELECT RAISE(ABORT, 'org customers are never updated'); END;
 CREATE TRIGGER stripe_org_customers_kept BEFORE DELETE ON stripe_org_customers BEGIN SELECT RAISE(ABORT, 'org customers are never deleted'); END;
 CREATE TRIGGER org_payments_immutable BEFORE UPDATE ON org_payments BEGIN SELECT RAISE(ABORT, 'org payments are never updated'); END;
@@ -149,6 +160,9 @@ CREATE TRIGGER credit_events_never_replaced BEFORE INSERT ON credit_events
 WHEN EXISTS (SELECT 1 FROM credit_events WHERE id = NEW.id)
   OR (substr(NEW.reference, 1, 7) IN ('stripe:', 'manual:') AND EXISTS (SELECT 1 FROM credit_events WHERE reference = NEW.reference))
 BEGIN SELECT RAISE(ABORT, 'a credit event is never replaced, and a Stripe or manual reference credits once'); END;
+CREATE TRIGGER credit_events_rowid_kept BEFORE INSERT ON credit_events
+WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'a kept credit event row is never replaced'); END;
 CREATE TRIGGER credit_events_reserved_reference BEFORE INSERT ON credit_events
 WHEN lower(substr(NEW.reference, 1, 7)) IN ('stripe:', 'manual:')
   AND NOT (

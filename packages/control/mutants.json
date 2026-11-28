@@ -8074,6 +8074,30 @@
   "new": "BEGIN SELECT 1; END;"
  },
  {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept org Customer row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "an org Customer replaced through its rowid (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept balance transaction row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a balance transaction replaced through its rowid (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept credit event row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a credit event replaced through its rowid: the once-only marker lost (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid)",
+  "new": "WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid AND NEW.rowid < 0)",
+  "note": "the credit-event rowid guard only for negative rowids"
+ },
+ {
   "file": "src/start.ts",
   "old": "  const unspent = exactUnspent(alloc.amount, alloc.spent, pendings);",
   "new": "  const unspent = alloc.amount - alloc.spent - pendings.reduce((x, y) => x + y, 0);"

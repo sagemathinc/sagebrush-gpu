@@ -188,6 +188,31 @@ test("SEC on d4.3: credit events are never updated, deleted or replaced, by id o
   assert.equal(credits().length, 1);
 });
 
+test("Codex P2 on #125: no kept row is replaced through SQLite's own row identity, and the payment still credits once", async () => {
+  await creditOrgPayment(db, ev(), { customerId: "cus_OrgA", kind: "card", stripeKey: "pi_1", txns: [txn("1", 100, 3)], courseFeeMicros: 0, via: "event" });
+  assert.deepEqual(balances(ORG_A), { unassigned: 97, total: 97 });
+  const rowid = (t: string, where: string) => (db.raw.prepare(`SELECT rowid AS r FROM ${t} WHERE ${where}`).get() as { r: number }).r;
+  const kept = { cus: rowid("stripe_org_customers", `org_id = '${ORG_A}'`), txn: rowid("org_payment_txns", `txn_id = 'txn_1'`), cre: rowid("credit_events", `reference = 'stripe:pi_1'`) };
+  // every way of naming a rowid (rowid, oid, _rowid_), by REPLACE and by an upsert on it
+  for (const [form, col] of [["INSERT OR REPLACE INTO", "rowid"], ["REPLACE INTO", "oid"], ["INSERT OR REPLACE INTO", "_rowid_"]] as const) {
+    assert.throws(() => db.raw.prepare(`${form} stripe_org_customers (${col}, org_id, customer_id, created_ms) VALUES (?, 'org_${"c".repeat(20)}', 'cus_Other', ?)`).run(kept.cus, T), /org Customer row is never replaced/, `customer ${form} ${col}`);
+    assert.throws(() => db.raw.prepare(`${form} org_payment_txns (${col}, txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES (?, 'txn_other', ?, 'pi_other', 5, 0, ?)`).run(kept.txn, ORG_A, T), /balance transaction row is never replaced/, `txn ${form} ${col}`);
+    assert.throws(() => db.raw.prepare(`${form} credit_events (${col}, id, org_id, kind, amount, reference, created_ms) VALUES (?, 'cre_other', ?, 'credit', 1, 'PO 9', ?)`).run(kept.cre, ORG_A, T), /credit event row is never replaced/, `credit event ${form} ${col}`);
+  }
+  assert.throws(() => db.raw.prepare(`INSERT INTO credit_events (rowid, id, org_id, kind, amount, reference, created_ms) VALUES (?, 'cre_other', ?, 'credit', 1, 'PO 9', ?) ON CONFLICT (rowid) DO UPDATE SET reference = 'PO 9'`).run(kept.cre, ORG_A, T), /never replaced|never updated/, "an upsert on the rowid");
+  // the kept rows are exactly as they were
+  assert.equal(k(`SELECT count(*) AS k FROM stripe_org_customers WHERE rowid = ? AND org_id = ? AND customer_id = 'cus_OrgA'`, kept.cus, ORG_A), 1);
+  assert.equal(k(`SELECT count(*) AS k FROM org_payment_txns WHERE rowid = ? AND txn_id = 'txn_1' AND amount = 100`, kept.txn), 1);
+  assert.equal(k(`SELECT count(*) AS k FROM credit_events WHERE rowid = ? AND reference = 'stripe:pi_1' AND amount = 97`, kept.cre), 1);
+  // and the ordinary writer, given the same payment again, credits nothing more (the lost-marker case was 97 -> 194)
+  await creditOrgPayment(db, ev(), { customerId: "cus_OrgA", kind: "card", stripeKey: "pi_1", txns: [txn("1", 100, 3)], courseFeeMicros: 0, via: "event" }).catch(() => undefined);
+  assert.deepEqual(balances(ORG_A), { unassigned: 97, total: 97 });
+  assert.equal(credits().length, 1);
+  // an insert that lets SQLite choose the rowid still works
+  db.raw.prepare(`INSERT INTO org_payment_txns (txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES ('txn_2', ?, 'pi_2', 50, 1, ?)`).run(ORG_A, T);
+  assert.equal(k(`SELECT count(*) AS k FROM org_payment_txns`), 2);
+});
+
 test("org payments and their transactions: a raw credit must be exactly its transactions' net less its fee; nothing replaced, updated or deleted", () => {
   const ins = (kind: string, key: string, gross: number | null, fee: number | null, credit: number, via: string | null) =>
     db.raw.prepare(`INSERT INTO org_payments (org_id, kind, stripe_key, gross, fee, credit, via, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ORG_A, kind, key, gross, fee, credit, via, T);
