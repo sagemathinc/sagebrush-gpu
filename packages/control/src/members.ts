@@ -71,7 +71,29 @@ function asConflict(e: unknown): never {
   if (msg.includes("last-owner")) throw new HttpError("conflict", "a project keeps at least one active owner");
   if (msg.includes("UNIQUE") && msg.includes("members.")) throw new HttpError("conflict", "already a member of this project");
   if (msg.includes("team:")) throw new HttpError("badRequest", "no such team in this project");
+  if (msg.includes(TARGET_CHANGED)) throw new HttpError("conflict", "that member changed meanwhile; reload and try again");
   throw e;
+}
+
+/**
+ * How a write's own guard (stillAuthorized) refuses: json() of text that isn't JSON fails the
+ * statement, and with it the batch, before anything is written. No other statement in these
+ * batches calls json(), so this text means the guard.
+ */
+export const TARGET_CHANGED = "malformed JSON";
+
+/**
+ * The first statement of a write authorized against a member's role and status (Codex audit G04-2,
+ * G04-3): it refuses the whole batch unless the member still has exactly the role and status the
+ * decision read. So an owner's concurrent promotion of the target makes the write a conflict, never
+ * a write to someone the caller may not manage.
+ */
+export function stillAuthorized(target: { id: string; project_id: string; role: string; status: string }): Stmt {
+  return {
+    sql: `SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM members WHERE id = ? AND project_id = ? AND role = ? AND status = ?)
+      THEN json('the member changed') END`,
+    params: [target.id, target.project_id, target.role, target.status],
+  };
 }
 
 async function batchOrConflict(db: Db, stmts: Stmt[]): Promise<void> {
@@ -204,6 +226,7 @@ export const MEMBER_HANDLERS: Handlers = {
     const name = b.name === undefined ? undefined : optionalName(b.name);
     decide(canUpdateMember(ctx.projectRole as ProjectRole, target.role, role, await ownerCountFor(db, target)));
     await batchOrConflict(db, [
+      stillAuthorized(target),
       {
         sql: `UPDATE members SET role = COALESCE(?, role), name = CASE WHEN ? THEN ? ELSE name END,
                 team_id = CASE WHEN ? THEN ? ELSE team_id END WHERE id = ?`,
@@ -219,6 +242,7 @@ export const MEMBER_HANDLERS: Handlers = {
     if (target.status === "removed") throw new HttpError("invalidState", "this member was already removed");
     decide(canRemoveMember(ctx.projectRole as ProjectRole, target.role, await ownerCountFor(db, target)));
     await batchOrConflict(db, [
+      stillAuthorized(target),
       { sql: `UPDATE members SET status = 'removed' WHERE id = ?`, params: [target.id] },
     ]);
     return json(200, { ok: true });
@@ -229,7 +253,11 @@ export const MEMBER_HANDLERS: Handlers = {
     const target = await loadMember(db, ctx.params.projectId as string, ctx.params.memberId as string);
     const amount = ctx.body.amount;
     if (!isNonNegativeMicros(amount)) throw new HttpError("badRequest", "amount is a non-negative whole number of micro-dollars");
+    // the same hierarchy as any change to the member (G04-2): a manager allocates to members and
+    // assistants only; an owner to anyone
+    decide(canUpdateMember(ctx.projectRole as ProjectRole, target.role, undefined, await ownerCountFor(db, target)));
     await batchOrConflict(db, [
+      stillAuthorized(target),
       { sql: `UPDATE allocations SET amount = ?, updated_ms = ? WHERE id = ?`, params: [amount, now(), target.allocation_id] },
     ]);
     const a = await db.all<{ id: string; project_id: string; amount: number; updated_ms: number }>(
