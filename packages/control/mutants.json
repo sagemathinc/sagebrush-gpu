@@ -8472,5 +8472,17 @@
   "old": "CREATE TRIGGER credit_events_immutable BEFORE UPDATE ON credit_events\nBEGIN\n  SELECT RAISE(ABORT, 'credit events are never updated');\nEND;\n",
   "new": "",
   "note": "the immutability trigger not put back"
+ },
+ {
+  "file": "migrations/0029_credit_reference_once.sql",
+  "old": "    AND (instr(CAST(reference AS BLOB), x'00') > 0 OR reference GLOB",
+  "new": "    AND (0 OR reference GLOB",
+  "note": "TESTS H2: a NUL in a legacy reference not refused"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "  if (/[\\u0000-\\u001f\\u007f]/.test(reference)) throw new RangeError(\"reference: no control characters\");\n",
+  "new": "",
+  "note": "a control character accepted in a new reference"
  }
 ]

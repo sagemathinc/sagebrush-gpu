@@ -210,6 +210,9 @@ export async function addOrgCredit(db: Db, orgId: string, amount: number, refere
   // (the key and the stored form are the same normalized reference, checked after normalizing)
   reference = normalizeCreditReference(reference);
   if (reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
+  // (no control character: a NUL in particular, which SQLite's text functions stop at, so the
+  // database could not compare or check what follows it)
+  if (/[\u0000-\u001f\u007f]/.test(reference)) throw new RangeError("reference: no control characters");
   const exists = await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM orgs WHERE id = ?`, [orgId]);
   if (exists[0]?.n !== 1) throw new RangeError("no such organization");
   const id = newId("creditEvent");

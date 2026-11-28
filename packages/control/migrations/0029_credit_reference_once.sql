@@ -11,13 +11,14 @@
 -- written by code are kept exactly: the reserved prefixes ('stripe:<key>', 0027) and 0006's opening balance.
 --
 -- All or nothing, as 0006: the guard is the only statement whose success depends on the data, and it runs
--- first. It refuses a database where an operator's credit reference has a character outside printable ASCII
+-- first. It refuses a database where an operator's credit reference has a NUL (checked on its bytes: GLOB
+-- and SQLite's string functions stop at one, so they can't see what follows), a character outside printable ASCII
 -- and ASCII whitespace or is empty after normalizing, or where one organization would have two credits with
 -- one reference (as stored, or once normalized). (Nine passes collapse any whitespace run of up to 512; 0006's
 -- check keeps a reference to 200 characters.)
 SELECT CASE
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
-    AND reference GLOB '*[^' || char(9) || '-' || char(13) || ' -~]*')
+    AND (instr(CAST(reference AS BLOB), x'00') > 0 OR reference GLOB '*[^' || char(9) || '-' || char(13) || ' -~]*'))
   THEN json('refused: a credit reference has a character outside printable ASCII')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
     AND upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = '')

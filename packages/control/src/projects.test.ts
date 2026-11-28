@@ -169,6 +169,9 @@ test("G02-2 upgrade: 0029 refuses, for a human, references that would collide on
   refused([[ORG_A, 5, "café"]]);
   refused([[ORG_A, 5, "inv\u00011"]]);
   refused([[ORG_A, 5, " \t\n "]]);
+  // a NUL: GLOB and SQLite's text functions stop at it, so the tail (here a non-ASCII é) is checked on the bytes
+  refused([[ORG_A, 5_000_000_000, "ab\u0000\u00e9"]]);
+  refused([[ORG_A, 5, "WIRE\u0000"]]);
   // the same two in different organizations are fine
   creditsBefore0029([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
 });
@@ -549,4 +552,14 @@ test("0006 refuses budgets that add up past the safe range, before changing anyt
   } } });
   const t = db.raw.prepare(`SELECT id, total_credit AS t FROM orgs ORDER BY t`).all().map((x) => ({ ...x }));
   assert.deepEqual(t.map((x) => x.t), [MAX, MAX]);
+});
+
+test("G02-2: a reference with a control character (a NUL above all) is refused on write, so no new reference can hide a tail from the database", async () => {
+  const w = await world({ budget: 0 });
+  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB"]) {
+    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /no control characters/, JSON.stringify(ref));
+  }
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+  // tabs and newlines are whitespace, collapsed before the check: still a reference
+  assert.equal((await addOrgCredit(w.db, w.orgId, 1, "A\tB\nC", T0)).totalCredit, 1);
 });
