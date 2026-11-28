@@ -92,6 +92,8 @@ test("0031 over a filled database: every row, index and trigger is kept, foreign
   const counted = ["machines", "machine_accruals", "launches", "launch_rates", "boot_tokens", "ledger_entries", "availability_observations", "sweep_attempts"];
   const rows = () => Object.fromEntries(counted.map((t) => [t, raw.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
   const schema = () => raw.prepare(`SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`).all();
+  const sqlOf = () => new Map((raw.prepare(`SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).all() as Array<{ type: string; name: string; sql: string | null }>).map((r) => [`${r.type}:${r.name}`, r.sql]));
+  const beforeSql = sqlOf();
   const before = rows();
   const beforeSchema = schema();
   for (const t of ["machines", "machine_accruals", "launches", "ledger_entries"]) assert.ok((before[t] as unknown[]).length > 0, `${t} has rows to carry`);
@@ -101,6 +103,13 @@ test("0031 over a filled database: every row, index and trigger is kept, foreign
 
   assert.deepEqual(rows(), before, "every row carried, column for column");
   assert.deepEqual(schema(), beforeSchema, "every table, index and trigger kept, by name");
+  // and by its SQL: every object's text is exactly as before, except the 7 tables whose provider CHECK admits
+  // vast, and those differ only by ", 'vast'" and their comments (so no CHECK, NOT NULL, DEFAULT, STRICT,
+  // UNIQUE, partial index or trigger body can be lost in the rebuild unseen)
+  const afterSql = sqlOf();
+  const changed = [...beforeSql.keys()].filter((k) => beforeSql.get(k) !== afterSql.get(k)).sort();
+  assert.deepEqual(changed, ["table:availability_observations", "table:credential_events", "table:launches", "table:machine_accruals", "table:machines", "table:provider_credentials", "table:sweep_attempts"]);
+  for (const k of changed) assert.equal(withoutComments(afterSql.get(k)!).replaceAll(", 'vast'", ""), withoutComments(beforeSql.get(k)!), k);
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
   // the triggers still fire on the rebuilt tables: an accrual is never deleted; a launch's mode is fixed
   assert.throws(() => raw.prepare(`DELETE FROM machine_accruals WHERE machine_id = ?`).run(machineId), /accrual/i);
@@ -108,6 +117,26 @@ test("0031 over a filled database: every row, index and trigger is kept, foreign
   // and a foreign key into a rebuilt table still refuses a row with no parent
   assert.throws(() => orphanHeartbeat(raw, "mch_00000000000000000099"), /FOREIGN KEY/);
 });
+
+/** SQL text with its `--` comments removed (outside quoted strings and identifiers), whitespace runs collapsed. */
+function withoutComments(sql: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i]!;
+    if (quote !== null) {
+      out += c;
+      if (c === quote) quote = null;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      out += c;
+    } else if (c === "-" && sql[i + 1] === "-") {
+      while (i < sql.length && sql[i] !== "\n") i++;
+      out += "\n";
+    } else out += c;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
 
 /** A heartbeat for a machine id that may have no machine row (machine_heartbeats has no trigger, so only its foreign key decides). */
 function orphanHeartbeat(raw: DatabaseSync, machineId: string): void {
