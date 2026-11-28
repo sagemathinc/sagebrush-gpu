@@ -1148,8 +1148,8 @@
  },
  {
   "file": "src/teams.ts",
-  "old": "    await batch(db, [\n      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
-  "new": "    await batch(db, [\n      { sql: `UPDATE allocations SET amount = ?"
+  "old": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?"
  },
  {
   "file": "src/projects.ts",
@@ -8334,8 +8334,8 @@
  },
  {
   "file": "src/teams.ts",
-  "old": "    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n",
-  "new": "",
+  "old": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n",
+  "new": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n",
   "note": "G04-1: a team with an owner deleted by a manager"
  },
  {
@@ -8352,14 +8352,26 @@
  },
  {
   "file": "src/teams.ts",
-  "old": "      ...teamGuards(actor, team.project_id, team.id, [], []),\n",
-  "new": "",
+  "old": "      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL",
+  "new": "      { sql: `UPDATE members SET team_id = NULL",
   "note": "G04-1: delete without its write-time guard"
  },
  {
   "file": "src/teams.ts",
-  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"a member's role changed meanwhile; reload and try again\");\n",
+  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"a member changed meanwhile; reload and try again\");\n",
   "new": "",
   "note": "the team guard's refusal not a conflict"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation set by a manager over an owner"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation without its write-time guard"
  }
 ]

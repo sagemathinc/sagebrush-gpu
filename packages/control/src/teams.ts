@@ -85,7 +85,7 @@ export function teamWriteError(e: unknown): never {
   // the team was deleted between the check and the write
   if (msg.includes("team:")) throw new HttpError("conflict", "the team was deleted");
   // a member's role changed between the check and the write (teamGuards)
-  if (msg.includes(TARGET_CHANGED)) throw new HttpError("conflict", "a member's role changed meanwhile; reload and try again");
+  if (msg.includes(TARGET_CHANGED)) throw new HttpError("conflict", "a member changed meanwhile; reload and try again");
   throw e;
 }
 
@@ -291,8 +291,14 @@ export const TEAM_HANDLERS: Handlers = {
     const team = await loadTeam(db, ctx.params.projectId as string, ctx.params.teamId as string);
     const amount = ctx.body.amount;
     if (!isNonNegativeMicros(amount)) throw new HttpError("badRequest", "amount is a non-negative whole number of micro-dollars");
+    // A team's allocation is its members' spending authority, so it follows the same hierarchy as a
+    // member's own (G04-2): a manager may not set it while an owner or a manager is in the team. Checked
+    // on read and again in the batch, as for a delete (everyone in the team counts; nobody is kept).
+    const actor = ctx.projectRole as ProjectRole;
+    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);
     await batch(db, [
       live(team),
+      ...teamGuards(actor, team.project_id, team.id, [], []),
       { sql: `UPDATE allocations SET amount = ?, updated_ms = ? WHERE id = ? AND project_id = ?`, params: [amount, now(), team.allocation_id, team.project_id] },
     ]);
     const a = await db.all<{ amount: number; updated_ms: number }>(`SELECT amount, updated_ms FROM allocations WHERE id = ?`, [team.allocation_id]);

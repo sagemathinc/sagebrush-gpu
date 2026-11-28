@@ -160,7 +160,7 @@ test("G04-1: a member promoted between a manager's team check and the write: cre
           : op === "drop"
             ? await call(w, "PATCH", `${TP(w)}/${T.id}`, { cookie: mgr.cookie, body: { memberIds: [] } })
             : await call(w, "DELETE", `${TP(w)}/${T.id}`, { cookie: mgr.cookie });
-    assert.deepEqual([code(r), r.json.error?.message], ["conflict", "a member's role changed meanwhile; reload and try again"], op);
+    assert.deepEqual([code(r), r.json.error?.message], ["conflict", "a member changed meanwhile; reload and try again"], op);
     assert.equal(await teamOf(w, mem), op === "add" || op === "create" ? null : T.id, op);
     assert.equal((await w.db.all(`SELECT 1 FROM teams WHERE name = 'U'`)).length, 0, op);
   }
@@ -173,4 +173,24 @@ test("G04-1: an owner's team writes take no guard and still work for any role", 
   const T = (await call(w, "POST", TP(w), { cookie: own.cookie, body: { name: "T", memberIds: [own.memberId, mgr] } })).json as unknown as Team;
   assert.equal((await call(w, "PATCH", `${TP(w)}/${T.id}`, { cookie: own.cookie, body: { memberIds: [] } })).res.status, 200);
   assert.deepEqual([await teamOf(w, own.memberId), await teamOf(w, mgr)], [null, null]);
+});
+
+test("a team's allocation follows the hierarchy: a manager can't set it while an owner or a manager is in the team (also under a concurrent move)", async () => {
+  const w = await world({ budget: 1000 });
+  const mgr = await person(w, "mgr@example.com", "manager");
+  const own = await person(w, "own@example.com", "owner");
+  const mem = await addMember(w, "m@example.com", "member");
+  const put = (cookie: string, t: Team, amount: number) => call(w, "PUT", `${TP(w)}/${t.id}/allocation`, { cookie, body: { amount } });
+  const amountOf = async (t: Team) => (await w.db.all<{ a: number }>(`SELECT amount AS a FROM allocations WHERE id = ?`, [t.allocationId]))[0]!.a;
+  const withOwner = (await call(w, "POST", TP(w), { cookie: own.cookie, body: { name: "O", memberIds: [own.memberId, mem] } })).json as unknown as Team;
+  const plain = (await call(w, "POST", TP(w), { cookie: own.cookie, body: { name: "P" } })).json as unknown as Team;
+  assert.equal(code(await put(mgr.cookie, withOwner, 100)), "forbidden");
+  assert.equal(await amountOf(withOwner), 0);
+  assert.equal((await put(own.cookie, withOwner, 100)).res.status, 200, "an owner may");
+  assert.equal((await put(mgr.cookie, plain, 50)).res.status, 200, "a team of members and assistants is a manager's");
+  // an owner moves into the plain team between the manager's check and the write: a conflict, unchanged
+  beforeTheWrite(w, stmt(`UPDATE members SET team_id = ? WHERE id = ?`, plain.id, own.memberId));
+  const r = await put(mgr.cookie, plain, 70);
+  assert.deepEqual([code(r), r.json.error?.message], ["conflict", "a member changed meanwhile; reload and try again"]);
+  assert.equal(await amountOf(plain), 50);
 });
