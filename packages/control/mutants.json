@@ -7584,5 +7584,77 @@
   "old": "usd(exactSum(r.total))]);",
   "new": "usd(Number(r.total))]);",
   "note": "a day's sum read as a number"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "mb.team_id IS NOT t.holder_id OR mb.status = 'removed')",
+  "new": "mb.status = 'removed')",
+  "note": "a moved member not former"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "mb.team_id IS NOT t.holder_id OR mb.status = 'removed')",
+  "new": "mb.team_id IS NOT t.holder_id)",
+  "note": "a removed member not former"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "WHERE t.project_id = ? AND t.holder_kind = 'team' AND e.kind = 'compute'",
+  "new": "WHERE t.project_id = ? AND t.holder_kind = 'team'",
+  "note": "non-compute counted as a member's"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "GROUP BY e.allocation_id, mm.member_id",
+  "new": "GROUP BY mm.member_id",
+  "note": "a member's spend across teams"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "WHERE t.project_id = ? AND t.holder_kind = 'team' AND c.end_ms IS NULL`",
+  "new": "WHERE t.project_id = ? AND t.holder_kind = 'team'`",
+  "note": "ended machines listed as running"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "JOIN allocations t ON t.id = mm.allocation_id\n",
+  "new": "JOIN allocations t ON t.project_id = mm.project_id\n",
+  "note": "running machines on another allocation"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    if (r.kind === \"who\") m.spent = exactSum(r.total);",
+  "new": "    if (r.kind === \"who\") m.spent = 0;",
+  "note": "a member's spend dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "  members.sort((x, y) => Number(x.former) - Number(y.former) || y.spent - x.spent ||",
+  "new": "  members.sort((x, y) => y.spent - x.spent ||",
+  "note": "former members not last"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "Number(x.former) - Number(y.former) || y.spent - x.spent ||",
+  "new": "Number(x.former) - Number(y.former) || x.spent - y.spent ||",
+  "note": "least spend first"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(x.memberId < y.memberId ? -1 : 1));\n  // (spent.total less",
+  "new": "(x.memberId < y.memberId ? 1 : -1));\n  // (spent.total less",
+  "note": "ties by id reversed"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "  const other = members.reduce((left, m) => checkedAdd(left, -m.spent), total);",
+  "new": "  const other = 0;",
+  "note": "other dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      ...(a.holder_kind === \"team\" ? teamSpend(",
+  "new": "      ...(true ? teamSpend(",
+  "note": "member meters get lines"
  }
 ]

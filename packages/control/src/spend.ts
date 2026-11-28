@@ -38,6 +38,7 @@ import {
   usdDecimal,
   type CsvValue,
   type LedgerEntry,
+  type MemberSpend,
   type PriceSplit,
   type ProjectPolicy,
   type ProjectRole,
@@ -55,7 +56,7 @@ export const LEDGER_PAGE_SIZE = 200;
 const ZERO: PriceSplit = { providerCost: 0, margin: 0, total: 0 };
 
 interface MeterRow {
-  kind: "alloc" | "interval";
+  kind: "alloc" | "interval" | "who" | "run";
   allocation_id: string;
   holder_kind: "member" | "team" | null;
   holder_id: string | null;
@@ -73,6 +74,11 @@ interface MeterRow {
   start_ms: number | null;
   end_ms: number | null;
   save_estimate_seconds: number | null;
+  // (who: a member's compute spend from a team allocation, in total; run: their machine accruing on it now)
+  member_id: string | null;
+  former: number | null;
+  gpu_type: string | null;
+  gpu_count: number | null;
 }
 
 async function policyOf(db: Db, projectId: string): Promise<ProjectPolicy> {
@@ -94,15 +100,40 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
             (SELECT CAST(COALESCE(SUM(e.margin), 0) AS TEXT) FROM ledger_entries e WHERE e.allocation_id = a.id) AS margin,
             (SELECT CAST(COALESCE(SUM(e.total), 0) AS TEXT) FROM ledger_entries e WHERE e.allocation_id = a.id) AS total,
             NULL AS machine_id, NULL AS billed_through_ms, NULL AS incarnation, NULL AS provider, NULL AS provider_cost_per_hour,
-            NULL AS margin_bps, NULL AS start_ms, NULL AS end_ms, NULL AS save_estimate_seconds
+            NULL AS margin_bps, NULL AS start_ms, NULL AS end_ms, NULL AS save_estimate_seconds,
+            NULL AS member_id, NULL AS former, NULL AS gpu_type, NULL AS gpu_count
      FROM allocations a WHERE a.project_id = ?
      UNION ALL
      SELECT 'interval', m.allocation_id, NULL, NULL, NULL, NULL, NULL, NULL, a.machine_id, m.billed_through_ms, a.incarnation, a.provider,
-            a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, m.save_estimate_seconds
+            a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, m.save_estimate_seconds, NULL, NULL, NULL, NULL
      FROM machine_accruals a JOIN machines m ON m.id = a.machine_id
-     WHERE m.project_id = ? AND m.billed_through_ms IS NOT NULL AND (a.end_ms IS NULL OR a.end_ms > m.billed_through_ms)`,
-    [projectId, projectId],
+     WHERE m.project_id = ? AND m.billed_through_ms IS NOT NULL AND (a.end_ms IS NULL OR a.end_ms > m.billed_through_ms)
+     UNION ALL
+     SELECT 'who', e.allocation_id, NULL, NULL, NULL, NULL, NULL, CAST(SUM(e.total) AS TEXT), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            mm.member_id, ${FORMER}, NULL, NULL
+     FROM ledger_entries e JOIN machines mm ON mm.id = e.machine_id JOIN allocations t ON t.id = e.allocation_id
+          LEFT JOIN members mb ON mb.id = mm.member_id
+     WHERE t.project_id = ? AND t.holder_kind = 'team' AND e.kind = 'compute'
+     GROUP BY e.allocation_id, mm.member_id
+     UNION ALL
+     SELECT 'run', mm.allocation_id, NULL, NULL, NULL, NULL, NULL, NULL, mm.id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            mm.member_id, ${FORMER}, mm.gpu_type, mm.gpu_count
+     FROM machine_accruals c JOIN machines mm ON mm.id = c.machine_id JOIN allocations t ON t.id = mm.allocation_id
+          LEFT JOIN members mb ON mb.id = mm.member_id
+     WHERE t.project_id = ? AND t.holder_kind = 'team' AND c.end_ms IS NULL`,
+    [projectId, projectId, projectId, projectId],
   );
+  // who's spending, per team allocation: each member's compute spend and machines accruing now
+  const who = new Map<string, Map<string, MemberSpend>>();
+  for (const r of rows) {
+    if (r.kind !== "who" && r.kind !== "run") continue;
+    let team = who.get(r.allocation_id);
+    if (!team) who.set(r.allocation_id, (team = new Map()));
+    let m = team.get(r.member_id!);
+    if (!m) team.set(r.member_id!, (m = { memberId: r.member_id!, former: r.former === 1, spent: 0, running: [] }));
+    if (r.kind === "who") m.spent = exactSum(r.total);
+    else m.running.push({ machineId: r.machine_id!, gpuType: r.gpu_type!, gpuCount: r.gpu_count! });
+  }
   const machines = new Map<string, { m: LedgerMachine; estimate: number }>();
   for (const r of rows) {
     if (r.kind !== "interval") continue;
@@ -147,10 +178,24 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
       // (storage isn't metered by the control plane yet: none used)
       storage: { usedBytes: 0, quotaBytes: a.holder_kind === "member" ? policy.storageQuotaBytesPerMember : policy.storageQuotaBytesPerTeam },
       asOf: toIso(asOf),
+      ...(a.holder_kind === "team" ? teamSpend(who.get(a.allocation_id), spent.total) : {}),
     });
   }
   out.sort((x, y) => (x.holder.kind === y.holder.kind ? (x.allocationId < y.allocationId ? -1 : 1) : x.holder.kind === "member" ? -1 : 1));
   return out;
+}
+
+// (a member who moved out of the team holding the allocation, or was removed, is a former member)
+const FORMER = "(mb.id IS NULL OR mb.team_id IS NOT t.holder_id OR mb.status = 'removed')";
+
+/** A team meter's who's-spending lines: current members first, then by spend (most first), then id; the rest is `other`. */
+function teamSpend(team: Map<string, MemberSpend> | undefined, total: number): { members: MemberSpend[]; other: number } {
+  const members = [...(team?.values() ?? [])];
+  for (const m of members) m.running.sort((x, y) => (x.machineId < y.machineId ? -1 : 1));
+  members.sort((x, y) => Number(x.former) - Number(y.former) || y.spent - x.spent || (x.memberId < y.memberId ? -1 : 1));
+  // (spent.total less the members' compute: storage, egress and adjustments; exact, never rounded)
+  const other = members.reduce((left, m) => checkedAdd(left, -m.spent), total);
+  return { members, other };
 }
 
 /** The allocations a plain member may see: their own, and their current team's. */

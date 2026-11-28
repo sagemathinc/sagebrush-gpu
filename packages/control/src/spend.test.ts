@@ -287,6 +287,77 @@ test("ledger: managers only; newest first, in pages, every entry once; a malform
 
 void ({} as SqlValue);
 
+test("who's spending: a team meter's line per member (former ones marked), their machines accruing now, and the rest as other", async () => {
+  const [a, b, c, d, e] = (await Promise.all(["a", "b", "c", "d", "e"].map((x) => addMember(w, `${x}@example.com`, "member", { allocation: 0 })))) as [string, string, string, string, string];
+  const team = newId("team");
+  const other = newId("team");
+  const alloc = newId("allocation");
+  const otherAlloc = newId("allocation");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?), (?, ?, 'U', ?)`, team, w.projectId, T0, other, w.projectId, T0),
+    ...[a, b, c, d].map((m) => stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m)),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, other, e),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 50000000, ?), (?, ?, 'team', ?, 50000000, ?)`,
+      alloc, w.projectId, team, T0, otherAlloc, w.projectId, other, T0),
+  ]);
+  const ma = await running(a, alloc);
+  const mb = await running(b, alloc);
+  const mc = await running(c, alloc, T0 + 3 * MIN);
+  const md = await running(d, alloc);
+  const me = await running(e, otherAlloc);
+  const mc0 = await running(c, otherAlloc); // (c's earlier spend on the other team's allocation)
+  await accrueAll(w.db, T0);
+  await w.db.batch([...closeAccrual(mc0, 1, T0 + MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, mc0)]);
+  await w.db.batch([...closeAccrual(mb, 1, T0 + 3 * MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, mb)]);
+  await w.db.batch([...closeAccrual(md, 1, T0 + 4 * MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, md)]);
+  const at = T0 + 5 * MIN;
+  await accrueAll(w.db, at);
+  // c moves to the other team while still running on this one; d is removed (still in the team);
+  // non-compute entries, one of them about a's machine
+  await w.db.batch([
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, other, c),
+    stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, d),
+    ...([["storage", 11, null], ["adjustment", 7, ma]] as const).map(([kind, total, machine]) => stmt(
+      `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, machine_id, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?)`,
+      newId("ledgerEntry"), w.orgId, w.projectId, alloc, kind, machine, T0, total, total, at,
+    )),
+  ]);
+  const minute = minuteCharge(machineRate(), 60);
+  const m = await meterOf(alloc, at);
+  const L4 = (machineId: string) => ({ machineId, gpuType: "L4", gpuCount: 1 });
+  assert.deepEqual(m.members, [
+    { memberId: a, former: false, spent: 5 * minute, running: [L4(ma)] },
+    { memberId: b, former: false, spent: 3 * minute, running: [] },
+    { memberId: d, former: true, spent: 4 * minute, running: [] },
+    { memberId: c, former: true, spent: 2 * minute, running: [L4(mc)] },
+  ]);
+  assert.equal(m.other, 18);
+  assert.equal(m.spent.total, m.members!.reduce((t, x) => t + x.spent, 0) + m.other!, "the members' spent plus other is spent.total");
+  // another team's meter has only its own; a member's meter has no lines
+  const u = await meterOf(otherAlloc, at);
+  assert.deepEqual([u.members, u.other], [[{ memberId: e, former: false, spent: 5 * minute, running: [L4(me)] }, { memberId: c, former: false, spent: minute, running: [] }], 0]);
+  const own = await meterOf(await allocOf(a), at);
+  assert.deepEqual(["members" in own, "other" in own], [false, false]);
+});
+
+test("who's spending: a team with no spend yet has no lines and nothing other; ties go by member id", async () => {
+  const [a, b] = (await Promise.all(["a", "b"].map((x) => addMember(w, `${x}@example.com`, "member", { allocation: 0 })))) as [string, string];
+  const team = newId("team");
+  const alloc = newId("allocation");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 50000000, ?)`, alloc, w.projectId, team, T0),
+  ]);
+  assert.deepEqual([(await meterOf(alloc, T0)).members, (await meterOf(alloc, T0)).other], [[], 0]);
+  await w.db.batch([a, b].map((m) => stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m)));
+  await running(a, alloc);
+  await running(b, alloc);
+  await accrueAll(w.db, T0);
+  await accrueAll(w.db, T0 + 2 * MIN);
+  assert.deepEqual((await meterOf(alloc, T0 + 2 * MIN)).members!.map((x) => x.memberId), [a, b].sort());
+});
+
 // (each entry in range, and so are the cost and margin sums; two entries' total, 10^16 + 2, is not)
 const BIG_COST = 3_000_000_000_000_001;
 const BIG_MARGIN = 2_000_000_000_000_000;
