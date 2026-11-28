@@ -11,7 +11,7 @@ import type { Db, SqlValue, Stmt } from "../db.ts";
 
 export const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "migrations");
 
-function migrationFiles(): string[] {
+export function migrationFiles(): string[] {
   return readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
 }
 
