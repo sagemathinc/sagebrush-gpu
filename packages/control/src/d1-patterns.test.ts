@@ -121,6 +121,15 @@ test("0032's CHECKs accept exactly the values the old ones did (valid ids and th
   assert.ok(cases.length > 3000 && accepted >= 9 && accepted < cases.length / 4, `${cases.length} cases, ${accepted} accepted`);
 });
 
+// 0032's rewrites, restated: [the old GLOB term, the new term] for each column it changes
+const A20 = "[0-9a-hjkmnp-tv-z]".repeat(20);
+const segment = (c: string, at: number) => `substr(${c}, ${at}, 20) NOT GLOB '*[^0-9a-hjkmnp-tv-z]*'`;
+const noNul = (c: string) => `instr(CAST(${c} AS BLOB), x'00') = 0`;
+const memberTerm = (c: string): [string, string] => [`${c} GLOB 'm:prj_${A20}:mbr_${A20}'`, `${noNul(c)} AND substr(${c}, 1, 6) = 'm:prj_' AND ${segment(c, 7)} AND substr(${c}, 27, 5) = ':mbr_' AND ${segment(c, 32)}`];
+const teamTerm = (c: string): [string, string] => [`${c} GLOB 't:prj_${A20}:team_${A20}'`, `${noNul(c)} AND substr(${c}, 1, 6) = 't:prj_' AND ${segment(c, 7)} AND substr(${c}, 27, 6) = ':team_' AND ${segment(c, 33)}`];
+const snapshotTerm = (c: string): [string, string] => [`${c} GLOB 'snp_${A20}'`, `${noNul(c)} AND substr(${c}, 1, 4) = 'snp_' AND ${segment(c, 5)}`];
+const OLD_TERMS: Array<[string, string]> = [memberTerm("member_area_key"), teamTerm("team_area_key"), memberTerm("area_key"), teamTerm("area_key"), snapshotTerm("target_snapshot_id"), snapshotTerm("expected_head")];
+
 test("0032 over a filled database: every row and object kept, foreign keys hold, and a live machine with its area keys is stored", async () => {
   const w = await world({ before: "0032", longPatterns: true });
   const raw = w.db.raw;
@@ -138,6 +147,8 @@ test("0032 over a filled database: every row and object kept, foreign keys hold,
   const counted = ["machines", "area_restores"];
   const rows = () => Object.fromEntries(counted.map((t) => [t, raw.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
   const schema = () => raw.prepare(`SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`).all();
+  const sqlOf = () => new Map((raw.prepare(`SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).all() as Array<{ type: string; name: string; sql: string | null }>).map((r) => [`${r.type}:${r.name}`, r.sql]));
+  const beforeSql = sqlOf();
   const beforeRows = rows();
   const beforeSchema = schema();
   for (const t of counted) assert.equal((beforeRows[t] as unknown[]).length, 1, t);
@@ -146,6 +157,12 @@ test("0032 over a filled database: every row and object kept, foreign keys hold,
 
   assert.deepEqual(rows(), beforeRows, "every row carried, column for column");
   assert.deepEqual(schema(), beforeSchema, "every table, index and trigger kept, by name");
+  // and by its SQL: only the two rebuilt tables differ, and each is its old SQL once the rewritten CHECK
+  // terms are mapped back to the old GLOBs (so nothing else in a table, index or trigger changed)
+  const afterSql = sqlOf();
+  const changed = [...beforeSql.keys()].filter((k) => beforeSql.get(k) !== afterSql.get(k)).sort();
+  assert.deepEqual(changed, ["table:area_restores", "table:machines"]);
+  for (const k of changed) assert.equal(OLD_TERMS.reduce((t, [oldTerm, newTerm]) => t.replaceAll(newTerm, oldTerm), afterSql.get(k)!), beforeSql.get(k), k);
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
   // with D1's limit back on, a live machine with its area keys is stored, and a bad key is still refused
   raw.limits.likePatternLength = D1_MAX_PATTERN_BYTES;
