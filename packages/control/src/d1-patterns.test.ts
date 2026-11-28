@@ -105,7 +105,9 @@ test("0032's CHECKs accept exactly the values the old ones did (valid ids and th
     ...candidates(teams).map((k): [string, Record<string, string | null>] => ["machines", { member_area_key: members[0]!, team_area_key: k }]),
     ...candidates(teams).map((k): [string, Record<string, string | null>] => ["machines", { member_area_key: null, team_area_key: k }]),
     ...candidates([...members, ...teams]).map((k): [string, Record<string, string | null>] => ["area_restores", { area_key: k, target_snapshot_id: snaps[0]!, expected_head: null }]),
-    ...candidates(snaps).map((k): [string, Record<string, string | null>] => ["area_restores", { area_key: members[0]!, target_snapshot_id: k, expected_head: k }]),
+    // (each snapshot column on its own, the other valid or null, so one column's check never hides the other's)
+    ...candidates(snaps).map((k): [string, Record<string, string | null>] => ["area_restores", { area_key: members[0]!, target_snapshot_id: k, expected_head: null }]),
+    ...candidates(snaps).map((k): [string, Record<string, string | null>] => ["area_restores", { area_key: members[0]!, target_snapshot_id: snaps[0]!, expected_head: k }]),
   ];
   let accepted = 0;
   const differ: string[] = [];
