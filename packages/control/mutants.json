@@ -1143,13 +1143,13 @@
  },
  {
   "file": "src/teams.ts",
-  "old": "    await batch(db, [\n      live(team),\n      { sql: `UPDATE members SET team_id = NULL",
-  "new": "    await batch(db, [\n      { sql: `UPDATE members SET team_id = NULL"
+  "old": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL",
+  "new": "    await batch(db, [\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL"
  },
  {
   "file": "src/teams.ts",
-  "old": "    await batch(db, [\n      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
-  "new": "    await batch(db, [\n      { sql: `UPDATE allocations SET amount = ?"
+  "old": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?"
  },
  {
   "file": "src/projects.ts",
@@ -8271,5 +8271,107 @@
   "old": "${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
   "new": "",
   "note": "N2: an orphan at the cap not said"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      {\n        sql: `UPDATE members SET role = COALESCE",
+  "new": "      {\n        sql: `UPDATE members SET role = COALESCE",
+  "note": "G04-3: update without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      { sql: `UPDATE members SET status = 'removed'",
+  "new": "      { sql: `UPDATE members SET status = 'removed'",
+  "note": "G04-3: remove without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "      { sql: `UPDATE allocations SET amount = ?",
+  "note": "G04-2: allocation without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "    decide(canUpdateMember(ctx.projectRole as ProjectRole, target.role, undefined, await ownerCountFor(db, target)));\n",
+  "new": "",
+  "note": "G04-2: allocation without the hierarchy"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "WHERE id = ? AND project_id = ? AND role = ? AND status = ?)",
+  "new": "WHERE id = ? AND project_id = ? AND role = ? AND status = status AND ? IS NOT NULL)",
+  "note": "G04-3: a stale status not checked"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "WHERE id = ? AND project_id = ? AND role = ? AND status = ?)",
+  "new": "WHERE id = ? AND project_id = ? AND role = role AND ? IS NOT NULL AND status = ?)",
+  "note": "G04-3: a stale role not checked"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"that member changed meanwhile; reload and try again\");\n",
+  "new": "",
+  "note": "the guard's refusal not a conflict"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "  const not = PROJECT_ROLES.filter((r) => !may.has(r));",
+  "new": "  const not = PROJECT_ROLES.filter((r) => !may.has(r) && r === \"owner\");",
+  "note": "G04-1: managers movable by a manager"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    if (inTeam.some((m) => !list.has(m.id))) throw",
+  "new": "    if (false) throw",
+  "note": "G04-1: an owner left out of a replaced list"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    if ((moved[0]?.n ?? 0) > 0) throw",
+  "new": "    if (false) throw",
+  "note": "G04-1: an owner moved into a team"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n",
+  "new": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n",
+  "note": "G04-1: a team with an owner deleted by a manager"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      ...teamGuards(actor, projectId, id, ids, null),\n",
+  "new": "",
+  "note": "G04-1: create without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      stmts.push(...teamGuards(actor, projectId, team.id, ids, keepers));\n",
+  "new": "",
+  "note": "G04-1: replace without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL",
+  "new": "      { sql: `UPDATE members SET team_id = NULL",
+  "note": "G04-1: delete without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"a member changed meanwhile; reload and try again\");\n",
+  "new": "",
+  "note": "the team guard's refusal not a conflict"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation set by a manager over an owner"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation without its write-time guard"
  }
 ]
