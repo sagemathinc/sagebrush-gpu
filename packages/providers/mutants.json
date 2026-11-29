@@ -5439,5 +5439,83 @@
   "old": "      // (again after keep, which awaits: no request after the caller's stop)\n      if (shouldStop?.() === true) break;\n",
   "new": "",
   "note": "TESTS H1: the sweep deletes after a stop during keep"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "const running = now >= pod.createdMs + podDelayMs;",
+  "new": "const running = now > pod.createdMs + podDelayMs;",
+  "note": "a pod runs only after its delay, not at it"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      envNames: [BOOT_TOKEN_ENV],\n",
+  "new": "      envNames: [BOOT_TOKEN_ENV, \"PATH\"],\n",
+  "note": "a pod shows another env name"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      command: [...pod.spec.launcher],\n",
+  "new": "      command: [],\n",
+  "note": "a pod doesn't report its launcher"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    if (--pending[i]!.left <= 0) pending.splice(i, 1);\n",
+  "new": "",
+  "note": "a failure knob never wears off"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (!specNameMatches(spec)) throw",
+  "new": "        if (false) throw",
+  "note": "a mismatched name is accepted"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "          pod.terminated = true;\n",
+  "new": "",
+  "note": "terminate does nothing"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "(f.provider === null || f.provider === provider)",
+  "new": "(true)",
+  "note": "a provider-scoped knob hits every provider"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        mine().set(pod.id, pod);\n        hook(o.onCreate",
+  "new": "        hook(o.onCreate",
+  "note": "a lost reply's pod isn't kept"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        providerCostPerHour: perGpu * query.gpuCount,",
+  "new": "        providerCostPerHour: perGpu,",
+  "note": "an offer's price ignores the GPU count"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    pending = [];\n  };",
+  "new": "  };",
+  "note": "reset keeps pending failures"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec });\n",
+  "new": "",
+  "note": "onCreate is never called"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (pod && !pod.terminated) {",
+  "new": "        if (pod) {",
+  "note": "onTerminate fires on every terminate"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  try {\n    f?.(pod);\n  } catch {",
+  "new": "  {\n    f?.(pod);\n  } if (false) {",
+  "note": "a throwing hook escapes"
  }
 ]

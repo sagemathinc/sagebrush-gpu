@@ -1,0 +1,233 @@
+// Mock providers for local development (the local full-stack mode): container providers for RunPod and
+// Vast that keep their pods in memory, and offer listers with fixed offers. No network, no spend, and
+// deterministic: pod ids count up from 1 per provider, the offers are a fixed table, and every time comes
+// from the clock the caller gives, so the same clicks give the same screens.
+//
+// A pod is "provisioning" from its launch until podDelayMs has passed on the clock, then "running",
+// reporting exactly what it was launched with (the image, the launcher as its command, and only the boot
+// token's variable), so control's first-running check passes as it would on a real provider. The failure
+// knobs make each error flow happen on demand: a create the provider refuses for capacity, a create whose
+// reply is lost (the pod exists; control finds it by name later), and a running pod that exits.
+
+import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
+import { ProviderError } from "./errors.ts";
+import { nameFields, specNameMatches } from "./machine-name.ts";
+import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
+
+/** The providers the mock stands in for (container mode). */
+export const MOCK_PROVIDERS = ["runpod", "vast"] as const;
+export type MockProviderId = (typeof MOCK_PROVIDERS)[number];
+
+/** Error flows the mock can produce on demand. */
+export type MockFailure =
+  /** The next create is refused for capacity (no pod is made). */
+  | "no_capacity"
+  /** The next create makes its pod but its reply is lost (outcome unknown). */
+  | "lost_reply"
+  /** The next pod to reach running exits right after (it reads "failed"). */
+  | "pod_exits";
+
+export const MOCK_FAILURES: readonly MockFailure[] = ["no_capacity", "lost_reply", "pod_exits"];
+
+/** A pod as the hooks see it: its provider, its id, and the spec it was launched with (the boot token included). */
+export interface MockPodEvent {
+  provider: MockProviderId;
+  providerMachineId: string;
+  spec: LaunchSpec;
+}
+
+export interface MockProvidersOptions {
+  /** How long a pod stays provisioning before it runs (default 3000 ms). */
+  podDelayMs?: number;
+  /** The time source for pod states and offers' observedAt (default Date.now). */
+  clock?: () => number;
+  /**
+   * Called after a pod is made (a lost reply's pod included), e.g. to spawn a local mock machine that
+   * enrolls with the spec's boot token. Its errors are ignored: a hook can't change the create's outcome.
+   */
+  onCreate?: (pod: MockPodEvent) => void;
+  /** Called once, on a pod's first terminate (e.g. to kill its local mock machine). Its errors are ignored. */
+  onTerminate?: (pod: MockPodEvent) => void;
+}
+
+/** A provider's container calls, the shape control's ContainerProvider takes. */
+export interface MockContainerProvider {
+  launch(spec: LaunchSpec): Promise<{ providerMachineId: string }>;
+  status(providerMachineId: string): Promise<ProviderMachineStatus>;
+  terminate(providerMachineId: string): Promise<void>;
+  listMachines(): Promise<ProviderMachineStatus[]>;
+}
+
+export interface MockProviders {
+  /** One container provider per mocked provider. */
+  container: Record<MockProviderId, MockContainerProvider>;
+  /** Offer listers by provider, for placement (listOffers only). */
+  listers: Record<MockProviderId, { listOffers(query: OfferQuery): Promise<Offer[]> }>;
+  /** Makes `failure` happen on the next matching call to `provider` (or to either, when omitted), `times` times. */
+  fail(failure: MockFailure, o?: { provider?: MockProviderId; times?: number }): void;
+  /** Clears every pending failure and every pod, and restarts the id counters. */
+  reset(): void;
+  /** The pods each provider holds, for a test or a debug view (copies). */
+  pods(provider: MockProviderId): ProviderMachineStatus[];
+}
+
+/** The fixed offer table: per provider, a GPU type, a data center and country, an hourly price (micro-USD) and a stock level. */
+const OFFERS: Record<MockProviderId, ReadonlyArray<readonly [string, string, string, number, Offer["stock"]]>> = {
+  runpod: [
+    ["L4", "EU-SE-1", "SE", 430_000, "high"],
+    ["RTX-A4000", "EU-RO-1", "RO", 250_000, "medium"],
+    ["A40", "EU-SE-1", "SE", 400_000, "high"],
+    ["RTX-4090", "US-TX-3", "US", 690_000, "low"],
+    ["A100-80GB-PCIE", "US-KS-2", "US", 1_640_000, "medium"],
+    ["H100-80GB-SXM", "US-GA-1", "US", 2_990_000, "none"],
+  ],
+  vast: [
+    ["RTX-3090", "Quebec, CA", "CA", 220_000, "high"],
+    ["RTX-4090", "Texas, US", "US", 380_000, "medium"],
+    ["L4", "Norway, NO", "NO", 360_000, "low"],
+    ["A100-80GB-SXM", "Utah, US", "US", 1_200_000, "medium"],
+  ],
+};
+
+interface Pod {
+  spec: LaunchSpec;
+  id: string;
+  createdMs: number;
+  terminated: boolean;
+  exits: boolean;
+}
+
+/** Calls a hook, ignoring what it throws. */
+function hook(f: ((pod: MockPodEvent) => void) | undefined, pod: MockPodEvent): void {
+  try {
+    f?.(pod);
+  } catch {
+    // (a hook's failure is the caller's; the provider's outcome stays as it was)
+  }
+}
+
+export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
+  const podDelayMs = o.podDelayMs ?? 3000;
+  const clock = o.clock ?? (() => Date.now());
+  const pods = new Map<MockProviderId, Map<string, Pod>>();
+  const counters = new Map<MockProviderId, number>();
+  let pending: Array<{ failure: MockFailure; provider: MockProviderId | null; left: number }> = [];
+  const reset = () => {
+    for (const p of MOCK_PROVIDERS) {
+      pods.set(p, new Map());
+      counters.set(p, 0);
+    }
+    pending = [];
+  };
+  reset();
+
+  /** Takes one pending failure of this kind for this provider, if any. */
+  const take = (failure: MockFailure, provider: MockProviderId): boolean => {
+    const i = pending.findIndex((f) => f.failure === failure && (f.provider === null || f.provider === provider));
+    if (i < 0) return false;
+    if (--pending[i]!.left <= 0) pending.splice(i, 1);
+    return true;
+  };
+
+  const statusOf = (provider: MockProviderId, pod: Pod): ProviderMachineStatus => {
+    const now = clock();
+    const running = now >= pod.createdMs + podDelayMs;
+    const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
+    return {
+      provider,
+      providerMachineId: pod.id,
+      ...nameFields(pod.spec.name),
+      state,
+      rawStatus: state === "running" ? "RUNNING" : state === "provisioning" ? "CREATED" : state === "failed" ? "EXITED" : "TERMINATED",
+      gpuType: pod.spec.gpuType,
+      gpuCount: pod.spec.gpuCount,
+      dataCenter: pod.spec.dataCenter,
+      image: pod.spec.image,
+      diskGb: pod.spec.diskGb,
+      volumeGb: 0,
+      exposedPorts: [],
+      command: [...pod.spec.launcher],
+      envNames: [BOOT_TOKEN_ENV],
+      unexpectedSettings: [],
+      providerCostPerHour: pod.spec.maxProviderCostPerHour,
+      observedAt: new Date(now).toISOString(),
+    };
+  };
+
+  const containerFor = (provider: MockProviderId): MockContainerProvider => {
+    const mine = () => pods.get(provider)!;
+    return {
+      async launch(spec) {
+        if (!specNameMatches(spec)) throw new ProviderError(provider as ProviderId, "invalid_request", "the launch's name isn't this machine's");
+        if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
+        const n = counters.get(provider)! + 1;
+        counters.set(provider, n);
+        const pod: Pod = { spec, id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: clock(), terminated: false, exits: take("pod_exits", provider) };
+        mine().set(pod.id, pod);
+        hook(o.onCreate, { provider, providerMachineId: pod.id, spec });
+        if (take("lost_reply", provider)) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
+        return { providerMachineId: pod.id };
+      },
+      async status(id) {
+        const pod = mine().get(id);
+        if (pod) return statusOf(provider, pod);
+        // (a pod the provider doesn't know reads terminated, as the real adapters report it)
+        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, terminated: true, exits: false }), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "" };
+      },
+      async terminate(id) {
+        const pod = mine().get(id);
+        if (pod && !pod.terminated) {
+          pod.terminated = true;
+          hook(o.onTerminate, { provider, providerMachineId: pod.id, spec: pod.spec });
+        }
+      },
+      async listMachines() {
+        return [...mine().values()].map((p) => statusOf(provider, p));
+      },
+    };
+  };
+
+  const listerFor = (provider: MockProviderId) => ({
+    async listOffers(query: OfferQuery): Promise<Offer[]> {
+      const observedAt = new Date(clock()).toISOString();
+      return OFFERS[provider].map(([gpuType, dataCenter, country, perGpu, stock]) => ({
+        provider: provider as ProviderId,
+        gpuType,
+        gpuCount: query.gpuCount,
+        dataCenter,
+        country,
+        providerCostPerHour: perGpu * query.gpuCount,
+        stock,
+        observedAt,
+      }));
+    },
+  });
+
+  return {
+    container: { runpod: containerFor("runpod"), vast: containerFor("vast") },
+    listers: { runpod: listerFor("runpod"), vast: listerFor("vast") },
+    fail(failure, f = {}) {
+      if (!MOCK_FAILURES.includes(failure)) throw new RangeError(`not a mock failure: ${String(failure)}`);
+      const times = f.times ?? 1;
+      if (!Number.isSafeInteger(times) || times < 1) throw new RangeError("times is a count of at least 1");
+      pending.push({ failure, provider: f.provider ?? null, left: times });
+    },
+    reset,
+    pods: (provider) => [...pods.get(provider)!.values()].map((p) => statusOf(provider, p)),
+  };
+}
+
+/** The spec a pod the provider doesn't know is read with (only its id and state matter). */
+const GONE_SPEC: LaunchSpec = {
+  machineId: "",
+  incarnation: 0,
+  name: "",
+  gpuType: "L4",
+  gpuCount: 0,
+  dataCenter: "",
+  image: "",
+  diskGb: 0,
+  bootToken: "",
+  launcher: [],
+  maxProviderCostPerHour: 0,
+};
