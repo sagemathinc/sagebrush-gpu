@@ -5,16 +5,6 @@
   "new": "usd < -1) {"
  },
  {
-  "file": "src/money.ts",
-  "old": "Math.round(usd * 1_000_000)",
-  "new": "Math.floor(usd * 1_000_000)"
- },
- {
-  "file": "src/money.ts",
-  "old": "if (!Number.isSafeInteger(micros)) throw",
-  "new": "if (false) throw"
- },
- {
   "file": "src/machine-name.ts",
   "old": "if (!isId(\"machine\", machineId)) throw",
   "new": "if (false) throw"
@@ -68,11 +58,6 @@
   "file": "src/errors.ts",
   "old": "    case \"transient\":\n      return \"retry\";",
   "new": "    case \"transient\":\n      return \"next\";"
- },
- {
-  "file": "src/placement.ts",
-  "old": "if (!policy.allowedGpuTypes.includes(request.gpuType)) return [];",
-  "new": ""
  },
  {
   "file": "src/placement.ts",
@@ -451,13 +436,15 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (e.providerMachineId !== null) {",
-  "new": "if (false) {"
+  "old": "for (const id of e.machinesLeft) {",
+  "new": "for (const id of [] as string[]) {",
+  "note": "no machine left behind is cleaned up"
  },
  {
   "file": "src/placement.ts",
-  "old": "          if (!gone) {",
-  "new": "          if (false) {"
+  "old": "        if (notGone.length > 0) {",
+  "new": "        if (false) {",
+  "note": "a machine not confirmed gone is ignored"
  },
  {
   "file": "src/placement.ts",
@@ -1262,14 +1249,9 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "      const kind: ProviderErrorKind = method === \"GET\" ? \"unknown\" : \"outcome_unknown\";",
-  "new": "      const kind: ProviderErrorKind = \"unknown\";",
+  "old": "    const kind: ProviderErrorKind = method === \"GET\" ? \"unknown\" : \"outcome_unknown\";",
+  "new": "    const kind: ProviderErrorKind = \"unknown\";",
   "note": "TESTS T3: an unreadable create reply may have created a pod"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      const kind: ProviderErrorKind = method === \"GET\" ? \"unknown\" : \"outcome_unknown\";",
-  "new": "      const kind: ProviderErrorKind = \"outcome_unknown\";"
  },
  {
   "file": "src/availability.ts",
@@ -2440,8 +2422,8 @@
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "  if (typeof kind !== \"string\" || !LAUNCH_ERROR_KINDS.has(kind)) return { left, outcomeUnknown: true, launchError: driverError };",
-  "new": "  if (typeof kind !== \"string\") return { left, outcomeUnknown: true, launchError: driverError };",
+  "old": "  if (typeof kind !== \"string\" || !LAUNCH_ERROR_KINDS.has(kind)) return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };",
+  "new": "  if (typeof kind !== \"string\") return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };",
   "note": "launchError driver-error"
  },
  {
@@ -2506,13 +2488,13 @@
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "  } catch {\n    return { left: null, outcomeUnknown: true, launchError: driverError };\n  }\n  let kind",
-  "new": "  } catch (x) {\n    throw x;\n  }\n  let kind",
+  "old": "  } catch {\n    return { left: null, alsoLeft: [], outcomeUnknown: true, launchError: driverError };\n  }\n  let alsoLeft",
+  "new": "  } catch (x) {\n    throw x;\n  }\n  let alsoLeft",
   "note": "id catch"
  },
  {
   "file": "src/probes/eradication.ts",
-  "old": "    kind = err.kind;\n  } catch {\n    return { left, outcomeUnknown: true, launchError: driverError };\n  }",
+  "old": "    kind = err.kind;\n  } catch {\n    return { left, alsoLeft, outcomeUnknown: true, launchError: driverError };\n  }",
   "new": "    kind = err.kind;\n  } catch (x) {\n    throw x;\n  }",
   "note": "kind catch"
  },
@@ -2652,12 +2634,6 @@
   "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
   "new": "      if (ssh[k] === null) continue;",
   "note": "proxy accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
-  "new": "      if (ssh[k] === null || proxyOk) continue;",
-  "note": "only proxy accepted"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -3255,11 +3231,6 @@
  },
  {
   "file": "src/hyperstack/adapter.ts",
-  "old": "if (total !== null && t !== total) throw",
-  "new": "if (false) throw"
- },
- {
-  "file": "src/hyperstack/adapter.ts",
   "old": "if (rows.length !== Math.max(0, Math.min(PAGE, total - read))) {",
   "new": "if (rows.length > PAGE) {"
  },
@@ -3282,11 +3253,6 @@
   "file": "src/hyperstack/adapter.ts",
   "old": "if (read >= total) return out;",
   "new": "if (rows.length < PAGE) return out;"
- },
- {
-  "file": "src/hyperstack/adapter.ts",
-  "old": "(json[\"count\"] as number) < 0) {",
-  "new": "false) {"
  },
  {
   "file": "src/hyperstack/adapter.ts",
@@ -3425,13 +3391,9 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "\"outcome_unknown\", `RunPod ${method} ${path.split(\"?\")[0]}: reply cut off",
-  "new": "\"unknown\", `RunPod ${method} ${path.split(\"?\")[0]}: reply cut off"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "reply cut off (${failureName(e)})",
-  "new": "reply cut off (${String(e)})"
+  "old": "if (!read.ok) throw new ProviderError(\"runpod\", kind,",
+  "new": "if (!read.ok) throw new ProviderError(\"runpod\", \"unknown\",",
+  "note": "an unreadable create reply (cut off, too large, stalled) may have created a pod"
  },
  {
   "file": "src/probes/cli.ts",
@@ -4054,11 +4016,6 @@
   "new": "NO_BYTES : buf)"
  },
  {
-  "file": "src/hyperstack/adapter.ts",
-  "old": "    const { publicKey } = await perLaunchKeypair();\n    stopBefore();\n",
-  "new": "    const { publicKey } = await perLaunchKeypair();\n"
- },
- {
   "file": "src/http.ts",
   "old": "      if (Date.now() >= deadline) return timeout;\n      const next = await reader.read();\n",
   "new": "      const next = await reader.read();\n"
@@ -4275,8 +4232,9 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (found.length === 0) throw cause;",
-  "new": "if (found.length === 0) return \"0\";"
+  "old": "      if (found.length === 1) return found[0]!.providerMachineId;",
+  "new": "      if (found.length <= 1) return found[0]?.providerMachineId ?? \"0\";",
+  "note": "an empty list taken as a machine"
  },
  {
   "file": "src/vast/adapter.ts",
@@ -5121,5 +5079,365 @@
   "old": " && isAmount(offer.providerCostPerHour))\n    .map(",
   "new": ")\n    .map(",
   "note": "an invalid price shown outside"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "const read = await readBody(res, MAX_REPLY_BYTES, deadline);",
+  "new": "const read = { ok: true as const, text: await res.text(), why: \"\" };",
+  "note": "G03-4: back to the unbounded text()"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "const kind: ProviderErrorKind = method === \"GET\" ? \"unknown\" : \"outcome_unknown\";",
+  "new": "const kind: ProviderErrorKind = \"outcome_unknown\";",
+  "note": "G03-4: a read's failure called a change's"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "const deadline = Date.now() + this.#timeoutMs;",
+  "new": "const deadline = Date.now() + 60_000;",
+  "note": "G03-4: the body read outlives the request's deadline"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const MAX_REPLY_BYTES = 4 * 1024 * 1024;",
+  "new": "export const MAX_REPLY_BYTES = 64 * 1024 * 1024;",
+  "note": "G03-4: a bigger cap than the test pins (it reads the cap)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "if (json[\"pods\"].length > POD_PAGE_LIMIT) {",
+  "new": "if (json[\"pods\"].length > POD_PAGE_LIMIT + 1) {",
+  "note": "G03-4: page bound off by one"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "if (json[\"pods\"].length > POD_PAGE_LIMIT) {",
+  "new": "if (json[\"pods\"].length >= POD_PAGE_LIMIT) {",
+  "note": "G03-4: a full page refused"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return { status: res.status, json: parseProviderJson(read.text) };",
+  "new": "      return { status: res.status, json: JSON.parse(read.text) };"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      return parseProviderJson(read.text);",
+  "new": "      return JSON.parse(read.text);"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      return parseProviderJson(text);",
+  "new": "      return JSON.parse(text);"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "    return token !== null && held !== null && normalized(token) === normalized(held) ? value : Number.NaN;",
+  "new": "    return value;"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "normalized(token) === normalized(held)",
+  "new": "token.digits === held.digits"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "    if ((p.digits % d) * 2n >= d) micros += 1n;",
+  "new": "    if ((p.digits % d) * 2n > d) micros += 1n;"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "    if ((p.digits % d) * 2n >= d) micros += 1n;\n",
+  "new": ""
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  if (micros > BigInt(Number.MAX_SAFE_INTEGER)) throw",
+  "new": "  if (false) throw"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  while (digits % 10n === 0n) {",
+  "new": "  while (false) {"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  const exponent = Number(m[4] ?? \"0\") - frac.length;",
+  "new": "  const exponent = Number(m[4] ?? \"0\");"
+ },
+ {
+  "file": "src/http.ts",
+  "old": "  if (res.body === null && NO_CONTENT.has(res.status)) return { ok: true, text: \"\" };\n",
+  "new": "",
+  "note": "G03-4 TESTS H1: a native 204's null body refused as unreadable"
+ },
+ {
+  "file": "src/http.ts",
+  "old": "  if (res.body === null && NO_CONTENT.has(res.status)) return { ok: true, text: \"\" };\n",
+  "new": "  if (res.body === null) return { ok: true, text: \"\" };\n",
+  "note": "a null body on a status that should carry content taken as empty"
+ },
+ {
+  "file": "src/http.ts",
+  "old": "  if (res.body === null && NO_CONTENT.has(res.status)) return { ok: true, text: \"\" };\n",
+  "new": "  if (res.body == null && NO_CONTENT.has(res.status)) return { ok: true, text: \"\" };\n",
+  "note": "a missing body (not fetch's null) taken as empty"
+ },
+ {
+  "file": "src/http.ts",
+  "old": "new Set([204, 205]);",
+  "new": "new Set([204]);",
+  "note": "205 forgotten"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
+  "new": "      if (ssh[k] === null || k === \"proxy\") continue;",
+  "note": "a proxy route accepted beside a direct route, ports or startSsh (replaces an equivalent mutant: proxyOk implies direct is null)"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "[...new Set([providerMachineId, ...alsoLeft])]",
+  "new": "[providerMachineId]",
+  "note": "G03-1: only the first machine left"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "[...new Set([providerMachineId, ...alsoLeft])]",
+  "new": "[providerMachineId, ...alsoLeft]",
+  "note": "G03-1: a machine named twice"
+ },
+ {
+  "file": "src/errors.ts",
+  "old": "    if (alsoLeft.length > 0 && providerMachineId === null) throw new RangeError(\"machines left need a first one\");\n",
+  "new": "",
+  "note": "G03-1: the rest without a first, silently dropped"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "`${ids.length} instances carry label ${label}: ${ids.join(\", \")}`, null, null, ids[0]!, null, null, ids.slice(1));",
+  "new": "`${ids.length} instances carry label ${label}: ${ids.join(\", \")}`, null, null, ids[0]!);",
+  "note": "G03-1: Vast names only the first"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "        throw new ProviderError(\"vast\", \"outcome_unknown\", `${cause.message}; no instance labeled ${label} yet`, cause.httpStatus);",
+  "new": "        throw cause;",
+  "note": "G03-2: an empty list rethrows a transient 5xx, which placement retries"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      if (i >= RECOVERY_WAITS_MS.length || stop?.() === true) {",
+  "new": "      if (true) {",
+  "note": "G03-2: one immediate list only"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      if (i >= RECOVERY_WAITS_MS.length || stop?.() === true) {",
+  "new": "      if (i >= RECOVERY_WAITS_MS.length) {",
+  "note": "G03-2: the window outlives the caller's deadline"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "Object.freeze([2_000, 5_000, 10_000])",
+  "new": "Object.freeze([2_000, 2_000, 2_000])",
+  "note": "G03-2: no growing back-off"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "null, null, ids[0]!, null, null, ids.slice(1));",
+  "new": "null, null, ids[0]!);",
+  "note": "G03-1: Hyperstack names only the first"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "for (const id of e.machinesLeft) {",
+  "new": "for (const id of e.machinesLeft.slice(0, 1)) {",
+  "note": "G03-1: placement cleans only the first"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "notGone.push(id);",
+  "new": "{ notGone.push(id); break; }",
+  "note": "G03-1: one unconfirmed stops the others' cleanup"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      for (const other of alsoLeft ?? []) {",
+  "new": "      for (const other of [] as string[]) {",
+  "note": "#134 N1: the probe ends only the first machine left"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if ((unconfirmed !== null || alsoLeft === null) && r.exposure === null) {",
+  "new": "      if (alsoLeft === null && r.exposure === null) {",
+  "note": "#134 N1: an other machine not confirmed gone reported as terminated"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if ((unconfirmed !== null || alsoLeft === null) && r.exposure === null) {",
+  "new": "      if (unconfirmed !== null && r.exposure === null) {",
+  "note": "#134 N1: unreadable others reported as terminated"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if (x !== left && !alsoLeft.includes(x)) alsoLeft.push(x);",
+  "new": "      alsoLeft.push(x);",
+  "note": "#134 N1: the first machine (or one twice) ended again as an other"
+ },
+ {
+  "file": "src/probes/eradication.ts",
+  "old": "      if (typeof x !== \"string\" || x === \"\") throw new TypeError(\"machinesLeft\");\n",
+  "new": "",
+  "note": "#134 N1: a malformed other machine accepted"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "        if (stop?.() === true) {\n          throw new ProviderError(\"vast\", \"outcome_unknown\", `${cause.message}; stopped at the caller's deadline; no instance labeled ${label} yet`, cause.httpStatus);\n        }\n",
+  "new": "",
+  "note": "#134 N2: a wait outlives the caller's stop"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "export const RECOVERY_SLICE_MS = 500;",
+  "new": "export const RECOVERY_SLICE_MS = 10_000;",
+  "note": "#134 N2: slices as long as a whole wait"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "if (total !== null && t !== total) throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack VM list changed while it was read\");",
+  "new": "if (false) throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack VM list changed while it was read\");"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "(json[\"count\"] as number) < 0) {\n        throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack VM list is malformed\");",
+  "new": "false) {\n        throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack VM list is malformed\");"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    if (stale !== \"\") throw new ProviderError(\"hyperstack\", \"unknown\", `Hyperstack: no VM was requested${stale}`);\n    stopBefore();\n",
+  "new": "    if (stale !== \"\") throw new ProviderError(\"hyperstack\", \"unknown\", `Hyperstack: no VM was requested${stale}`);\n",
+  "note": "the stop not checked right before the import"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "const keyName = launchKeypairName(spec.machineId, spec.incarnation);",
+  "new": "const keyName = `sbg-k-${spec.machineId}`;",
+  "note": "G03-3: a key name without the incarnation"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    const stale = await this.#clearKeypair(keyName, stop);\n",
+  "new": "    const stale = \"\";\n",
+  "note": "G03-3: an earlier attempt's key not cleared before the import"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": ": await this.#clearKeypair(keyName, stop);",
+  "new": ": \"\";",
+  "note": "G03-3: a lost import's key left"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "const left = stop?.() === true ? `; stopped at the caller's deadline; keypair ${keyName} kept` : await this.#clearKeypair(keyName, stop);",
+  "new": "const left = await this.#clearKeypair(keyName, stop);",
+  "note": "G03-3: a request after the caller's stop"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "named = (await this.listKeypairs(stop)).filter((k) => k.name === name);",
+  "new": "named = (await this.listKeypairs(stop)).filter((k) => parseKeypairName(k.name)?.machineId === parseKeypairName(name)?.machineId);",
+  "note": "G03-3: another incarnation's key taken for this one"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    if (named.length > 1) return",
+  "new": "    if (false) return",
+  "note": "G03-3: an ambiguous name deleted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      if (total !== null && t !== total) throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack keypair list changed while it was read\");\n",
+  "new": "",
+  "note": "keypair list: a changed count accepted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      if (rows.length !== Math.max(0, Math.min(KEY_PAGE, total - out.length))) {",
+  "new": "      if (rows.length > KEY_PAGE) {",
+  "note": "keypair list: a short or long page accepted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "        if (seen.has(id as number)) throw new ProviderError(\"hyperstack\", \"unknown\", \"Hyperstack keypair list has a keypair twice\");\n",
+  "new": "",
+  "note": "keypair list: a key twice accepted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "const KEY_PAGES = 20;",
+  "new": "const KEY_PAGES = 21;",
+  "note": "keypair list: a longer page cap"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      if (keys.length > 1) {",
+  "new": "      if (false) {",
+  "note": "sweep: a shared name deleted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      if (await keep(whose.machineId, whose.incarnation)) continue;",
+  "new": "      await keep(whose.machineId, whose.incarnation);",
+  "note": "sweep: a kept launch's key deleted"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    for (const [name, keys] of byName) {\n      if (shouldStop?.() === true) break;\n",
+  "new": "    for (const [name, keys] of byName) {\n",
+  "note": "sweep: past the caller's stop"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    for (const k of all) if (parseKeypairName(k.name) !== null)",
+  "new": "    for (const k of all) if (k.name.startsWith(\"sbg-k-\"))",
+  "note": "sweep: a key not named for a launch touched"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "const KEYPAIR_NAME = /^sbg-k-(mch_[0-9a-z]{20})-([1-9][0-9]{0,11})$/;",
+  "new": "const KEYPAIR_NAME = /^sbg-k-(mch_[0-9a-z]{20})-([0-9]{1,12})$/;",
+  "note": "key names: incarnation 0 or a leading zero"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    const { publicKey } = await perLaunchKeypair();\n    // A key this launch's earlier attempt left (a lost import, a stop, a failed removal) would make\n    // the import a duplicate name: one is removed first; several are refused, for a human.\n    stopBefore();\n",
+  "new": "    const { publicKey } = await perLaunchKeypair();\n    // A key this launch's earlier attempt left (a lost import, a stop, a failed removal) would make\n    // the import a duplicate name: one is removed first; several are refused, for a human.\n",
+  "note": "the stop not checked right before the key lookup"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "named = (await this.listKeypairs(stop)).filter((k) => k.name === name);",
+  "new": "named = (await this.listKeypairs()).filter((k) => k.name === name);",
+  "note": "TESTS H1: the key lookup's pages past the caller's stop"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "    if (named.length === 0) return \"\";\n    if (stop?.() === true) return stopped;\n",
+  "new": "    if (named.length === 0) return \"\";\n",
+  "note": "TESTS H1: a delete after a stop during the lookup"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      if (e instanceof ProviderError && e.message === STOPPED) return stopped;\n",
+  "new": "",
+  "note": "a stopped lookup reported as an unreadable list"
+ },
+ {
+  "file": "src/hyperstack/adapter.ts",
+  "old": "      // (again after keep, which awaits: no request after the caller's stop)\n      if (shouldStop?.() === true) break;\n",
+  "new": "",
+  "note": "TESTS H1: the sweep deletes after a stop during keep"
  }
 ]

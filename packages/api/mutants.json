@@ -1579,5 +1579,11 @@
   "old": "  \"maxGpusPerTeam\",\n  \"idleStopMinutes\",",
   "new": "  \"idleStopMinutes\",",
   "note": "team GPU cap an unknown field"
+ },
+ {
+  "file": "src/authz.ts",
+  "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
+  "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
+  "note": "G04: a manager manages managers"
  }
 ]
