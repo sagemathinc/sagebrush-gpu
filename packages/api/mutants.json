@@ -1585,5 +1585,137 @@
   "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
   "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
   "note": "G04: a manager manages managers"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "note": "a restore can write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as never),",
+  "note": "a save can delete"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n});",
+  "note": "a final save can't write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "save: Object.freeze([\"running\"] as const),",
+  "new": "save: Object.freeze([\"running\", \"stopping\"] as const),",
+  "note": "a periodic save while stopping"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "final: Object.freeze([\"saving\", \"stopping\"] as const),",
+  "new": "final: Object.freeze([\"running\", \"saving\", \"stopping\"] as const),",
+  "note": "a final save's credential while running"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"starting\", \"running\"] as const),",
+  "new": "restore: Object.freeze([\"starting\", \"running\", \"stopping\"] as const),",
+  "note": "a restore while stopping"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_CREDENTIAL_TTL_MS = 15 * 60_000;",
+  "new": "export const STORAGE_CREDENTIAL_TTL_MS = 60 * 60_000;",
+  "note": "a 1 h ordinary lifetime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_FINAL_TTL_MAX_MS = 60 * 60_000;",
+  "new": "export const STORAGE_FINAL_TTL_MAX_MS = 120 * 60_000;",
+  "note": "the final save's cap doubled"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if (keys.length !== 2 ||",
+  "new": "if (keys.length < 2 ||",
+  "note": "extra request fields accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "&& x.incarnation >= 1",
+  "new": "&& x.incarnation >= 0",
+  "note": "incarnation 0 accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "Number.isSafeInteger(x.incarnation)",
+  "new": "Number.isFinite(x.incarnation)",
+  "note": "a fractional or unsafe incarnation accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "(STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);",
+  "new": "typeof x.purpose === \"string\";",
+  "note": "any purpose accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `p/${projectId}/m/${memberId}/`;",
+  "new": "return `p/${projectId}/m/${memberId}`;",
+  "note": "the prefix without its trailing /"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if (!isId(\"project\", projectId) || !isId(\"member\", memberId))",
+  "new": "if (!isId(\"project\", projectId))",
+  "note": "a prefix for any member string"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\/$/;",
+  "new": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\//;",
+  "note": "a prefix with more after it accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
+  "new": "  return true;",
+  "note": "the prefix's ids not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const SHA256 = /^[0-9a-f]{64}$/;",
+  "new": "const SHA256 = /^[0-9a-f]{64}/;",
+  "note": "a blob name with more after the hash"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!SHA256.test(sha256)) throw",
+  "new": "  if (false) throw",
+  "note": "any blob name"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isStoragePrefix(prefix)) throw",
+  "new": "  if (false) throw",
+  "note": "keys under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isId(\"snapshot\", snapshotId)) throw",
+  "new": "  if (false) throw",
+  "note": "any manifest name"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentStorageCredentials: { method: \"POST\", path: \"/v1/agent/storage-credentials\", access: { auth: \"agent\" },",
+  "new": "  agentStorageCredentials: { method: \"POST\", path: \"/v1/agent/storage-credentials\", access: { auth: \"public\" },",
+  "note": "the storage credentials route public"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "path: \"/v1/agent/storage-credentials\", access",
+  "new": "path: \"/v1/agent/storage-credential\", access",
+  "note": "the storage credentials route's path"
  }
 ]

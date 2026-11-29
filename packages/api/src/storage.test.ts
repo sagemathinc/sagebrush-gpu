@@ -1,0 +1,89 @@
+// The storage contract (storage.ts): the member's prefix and the only keys built under it (S3, S5, S6),
+// each purpose's actions and states (S4, P1: a restore reads only; nothing deletes), the lifetimes, the
+// request's exact shape, and the route.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { newId } from "./ids.ts";
+import { ROUTES } from "./routes.ts";
+import {
+  STORAGE_ACTIONS,
+  STORAGE_CREDENTIAL_TTL_MS,
+  STORAGE_FINAL_TTL_MAX_MS,
+  STORAGE_PURPOSES,
+  STORAGE_PURPOSE_ACTIONS,
+  STORAGE_PURPOSE_STATES,
+  STORAGE_REFRESH_MARGIN_MS,
+  blobKey,
+  headKey,
+  isAgentStorageCredentialsRequest,
+  isStoragePrefix,
+  manifestKey,
+  storagePrefix,
+} from "./storage.ts";
+
+const prj = "prj_00000000000000000001";
+const mbr = "mbr_00000000000000000001";
+const P = `p/${prj}/m/${mbr}/`;
+const SHA = "ab".repeat(32);
+
+test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member's is another's prefix", () => {
+  assert.equal(storagePrefix(prj, mbr), P);
+  assert.equal(isStoragePrefix(P), true);
+  // (S1's case: member ids of one length, and the trailing /, so m/<id1>/ never starts m/<id1>0/)
+  const other = storagePrefix(prj, "mbr_00000000000000000010");
+  assert.equal(other.startsWith(P) || P.startsWith(other), false);
+  for (const [p, m] of [["prj_x", mbr], [prj, "mbr_x"], [mbr, prj], [prj, "team_00000000000000000001"], ["", ""]]) {
+    assert.throws(() => storagePrefix(p as never, m as never), RangeError, `${p} ${m}`);
+  }
+  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, 7, null]) {
+    assert.equal(isStoragePrefix(bad), false, String(bad));
+  }
+});
+
+test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HEAD; anything else is refused", () => {
+  assert.equal(blobKey(P, SHA), `${P}b/${SHA}`);
+  const snap = newId("snapshot");
+  assert.equal(manifestKey(P, snap), `${P}s/${snap}.json`);
+  assert.equal(headKey(P), `${P}HEAD`);
+  for (const sha of ["", SHA.slice(1), SHA + "a", SHA.toUpperCase(), "../" + SHA.slice(3), `${SHA.slice(2)}/x`, "g".repeat(64)]) {
+    assert.throws(() => blobKey(P, sha), RangeError, sha);
+  }
+  for (const id of ["", "snp_x", "../HEAD", newId("machine")]) assert.throws(() => manifestKey(P, id as never), RangeError, id);
+  // (a key is only ever under a member's prefix, never a prefix a manifest or a caller makes up)
+  for (const p of ["", "p/", `p/${prj}/`, `p/${prj}/m/../`, "b/", `${P}..`]) {
+    assert.throws(() => blobKey(p, SHA), RangeError, p);
+    assert.throws(() => headKey(p), RangeError, p);
+  }
+});
+
+test("purposes: a restore reads only; a save and a final save also write; none can delete; each only in its states", () => {
+  assert.deepEqual([...STORAGE_PURPOSES], ["restore", "save", "final"]);
+  assert.deepEqual([...STORAGE_ACTIONS].sort(), ["get", "head", "list", "put"]);
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head", "list"]);
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.save, ["get", "head", "list", "put"]);
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.final, ["get", "head", "list", "put"]);
+  for (const p of STORAGE_PURPOSES) assert.ok(STORAGE_PURPOSE_ACTIONS[p].every((a) => (STORAGE_ACTIONS as readonly string[]).includes(a)) && !(STORAGE_PURPOSE_ACTIONS[p] as readonly string[]).includes("delete"), p);
+  assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["starting", "running"], save: ["running"], final: ["saving", "stopping"] });
+  assert.ok(Object.isFrozen(STORAGE_PURPOSE_ACTIONS) && Object.isFrozen(STORAGE_PURPOSE_ACTIONS.restore) && Object.isFrozen(STORAGE_PURPOSE_STATES) && Object.isFrozen(STORAGE_PURPOSE_STATES.final));
+  assert.deepEqual([STORAGE_CREDENTIAL_TTL_MS, STORAGE_FINAL_TTL_MAX_MS, STORAGE_REFRESH_MARGIN_MS], [900_000, 3_600_000, 60_000]);
+});
+
+test("the request: exactly an incarnation (a whole number, at least 1) and a purpose", () => {
+  for (const ok of [{ incarnation: 1, purpose: "restore" }, { incarnation: 9007199254740991, purpose: "final" }, { purpose: "save", incarnation: 3 }]) {
+    assert.equal(isAgentStorageCredentialsRequest(ok), true, JSON.stringify(ok));
+  }
+  for (const bad of [
+    null, [], "x", {}, { incarnation: 1 }, { purpose: "save" }, { incarnation: 0, purpose: "save" }, { incarnation: -1, purpose: "save" },
+    { incarnation: 1.5, purpose: "save" }, { incarnation: "1", purpose: "save" }, { incarnation: 9007199254740992, purpose: "save" },
+    { incarnation: 1, purpose: "delete" }, { incarnation: 1, purpose: "SAVE" }, { incarnation: 1, purpose: "save", prefix: "p/" },
+    { incarnation: 1, purpose: "save", extra: undefined }, Object.assign(Object.create(null), { incarnation: 1, purpose: "save" }),
+  ]) {
+    assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
+  }
+});
+
+test("the route: POST /v1/agent/storage-credentials, on the agent token", () => {
+  assert.equal(ROUTES.agentStorageCredentials.method, "POST");
+  assert.equal(ROUTES.agentStorageCredentials.path, "/v1/agent/storage-credentials");
+  assert.deepEqual(ROUTES.agentStorageCredentials.access, { auth: "agent" });
+});
