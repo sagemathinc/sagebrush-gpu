@@ -88,6 +88,8 @@ export class Store {
   readonly gpuTypes = signal<PriceListItem[]>([]);
   /** Why the GPU list couldn't be read (the rest of the project page still shows); null when it was. */
   readonly gpuTypesError = signal<string | null>(null);
+  /** Per section of the project page, why its last read failed (the others still show); absent when it answered. */
+  readonly sectionErrors = signal<Partial<Record<"spend" | "machines" | "saves", string>>>({});
   readonly quotes = signal<Readonly<Record<string, Quote>>>({});
   /** The last start refused in words the page can show (startRefusalText), beside its GPU type. */
   readonly startRefusal = signal<{ gpuType: string; text: string } | null>(null);
@@ -337,6 +339,7 @@ export class Store {
         this.machines.value = [];
         this.gpuTypes.value = [];
         this.gpuTypesError.value = null;
+        this.sectionErrors.value = {};
         this.quotes.value = {};
         this.startRefusal.value = null;
         this.paused.value = [];
@@ -441,14 +444,26 @@ export class Store {
     const params = { projectId };
     const gpuTypes = this.gpuTypes.value;
     const staff = this.isStaff.value;
-    const [spend, machines, quotes, prices, memberSaves, teamSaves, managed] = await Promise.all([
-      this.client.call("getSpend", { params }),
-      this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })),
-      Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
+    // (each read answers or fails on its own: what answered is published, a failed section says so, a sign-out
+    // still ends the session, and the round still fails, for the banner and the poll, with the first error)
+    let firstError: unknown = null;
+    const part = <T,>(p: Promise<T>, section?: "spend" | "machines" | "saves"): Promise<{ ok: true; v: T } | { ok: false; section?: string; message: string }> =>
+      p.then(
+        (v) => ({ ok: true as const, v }),
+        (err: unknown) => {
+          if (err instanceof ApiError && err.code === "unauthenticated") throw err;
+          firstError ??= err;
+          return { ok: false as const, ...(section ? { section } : {}), message: err instanceof Error ? err.message : String(err) };
+        },
+      );
+    const [spendP, machinesP, quotesP, pricesP, memberSavesP, teamSavesP, managed] = await Promise.all([
+      part(this.client.call("getSpend", { params }), "spend"),
+      part(this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), "machines"),
+      part(Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } })))),
       // (for the paused providers: a pause can begin or end while the page is open)
-      this.client.call("listGpuTypes", { params }),
-      this.#readSaves(projectId, "member"),
-      this.#readSaves(projectId, "team"),
+      part(this.client.call("listGpuTypes", { params })),
+      part(this.#readSaves(projectId, "member"), "saves"),
+      part(this.#readSaves(projectId, "team"), "saves"),
       staff
         ? Promise.all([
             this.client.call("getProject", { params }),
@@ -460,14 +475,19 @@ export class Store {
     ]);
     if (generation !== this.#generation) return; // navigated meanwhile
     batch(() => {
-      this.meters.value = spend.meters;
-      this.machines.value = machines.items;
+      const errors: Partial<Record<"spend" | "machines" | "saves", string>> = {};
+      for (const r of [spendP, machinesP, memberSavesP, teamSavesP]) if (!r.ok && r.section) errors[r.section as "spend" | "machines" | "saves"] ??= r.message;
+      this.sectionErrors.value = errors;
+      if (spendP.ok) this.meters.value = spendP.v.meters;
       const cut = new Set<string>();
-      if (machines.truncated) cut.add("machines");
-      this.quotes.value = Object.fromEntries(quotes.map((q) => [q.gpuType, q]));
-      this.paused.value = prices.paused;
-      this.#publishSaves(memberSaves);
-      this.#publishSaves(teamSaves);
+      if (machinesP.ok) {
+        this.machines.value = machinesP.v.items;
+        if (machinesP.v.truncated) cut.add("machines");
+      }
+      if (quotesP.ok) this.quotes.value = Object.fromEntries(quotesP.v.map((q) => [q.gpuType, q]));
+      if (pricesP.ok) this.paused.value = pricesP.v.paused;
+      if (memberSavesP.ok) this.#publishSaves(memberSavesP.v);
+      if (teamSavesP.ok) this.#publishSaves(teamSavesP.v);
       if (managed) {
         const [project, members, teams, all] = managed;
         this.project.value = project;
@@ -479,6 +499,7 @@ export class Store {
       }
       this.truncated.value = cut;
     });
+    if (firstError != null) throw firstError;
   }
 
   // ---------------------------------------------------------------- saves

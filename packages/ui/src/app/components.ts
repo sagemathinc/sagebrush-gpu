@@ -288,7 +288,9 @@ export function MachineList({ store }: { store: Store }): VNode {
   return html`<section>
     <h2>Your machines${cut ? ` (${machines.length}+)` : ""}</h2>
     ${cut ? html`<p class="warn small">${`Showing your first ${machines.length} machines; you have more than one page load reads.`}</p>` : null}
-    ${machines.length === 0
+    ${store.sectionErrors.value.machines != null && machines.length === 0
+      ? html`<p class="warn">Your machines couldn't be loaded: ${store.sectionErrors.value.machines}.</p>`
+      : machines.length === 0
       ? html`<p class="muted">None yet. Start one above.</p>`
       : html`<ul class="cards">${machines.map((m) => html`<${MachineCard} key=${m.id} store=${store} machine=${m} labels=${labels} now=${now} />`)}</ul>`}
   </section>`;
@@ -338,6 +340,9 @@ export function ProjectPage({ store, projectId, timers, nav }: { store: Store; p
     <div class="grid">
       ${mine ? html`<${MeterCard} title="Your allocation" meter=${mine} now=${now} mode=${store.billingMode.value} labels=${labels} />` : null}
       ${team ? html`<${MeterCard} title=${`Your ${labels.team}'s allocation`} meter=${team} now=${now} mode=${store.billingMode.value} labels=${labels} />` : null}
+      ${mine == null && team == null && store.sectionErrors.value.spend != null
+        ? html`<section class="card"><h2>Your allocation</h2><p class="warn">It couldn't be loaded: ${store.sectionErrors.value.spend}.</p></section>`
+        : null}
     </div>
     <${PauseBanner} store=${store} nav=${nav} />
     <${StartPanel} store=${store} />

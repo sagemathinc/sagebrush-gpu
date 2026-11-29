@@ -79,7 +79,10 @@ function SavesCard({ store, area, title, list }: { store: Store; area: SnapshotA
 export function SavesSection({ store }: { store: Store }): VNode | null {
   const { member, team } = store.saves.value;
   const labels = store.labels.value;
-  if (member == null && team == null) return null;
+  if (member == null && team == null) {
+    const failed = store.sectionErrors.value.saves;
+    return failed != null ? html`<section class="card"><h2>Your saves</h2><p class="warn">They couldn't be loaded: ${failed}.</p></section>` : null;
+  }
   return html`<div class="saves-areas">
     ${member ? html`<${SavesCard} store=${store} area="member" title="Your saves" list=${member} />` : null}
     ${team ? html`<${SavesCard} store=${store} area="team" title=${`Your ${labels.team}'s saves`} list=${team} />` : null}
