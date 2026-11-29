@@ -580,6 +580,27 @@ for (const point of ["'alloc' AS kind", "AS team_members"]) test(`caps: a cap ra
   await admitted(a.userId);
 });
 
+test("caps: any policy change after the cap read (one the caps don't use) still refuses the write: busy, nothing written", async () => {
+  await policy(ROOMY);
+  const m = await member(FOR(1));
+  const real = w.db;
+  let changed = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!changed && sql.includes("AS team_members")) {
+        changed = true;
+        await policy({ ...ROOMY, idleStopMinutes: 45 });
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(m.userId)), "busy");
+  assert.ok(changed);
+  assert.equal((await machines()).length, 0);
+});
+
 test("caps: a start past a cap is refused before any write is attempted", async () => {
   await policy({});
   const m = await member(FOR(2));
