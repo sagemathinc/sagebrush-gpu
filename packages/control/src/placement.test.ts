@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Offer, OfferQuery, PlacementPolicy, ProviderId } from "@sbgpu/providers";
+import { providerCapForTotal, type Offer, type OfferQuery, type PlacementPolicy, type ProviderId } from "@sbgpu/providers";
 import { listPlacement, type OfferLister } from "./placement.ts";
+import { hourlyPrice } from "./start.ts";
 import { PROVIDER_CALL_DEADLINE_MS } from "./vm.ts";
 
 function offer(o: Partial<Offer>): Offer {
@@ -129,4 +130,24 @@ test("listPlacement: a provider's list of any length, or with entries that aren'
   const junk = [null, 5, "x", undefined, [], offer({ dataCenter: "ok" })] as unknown as Offer[];
   const p = await listPlacement({ listers: { runpod: lister(junk), hyperstack: lister([offer({ provider: "hyperstack", dataCenter: "hs" })]) }, clock: () => 0 }, policy, 1, null);
   assert.deepEqual([p.offers.map((x) => x.offer.dataCenter).sort(), p.unavailableProviders], [["hs", "ok"], []]);
+});
+
+test("placement's price cap and admission's agree at every micro (the ledger's hourly price, both ways)", () => {
+  // (a seeded grid: costs and caps around the rounding edges, at common and odd margins)
+  let x = 12345;
+  const next = () => (x = (x * 1103515245 + 12345) % 2 ** 31);
+  for (const bps of [0, 1, 2500, 3000, 3333, 9999, 10_000]) {
+    for (let i = 0; i < 400; i++) {
+      const cost = next() % 5_000_000;
+      const cap = hourlyPrice(cost, bps) + ((next() % 81) - 40); // (within 40 micros either side of its price)
+      if (cap < 0) continue;
+      const placed = cost <= providerCapForTotal(cap, bps);
+      const admitted = hourlyPrice(cost, bps) <= cap;
+      assert.equal(placed, admitted, `cost ${cost} cap ${cap} bps ${bps}`);
+    }
+  }
+  // the Codex HOLD's two cases
+  assert.equal(hourlyPrice(1_000_000, 3000), 1_300_020);
+  assert.equal(1_000_000 <= providerCapForTotal(1_300_000, 3000), false);
+  assert.equal(1_000_019 <= providerCapForTotal(1_300_020, 3000), hourlyPrice(1_000_019, 3000) <= 1_300_020);
 });

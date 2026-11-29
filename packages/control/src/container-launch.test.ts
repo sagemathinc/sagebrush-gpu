@@ -975,3 +975,25 @@ test("the watchdogs keep to their mode; the container search is a range scan of 
   assert.equal((await launch(c)).terminate_reason, "create-deadline");
   assert.deepEqual((await w.db.all(`SELECT * FROM launches WHERE machine_id = ?`, [v])).map((r) => ({ ...(r as object) })), before);
 });
+
+/** The db, with every termination claim batch failing `n` times (the first statement moves the launch to terminate). */
+function failingClaims(n: number): ContainerEnv["db"] {
+  const db = w.db;
+  return {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("THEN 'terminate'") && n-- > 0 ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+}
+
+test("next-offer only once the refused launch's end is durable: with every claim failing it is unknown (the token still pending), with a claim won it is next-offer (the token used)", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(Infinity) }, req(m)), "unknown");
+  assert.equal((await launch(m)).outcome, "creating");
+  assert.equal((await token(m)).used_ms, null, "the token isn't revoked, so no second offer may start");
+  const m2 = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(1) }, req(m2)), "next-offer", "the second claim try wins");
+  assert.notEqual((await token(m2)).used_ms, null);
+});

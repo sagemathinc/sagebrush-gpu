@@ -22,26 +22,40 @@ export interface PlacementPolicy {
   maxProviderCostPerHour: Micros;
 }
 
-/** priceSplit's total in exact integer arithmetic: p + round-half-up(p * bps / 10_000). */
-function exactTotal(p: bigint, bps: bigint): bigint {
-  return p + (2n * p * bps + 10_000n) / 20_000n;
+/**
+ * The hourly price the ledger charges for a provider cost, in exact integer arithmetic: one full
+ * minute's entry (the cost for 60 s, round-half-up, then priceSplit's margin, round-half-up),
+ * times 60. It is admission's hourlyPrice (entrySplit(p, 60, bps).total * 60) for every cost
+ * admission can price, so placement and admission agree on a cap at every micro.
+ */
+function ledgerHourly(p: bigint, bps: bigint): bigint {
+  const minute = (p * 120n + 3600n) / 7200n;
+  return 60n * (minute + (2n * minute * bps + 10_000n) / 20_000n);
 }
 
+/** The largest provider cost admission can price (costForSeconds multiplies it by 60 in safe integers). */
+const PRICEABLE_COST = BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 60));
+
 /**
- * The largest provider cost per hour whose total with our margin (priceSplit's rounding) is at
- * most `maxTotal`. Exact for every safe integer `maxTotal` and every valid margin: a binary
- * search in BigInt over [0, maxTotal], using that the total never decreases as the cost grows.
+ * The largest provider cost per hour whose price as the ledger charges it (ledgerHourly, which is
+ * admission's hourlyPrice) is at most `maxTotal`, among the costs admission can price. Exact for
+ * every safe integer `maxTotal` and every valid margin: a binary search in BigInt, using that the
+ * price never decreases as the cost grows.
  */
 export function providerCapForTotal(maxTotal: Micros, marginBps: BasisPoints): Micros {
   if (!Number.isSafeInteger(maxTotal) || maxTotal < 0) throw new RangeError(`not a price: ${maxTotal}`);
   if (!isBasisPoints(marginBps)) throw new RangeError(`not a margin in basis points: ${marginBps}`);
   const max = BigInt(maxTotal);
   const bps = BigInt(marginBps);
-  let lo = 0n; // exactTotal(lo) <= max always holds
-  let hi = max + 1n; // exactTotal(hi) > max always holds (the total is at least the cost)
+  // (a minute's cost rounds by at most half a micro, so the price is at least the cost less 30:
+  // no cost above max + 30 fits)
+  const top = max + 30n < PRICEABLE_COST ? max + 30n : PRICEABLE_COST;
+  if (ledgerHourly(top, bps) <= max) return Number(top);
+  let lo = 0n; // ledgerHourly(lo) <= max always holds (it is 0 at 0)
+  let hi = top; // ledgerHourly(hi) > max always holds
   while (hi - lo > 1n) {
     const mid = (lo + hi) / 2n;
-    if (exactTotal(mid, bps) <= max) lo = mid;
+    if (ledgerHourly(mid, bps) <= max) lo = mid;
     else hi = mid;
   }
   return Number(lo);

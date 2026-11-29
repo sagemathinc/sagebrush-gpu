@@ -423,9 +423,11 @@ const ABANDON_CLAIM_TRIES = 2;
  * later (the watchdog, at the latest at the create deadline) ends them by id. Only if nothing can
  * be written are they ended here, each dropped only once its exact status reads terminated
  * (nothing else could ever find a pod that no list shows by the name). Throws HeldPodsUnknown
- * with the ids it could neither record nor confirm gone.
+ * with the ids it could neither record nor confirm gone. Returns whether it won the claim, so the
+ * launch's termination (and its token's revocation) is durable; false if another caller holds it,
+ * every claim failed, or there was no row.
  */
-export async function abandonContainer(env: ContainerEnv, machineId: string, incarnation: number, reason: ContainerReason, heldIds: readonly string[] = []): Promise<void> {
+export async function abandonContainer(env: ContainerEnv, machineId: string, incarnation: number, reason: ContainerReason, heldIds: readonly string[] = []): Promise<boolean> {
   for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {
     let r: ContainerRow | null;
     try {
@@ -433,11 +435,11 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     } catch {
       continue;
     }
-    if (!r) return;
-    if (await terminateContainerAttempt(env, r, reason, heldIds)) return;
+    if (!r) return false;
+    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;
   }
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
-  if (held.length === 0) return;
+  if (held.length === 0) return false;
   try {
     await env.db.batch(
       held.map((id) => ({
@@ -445,7 +447,7 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
         params: [machineId, incarnation, id],
       })),
     );
-    return;
+    return false;
   } catch {
     // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
   }
@@ -457,6 +459,7 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     if (s === "unavailable" || s.providerMachineId !== id || s.state !== "terminated") left.push(id);
   }
   if (left.length > 0) throw new HeldPodsUnknown(machineId, incarnation, left);
+  return false;
 }
 
 export interface ContainerLaunch {
@@ -487,7 +490,9 @@ const DEFINITIVE_REFUSALS: ReadonlySet<ProviderErrorKind> = new Set([...NEXT_OFF
  * the id and the accrual are recorded. "unknown": the create's outcome is unknown (the row stays
  * creating; at its create deadline the watchdog finds any pod by its name). "next-offer": the
  * provider definitively refused this offer (NEXT_OFFER_KINDS) and named no pod; the launch is
- * ended as for "abandoned", and the caller may try another offer as a new admitted machine.
+ * ended as for "abandoned", and the caller may try another offer as a new admitted machine, but
+ * only once the launch's termination claim (with its token's revocation) is written; if that
+ * claim couldn't be won, it is "unknown" instead.
  * "abandoned": the create failed definitively otherwise, or its pod was refused; the launch is
  * ended (token revoked first), its pod once its accrual is open (the watchdog retries). Anything
  * the provider didn't answer definitively (a timeout, a lost or malformed reply, a 5xx, an error
@@ -541,8 +546,11 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
-    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
-    return NEXT_OFFER_KINDS.has(e.kind) ? "next-offer" : "abandoned";
+    const claimed = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
+    // another offer only once this launch's end is durable (its claim won, its token revoked):
+    // otherwise its token stays pending until the create deadline, and no second start may race it
+    return claimed ? "next-offer" : "unknown";
   }
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
   await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id]);
