@@ -1,4 +1,4 @@
-// The D1 runtime contract for 0034 and the machine reads: on the repo's pinned local D1 (Miniflare),
+// The D1 runtime contract for 0035 and the machine reads: on the repo's pinned local D1 (Miniflare),
 // a machine admitted by the real admission is listed and read through the real routes (their
 // ledger sums on D1, where a sum past the safe integer range comes back as a plain number, so
 // control's exactSum is what refuses it), and a stop record takes its row once, refuses what its CHECKs refuse, and is
@@ -41,7 +41,7 @@ const failure = async (p: Promise<unknown>): Promise<string> => {
   return "(no failure)";
 };
 
-test("on D1: an admitted machine is listed and read through the routes, and its stop record holds 0034's rules", async () => {
+test("on D1: an admitted machine is listed and read through the routes, and its stop record holds 0035's rules", async () => {
   await addMember(w, "a@example.com", "member", { allocation: 50_000_000 });
   const cookie = await signIn(w, "a@example.com");
   const userId = (await db.all<{ id: string }>(`SELECT id FROM users WHERE email = 'a@example.com'`))[0]!.id;

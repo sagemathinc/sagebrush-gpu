@@ -1,6 +1,6 @@
 // The machine reads and stops (machines.ts): who sees which machine, the machine view, the stop's
 // mark (one batch with the machine leaving running and the record of who asked), its
-// idempotence and races, stop-all, and 0034. Mock-only: nothing calls a provider.
+// idempotence and races, stop-all, and 0035. Mock-only: nothing calls a provider.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { entrySplit, newId, type Machine } from "@sbgpu/api";
@@ -262,7 +262,7 @@ test("stop-all: staff only; marks every live machine of the project, skipping th
   assert.deepEqual((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} })).json.stopping, [], "again: nothing left to stop");
 });
 
-test("schema (0034): a stop record is never changed; a skipped save needs staff", async () => {
+test("schema (0035): a stop record is never changed; a skipped save needs staff", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   const ins = (staff: number, skip: number) => w.db.batch([stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, ?, ?, ?)`, id, staff, skip, T0)]);
