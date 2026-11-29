@@ -7645,13 +7645,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9060,5 +9060,209 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-key guard"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      return r.by_staff === 1 ? \"manager\" : \"user\";",
+  "new": "      return \"user\";",
+  "note": "a staff stop reads as the member's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"idle-stop\":\n      return \"idle\";",
+  "new": "    case \"idle-stop\":\n      return \"watchdog\";",
+  "note": "idle reason"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"hard-stop\":\n      return \"budget\";",
+  "new": "    case \"hard-stop\":\n      return \"watchdog\";",
+  "note": "budget reason"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"pod-exited\":\n      return \"provider\";",
+  "new": "    case \"pod-exited\":\n      return \"watchdog\";",
+  "note": "provider reasons"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.state !== \"failed\" || r.first_running_ms !== null || r.first_active_ms !== null) return null;",
+  "new": "  if (r.state !== \"failed\") return null;",
+  "note": "a start failure for one that ran"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.terminate_reason === \"create-deadline\") return \"createDeadline\";",
+  "new": "",
+  "note": "create deadline failure dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    stopReason: ended || r.state === \"stopping\" ? stopReasonOf(r) : null,",
+  "new": "    stopReason: stopReasonOf(r),",
+  "note": "a reason while still running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    finalSaveIncomplete: ended && started !== null && r.terminate_reason !== null,",
+  "new": "    finalSaveIncomplete: ended && r.terminate_reason !== null,",
+  "note": "incomplete save for one that never ran"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,",
+  "new": "    stoppedAt: null,",
+  "note": "stoppedAt dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,",
+  "new": "    maxSessionEndsAt: r.max_end_ms !== null ? toIso(r.max_end_ms) : null,",
+  "note": "max session shown once ended"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    terminalAvailable: r.state === \"running\" && r.enrolled === 1,",
+  "new": "    terminalAvailable: r.state === \"running\",",
+  "note": "terminal before enrolment"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : entrySplit(r.rate, 3600, r.margin_bps),",
+  "new": "    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : entrySplit(r.rate, 3600, 0),",
+  "note": "price without margin"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,",
+  "new": "       0 AS spent_total,",
+  "note": "spent dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "     LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation",
+  "new": "     LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation + 1",
+  "note": "the wrong incarnation's launch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!r || r.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");",
+  "new": "  if (!r) throw new HttpError(\"notFound\", \"no such machine\");",
+  "note": "a deleted machine visible"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!isStaff(ctx) && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw",
+  "new": "  if (false && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw",
+  "note": "another member's machine visible"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, \"assistant\");",
+  "new": "const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, \"manager\");",
+  "note": "assistants not staff"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (typeof s !== \"boolean\") throw new HttpError(\"badRequest\", \"save must be true or false\");\n",
+  "new": "",
+  "note": "save unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!s && !projectRoleAtLeast(ctx.projectRole as ProjectRole, \"manager\")) throw",
+  "new": "  if (!s && !projectRoleAtLeast(ctx.projectRole as ProjectRole, \"assistant\")) throw",
+  "note": "assistant may skip the save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return r.state === \"starting\" ? abandonStart(db, r.id, r.incarnation) : false;",
+  "new": "    return false;",
+  "note": "an admitted start not abandoned"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n      stopMachineStmt",
+  "new": "      stopMachineStmt",
+  "note": "the mark's guard dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      stopMachineStmt(r.id, r.incarnation),\n",
+  "new": "",
+  "note": "the machine stays running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),",
+  "new": "byStaff ? 1 : 0, 0, nowMs),",
+  "note": "skip_save not recorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.launch_mode !== \"container\") throw new HttpError",
+  "new": "  if (false) throw new HttpError",
+  "note": "a VM marked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (all !== null && all !== \"1\") throw new HttpError(\"badRequest\", \"all must be 1\");",
+  "new": "",
+  "note": "all unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (all === \"1\" && !isStaff(ctx)) throw new HttpError(\"forbidden\", \"only staff may list every machine\");",
+  "new": "",
+  "note": "members list everyone's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (cursor !== null && !CURSOR.test(cursor)) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "",
+  "note": "cursor unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return json(200, { items: page.map(machineView), next: rows.length > MACHINES_PAGE_SIZE ? page.at(-1)!.id : null });",
+  "new": "    return json(200, { items: page.map(machineView), next: null });",
+  "note": "no next page"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "export const MACHINES_PAGE_SIZE = 100;",
+  "new": "export const MACHINES_PAGE_SIZE = 101;",
+  "note": "page size"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const { db, now } = ctx.deps;\n    const skip = !saveFlag(ctx);\n    const projectId",
+  "new": "    const { db, now } = ctx.deps;\n    const skip = false;\n    const projectId",
+  "note": "stop-all save flag ignored"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome IS NULL OR (l.mode = 'container' AND l.outcome IN",
+  "new": "(l.outcome IS NULL OR (l.outcome IN",
+  "note": "VMs fill the stop-all batch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);",
+  "new": "      await stopOne(db, r, t, true, skip); stopping.push(r.id);",
+  "note": "stop-all reports the unstopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "total: exactSum(r.spent_total) },",
+  "new": "total: Number(r.spent_total) },",
+  "note": "a machine's spent read as a number"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "       (SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,",
+  "new": "       0 AS spent_provider,",
+  "note": "provider cost spent dropped"
  }
 ]
