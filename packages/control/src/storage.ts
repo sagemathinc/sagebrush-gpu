@@ -120,7 +120,13 @@ export const STORAGE_HANDLERS: Handlers = {
       ),
     ]);
     if (recorded[0]?.changes !== 1) {
-      if (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs)) throw TOO_SOON();
+      // (which guard: the machine moved on first, whatever else happened; else another mint was recorded)
+      const still = await deps.db.all(
+        `SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+         WHERE m.id = ? AND m.incarnation = ? AND m.state = ?`,
+        [c.mch, incarnation, m.state],
+      );
+      if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
     }
     const out: AgentStorageCredentialsResponse = {

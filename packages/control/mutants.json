@@ -9159,8 +9159,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      if (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs)) throw TOO_SOON();\n      throw refused",
-  "new": "      throw refused",
+  "old": "      if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();\n",
+  "new": "",
   "note": "a lost race answered invalidState"
  },
  {
@@ -9174,5 +9174,17 @@
   "old": "      purpose: purpose as StoragePurpose,",
   "new": "      purpose: \"restore\",",
   "note": "the answered purpose not the asked one"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (still.length === 1 && (await tooSoon(",
+  "new": "      if ((await tooSoon(",
+  "note": "a stop during the mint answered rateLimited"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS;",
+  "note": "a shorter renewal window"
  }
 ]

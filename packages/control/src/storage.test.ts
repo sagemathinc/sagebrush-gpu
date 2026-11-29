@@ -171,7 +171,9 @@ test("a state change during the mint (running to saving, the launch still enroll
 test("one live credential per purpose (SEC C1): a repeat is rateLimited with nothing minted; one within the renewal window is minted", async () => {
   const m = await machine();
   assert.equal((await ask(m.token, { incarnation: 1, purpose: "save" })).status, 200);
-  for (const at of [T0, T0 + 60_000, T0 + STORAGE_CREDENTIAL_TTL_MS - RENEW_WITHIN_MS - 1]) {
+  // (the renewal window, as a literal: 15 minutes less 90 s is 13 min 30 s)
+  assert.equal(RENEW_WITHIN_MS, 90_000);
+  for (const at of [T0, T0 + 60_000, T0 + 810_000 - 1]) {
     w.clock.t = at;
     const r = await ask(m.token, { incarnation: 1, purpose: "save" });
     assert.deepEqual([r.status, r.json.error?.code], [429, "rateLimited"], String(at - T0));
@@ -179,7 +181,7 @@ test("one live credential per purpose (SEC C1): a repeat is rateLimited with not
   assert.equal(minted, 1, "a refused repeat mints nothing");
   // (another purpose has its own)
   assert.equal((await ask(m.token, { incarnation: 1, purpose: "restore" })).status, 200);
-  w.clock.t = T0 + STORAGE_CREDENTIAL_TTL_MS - RENEW_WITHIN_MS;
+  w.clock.t = T0 + 810_000;
   const renewed = await ask(m.token, { incarnation: 1, purpose: "save" });
   assert.equal(renewed.status, 200, "within the renewal window");
   assert.deepEqual((await mints()).map((x) => x.purpose), ["save", "restore", "save"]);
@@ -198,6 +200,22 @@ test("one live credential per purpose, racing (SEC C1): a mint recorded meanwhil
   const r = await ask(m.token, { incarnation: 1, purpose: "save" });
   assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [429, "rateLimited", false]);
   assert.equal((await mints()).length, 1);
+});
+
+test("a stop marked during the mint while another request records its own: invalidState, not rateLimited (the machine moved on)", async () => {
+  let token = "";
+  let id = "";
+  let raced = false;
+  await setup(storage({ during: async () => {
+    if (raced) return;
+    raced = true;
+    assert.equal((await ask(token, { incarnation: 1, purpose: "save" })).status, 200, "the other request");
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, id)]);
+  } }));
+  const m = await machine();
+  [token, id] = [m.token, m.id];
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
 });
 
 test("schema (0036): a mint record is never changed or removed, lives at most an hour, and holds no secret column", async () => {
