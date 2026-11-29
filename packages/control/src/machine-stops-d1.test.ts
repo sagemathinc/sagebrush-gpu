@@ -2,7 +2,7 @@
 // a machine admitted by the real admission is listed and read through the real routes (their
 // ledger sums on D1, where a sum past the safe integer range comes back as a plain number, so
 // control's exactSum is what refuses it), and a stop record takes its row once, refuses what its CHECKs refuse, and is
-// never changed: the texts the rows match reach the caller from D1 as from the sqlite harness.
+// never changed, removed or replaced: the texts the rows match reach the caller from D1 as from the sqlite harness.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { newId, type Offer } from "@sbgpu/api";
@@ -59,7 +59,9 @@ test("on D1: an admitted machine is listed and read through the routes, and its 
   assert.match(await failure(ins(0, 1)), /CHECK constraint failed/, "a skipped save needs staff");
   assert.match(await failure(ins(2, 0)), /CHECK constraint failed/);
   await ins(0, 0);
-  assert.match(await failure(ins(1, 0)), /UNIQUE|PRIMARY/, "once per incarnation");
+  assert.match(await failure(ins(1, 0)), /a kept row is never replaced/, "once per incarnation");
+  assert.match(await failure(db.batch([stmt(`DELETE FROM machine_stops WHERE machine_id = ?`, a.machineId)])), /a stop request is never removed/);
+  assert.match(await failure(db.batch([stmt(`INSERT OR REPLACE INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 1, 1, ?)`, a.machineId, T0)])), /a kept row is never replaced/);
   assert.match(await failure(db.batch([stmt(`UPDATE machine_stops SET by_staff = 1 WHERE machine_id = ?`, a.machineId)])), /a stop request is never changed/);
 });
 

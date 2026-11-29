@@ -262,15 +262,17 @@ test("stop-all: staff only; marks every live machine of the project, skipping th
   assert.deepEqual((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} })).json.stopping, [], "again: nothing left to stop");
 });
 
-test("schema (0035): a stop record is never changed; a skipped save needs staff", async () => {
+test("schema (0035): a stop record is never changed, removed or replaced; a skipped save needs staff", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   const ins = (staff: number, skip: number) => w.db.batch([stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, ?, ?, ?)`, id, staff, skip, T0)]);
   await assert.rejects(ins(0, 1), /CHECK/);
   await assert.rejects(ins(2, 0), /CHECK/);
   await ins(0, 0);
-  await assert.rejects(ins(1, 0), /UNIQUE|PRIMARY/);
+  await assert.rejects(ins(1, 0), /a kept row is never replaced/);
   await assert.rejects(w.db.batch([stmt(`UPDATE machine_stops SET by_staff = 1 WHERE machine_id = ?`, id)]), /never changed/);
+  await assert.rejects(w.db.batch([stmt(`DELETE FROM machine_stops WHERE machine_id = ?`, id)]), /never removed/);
+  await assert.rejects(w.db.batch([stmt(`INSERT OR REPLACE INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 1, 1, ?)`, id, T0)]), /a kept row is never replaced/);
 });
 
 test("view: why it stopped, from the launch's reason and who asked; why it never started, only for a machine that failed before it ran", () => {
