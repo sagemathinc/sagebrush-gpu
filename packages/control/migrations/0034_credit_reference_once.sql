@@ -12,7 +12,8 @@
 --
 -- All or nothing, as 0006: the guard is the only statement whose success depends on the data, and it runs
 -- first. It refuses a database where an operator's credit reference would take a reserved prefix once
--- normalized (' stripe:pi_7' as 'STRIPE:PI_7', with no payment behind it), has a NUL (checked on its bytes: GLOB
+-- normalized (' stripe:pi_7' as 'STRIPE:PI_7', with no payment behind it) or 0006's opening-balance text
+-- (which addOrgCredit refuses too), has a NUL (checked on its bytes: GLOB
 -- and SQLite's string functions stop at one, so they can't see what follows), a character outside printable ASCII
 -- and ASCII whitespace or is empty after normalizing, or where one organization would have two credits with
 -- one reference (as stored, or once normalized). (Nine passes collapse any whitespace run of up to 512; 0006's
@@ -25,8 +26,9 @@ SELECT CASE
     AND upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = '')
   THEN json('refused: a credit reference is empty once normalized')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
-    AND lower(substr(ltrim(reference, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), 1, 7)) IN ('stripe:', 'manual:'))
-  THEN json('refused: a credit reference would take a reserved prefix once normalized')
+    AND (lower(substr(ltrim(reference, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), 1, 7)) IN ('stripe:', 'manual:')
+      OR upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))
+  THEN json('refused: a credit reference would take a reserved prefix, or the opening balance''s text, once normalized')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit'
     GROUP BY org_id, CASE WHEN substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' THEN upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) ELSE reference END HAVING COUNT(*) > 1)
   THEN json('refused: an organization would have two credits with one reference')

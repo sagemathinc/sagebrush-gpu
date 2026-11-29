@@ -9198,7 +9198,7 @@
  },
  {
   "file": "migrations/0034_credit_reference_once.sql",
-  "old": "  THEN json('refused: a credit reference would take a reserved prefix once normalized')",
+  "old": "  THEN json('refused: a credit reference would take a reserved prefix, or the opening balance''s text, once normalized')",
   "new": "  THEN NULL",
   "note": "0034 normalizes into a reserved prefix"
  },
@@ -9213,5 +9213,11 @@
   "old": " OR instr(CAST(reference AS BLOB), x'00') > 0)`",
   "new": ")`",
   "note": "the preflight misses a NUL"
+ },
+ {
+  "file": "migrations/0034_credit_reference_once.sql",
+  "old": "      OR upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
+  "new": "      OR 0))",
+  "note": "0034 keeps a legacy operator credit under the opening balance's text"
  }
 ]

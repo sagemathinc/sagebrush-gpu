@@ -195,6 +195,10 @@ test("G02-2: a reference written only by code (stripe:, manual:, 0006's opening 
 
 test("G02-2 upgrade: an operator credit stored before 0034 under the opening balance's reference can't be credited again", async () => {
   const OPENING = "opening balance: project budgets before credit accounting";
+  // (in another case or spacing, 0034 refuses it: once normalized it would be a second opening-balance key)
+  for (const typed of [OPENING.toUpperCase(), " Opening  balance: project budgets before credit accounting\t"]) {
+    assert.throws(() => creditsBefore0034([[ORG_A, 5, typed]]), /malformed JSON/, JSON.stringify(typed));
+  }
   const db = creditsBefore0034([[ORG_A, 5_000_000_000, OPENING]]);
   await assert.rejects(addOrgCredit(db, ORG_A, 5_000_000_000, OPENING, T0), /reserved/);
   const o = await db.all<{ t: number }>(`SELECT total_credit AS t FROM orgs WHERE id = ?`, [ORG_A]);
