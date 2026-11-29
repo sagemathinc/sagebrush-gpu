@@ -388,6 +388,10 @@ test("who's spending: a team meter's line per member (former ones marked), their
   assert.deepEqual([u.members, u.other], [[{ memberId: e, former: false, spent: 5 * minute, running: [L4(me)] }, { memberId: c, former: false, spent: minute, running: [] }], 0]);
   const own = await meterOf(await allocOf(a), at);
   assert.deepEqual(["members" in own, "other" in own], [false, false]);
+  // (staff's unrestricted read gives each allocation exactly its own meter: c's spend on two team
+  // allocations stays on each, and each machine counts only against its own allocation)
+  const all = await meters(w.db, w.projectId, at, null);
+  for (const x of [m, u, own]) assert.deepEqual(all.find((y) => y.allocationId === x.allocationId), x, x.allocationId);
 });
 
 test("who's spending: a former member's billed spend, a current member running, and an adjustment: both lines, the former marked, other the adjustment", async () => {

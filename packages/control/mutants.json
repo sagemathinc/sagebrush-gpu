@@ -9351,12 +9351,6 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "(? IS NULL OR m.allocation_id IN (SELECT value FROM json_each(?)))",
-  "new": "(? IS NULL OR 1 OR ? IS NULL)",
-  "note": "an unwanted allocation's machines held"
- },
- {
-  "file": "src/spend.ts",
   "old": "(? IS NULL OR e.allocation_id IN (SELECT value FROM json_each(?)))",
   "new": "(? IS NULL OR 1 OR ? IS NULL)",
   "note": "who's spending summed for unwanted allocations"
