@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # (the first parent too: the migration-order check compares this commit with it)
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -18,3 +21,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: bash scripts/check.sh
+      # (a migration added at or below the base's highest is refused: renumber it, per the Nov 28 ruling)
+      - run: node scripts/check-migration-order.ts
