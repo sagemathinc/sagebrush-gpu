@@ -226,13 +226,13 @@ test("revocation in the claim: a running or saving machine whose launch was mark
 });
 
 test("revocation leaves a starting machine for the start path (no workspace or page tokens yet), a machine at another incarnation, and a VM's", async () => {
-  // a pod never enrolled: ended at its connect deadline; the machine stays starting through the
-  // revocation, and fails once the launch is confirmed terminated (it never ran; its liability is released)
+  // a pod never enrolled: ended at its connect deadline; the machine stays starting throughout
   const s = await container("issued");
   w.clock.t = T0 + 1000 + CONNECT_WINDOW_MS + 1;
   const seen = watchRevocation(s.machineId);
   assert.equal(await runContainerWatchdog(cenv()), 1);
   assert.deepEqual(seen, [[true, "starting"]]);
+  // (starting until the pod is confirmed gone; then the terminated batch fails it, releasing its liability)
   assert.deepEqual([(await launch(s.machineId)).outcome, await machineState(s.machineId)], ["terminated", "failed"]);
   // the machine moved on to another incarnation: the old launch's end leaves it running
   const o = await container();
