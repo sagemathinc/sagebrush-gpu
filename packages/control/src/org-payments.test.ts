@@ -179,7 +179,7 @@ test("P2 and D4: a stripe: credit event needs its org payment, for the same org 
   assert.throws(() => raw("cre_x1", ORG_A, $(500_000), "stripe:pi_9"), /needs its org payment/, "no backing row");
   assert.throws(() => raw("cre_x2", ORG_B, $(1), "stripe:pi_1"), /once|needs its org payment/, "another org");
   for (const r of ["manual:1", "Manual:1", "STRIPE:pi_1", "Stripe:pi_1"]) assert.throws(() => raw(`cre_${r.length}${r[0]}`, ORG_A, $(1), r), /needs its org payment|manual/, r);
-  assert.throws(() => raw("cre_x3", ORG_A, $(1), "stripe:pi_1"), /credits once/, "a second credit for one object");
+  assert.throws(() => raw("cre_x3", ORG_A, $(1), "stripe:pi_1"), /credits once|used once per organization/, "a second credit for one object");
   // a backing row with no credit event yet: another org, another amount and manual: are each refused; then the right one passes
   db.raw.prepare(`INSERT INTO org_payment_txns (txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES ('txn_6', ?, 'pi_6', 600, 0, ?)`).run(ORG_A, T);
   db.raw.prepare(`INSERT INTO org_payments (org_id, kind, stripe_key, gross, fee, credit, via, created_ms) VALUES (?, 'card_credit', 'pi_6', 600, 0, 600, 'event', ?)`).run(ORG_A, T);
@@ -205,7 +205,7 @@ test("SEC on d4.3: credit events are never updated, deleted or replaced, by id o
   assert.throws(() => db.raw.exec(`UPDATE credit_events SET amount = amount + 1`), /never updated/);
   assert.throws(() => db.raw.exec(`DELETE FROM credit_events`), /never deleted/);
   assert.throws(() => db.raw.prepare(`INSERT OR REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 1, 'PO 1', ?)`).run(id, ORG_A, T), /never replaced/, "by id");
-  assert.throws(() => db.raw.prepare(`INSERT OR REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('cre_new', ?, 'credit', ?, 'stripe:pi_1', ?)`).run(ORG_A, $(1), T), /credits once/, "by reference");
+  assert.throws(() => db.raw.prepare(`INSERT OR REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('cre_new', ?, 'credit', ?, 'stripe:pi_1', ?)`).run(ORG_A, $(1), T), /credits once|used once per organization/, "by reference");
   assert.equal(credits().length, 1);
 });
 

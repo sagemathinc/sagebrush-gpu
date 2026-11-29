@@ -106,7 +106,7 @@ test("G02-2: the migration refuses a database where one organization already has
     () =>
       sqliteDb({
         upgrade: {
-          at: "0029",
+          at: "0034",
           seed(raw) {
             raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES ('org_aaaaaaaaaaaaaaaaaaaa', 'Old', 'resold', 0, 0)`).run();
             for (const id of ["cre_1", "cre_2"]) raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, 'org_aaaaaaaaaaaaaaaaaaaa', 'credit', 5, 'WIRE-1', 0)`).run(id);
@@ -117,17 +117,23 @@ test("G02-2: the migration refuses a database where one organization already has
   );
 });
 
-/** A database at 0029 over credits stored before it: each [org, amount, reference], the org's balances their sum. */
-function creditsBefore0029(credits: readonly (readonly [string, number, string])[]) {
+/** A database at 0034 over credits stored before it: each [org, amount, reference], the org's balances their sum. */
+function creditsBefore0034(credits: readonly (readonly [string, number, string])[]) {
   return sqliteDb({
     upgrade: {
-      at: "0029",
+      at: "0034",
       seed(raw) {
         for (const org of new Set(credits.map(([o]) => o))) {
           const sum = credits.filter(([o]) => o === org).reduce((a, [, n]) => a + n, 0);
           raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, unassigned_credit, total_credit, created_ms) VALUES (?, 'Old', 'resold', 0, ?, ?, 0)`).run(org, sum, sum);
         }
         for (const [i, [org, amount, reference]] of credits.entries()) {
+          // (a stripe: credit is written with its org payment, as 0027 requires: its transaction and its payment first)
+          if (reference.startsWith("stripe:")) {
+            const key = reference.slice(7);
+            raw.prepare(`INSERT INTO org_payment_txns (txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES (?, ?, ?, ?, 0, 0)`).run(`txn_old${i}`, org, key, amount);
+            raw.prepare(`INSERT INTO org_payments (org_id, kind, stripe_key, gross, fee, credit, via, created_ms) VALUES (?, ?, ?, ?, 0, ?, 'event', 0)`).run(org, key.startsWith("pi_") ? "card_credit" : "invoice_credit", key, amount, amount);
+          }
           raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, ?, 0)`).run(`cre_old${i}`, org, amount, reference);
         }
       },
@@ -137,8 +143,8 @@ function creditsBefore0029(credits: readonly (readonly [string, number, string])
 const ORG_A = "org_aaaaaaaaaaaaaaaaaaaa";
 const ORG_B = "org_bbbbbbbbbbbbbbbbbbbb";
 
-test("G02-2 upgrade: 0029 normalizes the credit references already stored, so typing one again is a replay, not a second credit", async () => {
-  const db = creditsBefore0029([
+test("G02-2 upgrade: 0034 normalizes the credit references already stored, so typing one again is a replay, not a second credit", async () => {
+  const db = creditsBefore0034([
     [ORG_A, 5_000_000_000, " wire\t 7 "],
     [ORG_A, 3, "stripe:in_lower"],
     [ORG_B, 5_000_000_000, "wire 7"],
@@ -154,15 +160,15 @@ test("G02-2 upgrade: 0029 normalizes the credit references already stored, so ty
   assert.throws(() => db.raw.prepare(`UPDATE credit_events SET reference = 'X' WHERE id = 'cre_old0'`).run(), /never updated/);
 });
 
-test("G02-2 upgrade: 0029's SQL normalization is normalizeCreditReference's, over ASCII references", () => {
+test("G02-2 upgrade: 0034's SQL normalization is normalizeCreditReference's, over ASCII references", () => {
   const typed = ["inv-1", " PO\t77 \n", "a\u000bb\fc\rd", "  Wire   2026 - 001  ", "x", "Mixed Case\t\t\tTabs", " ".repeat(98) + "z" + "\t".repeat(98) + "y", "~!@#$%^&*()_+{}|:\"<>?`-=[]\;',./"];
-  const db = creditsBefore0029(typed.map((t, i) => [`org_${String(i).padStart(20, "c")}`, 1, t] as const));
+  const db = creditsBefore0034(typed.map((t, i) => [`org_${String(i).padStart(20, "c")}`, 1, t] as const));
   const stored = db.raw.prepare(`SELECT reference FROM credit_events ORDER BY id`).all().map((r) => r.reference);
   assert.deepEqual(stored, typed.map(normalizeCreditReference));
 });
 
-test("G02-2 upgrade: 0029 refuses, for a human, references that would collide once normalized, or that it can't normalize exactly", () => {
-  const refused = (credits: readonly (readonly [string, number, string])[]) => assert.throws(() => creditsBefore0029(credits), /malformed JSON/, JSON.stringify(credits));
+test("G02-2 upgrade: 0034 refuses, for a human, references that would collide once normalized, or that it can't normalize exactly", () => {
+  const refused = (credits: readonly (readonly [string, number, string])[]) => assert.throws(() => creditsBefore0034(credits), /malformed JSON/, JSON.stringify(credits));
   refused([[ORG_A, 5, "WIRE 7"], [ORG_A, 5, " wire  7"]]);
   refused([[ORG_A, 5, "wire\t7"], [ORG_A, 9, "Wire 7 "]]);
   refused([[ORG_A, 5, "WIRE 7"]]);
@@ -173,7 +179,7 @@ test("G02-2 upgrade: 0029 refuses, for a human, references that would collide on
   refused([[ORG_A, 5_000_000_000, "ab\u0000\u00e9"]]);
   refused([[ORG_A, 5, "WIRE\u0000"]]);
   // the same two in different organizations are fine
-  creditsBefore0029([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
+  creditsBefore0034([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
 });
 
 test("addOrgCredit: operators add credit, recorded; refused without a valid amount, reference or org", async () => {
