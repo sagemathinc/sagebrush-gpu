@@ -4525,7 +4525,13 @@
  },
  {
   "file": "src/view.ts",
-  "old": "  setupFailed: \"it started but didn't finish setting up\",",
+  "old": "  setupFailed: \"its setup couldn't be completed\",",
   "new": "  setupFailed: \"the provider couldn't start this GPU\","
+ },
+ {
+  "file": "src/view.ts",
+  "old": "return m.startFailure ? \"Didn't start\" : \"Failed\";",
+  "new": "return m.startFailure && m.startFailure !== \"providerRefused\" ? \"Didn't start\" : \"Failed\";",
+  "note": "a provider refusal labelled Failed"
  }
 ]
