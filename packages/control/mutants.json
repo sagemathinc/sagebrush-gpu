@@ -9108,5 +9108,11 @@
   "old": "...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...VM_HANDLERS",
   "new": "...PROJECT_HANDLERS, ...VM_HANDLERS",
   "note": "the snapshot handlers not wired"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND ? IS NOT NULL AND m.status = 'active'",
+  "note": "another member's row answers for the caller"
  }
 ]

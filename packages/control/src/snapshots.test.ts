@@ -37,6 +37,21 @@ test("snapshots: the team area is the caller's current team's: notFound with no 
   assert.deepEqual(r.json.items, []);
 });
 
+test("snapshots: the team area follows the caller's own membership, not another member's (one with a team, one without, one project)", async () => {
+  const a = await person(w, "has-team@example.com", "member");
+  const b = await person(w, "no-team@example.com", "member");
+  const team = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, a.memberId),
+  ]);
+  const yes = await list(a.cookie, "?area=team");
+  const no = await list(b.cookie, "?area=team");
+  assert.deepEqual([yes.res.status, yes.json.items], [200, []]);
+  assert.equal(no.res.status, 404);
+  assert.deepEqual(no.json.error, { code: "notFound", message: SNAPSHOT_REFUSALS.notFound.message });
+});
+
 test("snapshots: the area must be member or team, in the contract's words; staff see only their own areas too", async () => {
   const a = await person(w, "a@example.com", "member");
   for (const q of ["", "?area=", "?area=all", "?area=MEMBER", "?area=member&area=team"]) {
