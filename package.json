@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc -b",
     "test": "node --test --test-reporter=dot \"packages/*/src/**/*.test.ts\"",
-    "check": "bash scripts/check.sh"
+    "check": "bash scripts/check.sh",
+    "dev:local": "node packages/control/dev/local.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260702.1",
