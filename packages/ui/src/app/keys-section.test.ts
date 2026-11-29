@@ -31,6 +31,7 @@ const KEY = "sk_live_ZQX9!kq~unique";
 async function keysPage(email = EMAILS.owner) {
   const t = await controllable(email);
   const b = t.demo.backend;
+  b.keyProvidersTaken = ["shadeform", "hyperstack", "vast"]; // (these rows were written for three key providers)
   const user = (e: string) => [...b.users.values()].find((u) => u.email === e)!;
   const orgA = b.addOrg("Own keys org", 0, 1_000_000_000, "byok");
   const orgB = b.addOrg("Second keys org", 0, 1_000_000_000, "byok");

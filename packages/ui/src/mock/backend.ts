@@ -130,7 +130,7 @@ export const MAX_TEAM_NAME_LENGTH = 100;
 export const PAGE_SIZE = MEMBERS_PAGE;
 
 /** The providers the mock takes keys for (RunPod only with MockBackendOptions.runpodKeys). */
-export const MOCK_KEY_PROVIDERS: readonly ProviderId[] = Object.freeze(["shadeform", "hyperstack", "vast"]);
+export const MOCK_KEY_PROVIDERS: readonly ProviderId[] = Object.freeze(["shadeform", "vast"]);
 /** Machines in these states still run at the provider (the removal warning counts them). */
 const PROVIDER_LIVE_STATES: ReadonlySet<MachineState> = new Set<MachineState>(["starting", "running", "saving", "stopping"]);
 
@@ -324,6 +324,8 @@ export class MockBackend {
   mockAuthenticatorCode = "246810";
   /** Take keys for RunPod too: a test flag only, until RunPod's own launch gate (the injected-key probe) is decided. */
   runpodKeys = false;
+  /** The providers the mock takes keys for (besides RunPod's switch): the demo's, or a test's own. */
+  keyProvidersTaken: readonly ProviderId[] = MOCK_KEY_PROVIDERS;
 
   constructor(options: MockBackendOptions = {}) {
     const start = options.startMs ?? Date.parse("2027-02-01T09:00:00.000Z");
@@ -337,7 +339,7 @@ export class MockBackend {
 
   /** The providers this mock takes keys for. */
   get #keyProviders(): readonly ProviderId[] {
-    return this.runpodKeys ? [...MOCK_KEY_PROVIDERS, "runpod"] : MOCK_KEY_PROVIDERS;
+    return this.runpodKeys ? [...this.keyProvidersTaken, "runpod"] : this.keyProvidersTaken;
   }
 
   // ---------------------------------------------------------------- clock

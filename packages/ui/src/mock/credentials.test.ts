@@ -16,6 +16,7 @@ const KEY = "sk_live_Q7f!x~K3";
 function setup() {
   const demo = seedDemo();
   const b = demo.backend;
+  b.keyProvidersTaken = ["shadeform", "hyperstack", "vast"]; // (these rows were written for three key providers)
   const user = (e: string) => [...b.users.values()].find((u) => u.email === e)!;
   const org = b.addOrg("Own keys org", 0, 1_000_000_000, "byok");
   b.setOrgRole(org.id, user(demo.emails.owner).id, "owner");
@@ -76,7 +77,7 @@ test("the list: one row per provider taken (RunPod only behind the test flag), n
   const owner = s.as(s.demo.emails.owner);
   const { items } = await owner.call("listCredentials", { params: { orgId: s.org.id } });
   assert.deepEqual(items.map((i) => i.provider), ["shadeform", "hyperstack", "vast"]);
-  assert.deepEqual([...MOCK_KEY_PROVIDERS], ["shadeform", "hyperstack", "vast"]);
+  assert.deepEqual([...MOCK_KEY_PROVIDERS], ["shadeform", "vast"], "the demo's key providers");
   for (const i of items) {
     assert.deepEqual(i, { provider: i.provider, id: null, version: null, status: "none", fingerprint: null, setBy: null, setAt: null, lastCheckedAt: null, runningMachines: 0 });
   }
