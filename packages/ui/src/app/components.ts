@@ -132,12 +132,15 @@ export function MeterCard({
   now,
   mode = "resold",
   labels = GENERIC_LABELS,
+  note,
 }: {
   title: string;
   meter: SpendMeter;
   now: number;
   mode?: BillingMode;
   labels?: ProjectLabels;
+  /** A line under the figures (the team meter says who sees what). */
+  note?: string;
 }): VNode {
   const v = meterView(meter, mode);
   const storageNote = storageWarning(v.storageLevel, labels);
@@ -160,6 +163,7 @@ export function MeterCard({
         ? html`<p class="warn">Running low.</p>`
         : null}
     ${storageNote ? html`<p class=${`warn storage-${v.storageLevel}`} role="status">${storageNote}</p>` : null}
+    ${note ? html`<p class="muted small">${note}</p>` : null}
     <p class="muted small">Updated ${ago(meter.asOf, now)}.${v.reserved ? " While a machine runs, enough is held back for its final save." : ""}</p>
   </section>`;
 }
@@ -339,7 +343,10 @@ export function ProjectPage({ store, projectId, timers, nav }: { store: Store; p
     </header>
     <div class="grid">
       ${mine ? html`<${MeterCard} title="Your allocation" meter=${mine} now=${now} mode=${store.billingMode.value} labels=${labels} />` : null}
-      ${team ? html`<${MeterCard} title=${`Your ${labels.team}'s allocation`} meter=${team} now=${now} mode=${store.billingMode.value} labels=${labels} />` : null}
+      ${team
+        ? html`<${MeterCard} title=${`Your ${labels.team}'s allocation`} meter=${team} now=${now} mode=${store.billingMode.value} labels=${labels}
+            note=${`Everyone in your ${labels.team} sees what each of you spends from this allocation, and whether you have a machine running.`} />`
+        : null}
       ${mine == null && team == null && store.sectionErrors.value.spend != null
         ? html`<section class="card"><h2>Your allocation</h2><p class="warn">It couldn't be loaded: ${store.sectionErrors.value.spend}.</p></section>`
         : null}
