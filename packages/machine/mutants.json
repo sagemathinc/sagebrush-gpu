@@ -3097,12 +3097,6 @@
  },
  {
   "file": "src/boot/vm-launcher.sh",
-  "old": "  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
-  "new": "  \"$deadline\" $dirid >/dev/null 2>&1 || :",
-  "note": "PR C: gate.json refusal ignored"
- },
- {
-  "file": "src/boot/vm-launcher.sh",
   "old": "\"HOME=/root\" \"LANG=C.UTF-8\" \\\n  \"SBGPU_PREFIX=$SBGPU_PREFIX\" \"$py\" -I -S \"$agent\" vm",
   "new": "\"HOME=/root\" \"LANG=C.UTF-8\" \\\n  \"SBGPU_PREFIX=$SBGPU_PREFIX\" \"$py\" -I -S \"$agent\"",
   "note": "PR C: the agent not told vm"
@@ -3466,5 +3460,29 @@
   "old": "[ \"$(ls /etc/apt/sources.list.d)\" = snapshot.sources ] || { echo \"another apt source\" >&2; exit 1; }\n",
   "new": "",
   "note": "image smoke: another apt source accepted"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
+  "new": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || :",
+  "note": "PR C: gate.json refusal ignored"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "out=$({ printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null; } 2>/dev/null)",
+  "new": "out=$(printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null)",
+  "note": "the announce timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "g2=$({ printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null; } 2>/dev/null) || late gate2 gate2",
+  "new": "g2=$(printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null) || late gate2 gate2",
+  "note": "the gate2 timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "{ printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
+  "new": "printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
+  "note": "the gatefile timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
  }
 ]

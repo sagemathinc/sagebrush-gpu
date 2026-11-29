@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canInvite, canRemoveMember, canUpdateMember } from "./authz.ts";
+import { canInvite, canRemoveMember, canUpdateMember, manageableRoles } from "./authz.ts";
 import { PROJECT_ROLES, type ProjectRole } from "./objects.ts";
 
 const R = PROJECT_ROLES;
@@ -71,4 +71,13 @@ test("bad input is refused", () => {
   assert.equal(res(canRemoveMember("owner", "owner", 0)), "badInput");
   assert.equal(res(canRemoveMember("owner", "owner", 1.5)), "badInput");
   assert.equal(res(canRemoveMember(bad, "member", 2)), "badInput");
+});
+
+test("manageableRoles agrees with canUpdateMember for every actor and target (the roles a write re-checks, Codex audit G04)", () => {
+  for (const actor of PROJECT_ROLES) {
+    const may = PROJECT_ROLES.filter((t) => canUpdateMember(actor, t, undefined, 2).ok);
+    assert.deepEqual(manageableRoles(actor), may, actor);
+  }
+  assert.deepEqual(manageableRoles("manager"), ["member", "assistant"]);
+  assert.deepEqual(manageableRoles("admin" as ProjectRole), []);
 });

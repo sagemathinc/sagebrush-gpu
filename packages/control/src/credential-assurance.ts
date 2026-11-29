@@ -65,15 +65,22 @@ export function asCredentialRefusal(route: string, e: unknown): HttpError {
 
 // ---------------------------------------------------------------- the quota
 
-/** One unit of `orgId`'s check quota in the current hour, if one is left. Never released. */
+/**
+ * One unit of `orgId`'s check quota in the current hour, if one is left. Never released. One batch: the hour's row
+ * counts up while under the cap, or is created at 1 if it doesn't exist (not an upsert: 0033's key guard refuses
+ * any insert meeting a kept row's key, an upsert's included, so the insert only runs when no row has the key).
+ */
 export async function reserveCheck(db: Db, orgId: string, nowMs: number): Promise<boolean> {
   const window = nowMs - (nowMs % HOUR_MS);
-  const r = await db.run(
-    `INSERT INTO credential_check_quota (org_id, window_start_ms, used) VALUES (?, ?, 1)
-     ON CONFLICT (org_id, window_start_ms) DO UPDATE SET used = used + 1 WHERE used < ?`,
-    [orgId, window, CHECKS_PER_HOUR],
-  );
-  return r.changes === 1;
+  const [up, ins] = await db.batch([
+    stmt(`UPDATE credential_check_quota SET used = used + 1 WHERE org_id = ? AND window_start_ms = ? AND used < ?`, orgId, window, CHECKS_PER_HOUR),
+    stmt(
+      `INSERT INTO credential_check_quota (org_id, window_start_ms, used) SELECT ?, ?, 1
+       WHERE NOT EXISTS (SELECT 1 FROM credential_check_quota WHERE org_id = ? AND window_start_ms = ?)`,
+      orgId, window, orgId, window,
+    ),
+  ]);
+  return up!.changes + ins!.changes === 1;
 }
 
 // ---------------------------------------------------------------- the session's authentication

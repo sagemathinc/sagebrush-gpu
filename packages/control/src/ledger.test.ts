@@ -243,6 +243,17 @@ async function allocation(s: Seed, amount: number, projectId = s.projectId): Pro
   return id;
 }
 
+/** A ledger charge outside compute (an adjustment): how a fixture makes an allocation overdrawn, since 0023
+ *  refuses lowering an allocation below its spend or while its machines run. */
+async function charge(s: Seed, allocationId: string, total: number): Promise<void> {
+  await s.db.batch([
+    stmt(
+      `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms) VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, ?, 0, ?, ?)`,
+      newId("ledgerEntry"), s.orgId, s.projectId, allocationId, T0, total, total, T0,
+    ),
+  ]);
+}
+
 async function startMachine(s: Seed, allocationId: string, rate: number, bps: number, startMs: number, saveEstimate = 0): Promise<string> {
   const id = newId("machine");
   await s.db.batch([
@@ -295,7 +306,7 @@ test("schema: compute entries, the unique minute, and immutability", async () =>
   await assert.rejects(e({ total: 78_001 }));
   await assert.rejects(e({ cost: -1, total: 17_999 }));
   await e();
-  await assert.rejects(e(), /UNIQUE/);
+  await assert.rejects(e(), /UNIQUE|ledger_compute_minute:/);
   await assert.rejects(s.db.batch([stmt(`UPDATE ledger_entries SET total = 0, provider_cost = 0, margin = 0`)]), /never updated/);
   await assert.rejects(s.db.batch([stmt(`DELETE FROM ledger_entries`)]), /never deleted/);
 });
@@ -428,7 +439,7 @@ test("schema: accrual intervals are ordered, closed once, never before billed mi
   const s = await seed();
   const a = await allocation(s, 10 ** 12);
   const m = await startMachine(s, a, 3_600_000, 3000, T0);
-  await assert.rejects(restart(s, m, 1, 1, 0, T0 + MIN), /ordered/); // one still open
+  await assert.rejects(restart(s, m, 1, 1, 0, T0 + MIN), /ordered|machine_accruals_one_open:/); // one still open
   await accrueAll(s.db, T0 + 3 * MIN);
   await assert.rejects(endMachine(s, m, 0, T0 + 2 * MIN), /billed minutes/); // before the billed mark
   await endMachine(s, m, 0, T0 + 3 * MIN + 10_000);
@@ -440,7 +451,7 @@ test("schema: accrual intervals are ordered, closed once, never before billed mi
   }), /as required/);
   await assert.rejects(s.db.batch([stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ?`, T0 + 5 * MIN, m)]), /closed, once/);
   await assert.rejects(restart(s, m, 1, 1, 0, T0 + 3 * MIN + 5_000), /ordered/); // overlaps
-  await assert.rejects(restart(s, m, 0, 1, 0, T0 + 4 * MIN), /ordered|UNIQUE|PRIMARY/); // same incarnation
+  await assert.rejects(restart(s, m, 0, 1, 0, T0 + 4 * MIN), /ordered|UNIQUE|PRIMARY|machine_accruals_machine_id_incarnation:|machine_accruals_one_open:/); // same incarnation
   await restart(s, m, 1, 1, 0, T0 + 3 * MIN + 10_000); // right after, in the same minute: fine
   // a restart may not start inside a minute that is already billed
   const u = await seed();
@@ -481,7 +492,7 @@ test("a late failure in a batch rolls back every entry and the billed-through ma
   // pre-write the SECOND minute; a 3-minute batch then fails on its second statement
   const plan = planAccrual(m, T0 + 3 * MIN);
   await s.db.batch(accrualStatements(m, { entries: [plan.entries[1]!], billedThroughMs: T0 }, T0).slice(0, 1));
-  await assert.rejects(s.db.batch(accrualStatements(m, plan, T0 + 3 * MIN)), /UNIQUE/);
+  await assert.rejects(s.db.batch(accrualStatements(m, plan, T0 + 3 * MIN)), /UNIQUE|ledger_compute_minute:/);
   assert.equal(await count(s, `SELECT COUNT(*) AS n FROM ledger_entries`), 1); // the first minute is NOT left behind
   assert.equal(await count(s, `SELECT COUNT(*) AS n FROM ledger_entries WHERE period_start_ms = ?`, [T0]), 0);
   assert.equal(await count(s, `SELECT billed_through_ms AS n FROM machines WHERE id = ?`, [id]), T0);
@@ -503,7 +514,7 @@ test("two runs from the same snapshot bill each minute once", async () => {
   const m: LedgerMachine = { ...machine([iv({ marginBps: 0 })]), id, orgId: s.orgId, projectId: s.projectId, allocationId: a };
   const now = T0 + 5 * MIN;
   await s.db.batch(accrualStatements(m, planAccrual(m, now), now));
-  await assert.rejects(s.db.batch(accrualStatements(m, planAccrual(m, now), now)), /UNIQUE/);
+  await assert.rejects(s.db.batch(accrualStatements(m, planAccrual(m, now), now)), /UNIQUE|ledger_compute_minute:/);
   assert.equal(await spent(s, a), 5 * 60_000);
   assert.equal(await count(s, `SELECT COUNT(*) AS n FROM ledger_entries`), 5);
 });
@@ -540,6 +551,7 @@ test("d1Db sends one awaited batch of bound statements, and propagates rejection
       await new Promise((r) => setTimeout(r, 5));
       calls.push("batch done");
       if (reject) throw new Error("D1 says no");
+      return statements.map(() => ({ meta: { changes: 1 } }));
     },
   };
   const db = d1Db(fake);
@@ -598,7 +610,7 @@ test("findHardStops stops an allocation that is already overdrawn", async () => 
   const a = await allocation(s, 10 ** 12);
   await startMachine(s, a, 3_600_000, 0, T0);
   await accrueAll(s.db, T0 + 3 * MIN);
-  await s.db.batch([stmt(`UPDATE allocations SET amount = 0 WHERE id = ?`, a)]);
+  await charge(s, a, 10 ** 12); // spent 180_000 + 10^12 of 10^12
   const stops = await findHardStops(s.db, T0 + 3 * MIN, opts);
   assert.equal(stops[0]?.unspent, -180_000);
 });
@@ -611,7 +623,7 @@ test("findHardStops counts the exact pending charge of ended machines", async ()
   await startMachine(s, a, 3_600_000, 0, T0 + 4 * MIN);
   const o = { checkIntervalSeconds: 60, safetySeconds: 0 };
   assert.deepEqual(await findHardStops(s.db, T0 + 4 * MIN, o), []);
-  await s.db.batch([stmt(`UPDATE allocations SET amount = amount - 1 WHERE id = ?`, a)]);
+  await charge(s, a, 1); // one micro-dollar less unspent
   const stops = await findHardStops(s.db, T0 + 4 * MIN, o);
   assert.equal(stops[0]?.unspent, 59_999);
   assert.equal(stops[0]?.machineIds.length, 1); // only the running one
