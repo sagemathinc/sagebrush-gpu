@@ -144,6 +144,12 @@ BEGIN SELECT RAISE(ABORT, 'a kept org Customer row is never replaced'); END;
 CREATE TRIGGER org_payment_txns_rowid_kept BEFORE INSERT ON org_payment_txns
 WHEN EXISTS (SELECT 1 FROM org_payment_txns WHERE rowid = NEW.rowid)
 BEGIN SELECT RAISE(ABORT, 'a kept balance transaction row is never replaced'); END;
+-- and a row's rowid is positive (AFTER INSERT, where NEW.rowid is the real one), so no row sits at -1 to meet every
+-- ordinary insert after it (TESTS H1 on #125)
+CREATE TRIGGER stripe_org_customers_rowid_positive AFTER INSERT ON stripe_org_customers WHEN NEW.rowid <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_org_customers)'); END;
+CREATE TRIGGER org_payment_txns_rowid_positive AFTER INSERT ON org_payment_txns WHEN NEW.rowid <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (org_payment_txns)'); END;
 
 CREATE TRIGGER stripe_org_customers_immutable BEFORE UPDATE ON stripe_org_customers BEGIN SELECT RAISE(ABORT, 'org customers are never updated'); END;
 CREATE TRIGGER stripe_org_customers_kept BEFORE DELETE ON stripe_org_customers BEGIN SELECT RAISE(ABORT, 'org customers are never deleted'); END;
@@ -163,6 +169,8 @@ BEGIN SELECT RAISE(ABORT, 'a credit event is never replaced, and a Stripe or man
 CREATE TRIGGER credit_events_rowid_kept BEFORE INSERT ON credit_events
 WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid)
 BEGIN SELECT RAISE(ABORT, 'a kept credit event row is never replaced'); END;
+CREATE TRIGGER credit_events_rowid_positive AFTER INSERT ON credit_events WHEN NEW.rowid <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;
 CREATE TRIGGER credit_events_reserved_reference BEFORE INSERT ON credit_events
 WHEN lower(substr(NEW.reference, 1, 7)) IN ('stripe:', 'manual:')
   AND NOT (

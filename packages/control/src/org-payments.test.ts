@@ -213,6 +213,21 @@ test("Codex P2 on #125: no kept row is replaced through SQLite's own row identit
   assert.equal(k(`SELECT count(*) AS k FROM org_payment_txns`), 2);
 });
 
+test("TESTS H1 on #125: no kept row sits at rowid -1 or 0 (which every ordinary insert would meet), and the writers still work", async () => {
+  const ORG_C = `org_${"c".repeat(20)}`;
+  org(ORG_C);
+  for (const r of [-1, 0]) {
+    assert.throws(() => db.raw.prepare(`INSERT INTO stripe_org_customers (rowid, org_id, customer_id, created_ms) VALUES (?, ?, 'cus_OrgNeg', ?)`).run(r, ORG_C, T), /a row's rowid is positive \(stripe_org_customers\)/, `customer at ${r}`);
+    assert.throws(() => db.raw.prepare(`INSERT INTO org_payment_txns (rowid, txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES (?, 'txn_neg', ?, 'pi_neg', 10, 0, ?)`).run(r, ORG_A, T), /a row's rowid is positive \(org_payment_txns\)/, `txn at ${r}`);
+    assert.throws(() => db.raw.prepare(`INSERT INTO credit_events (rowid, id, org_id, kind, amount, reference, created_ms) VALUES (?, 'cre_neg', ?, 'credit', 1, 'PO neg', ?)`).run(r, ORG_A, T), /a row's rowid is positive \(credit_events\)/, `credit event at ${r}`);
+  }
+  assert.equal(k(`SELECT count(*) AS k FROM stripe_org_customers WHERE rowid <= 0`) + k(`SELECT count(*) AS k FROM org_payment_txns WHERE rowid <= 0`) + k(`SELECT count(*) AS k FROM credit_events WHERE rowid <= 0`), 0);
+  // the ordinary writers, for another organization, still work
+  await recordOrgCustomer(db, ORG_C, "cus_OrgC", T);
+  await creditOrgPayment(db, ev(), { customerId: "cus_OrgC", kind: "card", stripeKey: "pi_c", txns: [txn("c", 100, 3)], courseFeeMicros: 0, via: "event" });
+  assert.deepEqual(balances(ORG_C), { unassigned: 97, total: 97 });
+});
+
 test("org payments and their transactions: a raw credit must be exactly its transactions' net less its fee; nothing replaced, updated or deleted", () => {
   const ins = (kind: string, key: string, gross: number | null, fee: number | null, credit: number, via: string | null) =>
     db.raw.prepare(`INSERT INTO org_payments (org_id, kind, stripe_key, gross, fee, credit, via, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ORG_A, kind, key, gross, fee, credit, via, T);

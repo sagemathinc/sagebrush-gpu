@@ -42,3 +42,14 @@ test("D1: no kept row is replaced through its rowid, and the payment still credi
   assert.deepEqual({ ...(await balances()) }, { unassigned: 97, total: 97 });
   assert.equal((await one<{ k: number }>(`SELECT count(*) AS k FROM credit_events WHERE kind = 'credit'`)).k, 1);
 });
+
+test("D1: no kept row sits at rowid -1 (TESTS H1 on #125), and the writers still work for another organization", async () => {
+  const ORG_C = `org_${"c".repeat(20)}`;
+  await db.batch([stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, unassigned_credit, total_credit) VALUES (?, 'Other', 'resold', 0, ?, 0, 0)`, ORG_C, T)]);
+  await assert.rejects(db.batch([stmt(`INSERT INTO stripe_org_customers (rowid, org_id, customer_id, created_ms) VALUES (-1, ?, 'cus_OrgNeg', ?)`, ORG_C, T)]), /a row's rowid is positive \(stripe_org_customers\)/);
+  await assert.rejects(db.batch([stmt(`INSERT INTO org_payment_txns (rowid, txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES (-1, 'txn_neg', ?, 'pi_neg', 10, 0, ?)`, ORG, T)]), /a row's rowid is positive \(org_payment_txns\)/);
+  await assert.rejects(db.batch([stmt(`INSERT INTO credit_events (rowid, id, org_id, kind, amount, reference, created_ms) VALUES (-1, 'cre_neg', ?, 'credit', 1, 'PO neg', ?)`, ORG, T)]), /a row's rowid is positive \(credit_events\)/);
+  await recordOrgCustomer(db, ORG_C, "cus_OrgC", T);
+  await creditOrgPayment(db, { eventId: "evt_c", type: "payment_intent.succeeded", nowMs: T }, { customerId: "cus_OrgC", kind: "card", stripeKey: "pi_c", txns: [{ id: "txn_c", amountMicros: 100, feeMicros: 3 }], courseFeeMicros: 0, via: "event" });
+  assert.deepEqual({ ...(await one<{ unassigned: number; total: number }>(`SELECT unassigned_credit AS unassigned, total_credit AS total FROM orgs WHERE id = ?`, ORG_C)) }, { unassigned: 97, total: 97 });
+});

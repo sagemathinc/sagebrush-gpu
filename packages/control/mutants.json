@@ -8098,6 +8098,24 @@
   "note": "the credit-event rowid guard only for negative rowids"
  },
  {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_org_customers)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in stripe_org_customers (TESTS H1 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (org_payment_txns)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in org_payment_txns (TESTS H1 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in credit_events (TESTS H1 on #125)"
+ },
+ {
   "file": "src/start.ts",
   "old": "  const unspent = exactUnspent(alloc.amount, alloc.spent, pendings);",
   "new": "  const unspent = alloc.amount - alloc.spent - pendings.reduce((x, y) => x + y, 0);"
