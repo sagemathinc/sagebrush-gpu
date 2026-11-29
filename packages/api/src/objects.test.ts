@@ -159,7 +159,9 @@ test("provisioning: the failure outcomes, the handoff cap and the remote id's sh
 
 test("provisioning: the response is exactly a token for a handoff in range, or the enrolled ack", () => {
   const tok = "t".repeat(PROVISION_TOKEN_MAX_BYTES);
-  assert.deepEqual(parseProvisionResponse({ kind: "enrolled", remoteId: "r1" }), { kind: "enrolled", remoteId: "r1" });
+  for (const remoteId of ["rABC_9-x", "r" + "a".repeat(127)]) {
+    assert.deepEqual(parseProvisionResponse({ kind: "enrolled", remoteId }), { kind: "enrolled", remoteId });
+  }
   for (const handoff of [1, 2, 3]) assert.deepEqual(parseProvisionResponse({ kind: "token", token: "x", handoff }), { kind: "token", token: "x", handoff });
   assert.deepEqual(parseProvisionResponse({ kind: "token", token: tok, handoff: 1 }), { kind: "token", token: tok, handoff: 1 });
   for (const bad of [
@@ -179,7 +181,8 @@ test("provisioning: the request names its handoff, and is exactly one of the rep
   const ok: [unknown, unknown][] = [
     [{ incarnation: 1, handoff: null, report: null }, null],
     [{ incarnation: 2, handoff: 3, report: null }, null],
-    [{ incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1" } }, { outcome: "enrolled", remoteId: "r1" }],
+    [{ incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "rABC_9-x" } }, { outcome: "enrolled", remoteId: "rABC_9-x" }],
+    [{ incarnation: 1, handoff: 2, report: { outcome: "enrolled", remoteId: "r" + "a".repeat(127) } }, { outcome: "enrolled", remoteId: "r" + "a".repeat(127) }],
     ...(["refused", "unknown", "token-used"] as const).map((outcome) => [{ incarnation: 1, handoff: 2, report: { outcome } }, { outcome }] as [unknown, unknown]),
   ];
   for (const [req, report] of ok) {
@@ -189,7 +192,8 @@ test("provisioning: the request names its handoff, and is exactly one of the rep
   for (const bad of [
     null, [], {}, { incarnation: 1, report: null }, { handoff: null, report: null }, { incarnation: 1, handoff: null },
     { incarnation: 1, handoff: null, report: null, extra: 1 },
-    { incarnation: 0, handoff: null, report: null }, { incarnation: 1.5, handoff: null, report: null }, { incarnation: "1", handoff: null, report: null },
+    { incarnation: 0, handoff: null, report: null }, { incarnation: 1.5, handoff: null, report: null },
+    { incarnation: 2 ** 53 + 2, handoff: null, report: null }, { incarnation: "1", handoff: null, report: null },
     { incarnation: 1, handoff: 0, report: null }, { incarnation: 1, handoff: 4, report: null }, { incarnation: 1, handoff: 1.5, report: null },
     { incarnation: 1, handoff: null, report: { outcome: "refused" } }, { incarnation: 1, handoff: null, report: { outcome: "enrolled", remoteId: "r1" } },
     { incarnation: 1, handoff: 1, report: { outcome: "other" } }, { incarnation: 1, handoff: 1, report: { outcome: "refused", why: "x" } },

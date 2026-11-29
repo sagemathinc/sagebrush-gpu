@@ -1705,5 +1705,23 @@
   "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
   "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
   "note": "G04: a manager manages managers"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "    return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: \"enrolled\", remoteId: rep.remoteId } };",
+  "new": "    return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: \"enrolled\", remoteId: \"r1\" } };",
+  "note": "provision: the request parser's remote id a constant"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "    return { kind: \"enrolled\", remoteId: o.remoteId };",
+  "new": "    return { kind: \"enrolled\", remoteId: \"r1\" };",
+  "note": "provision: the response parser's remote id a constant"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "!Number.isSafeInteger(o.incarnation) || o.incarnation < 1) return null;",
+  "new": "!Number.isInteger(o.incarnation) || o.incarnation < 1) return null;",
+  "note": "provision: an unsafe-integer incarnation"
  }
 ]
