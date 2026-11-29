@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DEFAULT_POLICY, isId, newId, type Organization, type Project } from "@sbgpu/api";
 import type { DatabaseSync } from "node:sqlite";
 import { sqliteDb } from "./testing/sqlite.ts";
@@ -180,6 +181,70 @@ test("G02-2 upgrade: 0034 refuses, for a human, references that would collide on
   refused([[ORG_A, 5, "WIRE\u0000"]]);
   // the same two in different organizations are fine
   creditsBefore0034([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
+});
+
+test("G02-2: a reference written only by code (stripe:, manual:, 0006's opening balance) is refused when an operator types it, in any case", async () => {
+  const w = await world({ budget: 0 });
+  for (const ref of ["stripe:pi_1", " Manual:PO 1", "STRIPE:IN_1", "opening balance: project budgets before credit accounting", " Opening  Balance: project budgets before credit accounting"]) {
+    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /reserved for credits written by code/, JSON.stringify(ref));
+  }
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+  // a reference that only mentions one is an operator's
+  assert.equal((await addOrgCredit(w.db, w.orgId, 1, "PO stripe:1", T0)).totalCredit, 1);
+});
+
+test("G02-2 upgrade: an operator credit stored before 0034 under the opening balance's reference can't be credited again", async () => {
+  const OPENING = "opening balance: project budgets before credit accounting";
+  const db = creditsBefore0034([[ORG_A, 5_000_000_000, OPENING]]);
+  await assert.rejects(addOrgCredit(db, ORG_A, 5_000_000_000, OPENING, T0), /reserved/);
+  const o = await db.all<{ t: number }>(`SELECT total_credit AS t FROM orgs WHERE id = ?`, [ORG_A]);
+  assert.deepEqual(o.map((r) => r.t), [5_000_000_000], "$5,000 once, not $10,000");
+  assert.equal((await db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 1);
+});
+
+test("G02-2: a reference with a lone surrogate is refused, so two different ones can't become one key", async () => {
+  const w = await world({ budget: 0 });
+  for (const ref of ["PO-\uD800", "PO-\uD801", "\uDC00PO"]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /not well-formed/, JSON.stringify(ref));
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+  // a pair is one character, and two different ones are two keys
+  await addOrgCredit(w.db, w.orgId, 1, "PO-\u{1F600}", T0);
+  await addOrgCredit(w.db, w.orgId, 1, "PO-\u{1F601}", T0);
+  assert.deepEqual(await orgRow(w), { u: 2, t: 2 });
+});
+
+test("G02-2 upgrade: 0034 refuses an operator reference that would take a reserved prefix once normalized, and changes nothing", () => {
+  for (const ref of [" stripe:pi_7", "\tmanual:PO 1 ", "\n Stripe:in_1"]) {
+    assert.throws(() => creditsBefore0034([[ORG_A, 5, ref]]), /malformed JSON/, JSON.stringify(ref));
+  }
+  // one whose prefix only looks close stays an operator's, normalized
+  const db = creditsBefore0034([[ORG_A, 5, " stripe :pi_7"]]);
+  assert.deepEqual(db.raw.prepare(`SELECT reference FROM credit_events`).all().map((r) => r.reference), ["STRIPE :PI_7"]);
+});
+
+test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would change or refuse, a NUL included", () => {
+  const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0034_"));
+  const sql = /`(SELECT count\(\*\) FROM credit_events[^`]*)`/.exec(row ?? "")?.[1];
+  assert.ok(sql, "the 0034 row has its preflight");
+  const count = (reference: string) => {
+    let n = -1;
+    try {
+      sqliteDb({
+        upgrade: {
+          at: "0034",
+          seed(raw) {
+            raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Old', 'resold', 0, 0)`).run(ORG_A);
+            raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('cre_old', ?, 'credit', 5, ?, 0)`).run(ORG_A, reference);
+            n = Number((raw.prepare(sql!).get() as Record<string, unknown>)["count(*)"]);
+          },
+        },
+      });
+    } catch {
+      // (0034 refusing it afterwards is the migration's business; the count is the preflight's)
+    }
+    return n;
+  };
+  for (const ref of ["WIRE\u0000", "ab\u0000\u00e9", " wire 7", "café", "a  b", " stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
+  for (const ref of ["WIRE 7", "PO-1"]) assert.equal(count(ref), 0, JSON.stringify(ref));
 });
 
 test("addOrgCredit: operators add credit, recorded; refused without a valid amount, reference or org", async () => {

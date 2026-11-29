@@ -196,6 +196,9 @@ export function normalizeCreditReference(reference: string): string {
   return reference.trim().replace(/\s+/g, " ").toUpperCase();
 }
 
+/** 0006's opening balance, normalized: written only by that migration, so never an operator's reference. */
+const OPENING_BALANCE_REFERENCE = normalizeCreditReference("opening balance: project budgets before credit accounting");
+
 /**
  * Operators add credit to an organization (an invoice, a purchase order, a wire): never over HTTP. One batch:
  * the credit event, then both balances, moved only for this call's own new event. The reference is the
@@ -207,12 +210,17 @@ export function normalizeCreditReference(reference: string): string {
 export async function addOrgCredit(db: Db, orgId: string, amount: number, reference: string, nowMs: number): Promise<Organization> {
   if (!Number.isSafeInteger(amount) || amount < 1) throw new RangeError("amount must be a positive safe integer");
   if (typeof reference !== "string") throw new RangeError("reference: 1 to 200 characters");
+  // (a lone surrogate is bound to the database as U+FFFD, so two different ones would be one key)
+  if (/[\uD800-\uDFFF]/u.test(reference)) throw new RangeError("reference: not well-formed text");
   // (the key and the stored form are the same normalized reference, checked after normalizing)
   reference = normalizeCreditReference(reference);
   if (reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
   // (no control character: a NUL in particular, which SQLite's text functions stop at, so the
   // database could not compare or check what follows it)
   if (/[\u0000-\u001f\u007f]/.test(reference)) throw new RangeError("reference: no control characters");
+  // (references written by code: 0027's stripe: and manual: credits, 0006's opening balance; typed in
+  // another case they'd be a second key for the same credit)
+  if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw new RangeError("reference: reserved for credits written by code");
   const exists = await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM orgs WHERE id = ?`, [orgId]);
   if (exists[0]?.n !== 1) throw new RangeError("no such organization");
   const id = newId("creditEvent");
