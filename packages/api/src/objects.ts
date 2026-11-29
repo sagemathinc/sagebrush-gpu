@@ -685,8 +685,14 @@ export interface AgentWorkspaceTokenResponse {
  *   (not the latest); any report after the enrolled ack but the same ack again; an ack with another remote id; or a
  *   mint past AGENT_PROVISION_HANDOFFS. The agent stops; control replaces or ends the machine.
  * - `badRequest` (400): the body isn't exactly this shape. The agent stops.
- * - A network failure or a 5xx: the agent may retry the same request (it names the same handoff, so a retry can't
- *   spend a second handoff on one report).
+ * - A network failure or a 5xx: the agent may retry the same request, with what that means for each report:
+ *   - `report: null` with `handoff: null`: a retry after a lost answer mints the next handoff, spending one of the
+ *     three (the answer that was lost carried a token the agent never saw, and that token dies with the new mint);
+ *   - the enrolled ack: a retry is the same ack again, which is accepted;
+ *   - a failure report: if its first try was answered, control has minted n+1, so the retry on n is stale and refused
+ *     (invalidState); the agent then stops and the machine is replaced. That can't be avoided: a single-use token is
+ *     never re-sent, a late duplicate can't be told from a retry, and minting n+2 would kill the n+1 token the daemon
+ *     may be using.
  */
 export interface AgentProvisionRequest {
   incarnation: number;
