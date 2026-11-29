@@ -100,10 +100,11 @@ export const COMMAND_HANDLERS: Handlers = {
     )[0];
     if (!cmd) throw new HttpError("invalidState", "no such command for this machine");
     if (cmd.done_ms !== null || r.state === "saving") return json(200, OK);
-    // closed once: a replay that lands second changes nothing
+    // closed once: a replay that lands second changes nothing (and never before the command was
+    // created, whatever the clock, as its delivery is marked)
     await deps.db.batch([
       stmt(
-        `UPDATE machine_commands SET done_ms = ?, outcome = ?, error = ?, snapshot_id = ?
+        `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = ?, error = ?, snapshot_id = ?
          WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL`,
         now, r.state === "idle" ? "done" : "failed", r.error, r.snapshotId, r.commandId, c.mch, c.inc,
       ),

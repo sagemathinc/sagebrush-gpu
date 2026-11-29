@@ -173,6 +173,45 @@ test("save-status with no command (a periodic save, or the best effort on SIGTER
   assert.equal((await row(save)).done_ms, null);
 });
 
+test("save-status: a command delivered and answered with control's clock before its creation (a 1 ms skew) is still closed, never before it was created", async () => {
+  const m = await machine();
+  const id = await command(m.id, "save", T0 + 1);
+  const delivery = await heartbeat(m.token);
+  assert.equal(delivery.status, 200);
+  assert.equal((await row(id)).delivered_ms, T0 + 1);
+  const reply = await status(m.token, id, { snapshotId: newId("snapshot") });
+  assert.equal(reply.status, 200, JSON.stringify(reply.json));
+  assert.equal((await row(id)).done_ms, T0 + 1);
+});
+
+test("save-status: a command of another incarnation of the same machine is refused, and never closed", async () => {
+  const m = await machine();
+  const id = await command(m.id, "save", T0, 2);
+  const reply = await status(m.token, id, { snapshotId: newId("snapshot") });
+  assert.deepEqual([reply.status, reply.json.error?.code], [409, "invalidState"]);
+  assert.equal((await row(id)).done_ms, null);
+});
+
+test("delivery: a failed delivery mark never fails its heartbeat; a later heartbeat marks it", async () => {
+  const m = await machine();
+  const id = await command(m.id);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("SET delivered_ms"))) throw new Error("injected delivery mark failure");
+    return real.batch(ss);
+  } };
+  try {
+    const reply = await heartbeat(m.token);
+    assert.equal(reply.status, 200, JSON.stringify(reply.json));
+    assert.deepEqual(reply.json.commands, [{ id, op: "save" }]);
+    assert.equal((await row(id)).delivered_ms, null);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.equal((await heartbeat(m.token)).status, 200);
+  assert.equal((await row(id)).delivered_ms, T0);
+});
+
 test("schema (0037): one open command per op per incarnation; delivered once and closed once, nothing else changes; never removed; the answer's fields by outcome", async () => {
   const m = await machine();
   const save = await command(m.id, "save");

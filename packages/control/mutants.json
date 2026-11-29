@@ -9198,5 +9198,17 @@
   "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
   "new": "",
   "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET done_ms = MAX(created_ms, ?), outcome",
+  "new": "SET done_ms = ?, outcome",
+  "note": "a close stamped before its command was created"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
+  "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
+  "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
  }
 ]
