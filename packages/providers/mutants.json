@@ -5439,5 +5439,23 @@
   "old": "      // (again after keep, which awaits: no request after the caller's stop)\n      if (shouldStop?.() === true) break;\n",
   "new": "",
   "note": "TESTS H1: the sweep deletes after a stop during keep"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const top = max + 30n < PRICEABLE_COST ? max + 30n : PRICEABLE_COST;",
+  "new": "  const top = max < PRICEABLE_COST ? max : PRICEABLE_COST;",
+  "note": "HOLD 3: the search stops at max (a price below its cost is missed)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const minute = (p * 120n + 3600n) / 7200n;",
+  "new": "  const minute = (p * 120n) / 7200n;",
+  "note": "HOLD 3: the minute's cost rounded down, not half up"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  return 60n * (minute + (2n * minute * bps + 10_000n) / 20_000n);",
+  "new": "  return 60n * minute + (2n * 60n * minute * bps + 10_000n) / 20_000n;",
+  "note": "HOLD 3: the margin on the hour, not the minute"
  }
 ]

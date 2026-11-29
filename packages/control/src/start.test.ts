@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_POLICY, minuteCharge, newId, requiredToStart, reserveSeconds, type Offer } from "@sbgpu/api";
+import { ProviderError } from "@sbgpu/providers";
+import { launchContainer, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { stmt, type Db, type SqlValue, type Stmt } from "./db.ts";
 import { closeAccrual, openAccrual } from "./ledger.ts";
 import { MIGRATIONS_DIR } from "./testing/sqlite.ts";
@@ -753,4 +755,33 @@ test("G01 P1: the admission's money reads use the exact figure (an allocation of
   const m = money([alloc, interval], T0 + 120_000)!;
   assert.equal(m.unspent, MAX);
   assert.throws(() => money([{ ...alloc, spent: -3 }], T0), /unspent/, "past the safe range: refused, so the start is refused");
+});
+
+test("HOLD 1: a refused create's machine fails, so the next offer is admitted at an allocation that covers exactly one", async () => {
+  const m = await member(ONE());
+  const a = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.ok(a.ok, JSON.stringify(a));
+  // a provider that refuses every create for capacity and holds no pods
+  const refusing: ContainerProvider = {
+    launch: async () => {
+      throw new ProviderError("runpod", "no_capacity", "no instances available");
+    },
+    status: async (id) => ({ provider: "runpod", providerMachineId: id, machineId: null, parsedName: null, state: "terminated", rawStatus: "", gpuType: null, gpuCount: 0, dataCenter: null, image: "", diskGb: 0, volumeGb: 0, exposedPorts: [], command: [], envNames: [], unexpectedSettings: [], providerCostPerHour: null, observedAt: new Date(w.clock.t).toISOString() }),
+    terminate: async () => {},
+    listMachines: async () => [],
+  };
+  let rnd = 0;
+  const env: ContainerEnv = {
+    installation: "test", db: w.db, clock: () => w.clock.t, provider: refusing,
+    expect: { image: "img", launcher: ["/l"], bootEnv: "SBGPU_BOOT_TOKEN" },
+    randomBytes: (n) => Uint8Array.from({ length: n }, (_, i) => (++rnd * 31 + i) & 255), elapsedMs: () => 0,
+  };
+  const launch = await launchContainer(env, {
+    machineId: a.machineId, incarnation: 1, agentSha256: "a".repeat(64), credentialKind: "ours", rate: a.rate,
+    spec: { machineId: a.machineId, gpuType: a.launch.gpuType, gpuCount: a.launch.gpuCount, dataCenter: a.launch.dataCenter, image: "img", diskGb: 20, launcher: ["/l"], maxProviderCostPerHour: a.launch.maxProviderCostPerHour },
+  });
+  assert.equal(launch, "next-offer");
+  assert.equal((await machines()).find((r) => r.id === a.machineId)?.state, "failed", "the refused offer's machine no longer holds the allocation");
+  const b = await admitStart(w.db, w.clock.t, req(m.userId, { listed: { offer: offer({ dataCenter: "EU-RO-1" }), listedAtMs: w.clock.t } }));
+  assert.ok(b.ok, `the next offer is admitted: ${JSON.stringify(b)}`);
 });

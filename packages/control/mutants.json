@@ -4184,20 +4184,20 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (held.length === 0) return;\n  try {",
-  "new": "  return;\n  try {",
+  "old": "  if (held.length === 0) return false;\n  try {",
+  "new": "  return false;\n  try {",
   "note": "held ids dropped when no claim is won"
  },
  {
   "file": "src/container.ts",
-  "old": "    );\n    return;\n  } catch {\n    // (nothing durable",
+  "old": "    );\n    return false;\n  } catch {\n    // (nothing durable",
   "new": "    );\n  } catch {\n    // (nothing durable",
   "note": "a handed-over pod also ended unrecorded"
  },
  {
   "file": "src/container.ts",
-  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return;\n  }",
-  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return;\n  }",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
+  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
   "note": "a failed claim taken for a won one"
  },
  {
@@ -9123,14 +9123,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return NEXT_OFFER_KINDS.has(e.kind) ? \"next-offer\" : \"abandoned\";",
-  "new": "    return \"abandoned\";",
+  "old": "    return claimed ? \"next-offer\" : \"unknown\";",
+  "new": "    return claimed ? \"abandoned\" : \"unknown\";",
   "note": "never a next offer"
  },
  {
   "file": "src/container.ts",
-  "old": "    return NEXT_OFFER_KINDS.has(e.kind) ? \"next-offer\" : \"abandoned\";",
-  "new": "    return NEXT_OFFER_KINDS.has(e.kind) ? \"next-offer\" : \"next-offer\";",
+  "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
+  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return claimed ? \"next-offer\" : \"unknown\";",
   "note": "every definitive refusal a next offer"
  },
  {
@@ -9192,5 +9192,11 @@
   "old": "    else for (const o of list) if (typeof o === \"object\" && o !== null && o.provider === p) offers.push(o);",
   "new": "    else offers.push(...list.filter((o) => o.provider === p));",
   "note": "the whole list spread as arguments"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return claimed ? \"next-offer\" : \"unknown\";",
+  "new": "    return \"next-offer\";",
+  "note": "HOLD 2: next-offer without the claim"
  }
 ]
