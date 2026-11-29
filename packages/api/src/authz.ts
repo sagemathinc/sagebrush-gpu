@@ -32,6 +32,16 @@ function mayManage(actor: ProjectRole, role: ProjectRole): boolean {
   return false;
 }
 
+/**
+ * The roles of the people `actor` may manage (change, move between teams, allocate to, remove), for
+ * writes that must re-check a target's role in the write itself (Codex audit G04): every role for an
+ * owner; members and assistants for a manager; none for anyone else.
+ */
+export function manageableRoles(actor: ProjectRole): readonly ProjectRole[] {
+  if (!isRole(actor)) return [];
+  return PROJECT_ROLES.filter((r) => mayManage(actor, r));
+}
+
 /** Invite someone with `role`. */
 export function canInvite(actor: ProjectRole, role: ProjectRole): MembershipDecision {
   if (!isRole(actor) || !isRole(role)) return BAD;

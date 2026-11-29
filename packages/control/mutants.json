@@ -1143,13 +1143,13 @@
  },
  {
   "file": "src/teams.ts",
-  "old": "    await batch(db, [\n      live(team),\n      { sql: `UPDATE members SET team_id = NULL",
-  "new": "    await batch(db, [\n      { sql: `UPDATE members SET team_id = NULL"
+  "old": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL",
+  "new": "    await batch(db, [\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL"
  },
  {
   "file": "src/teams.ts",
-  "old": "    await batch(db, [\n      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
-  "new": "    await batch(db, [\n      { sql: `UPDATE allocations SET amount = ?"
+  "old": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?"
  },
  {
   "file": "src/projects.ts",
@@ -3872,7 +3872,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", [e.providerMachineId]);",
+  "old": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", e.machinesLeft);",
   "new": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
   "note": "a refused pod not ended by its id"
  },
@@ -7939,6 +7939,207 @@
   "new": "      if (c.capturedMicros !== c.amountMicros) throw new StripeError(\"invalid\", \"the charge wasn't captured whole\");\n"
  },
  {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'that Customer is a person''s, not an organization''s'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'that Customer is an organization''s, not a person''s'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "      <> NEW.credit + COALESCE((SELECT gross FROM org_payments WHERE kind = 'fee' AND stripe_key = NEW.stripe_key AND org_id = NEW.org_id), 0)",
+  "new": "      <> NEW.credit"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "    OR COALESCE((SELECT SUM(fee) FROM org_payment_txns WHERE stripe_key = NEW.stripe_key AND org_id = NEW.org_id), -1) <> NEW.fee\n",
+  "new": "\n"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a later credit needs its pending marker'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an invoice''s course fee comes before its credit'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'that Customer belongs to another organization, or the organization has another Customer'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an org payment is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a balance transaction funds one credit, once'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "CREATE TRIGGER org_payments_immutable BEFORE UPDATE ON org_payments BEGIN SELECT RAISE(ABORT, 'org payments are never updated'); END;",
+  "new": "SELECT 1;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "CREATE TRIGGER org_payment_txns_kept BEFORE DELETE ON org_payment_txns BEGIN SELECT RAISE(ABORT, 'payment transactions are never deleted'); END;",
+  "new": "SELECT 1;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a credit event is never replaced, and a Stripe or manual reference credits once'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "WHEN EXISTS (SELECT 1 FROM credit_events WHERE id = NEW.id)\n  OR (",
+  "new": "WHEN ("
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "      AND p.stripe_key = substr(NEW.reference, 8) AND p.org_id = NEW.org_id AND p.credit = NEW.amount))",
+  "new": "      AND p.stripe_key = substr(NEW.reference, 8) AND p.credit = NEW.amount))"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "      AND p.stripe_key = substr(NEW.reference, 8) AND p.org_id = NEW.org_id AND p.credit = NEW.amount))",
+  "new": "      AND p.stripe_key = substr(NEW.reference, 8) AND p.org_id = NEW.org_id))"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "WHEN lower(substr(NEW.reference, 1, 7)) IN ('stripe:', 'manual:')\n  AND NOT (",
+  "new": "WHEN substr(NEW.reference, 1, 7) IN ('stripe:', 'manual:')\n  AND NOT ("
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "    substr(NEW.reference, 1, 7) = 'stripe:' AND NEW.kind = 'credit'",
+  "new": "    substr(NEW.reference, 1, 7) IN ('stripe:', 'manual:') AND NEW.kind = 'credit'"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "  WHEN EXISTS (SELECT 1 FROM credit_events WHERE lower(substr(reference, 1, 7)) IN ('stripe:', 'manual:'))",
+  "new": "  WHEN EXISTS (SELECT 1 FROM credit_events WHERE substr(reference, 1, 7) IN ('stripe:', 'manual:'))"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  const gross = paid - courseFee;",
+  "new": "  const gross = paid;"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  if (gross < 1 || fees >= gross) throw",
+  "new": "  if (gross < 1) throw"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "    if (seen.has(id(\"txn\", t.id))) throw new RangeError(\"a balance transaction is listed twice\");",
+  "new": "    id(\"txn\", t.id);"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "    if (f > a) throw new RangeError(\"a balance transaction's fee is more than its amount\");",
+  "new": ""
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  if (p.kind === \"card\" && courseFee !== 0) throw new RangeError(\"a card top-up has no course fee\");",
+  "new": ""
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "WHERE p.kind = ? AND p.stripe_key = ? AND c.customer_id = ? AND NOT EXISTS (SELECT 1 FROM credit_events WHERE reference = ?)`,",
+  "new": "WHERE p.kind = ? AND p.stripe_key = ? AND c.customer_id = ? AND NOT EXISTS (SELECT 1 FROM credit_events WHERE reference = ? AND 0)`,"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  return r[decisive + 1]!.changes > 0 ? \"written\" : \"nothing\";",
+  "new": "  return \"written\";"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  if ((await scoped.all(`SELECT 1 FROM stripe_events WHERE event_id = ?`, [e.eventId])).length > 0) return \"replay\";\n",
+  "new": ""
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "export const MAX_PAYMENT_KEY = 200 - \"stripe:\".length;",
+  "new": "export const MAX_PAYMENT_KEY = 201 - \"stripe:\".length;",
+  "note": "a 194-character key accepted: its reference overflows 0006 (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,252}$`),",
+  "note": "the old PaymentIntent bound (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  invoice: new RegExp(`^in_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  invoice: new RegExp(`^in_[A-Za-z0-9]{1,252}$`),",
+  "note": "the old invoice bound (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 4}}$`),",
+  "note": "one short: a valid 193-character key refused"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a credited payment''s balance transactions are closed'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept org Customer row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "an org Customer replaced through its rowid (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept balance transaction row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a balance transaction replaced through its rowid (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept credit event row is never replaced'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a credit event replaced through its rowid: the once-only marker lost (Codex P2 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid)",
+  "new": "WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid AND NEW.rowid < 0)",
+  "note": "the credit-event rowid guard only for negative rowids"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_org_customers)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in stripe_org_customers (TESTS H1 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (org_payment_txns)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in org_payment_txns (TESTS H1 on #125)"
+ },
+ {
+  "file": "migrations/0027_org_payments.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a row at rowid -1 in credit_events (TESTS H1 on #125)"
+ },
+ {
   "file": "src/start.ts",
   "old": "  const unspent = exactUnspent(alloc.amount, alloc.spent, pendings);",
   "new": "  const unspent = alloc.amount - alloc.spent - pendings.reduce((x, y) => x + y, 0);"
@@ -8157,6 +8358,222 @@
   "file": "src/stripe-reconcile.ts",
   "old": " || m === `D1_ERROR: ${r}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)`",
   "new": ""
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", e.machinesLeft);",
+  "new": "\"create-failed\", [e.providerMachineId]);",
+  "note": "G03-1: the container path ends only the first pod"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
+  "new": "    if (false) {",
+  "note": "back-off: a refused orphan asked again every run"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
+  "new": "    if (before === undefined || now < before.last_ms + backoffMs(before.attempts)) {",
+  "note": "back-off: a new orphan's first attempt delayed"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "return Math.min(SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 30));",
+  "new": "return Math.min(SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS * attempts);",
+  "note": "back-off: linear, not doubling"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "return Math.min(SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 30));",
+  "new": "return SWEEP_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 30);",
+  "note": "back-off: no cap"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "export const SWEEP_BACKOFF_CAP_MS = 60 * 60_000;",
+  "new": "export const SWEEP_BACKOFF_CAP_MS = 120 * 60_000;",
+  "note": "back-off: a longer cap than an hour"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms",
+  "new": "DO UPDATE SET attempts = min(attempts + 1, 1000000)",
+  "note": "back-off: measured from the first attempt, not the last"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms",
+  "new": "DO UPDATE SET last_ms = excluded.last_ms",
+  "note": "back-off: the count never grows"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (waiting > 0) env.alert(",
+  "new": "  if (false) env.alert(",
+  "note": "back-off: waiting orphans not reported"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  for (const id of gone) await env.db.run(",
+  "new": "  for (const id of [] as string[]) await env.db.run(",
+  "note": "back-off: rows of machines no longer orphans kept"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "filter((id) => !liveOurs.has(id) || kept.has(id));",
+  "new": "filter(() => true);",
+  "note": "back-off: a still-orphan machine's attempts forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      kept.add(s.providerMachineId);\n",
+  "new": "",
+  "note": "back-off: every orphan forgotten each run"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (!Number.isSafeInteger(attempts) || attempts < 1) throw new RangeError(\"attempts is a count of at least 1\");\n",
+  "new": "",
+  "note": "back-off: a bad count accepted"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      before = (await attemptsSoFar()).get(s.providerMachineId);",
+  "new": "      before = undefined;",
+  "note": "back-off: never consulted"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": "| 0030_sweep_attempts.sql |",
+  "new": "| 0030 |",
+  "note": "0030 left off the PROD checklist"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    list.filter((s) => s.parsedName !== null && s.state !== \"terminated\" && s.parsedName.installation === env.installation).map((s) => s.providerMachineId),",
+  "new": "    [].map((s: ProviderMachineStatus) => s.providerMachineId),",
+  "note": "#136 H1: rows pruned for orphans the run didn't reach or couldn't read"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "filter((id) => !liveOurs.has(id) || kept.has(id));",
+  "new": "filter((id) => !liveOurs.has(id));",
+  "note": "#136: a row of a machine its launch now keeps never forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      mostAttempts = Math.max(mostAttempts, before.attempts);\n",
+  "new": "",
+  "note": "N2: the waiting line's most attempts never counted"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "new": "",
+  "note": "N2: an orphan at the cap not said"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      {\n        sql: `UPDATE members SET role = COALESCE",
+  "new": "      {\n        sql: `UPDATE members SET role = COALESCE",
+  "note": "G04-3: update without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      { sql: `UPDATE members SET status = 'removed'",
+  "new": "      { sql: `UPDATE members SET status = 'removed'",
+  "note": "G04-3: remove without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      stillAuthorized(target),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "      { sql: `UPDATE allocations SET amount = ?",
+  "note": "G04-2: allocation without the write-time role check"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "    decide(canUpdateMember(ctx.projectRole as ProjectRole, target.role, undefined, await ownerCountFor(db, target)));\n",
+  "new": "",
+  "note": "G04-2: allocation without the hierarchy"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "WHERE id = ? AND project_id = ? AND role = ? AND status = ?)",
+  "new": "WHERE id = ? AND project_id = ? AND role = ? AND status = status AND ? IS NOT NULL)",
+  "note": "G04-3: a stale status not checked"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "WHERE id = ? AND project_id = ? AND role = ? AND status = ?)",
+  "new": "WHERE id = ? AND project_id = ? AND role = role AND ? IS NOT NULL AND status = ?)",
+  "note": "G04-3: a stale role not checked"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"that member changed meanwhile; reload and try again\");\n",
+  "new": "",
+  "note": "the guard's refusal not a conflict"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "  const not = PROJECT_ROLES.filter((r) => !may.has(r));",
+  "new": "  const not = PROJECT_ROLES.filter((r) => !may.has(r) && r === \"owner\");",
+  "note": "G04-1: managers movable by a manager"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    if (inTeam.some((m) => !list.has(m.id))) throw",
+  "new": "    if (false) throw",
+  "note": "G04-1: an owner left out of a replaced list"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    if ((moved[0]?.n ?? 0) > 0) throw",
+  "new": "    if (false) throw",
+  "note": "G04-1: an owner moved into a team"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n",
+  "new": "    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)\n    const actor = ctx.projectRole as ProjectRole;\n",
+  "note": "G04-1: a team with an owner deleted by a manager"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      ...teamGuards(actor, projectId, id, ids, null),\n",
+  "new": "",
+  "note": "G04-1: create without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      stmts.push(...teamGuards(actor, projectId, team.id, ids, keepers));\n",
+  "new": "",
+  "note": "G04-1: replace without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE members SET team_id = NULL",
+  "new": "      { sql: `UPDATE members SET team_id = NULL",
+  "note": "G04-1: delete without its write-time guard"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "  if (msg.includes(TARGET_CHANGED)) throw new HttpError(\"conflict\", \"a member changed meanwhile; reload and try again\");\n",
+  "new": "",
+  "note": "the team guard's refusal not a conflict"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);\n    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "    await batch(db, [\n      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation set by a manager over an owner"
+ },
+ {
+  "file": "src/teams.ts",
+  "old": "      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
+  "new": "      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
+  "note": "a team's allocation without its write-time guard"
  },
  {
   "file": "src/spend.ts",

@@ -1581,6 +1581,12 @@
   "note": "team GPU cap an unknown field"
  },
  {
+  "file": "src/authz.ts",
+  "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
+  "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
+  "note": "G04: a manager manages managers"
+ },
+ {
   "file": "src/csv.ts",
   "old": "    if (FORMULA_START.has(text.charAt(0)) || FORMULA_START.has(first)) text = \"'\" + text;",
   "new": "    if (FORMULA_START.has(text.charAt(0))) text = \"'\" + text;",
