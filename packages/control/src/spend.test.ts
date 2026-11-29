@@ -558,6 +558,43 @@ test("spend.csv by member and by team: an excluded allocation (a removed member'
   assert.deepEqual(await csvLines(staff.cookie, "team"), ["Kept,0,0,0,0,0,0"]);
 });
 
+test("spend.csv by member: an excluded allocation is never summed, even past SQLite's own integer range (the query is restricted before it sums)", async () => {
+  const staff = await person(w, "staff@example.com", "assistant");
+  await addMember(w, "kept@example.com", "member", { allocation: 0 });
+  const gone = await addMember(w, "gone@example.com", "member", { allocation: 0 });
+  const alloc = await allocOf(gone);
+  // (each entry in range; their sum, past 2^63, overflows SQLite's SUM itself)
+  await w.db.batch(Array.from({ length: 1025 }, () => adjustment(alloc, Number.MAX_SAFE_INTEGER)));
+  await w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, gone)]);
+  const r = await csv(staff.cookie, "member");
+  assert.equal(r.res.status, 200);
+  assert.ok(r.text.includes("kept@example.com") && !r.text.includes("gone@example.com"));
+  await assert.rejects(meters(w.db, w.projectId, T0, [alloc]), /overflow/, "asked for, it's refused");
+});
+
+test("spend.csv by team: a deleted team's who's-spending lines are never summed, even when its compute total is past the safe range", async () => {
+  const staff = await person(w, "staff@example.com", "assistant");
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 0 });
+  const [gone, kept] = [newId("team"), newId("team")];
+  const goneAlloc = newId("allocation");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Gone', ?), (?, ?, 'Kept', ?)`, gone, w.projectId, T0, kept, w.projectId, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?), (?, ?, 'team', ?, 0, ?)`, goneAlloc, w.projectId, gone, T0, newId("allocation"), w.projectId, kept, T0),
+  ]);
+  // (the highest hourly rate a compute entry allows: two days of its minutes total past 2^53 - 1)
+  const id = await running(mbr, goneAlloc, T0, Math.floor(Number.MAX_SAFE_INTEGER / 60));
+  await accrueAll(w.db, T0 + 1440 * MIN);
+  await accrueAll(w.db, T0 + 2880 * MIN);
+  await w.db.batch([...closeAccrual(id, 1, T0 + 2880 * MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
+  const sum = (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM ledger_entries WHERE allocation_id = ?`, [goneAlloc]))[0]!.n;
+  assert.equal(sum, 2880);
+  await assert.rejects(meters(w.db, w.projectId, T0 + 2880 * MIN, [goneAlloc]), RangeError, "asked for, it's refused");
+  await w.db.batch([stmt(`UPDATE teams SET deleted_ms = ? WHERE id = ?`, T0, gone)]);
+  const r = await csv(staff.cookie, "team");
+  assert.equal(r.res.status, 200, r.text);
+  assert.deepEqual(r.text.split("\r\n").slice(1, -1), ["Kept,0,0,0,0,0,0"]);
+});
+
 test("money stays exact: no parseFloat or toFixed in the money modules (api, control)", async () => {
   const { readFileSync, readdirSync } = await import("node:fs");
   const dirs = [new URL("../../api/src/", import.meta.url), new URL("./", import.meta.url)];

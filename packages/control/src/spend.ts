@@ -97,6 +97,9 @@ async function policyOf(db: Db, projectId: string): Promise<ProjectPolicy> {
 /** The meters of the project's allocations, all of them or only those `ids`. */
 export async function meters(db: Db, projectId: string, nowMs: number, ids: readonly string[] | null): Promise<SpendMeter[]> {
   const policy = await policyOf(db, projectId);
+  // (the wanted ids as one JSON parameter, so any number of them stays within D1's bound-parameter cap;
+  // every arm is restricted to them before it sums, so an allocation not asked for is never summed)
+  const only = ids === null ? null : JSON.stringify(ids);
   const rows = await db.all<MeterRow>(
     `SELECT 'alloc' AS kind, a.id AS allocation_id, a.holder_kind, a.holder_id, a.amount,
             (SELECT CAST(COALESCE(SUM(e.provider_cost), 0) AS TEXT) FROM ledger_entries e WHERE e.allocation_id = a.id) AS provider_cost,
@@ -105,33 +108,31 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
             NULL AS machine_id, NULL AS billed_through_ms, NULL AS incarnation, NULL AS provider, NULL AS provider_cost_per_hour,
             NULL AS margin_bps, NULL AS start_ms, NULL AS end_ms, NULL AS save_estimate_seconds,
             NULL AS member_id, NULL AS former, NULL AS gpu_type, NULL AS gpu_count
-     FROM allocations a WHERE a.project_id = ?
+     FROM allocations a WHERE a.project_id = ? AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))
      UNION ALL
      SELECT 'interval', m.allocation_id, NULL, NULL, NULL, NULL, NULL, NULL, a.machine_id, m.billed_through_ms, a.incarnation, a.provider,
             a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, m.save_estimate_seconds, NULL, NULL, NULL, NULL
      FROM machine_accruals a JOIN machines m ON m.id = a.machine_id
-     WHERE m.project_id = ? AND m.billed_through_ms IS NOT NULL AND (a.end_ms IS NULL OR a.end_ms > m.billed_through_ms)
+     WHERE m.project_id = ? AND (? IS NULL OR m.allocation_id IN (SELECT value FROM json_each(?))) AND m.billed_through_ms IS NOT NULL AND (a.end_ms IS NULL OR a.end_ms > m.billed_through_ms)
      UNION ALL
      SELECT 'who', e.allocation_id, NULL, NULL, NULL, NULL, NULL, CAST(SUM(e.total) AS TEXT), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             mm.member_id, ${FORMER}, NULL, NULL
      FROM ledger_entries e JOIN machines mm ON mm.id = e.machine_id JOIN allocations t ON t.id = e.allocation_id
           LEFT JOIN members mb ON mb.id = mm.member_id
-     WHERE t.project_id = ? AND t.holder_kind = 'team' AND e.kind = 'compute'
+     WHERE t.project_id = ? AND (? IS NULL OR e.allocation_id IN (SELECT value FROM json_each(?))) AND t.holder_kind = 'team' AND e.kind = 'compute'
      GROUP BY e.allocation_id, mm.member_id
      UNION ALL
      SELECT 'run', mm.allocation_id, NULL, NULL, NULL, NULL, NULL, NULL, mm.id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             mm.member_id, ${FORMER}, mm.gpu_type, mm.gpu_count
      FROM machine_accruals c JOIN machines mm ON mm.id = c.machine_id JOIN allocations t ON t.id = mm.allocation_id
           LEFT JOIN members mb ON mb.id = mm.member_id
-     WHERE t.project_id = ? AND t.holder_kind = 'team' AND c.end_ms IS NULL`,
-    [projectId, projectId, projectId, projectId],
+     WHERE t.project_id = ? AND (? IS NULL OR mm.allocation_id IN (SELECT value FROM json_each(?))) AND t.holder_kind = 'team' AND c.end_ms IS NULL`,
+    [projectId, only, only, projectId, only, only, projectId, only, only, projectId, only, only],
   );
   // who's spending, per team allocation: each member's compute spend and machines accruing now
   const who = new Map<string, Map<string, MemberSpend>>();
-  // (only the wanted allocations' figures are read: another's, past the safe range or not, is never summed)
-  const want = ids === null ? null : new Set(ids);
   for (const r of rows) {
-    if ((r.kind !== "who" && r.kind !== "run") || (want !== null && !want.has(r.allocation_id))) continue;
+    if (r.kind !== "who" && r.kind !== "run") continue;
     let team = who.get(r.allocation_id);
     if (!team) who.set(r.allocation_id, (team = new Map()));
     let m = team.get(r.member_id!);
@@ -153,7 +154,7 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
   const now = minuteStart(nowMs);
   const out: SpendMeter[] = [];
   for (const a of rows) {
-    if (a.kind !== "alloc" || (want !== null && !want.has(a.allocation_id))) continue;
+    if (a.kind !== "alloc") continue;
     let reserved = 0;
     let asOf = now;
     const rates: PriceSplit[] = [];

@@ -9105,12 +9105,6 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "    if (a.kind !== \"alloc\" || (want !== null && !want.has(a.allocation_id))) continue;",
-  "new": "    if (a.kind !== \"alloc\") continue;",
-  "note": "visibility filter ignored"
- },
- {
-  "file": "src/spend.ts",
   "old": "      if (m.allocationId !== a.allocation_id) continue;",
   "new": "",
   "note": "machines charged to another allocation counted"
@@ -9243,8 +9237,8 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "WHERE t.project_id = ? AND t.holder_kind = 'team' AND e.kind = 'compute'",
-  "new": "WHERE t.project_id = ? AND t.holder_kind = 'team'",
+  "old": "AND t.holder_kind = 'team' AND e.kind = 'compute'",
+  "new": "AND t.holder_kind = 'team'",
   "note": "non-compute counted as a member's"
  },
  {
@@ -9255,8 +9249,8 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "WHERE t.project_id = ? AND t.holder_kind = 'team' AND c.end_ms IS NULL`",
-  "new": "WHERE t.project_id = ? AND t.holder_kind = 'team'`",
+  "old": "AND t.holder_kind = 'team' AND c.end_ms IS NULL`",
+  "new": "AND t.holder_kind = 'team'`",
   "note": "ended machines listed as running"
  },
  {
@@ -9351,8 +9345,32 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "    if ((r.kind !== \"who\" && r.kind !== \"run\") || (want !== null && !want.has(r.allocation_id))) continue;",
-  "new": "    if (r.kind !== \"who\" && r.kind !== \"run\") continue;",
+  "old": "(? IS NULL OR a.id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
+  "note": "visibility filter ignored (the meters' own arm)"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(? IS NULL OR m.allocation_id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
+  "note": "an unwanted allocation's machines held"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(? IS NULL OR e.allocation_id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
   "note": "who's spending summed for unwanted allocations"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(? IS NULL OR mm.allocation_id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
+  "note": "an unwanted allocation's running machines listed"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "const only = ids === null ? null : JSON.stringify(ids);",
+  "new": "const only = null as string | null; void ids;",
+  "note": "the ids never restrict the query"
  }
 ]
