@@ -48,6 +48,12 @@ export const COVERED: Readonly<Record<string, Readonly<Record<string, string>>>>
   balance_entries: { "kind, stripe_key": "balance_entries_conflict", "kind, ref": "balance_entries_conflict" },
   stripe_customers: { "iss, sub": "stripe_customers_conflict", "customer_id": "stripe_customers_conflict" },
   stripe_events: { "event_id": "stripe_events_conflict" },
+  // (0027's tables: their replay and conflict triggers refuse every key, and credit_events' reserved references are
+  // refused by credit_events_never_replaced, as SEC verified on #125)
+  credit_events: { "reference": "credit_events_never_replaced" },
+  org_payment_txns: { "txn_id": "org_payment_txns_conflict" },
+  org_payments: { "kind, stripe_key": "org_payments_conflict" },
+  stripe_org_customers: { "org_id": "stripe_org_customers_conflict", "customer_id": "stripe_org_customers_conflict" },
 };
 
 // (whitespace folded, and the final semicolon dropped: sqlite_master keeps a statement without it)

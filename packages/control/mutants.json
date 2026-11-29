@@ -8673,18 +8673,6 @@
  },
  {
   "file": "migrations/0033_rowid_kept.sql",
-  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credit_events)'); END;",
-  "new": "BEGIN SELECT 1; END;",
-  "note": "a kept-row guard that refuses nothing"
- },
- {
-  "file": "migrations/0033_rowid_kept.sql",
-  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;",
-  "new": "BEGIN SELECT 1; END;",
-  "note": "a kept-row guard that refuses nothing"
- },
- {
-  "file": "migrations/0033_rowid_kept.sql",
   "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credential_events)'); END;",
   "new": "BEGIN SELECT 1; END;",
   "note": "a kept-row guard that refuses nothing"
@@ -9006,5 +8994,47 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && /\\bWHEN NEW\\.rowid <= 0\\b/i.test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-rowid guard"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (account_freezes)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a account_freezes row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (balance_entries)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a balance_entries row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (credential_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a credential_events row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plan_fetches)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a gpu_plan_fetches row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plans)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a gpu_plans row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (org_payments)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a org_payments row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "src/testing/kept-rows.ts",
+  "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
+  "new": "      if (false) problems.push(",
+  "note": "the rule never demands the positive-key guard"
  }
 ]

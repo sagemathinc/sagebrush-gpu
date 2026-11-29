@@ -78,11 +78,7 @@ BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (stripe_events)'); END;
 CREATE TRIGGER stripe_events_rowid_positive AFTER INSERT ON stripe_events WHEN NEW.rowid <= 0
 BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_events)'); END;
 
-CREATE TRIGGER credit_events_rowid_kept BEFORE INSERT ON credit_events
-WHEN EXISTS (SELECT 1 FROM credit_events WHERE rowid = NEW.rowid)
-BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credit_events)'); END;
-CREATE TRIGGER credit_events_rowid_positive AFTER INSERT ON credit_events WHEN NEW.rowid <= 0
-BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;
+-- (credit_events' rowid guards come with 0027, which made them for its own once-only credit events)
 
 CREATE TRIGGER credential_events_id_kept BEFORE INSERT ON credential_events
 WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM credential_events WHERE id = NEW.id)
@@ -99,6 +95,8 @@ CREATE TRIGGER gpu_plan_fetches_key_positive AFTER INSERT ON gpu_plan_fetches WH
 BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plan_fetches)'); END;
 CREATE TRIGGER gpu_plans_key_positive AFTER INSERT ON gpu_plans WHEN NEW.seq <= 0
 BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plans)'); END;
+CREATE TRIGGER org_payments_key_positive AFTER INSERT ON org_payments WHEN NEW.seq <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (org_payments)'); END;
 
 -- The unique keys, on insert and on update (generated: testing/kept-rows.ts, keyGuards).
 
