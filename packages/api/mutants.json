@@ -1723,5 +1723,23 @@
   "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
   "new": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
   "note": "a restore can list"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}b/${sha256}`;",
+  "new": "return `${prefix}b/${sha256}`;",
+  "note": "blobKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}s/${snapshotId}.json`;",
+  "new": "return `${prefix}s/${snapshotId}.json`;",
+  "note": "manifestKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}HEAD`;",
+  "new": "return `${prefix}HEAD`;",
+  "note": "headKey under any prefix"
  }
 ]

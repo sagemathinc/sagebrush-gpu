@@ -52,6 +52,7 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
   // (a key is only ever under a member's prefix, never a prefix a manifest or a caller makes up)
   for (const p of ["", "p/", `p/${prj}/`, `p/${prj}/m/../`, "b/", `${P}..`]) {
     assert.throws(() => blobKey(p, SHA), RangeError, p);
+    assert.throws(() => manifestKey(p, snap), RangeError, p);
     assert.throws(() => headKey(p), RangeError, p);
   }
 });
