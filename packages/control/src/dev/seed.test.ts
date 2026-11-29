@@ -10,6 +10,8 @@ import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, type D1Like, type Db } from "../db.ts";
 import { admitStart } from "../start.ts";
 import { sqliteDb } from "../testing/sqlite.ts";
+import { stmt } from "../db.ts";
+import { closeAccrual, openAccrual } from "../ledger.ts";
 import { DEMO, seedDemo } from "./seed.ts";
 
 const NOW = Date.UTC(2027, 1, 1, 9, 30, 15);
@@ -31,6 +33,16 @@ async function complete(db: Db, at: number) {
     { id: DEMO.allocations.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, amount: 100_000_000 }, { id: DEMO.allocations.student3, amount: 100_000_000 },
     { id: DEMO.allocations.team, amount: 300_000_000 },
   ]);
+  // (who's where: the owner owns the org; two students in the team; the roles)
+  assert.deepEqual((await db.all<{ user_id: string; role: string }>(`SELECT user_id, role FROM org_members WHERE org_id = ?`, [DEMO.orgId])).map((r) => ({ ...r })), [{ user_id: DEMO.users.owner.id, role: "owner" }]);
+  assert.deepEqual((await db.all<{ id: string; role: string; status: string; team_id: string | null }>(`SELECT id, role, status, team_id FROM members WHERE project_id = ? ORDER BY id`, [DEMO.projectId])).map((r) => ({ ...r })), [
+    { id: DEMO.members.owner, role: "owner", status: "active", team_id: null },
+    { id: DEMO.members.assistant, role: "assistant", status: "active", team_id: null },
+    { id: DEMO.members.student1, role: "member", status: "active", team_id: null },
+    { id: DEMO.members.student2, role: "member", status: "active", team_id: DEMO.teamId },
+    { id: DEMO.members.student3, role: "member", status: "active", team_id: DEMO.teamId },
+  ]);
+  assert.deepEqual(await one(`SELECT margin_bps, billing_mode FROM orgs WHERE id = ?`, [DEMO.orgId]), { margin_bps: 3000, billing_mode: "resold" });
   const margins = await db.all<{ m: number; n: number }>(`SELECT margin AS m, COUNT(*) AS n FROM ledger_entries WHERE kind = 'compute' GROUP BY margin`);
   assert.deepEqual(margins.map((r) => ({ ...r })), [{ m: 2_200, n: (at - now) / MIN + 95 + 120 }], "every billed minute carries the 30% margin");
   const running = 95 + (at - now) / MIN;
@@ -58,6 +70,8 @@ async function check(db: Db) {
   const offer: Offer = { provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: DEMO.rate.providerCostPerHour, stock: "high", observedAt: new Date(now).toISOString() };
   const start = await admitStart(db, now, { userId: DEMO.users.student3.id, projectId: DEMO.projectId, payer: "team", gpuType: "L4", gpuCount: 1, listed: { offer, listedAtMs: now } });
   assert.equal(start.ok, true, JSON.stringify(start));
+  // (a new start's rate is the org's 30%, as the ledger will bill it)
+  assert.deepEqual(start.ok && start.rate, { providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: 3000 });
 }
 
 /** `db`, with its batch number `skip` (counting from 0) failing once. */
@@ -85,6 +99,17 @@ test("the demo seed: interrupted while billing, the retry bills the rest; a late
   await complete(db, now);
   assert.equal(await seedDemo(db, NOW + 3 * MIN), false);
   await complete(db, now + 3 * MIN);
+});
+
+test("the demo seed: a repeat after an idle stretch (the machine stopped, then resumed a day later) bills the resumed minutes in one call", async () => {
+  const db = sqliteDb();
+  await seedDemo(db, NOW);
+  // (the running machine stops now and resumes a day later; the repeat comes a minute after that)
+  await db.batch([...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
+    ...openAccrual(DEMO.machines.running, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + 1440 * MIN })]);
+  assert.equal(await seedDemo(db, now + 1441 * MIN), false);
+  const billed = await db.all<{ n: number; through: number }>(`SELECT (SELECT COUNT(*) FROM ledger_entries WHERE machine_id = ?) AS n, (SELECT billed_through_ms FROM machines WHERE id = ?) AS through`, [DEMO.machines.running, DEMO.machines.running]);
+  assert.deepEqual({ ...billed[0] }, { n: 96, through: now + 1441 * MIN });
 });
 
 test("the demo seed: a repeat a day and a minute later bills every minute since, in one call", async () => {

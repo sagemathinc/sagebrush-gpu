@@ -51,12 +51,15 @@ export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
   const now = minuteStart(nowMs);
   const fresh = (await db.all(`SELECT 1 FROM orgs WHERE id = ?`, [d.orgId])).length === 0;
   if (fresh) await db.batch(rows(now));
-  // (a run bills at most MAX_MINUTES_PER_RUN a machine: a repeat days later takes several, until one bills nothing)
+  // (a run bills at most MAX_MINUTES_PER_RUN a machine, and may move a machine's billed-through mark
+  // across an idle stretch without billing anything: so it runs until a run neither bills nor moves a mark)
+  const marks = async () => JSON.stringify(await db.all(`SELECT id, billed_through_ms FROM machines WHERE project_id = ? ORDER BY id`, [d.projectId]));
   for (let run = 0; ; run++) {
     if (run >= MAX_BILLING_RUNS) throw new Error("the demo's billing didn't catch up");
+    const before = await marks();
     const billed = await accrueAll(db, now);
     if (billed.failed.length > 0) throw new Error(`the demo's billing failed: ${billed.failed.join(", ")}`);
-    if (billed.entries === 0) break;
+    if (billed.entries === 0 && (await marks()) === before) break;
   }
   return fresh;
 }
