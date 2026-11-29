@@ -1,75 +1,134 @@
-// Kept rows can't be replaced through SQLite's row identity (0033, from the Codex P2 on #125), on node:sqlite:
-// - the rule (testing/kept-rows.ts): every kept table of the migrated schema is guarded, and the rule itself flags
-//   a kept table without its guards (so a new kept table without them fails here);
-// - the guards at work, on real rows: a REPLACE naming a kept row's rowid is refused and the row is unchanged; a row
-//   at rowid -1 (which every auto insert would then meet) can't be made; an ordinary insert still works.
+// Kept rows can't be replaced through a conflict (0033: the Codex P2 on #125, SEC's H1 and H2 on #143), on node:sqlite:
+// - the rule (testing/kept-rows.ts): every kept table of the migrated schema has its guards, and the rule itself
+//   flags each kind of missing guard (so a new kept table, or a new unique key, without them fails here);
+// - the guards at work, on real rows (money rows with their real values): an insert meeting a kept row's rowid or a
+//   unique key (REPLACE, INSERT OR REPLACE) is refused and the row unchanged; an UPDATE OR REPLACE moving a row onto
+//   another's rowid or key is refused and both rows unchanged; no row sits at rowid -1 or 0; ordinary writes work.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { newId } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { sqliteDb } from "./testing/sqlite.ts";
-import { keptRowProblems, keptTables, type Column, type SchemaRow } from "./testing/kept-rows.ts";
+import { keptRowProblems, keptTables, type Column, type IndexReader, type SchemaRow } from "./testing/kept-rows.ts";
 import { T0, addMember, world } from "./testing/world.ts";
+import { CHECKS_PER_HOUR, reserveCheck } from "./credential-assurance.ts";
 
 const schemaOf = (raw: DatabaseSync) => raw.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master`).all() as unknown as SchemaRow[];
 const columnsOf = (raw: DatabaseSync) => (t: string) => raw.prepare(`PRAGMA table_info(${t})`).all() as unknown as Column[];
+const indexesOf = (raw: DatabaseSync): IndexReader => ({
+  list: (t) => raw.prepare(`PRAGMA index_list(${t})`).all() as unknown as { name: string; unique: number }[],
+  terms: (i) => (raw.prepare(`PRAGMA index_xinfo(${i})`).all() as unknown as { key: number; name: string }[]).filter((c) => c.key).map((c) => c.name),
+});
+const problems = (raw: DatabaseSync) => keptRowProblems(schemaOf(raw), columnsOf(raw), indexesOf(raw));
 
-test("every kept table refuses an insert naming a kept row's identity (the rule, over the whole schema)", () => {
+test("every kept table refuses each way a statement can meet a kept row (the rule, over the whole schema)", () => {
   const db = sqliteDb();
   const kept = keptTables(schemaOf(db.raw));
   for (const t of ["allocations", "area_restores", "credential_check_quota", "credential_events", "credit_events", "launch_rates", "ledger_entries", "machine_accruals", "members", "stripe_customers", "stripe_events", "teams"])
     assert.ok(kept.includes(t), `${t} is a kept table`);
-  assert.deepEqual(keptRowProblems(schemaOf(db.raw), columnsOf(db.raw)), []);
+  assert.deepEqual(problems(db.raw), []);
 });
 
-test("the rule flags a kept table without its guards, by kind", () => {
+test("the rule flags each missing guard, by kind", () => {
   const raw = new DatabaseSync(":memory:");
   raw.exec(`
     CREATE TABLE a (k TEXT PRIMARY KEY);
     CREATE TRIGGER a_kept BEFORE DELETE ON a BEGIN SELECT RAISE(ABORT, 'kept'); END;
-    CREATE TABLE b (k TEXT PRIMARY KEY);
-    CREATE TRIGGER b_kept BEFORE DELETE ON b BEGIN SELECT RAISE(ABORT, 'kept'); END;
-    CREATE TRIGGER b_rowid_kept BEFORE INSERT ON b WHEN EXISTS (SELECT 1 FROM b WHERE rowid = NEW.rowid) BEGIN SELECT RAISE(ABORT, 'x'); END;
+    CREATE TRIGGER a_frozen BEFORE UPDATE ON a BEGIN SELECT RAISE(ABORT, 'frozen'); END;
     CREATE TABLE c (seq INTEGER PRIMARY KEY);
     CREATE TRIGGER c_kept BEFORE DELETE ON c BEGIN SELECT RAISE(ABORT, 'kept'); END;
-    CREATE TABLE d (k TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TRIGGER c_frozen BEFORE UPDATE ON c BEGIN SELECT RAISE(ABORT, 'frozen'); END;
+    CREATE TABLE d (k TEXT PRIMARY KEY, n TEXT, gone INTEGER) WITHOUT ROWID;
+    CREATE UNIQUE INDEX d_live ON d (lower(n)) WHERE gone IS NULL;
     CREATE TRIGGER d_kept BEFORE DELETE ON d BEGIN SELECT RAISE(ABORT, 'kept'); END;
-    CREATE TABLE e (k TEXT PRIMARY KEY);
-    CREATE TRIGGER e_kept BEFORE DELETE ON e BEGIN SELECT RAISE(ABORT, 'kept'); END;
-    CREATE TRIGGER e_rowid_kept BEFORE INSERT ON e WHEN EXISTS (SELECT 1 FROM e WHERE rowid = NEW.rowid) BEGIN SELECT 1; END;
-    CREATE TRIGGER e_rowid_positive AFTER INSERT ON e WHEN NEW.rowid <= 0 BEGIN SELECT RAISE(ABORT, 'x'); END;
     CREATE TABLE f (k TEXT PRIMARY KEY);
     CREATE TRIGGER f_gone BEFORE DELETE ON f WHEN OLD.k = 'x' BEGIN SELECT 1; END;
   `);
-  assert.deepEqual(keptRowProblems(schemaOf(raw), columnsOf(raw)), [
+  assert.deepEqual(problems(raw), [
     "a: no BEFORE INSERT guard on its rowid",
     "a: no AFTER INSERT guard keeping its rowid positive",
-    "b: no AFTER INSERT guard keeping its rowid positive",
+    "a: missing a_k_kept",
     "c: no BEFORE INSERT guard on its key seq",
-    "e: no BEFORE INSERT guard on its rowid",
+    "d: missing d_k_kept",
+    "d: missing d_k_moved",
+    "d: missing d_live_kept",
+    "d: missing d_live_moved",
+    "d: missing d_key_fixed",
   ]);
+  // a guard present but not the generated text (here: refusing nothing) is still missing
+  raw.exec(`CREATE TRIGGER a_k_kept BEFORE INSERT ON a WHEN EXISTS (SELECT 1 FROM a WHERE k = NEW.k) BEGIN SELECT 1; END;`);
+  assert.ok(problems(raw).includes("a: missing a_k_kept"));
 });
 
-test("the guards at work: a kept row's rowid can't be reused, no row sits at -1, and ordinary inserts still work", async () => {
+test("H1: an insert meeting a kept row's unique key is refused, money rows included, and the row is unchanged", async () => {
   const w = await world();
   const raw = w.db.raw;
-  const member = await addMember(w, "kept@example.com");
+  const member = await addMember(w, "kept@example.com", "member", { allocation: 1_000 });
+  const alloc = (raw.prepare(`SELECT id FROM allocations WHERE holder_id = ?`).get(member) as { id: string }).id;
   const team = newId("team");
+  const credit = newId("creditEvent");
+  const entry = newId("ledgerEntry");
   await w.db.batch([
-    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
-    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 5, 'PO 1', ?)`, newId("creditEvent"), w.orgId, T0),
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Blue', ?)`, team, w.projectId, T0),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 500, 'PO 1', ?)`, credit, w.orgId, T0),
+    stmt(`INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, note, created_ms)
+          VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, -500, 0, -500, 'refund', ?)`, entry, w.orgId, w.projectId, alloc, T0, T0),
   ]);
-  for (const t of ["members", "allocations", "teams", "credit_events"]) {
-    const cols = (raw.prepare(`PRAGMA table_info(${t})`).all() as unknown as Column[]).map((c) => c.name).join(", ");
-    const before = raw.prepare(`SELECT rowid, * FROM ${t} ORDER BY rowid`).all();
-    assert.ok(before.length > 0, `${t} has a row`);
-    // the same row again, under its own rowid: REPLACE would delete and re-insert it, firing no delete trigger
-    for (const form of ["INSERT OR REPLACE INTO", "REPLACE INTO"])
-      assert.throws(() => raw.exec(`${form} ${t} (rowid, ${cols}) SELECT rowid, ${cols} FROM ${t} ORDER BY rowid LIMIT 1`), new RegExp(`a kept row is never replaced \\(${t}\\)`), `${t} ${form}`);
-    assert.deepEqual(raw.prepare(`SELECT rowid, * FROM ${t} ORDER BY rowid`).all(), before, `${t} unchanged`);
+  const snap = (t: string) => raw.prepare(`SELECT rowid, * FROM ${t} ORDER BY rowid`).all();
+  const cases: Array<[string, string, RegExp]> = [
+    ["ledger_entries", `INSERT OR REPLACE INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, note, created_ms)
+      VALUES ('${entry}', '${w.orgId}', '${w.projectId}', '${alloc}', 'adjustment', ${T0}, 0, 0, 500, 0, 500, 'refund', ${T0})`, /a kept row is never replaced \(ledger_entries_id: id\)/],
+    ["credit_events", `REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('${credit}', '${w.orgId}', 'credit', 5000, 'PO 1', ${T0})`, /credit_events_id: id/],
+    ["members", `INSERT OR REPLACE INTO members (id, project_id, email, role, status, created_ms) VALUES ('${newId("member")}', '${w.projectId}', 'kept@example.com', 'owner', 'invited', ${T0})`, /members_project_id_email: project_id, email/],
+    ["members", `INSERT OR REPLACE INTO members (id, project_id, email, role, status, created_ms) VALUES ('${member}', '${w.projectId}', 'other@example.com', 'owner', 'invited', ${T0})`, /members_id: id|members_project_id_email/],
+    ["teams", `INSERT OR REPLACE INTO teams (id, project_id, name, created_ms) VALUES ('${newId("team")}', '${w.projectId}', 'BLUE', ${T0})`, /teams_live_name: project_id, lower\(name\)/],
+    ["teams", `INSERT OR REPLACE INTO teams (id, project_id, name, created_ms) VALUES ('${team}', '${w.projectId}', 'Red', ${T0})`, /teams_id(_project_id)?: id/],
+  ];
+  for (const [t, sql, re] of cases) {
+    const before = snap(t);
+    assert.throws(() => raw.exec(sql), re, sql.slice(0, 60));
+    assert.deepEqual(snap(t), before, `${t} unchanged`);
   }
-  // credential_events' rowid is its key: an insert naming a kept id is refused, and an auto id still works
+  // the quota: a REPLACE can't reset an hour's count
+  for (let i = 0; i < 3; i++) assert.equal(await reserveCheck(w.db, w.orgId, T0), true);
+  assert.throws(() => raw.prepare(`INSERT OR REPLACE INTO credential_check_quota (org_id, window_start_ms, used) VALUES (?, ?, 1)`).run(w.orgId, T0 - (T0 % 3_600_000)), /credential_check_quota_org_id_window_start_ms: org_id, window_start_ms/);
+  assert.equal((raw.prepare(`SELECT used FROM credential_check_quota WHERE org_id = ?`).get(w.orgId) as { used: number }).used, 3);
+});
+
+test("H2: an UPDATE OR REPLACE moving a row onto another's rowid or key is refused, and both rows are unchanged", async () => {
+  const w = await world();
+  const raw = w.db.raw;
+  await addMember(w, "one@example.com");
+  await addMember(w, "two@example.com");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Blue', ?)`, newId("team"), w.projectId, T0),
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Red', ?)`, newId("team"), w.projectId, T0),
+    stmt(`INSERT INTO credential_check_quota (org_id, window_start_ms, used) VALUES (?, 0, 9)`, w.orgId),
+    stmt(`INSERT INTO credential_check_quota (org_id, window_start_ms, used) VALUES (?, 3600000, 7)`, w.orgId),
+  ]);
+  const snap = (t: string) => raw.prepare(`SELECT rowid, * FROM ${t} ORDER BY rowid`).all();
+  const cases: Array<[string, string, RegExp]> = [
+    // (SEC's reproduction: o1's quota row moved onto o2's rowid, deleting it)
+    ["credential_check_quota", `UPDATE OR REPLACE credential_check_quota SET rowid = (SELECT max(rowid) FROM credential_check_quota), used = used + 1 WHERE window_start_ms = 0`, /a row's rowid never changes \(credential_check_quota\)/],
+    ["members", `UPDATE OR REPLACE members SET rowid = (SELECT max(rowid) FROM members) WHERE email = 'one@example.com'`, /a row's rowid never changes \(members\)/],
+    ["teams", `UPDATE OR REPLACE teams SET name = 'blue' WHERE name = 'Red'`, /an update never meets another kept row \(teams_live_name: project_id, lower\(name\)\)/],
+    ["teams", `UPDATE OR REPLACE teams SET rowid = rowid + 1 WHERE name = 'Blue'`, /a row's rowid never changes \(teams\)/],
+    ["allocations", `UPDATE OR REPLACE allocations SET rowid = (SELECT max(rowid) FROM allocations) WHERE rowid = (SELECT min(rowid) FROM allocations)`, /a row's rowid never changes \(allocations\)/],
+  ];
+  for (const [t, sql, re] of cases) {
+    const before = snap(t);
+    assert.throws(() => raw.exec(sql), re, sql.slice(0, 60));
+    assert.deepEqual(snap(t), before, `${t} unchanged`);
+  }
+});
+
+test("no row sits at rowid -1 or 0, and ordinary writes still work (inserts, the quota's count, renames)", async () => {
+  const w = await world();
+  const raw = w.db.raw;
+  assert.throws(() => raw.prepare(`INSERT INTO members (rowid, id, project_id, email, role, status, created_ms) VALUES (-1, ?, ?, 'neg@example.com', 'member', 'invited', ?)`).run(newId("member"), w.projectId, T0), /a row's rowid is positive \(members\)/);
+  assert.throws(() => raw.prepare(`INSERT INTO teams (rowid, id, project_id, name, created_ms) VALUES (0, ?, ?, 'Z', ?)`).run(newId("team"), w.projectId, T0), /a row's rowid is positive \(teams\)/);
+  // credential_events' rowid is its key: an insert naming a kept id is refused; an auto id, or a new one, works
   const ce = (id: number | null) => raw.prepare(`INSERT INTO credential_events (id, org_id, provider, credential_id, credential_version, kind, fingerprint, status, actor, at_ms) VALUES (?, ?, 'runpod', 'crd_${"a".repeat(20)}', 1, 'check', '${"0".repeat(16)}', 'ok', NULL, ?)`).run(id, w.orgId, T0);
   ce(null);
   const kept = (raw.prepare(`SELECT id FROM credential_events`).get() as { id: number }).id;
@@ -78,10 +137,15 @@ test("the guards at work: a kept row's rowid can't be reused, no row sits at -1,
   ce(kept + 1);
   ce(null);
   assert.equal((raw.prepare(`SELECT count(*) AS n FROM credential_events`).get() as { n: number }).n, 3);
-  // a row at rowid -1 can't be made (else every auto insert, which sees NEW.rowid as -1, would meet it)
-  assert.throws(() => raw.prepare(`INSERT INTO members (rowid, id, project_id, email, role, status, created_ms) VALUES (-1, ?, ?, 'neg@example.com', 'member', 'invited', ?)`).run(newId("member"), w.projectId, T0), /a row's rowid is positive \(members\)/);
-  assert.throws(() => raw.prepare(`INSERT INTO teams (rowid, id, project_id, name, created_ms) VALUES (0, ?, ?, 'Z', ?)`).run(newId("team"), w.projectId, T0), /a row's rowid is positive \(teams\)/);
-  // ordinary inserts (SQLite choosing the rowid) still work
+  // the quota still counts to its cap, hour by hour
+  let granted = 0;
+  for (let i = 0; i < 200; i++) granted += (await reserveCheck(w.db, w.orgId, T0)) ? 1 : 0;
+  assert.equal(granted, CHECKS_PER_HOUR, "exactly the cap, then refused");
+  assert.equal(await reserveCheck(w.db, w.orgId, T0 + 3_600_000), true, "a new hour");
+  // ordinary inserts and a rename
   await addMember(w, "later@example.com");
-  assert.equal((raw.prepare(`SELECT count(*) AS n FROM members WHERE id <> ?`).get(member) as { n: number }).n, 1);
+  const t = newId("team");
+  await w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Green', ?)`, t, w.projectId, T0)]);
+  raw.prepare(`UPDATE teams SET name = 'Teal' WHERE id = ?`).run(t);
+  assert.equal((raw.prepare(`SELECT name FROM teams WHERE id = ?`).get(t) as { name: string }).name, "Teal");
 });

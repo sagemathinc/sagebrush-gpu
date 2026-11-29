@@ -29,6 +29,11 @@ test("an applied migration is never renamed or removed, names are NNNN_name.sql,
   assert.match(migrationOrderProblems(BASE, [...BASE, "0033_a.sql", "0033_b.sql"]).join("\n"), /number 0033 is also 0033_a\.sql/);
 });
 
+test("an applied migration is never edited (SEC's N2 on #143); a new one's content is the change's own", () => {
+  assert.match(migrationOrderProblems(BASE, BASE, ["0028_pending_checks.sql"]).join("\n"), /0028_pending_checks\.sql: edited, but the base has it/);
+  assert.deepEqual(migrationOrderProblems(BASE, [...BASE, "0033_new.sql"], []), []);
+});
+
 test("the repo's migrations, as a whole, have unique well-formed numbers", () => {
   const files = migrationFiles().map((p) => p.split("/").pop()!);
   assert.ok(files.length > 0);
