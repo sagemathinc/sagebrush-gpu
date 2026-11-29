@@ -25,7 +25,7 @@ async function pausedWorld(email: string | undefined, paused: Array<[ProviderId,
 
 async function pausedWorldWith(t: Awaited<ReturnType<typeof controllable>>, paused: Array<[ProviderId, CredentialStatus]>) {
   const b = t.demo.backend;
-  for (const provider of ["runpod", "hyperstack"] as const) {
+  for (const provider of ["runpod", "vast"] as const) {
     b.credentials.set(`${t.demo.orgId}|${provider}`, { fingerprint: "0badf00d", setBy: t.demo.emails.owner, setAt: b.now(), lastCheckedAt: b.now(), status: "ok" });
   }
   b.advance(5 * 60_000);
@@ -101,7 +101,7 @@ test("the quote names the paused provider; a type still offered elsewhere starts
   const row = (gpu: string) => page.qa("tr").find((r) => r.textContent?.includes(gpu)) ?? null;
   // A100-80GB is offered on RunPod only: refused, naming RunPod.
   assert.match(row("A100-80GB")?.textContent ?? "", /Launches on RunPod are paused: the organization's key for it isn't working\./);
-  // L4 is offered on Hyperstack too: it can still start, at Hyperstack's price.
+  // L4 is offered on Vast.ai too: it can still start, at Vast.ai's price.
   assert.equal(row("L4")?.querySelector("button")?.disabled, false);
   assert.doesNotMatch(row("L4")?.textContent ?? "", /paused/);
 });
@@ -111,7 +111,7 @@ test("a start refused because the provider was paused meanwhile names the provid
   assert.equal(page.q("[aria-label='Paused providers']"), null, "no banner yet");
   // Both of L4's providers are paused after the page quoted it.
   b.setKeyStatus(t.demo.orgId, "runpod", "revoked");
-  b.setKeyStatus(t.demo.orgId, "hyperstack", "rejected");
+  b.setKeyStatus(t.demo.orgId, "vast", "rejected");
   const start = page.qa<HTMLButtonElement>("tr").find((r) => r.textContent?.includes("L4"))?.querySelector("button");
   start!.click();
   await settle();
@@ -123,20 +123,20 @@ test("a start refused because the provider was paused meanwhile names the provid
 test("the banner follows the pause: it shows when a pause begins and goes when it ends, at the next poll", async () => {
   const { t, b, page, timers } = await pausedWorld(undefined, []);
   assert.equal(page.q("[aria-label='Paused providers']"), null);
-  b.setKeyStatus(t.demo.orgId, "hyperstack", "revoked");
+  b.setKeyStatus(t.demo.orgId, "vast", "revoked");
   await timers.run();
   await settle();
-  assert.match(page.text(), /Launches on Hyperstack are paused/);
-  b.setKeyStatus(t.demo.orgId, "hyperstack", "ok");
+  assert.match(page.text(), /Launches on Vast.ai are paused/);
+  b.setKeyStatus(t.demo.orgId, "vast", "ok");
   await timers.run();
   await settle();
   assert.equal(page.q("[aria-label='Paused providers']"), null);
 });
 
 test("two paused providers: one line each, in provider order", async () => {
-  const { page } = await pausedWorld(undefined, [["hyperstack", "error"], ["runpod", "revoked"]]);
+  const { page } = await pausedWorld(undefined, [["vast", "error"], ["runpod", "revoked"]]);
   const lines = page.qa("[aria-label='Paused providers'] strong").map((s) => s.textContent);
-  assert.deepEqual(lines, [HEADLINE, "Launches on Hyperstack are paused for this organization. Machines already running keep running."]);
+  assert.deepEqual(lines, [HEADLINE, "Launches on Vast.ai are paused for this organization. Machines already running keep running."]);
 });
 
 test("a project switch and a sign-out clear the paused providers at once", async () => {

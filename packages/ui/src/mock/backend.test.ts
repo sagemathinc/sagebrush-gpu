@@ -95,7 +95,7 @@ test("quote: price split, start requirement and each refusal", async () => {
   const l4 = await ada.call("quote", { params: p, body: { gpuType: "L4" } });
   assert.equal(l4.canStart, true);
   assert.equal("reason" in l4, false);
-  assert.deepEqual(l4.offers.map((o) => o.provider), ["runpod", "hyperstack"]);
+  assert.deepEqual(l4.offers.map((o) => o.provider), ["runpod", "vast"]);
   assert.deepEqual(l4.offers[0]?.pricePerHour, { providerCost: 480_000, margin: 144_000, total: 624_000 });
   // (15 min + 60 s check + 60 s safety + 10 min reserve) at $0.624/h, rounded up.
   assert.equal(l4.requiredToStart, 280_800);
@@ -590,19 +590,19 @@ test("quote: providers, locality and countries narrow the offers", async () => {
     (await d.as(d.emails.manager)).call("updateProject", { params: p, body: { policy } });
   const quote = async () => (await d.as(d.emails.member)).call("quote", { params: p, body: { gpuType: "L4" } });
   const providers = async () => (await quote()).offers.map((o) => o.provider);
-  await setPolicy({ allowedProviders: ["hyperstack"] });
-  assert.deepEqual(await providers(), ["hyperstack"]);
-  await setPolicy({ allowedProviders: ["runpod", "hyperstack"], locality: "europe" });
+  await setPolicy({ allowedProviders: ["vast"] });
+  assert.deepEqual(await providers(), ["vast"]);
+  await setPolicy({ allowedProviders: ["runpod", "vast"], locality: "europe" });
   assert.deepEqual(await providers(), ["runpod"]); // SE yes, CA no
-  await setPolicy({ allowedProviders: ["hyperstack"] });
+  await setPolicy({ allowedProviders: ["vast"] });
   assert.deepEqual((await (await d.as(d.emails.member)).call("quote", { params: p, body: { gpuType: "A6000" } })).offers.map((o) => o.country), ["NO"]); // EEA
   await setPolicy({ locality: "eu" });
   assert.equal((await (await d.as(d.emails.member)).call("quote", { params: p, body: { gpuType: "A6000" } })).reason, "policy"); // NO isn't EU
-  await setPolicy({ allowedProviders: ["runpod", "hyperstack"], locality: "europe" });
+  await setPolicy({ allowedProviders: ["runpod", "vast"], locality: "europe" });
   await setPolicy({ locality: "ca" });
-  assert.deepEqual(await providers(), ["hyperstack"]);
+  assert.deepEqual(await providers(), ["vast"]);
   await setPolicy({ locality: "any", allowedCountries: ["CA"] });
-  assert.deepEqual(await providers(), ["hyperstack"]);
+  assert.deepEqual(await providers(), ["vast"]);
   await setPolicy({ allowedCountries: ["GB"] });
   assert.equal((await quote()).reason, "policy");
 });

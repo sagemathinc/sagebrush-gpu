@@ -185,7 +185,9 @@ test("set, replace and remove: only a fingerprint and facts are kept; a refused 
 test("runningMachines counts the organization's machines on that provider that still run there", async () => {
   const s = setup();
   const b = s.b;
-  b.offers = b.offers.filter((o) => o.provider !== "runpod"); // (so an L4 lands on hyperstack, in either org)
+  // (so an L4 lands on hyperstack, in either org: the demo's Vast offers stand in as Hyperstack's here)
+  b.offers = b.offers.filter((o) => o.provider !== "runpod").map((o) => (o.provider === "vast" ? { ...o, provider: "hyperstack" as const } : o));
+  s.b.projects.get(s.demo.projectId)!.policy.allowedProviders = ["runpod", "hyperstack"];
   const ada = s.user(s.demo.emails.member);
   b.addMember(s.project.id, { email: ada.email, userId: ada.id, allocation: 25_000_000 });
   const owner = s.as(s.demo.emails.owner);

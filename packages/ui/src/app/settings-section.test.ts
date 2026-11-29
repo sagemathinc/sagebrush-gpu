@@ -134,7 +134,7 @@ test("providers, where machines run, and the words", async () => {
   m.page.change(locality);
   await settle();
   await m.save();
-  assert.deepEqual(m.project().policy.allowedProviders, ["hyperstack", "nebius"]);
+  assert.deepEqual(m.project().policy.allowedProviders, ["nebius", "vast"]);
   assert.equal(m.project().policy.locality, "uk");
 
   // Back to the generic words: the page speaks of members again.

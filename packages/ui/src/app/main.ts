@@ -22,7 +22,9 @@ async function boot(root: HTMLElement): Promise<void> {
   if (SBGPU_MOCK && params.get("mock") === "1") {
     const { seedDemo } = await import("../mock/seed.ts");
     const { mockFetch } = await import("../mock/fetch.ts");
-    const demo = seedDemo();
+    // (?billing=byok: the demo organization uses its own provider keys, so the keys section shows)
+    const byok = params.get("billing") === "byok";
+    const demo = seedDemo(byok ? { billingMode: "byok" } : {});
     fetchFn = mockFetch(demo.backend);
     now = () => demo.backend.now();
     const account = (label: string, email: string): DemoAccount => ({
@@ -43,7 +45,7 @@ async function boot(root: HTMLElement): Promise<void> {
     // Fake seconds per real second; the default makes a boot take 9 s and a minute 6 s.
     const speed = Math.max(1, Math.min(600, Number(params.get("speed") ?? "10") || 10));
     setInterval(() => demo.backend.advance(1000 * speed), 1000);
-    search = `?mock=1${params.has("speed") ? `&speed=${speed}` : ""}`;
+    search = `?mock=1${params.has("speed") ? `&speed=${speed}` : ""}${byok ? "&billing=byok" : ""}`;
     // A local mock terminal (packages/machine's mock-terminal) for every machine: ?relay=ws://127.0.0.1:8790/api/relay/v1/page
     const relay = params.get("relay");
     if (relay != null) {
@@ -52,7 +54,11 @@ async function boot(root: HTMLElement): Promise<void> {
     }
   }
 
-  const store = new Store(createClient(fetchFn ? { fetch: fetchFn } : {}), now, devTerminal ? { devTerminal } : {});
+  // (in mock mode the provider keys' own requests go to the mock too, or they reach the static server and fail)
+  const store = new Store(createClient(fetchFn ? { fetch: fetchFn } : {}), now, {
+    ...(devTerminal ? { devTerminal } : {}),
+    ...(fetchFn ? { credentialFetch: fetchFn } : {}),
+  });
 
   // A sign-in that didn't work comes back as ?signin=<outcome>: show it once, then drop it
   // from the address bar (a reload doesn't show it again).

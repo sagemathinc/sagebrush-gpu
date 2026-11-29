@@ -29,11 +29,11 @@ export function demoOffers(observedAt: string): Offer[] {
   });
   return [
     offer("runpod", "L4", "EU-SE-1", "SE", 480_000, "high"),
-    offer("hyperstack", "L4", "CANADA-1", "CA", 550_000, "medium"),
+    offer("vast", "L4", "CA-ON", "CA", 550_000, "medium"),
     offer("runpod", "A6000", "US-TX-3", "US", 790_000, "low"),
-    offer("hyperstack", "A6000", "NORWAY-1", "NO", 800_000, "none"),
+    offer("vast", "A6000", "NO-OS", "NO", 800_000, "none"),
     offer("runpod", "A100-80GB", "EU-RO-1", "RO", 1_890_000, "medium"),
-    offer("nebius", "H100", "eu-north1", "FI", 2_950_000, "high"),
+    offer("vast", "H100", "FI-HE", "FI", 2_950_000, "high"),
     offer("runpod", "A10", "US-KS-2", "US", 400_000, "none"),
   ];
 }
@@ -60,7 +60,7 @@ export function seedDemo(options: { billingMode?: BillingMode } = {}): Demo {
     labels: { project: "course", member: "student", manager: "instructor", assistant: "TA", team: "team" },
     policy: {
       allowedGpuTypes: ["L4", "A6000", "A100-80GB", "A10"],
-      allowedProviders: ["runpod", "hyperstack"],
+      allowedProviders: ["runpod", "vast"],
       maxPricePerHour: 2_000_000,
       setupScript: "pip install transformers peft datasets",
     },

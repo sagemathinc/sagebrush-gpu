@@ -16,7 +16,7 @@ function world(billingMode: "byok" | "resold" = "byok") {
   const demo = seedDemo({ billingMode });
   const b = demo.backend;
   const client = createClient({ fetch: mockFetch(b) });
-  for (const provider of ["runpod", "hyperstack", "nebius"] as const) {
+  for (const provider of ["runpod", "vast", "nebius"] as const) {
     b.credentials.set(`${demo.orgId}|${provider}`, { fingerprint: "0badf00d", setBy: demo.emails.owner, setAt: b.now(), lastCheckedAt: b.now(), status: "ok" });
   }
   const as = (email: string): Client => {
@@ -66,15 +66,15 @@ test("a pause keeps its start while the status stays pausing, ends at ok, and st
   w.b.advance(MIN);
   w.b.setKeyStatus(w.orgId, "runpod", "revoked");
   assert.equal((await w.pauses(w.emails.member))[0]?.since, new Date(w.b.now()).toISOString());
-  assert.throws(() => w.b.setKeyStatus(w.orgId, "vast", "revoked"), /no vast key/);
+  assert.throws(() => w.b.setKeyStatus(w.orgId, "shadeform", "revoked"), /no shadeform key/);
 });
 
 test("only the project's own providers are listed, in provider order; a resold organization never pauses", async () => {
   const w = world();
   w.b.setKeyStatus(w.orgId, "nebius", "revoked"); // not one of the project's providers
-  w.b.setKeyStatus(w.orgId, "hyperstack", "revoked");
+  w.b.setKeyStatus(w.orgId, "vast", "revoked");
   w.b.setKeyStatus(w.orgId, "runpod", "revoked");
-  assert.deepEqual((await w.pauses(w.emails.member)).map((x) => x.provider), ["runpod", "hyperstack"]);
+  assert.deepEqual((await w.pauses(w.emails.member)).map((x) => x.provider), ["runpod", "vast"]);
   const r = world("resold");
   r.b.setKeyStatus(r.orgId, "runpod", "revoked");
   assert.deepEqual(await r.pauses(r.emails.member), []);
@@ -87,15 +87,15 @@ test("quotes drop the paused provider's offers; with none left, credentialUnusab
   w.b.setKeyStatus(w.orgId, "runpod", "revoked");
   const l4 = await w.quote("L4");
   assert.equal(l4.canStart, true);
-  assert.deepEqual(l4.offers.map((o) => o.provider), ["hyperstack"]);
+  assert.deepEqual(l4.offers.map((o) => o.provider), ["vast"]);
   const a100 = await w.quote("A100-80GB"); // RunPod only
   assert.deepEqual([a100.canStart, a100.reason, a100.reasonProvider, a100.offers], [false, "credentialUnusable", "runpod", []]);
   const a10 = await w.quote("A10"); // RunPod only, and out of stock: the pause comes first
   assert.deepEqual([a10.reason, a10.reasonProvider], ["credentialUnusable", "runpod"]);
-  const a6000 = await w.quote("A6000"); // RunPod paused; Hyperstack's offer is out of stock
-  assert.deepEqual([a6000.reason, a6000.reasonProvider, a6000.offers.map((o) => o.provider)], ["noCapacity", undefined, ["hyperstack"]]);
+  const a6000 = await w.quote("A6000"); // RunPod paused; Vast.ai's offer is out of stock
+  assert.deepEqual([a6000.reason, a6000.reasonProvider, a6000.offers.map((o) => o.provider)], ["noCapacity", undefined, ["vast"]]);
   // Both of L4's providers paused: the first in provider order is named.
-  w.b.setKeyStatus(w.orgId, "hyperstack", "error");
+  w.b.setKeyStatus(w.orgId, "vast", "error");
   assert.deepEqual([(await w.quote("L4")).reason, (await w.quote("L4")).reasonProvider], ["credentialUnusable", "runpod"]);
   // Over the price limit comes first.
   w.b.projects.get(w.projectId)!.policy.maxPricePerHour = 100_000;
@@ -133,8 +133,8 @@ test("a byok organization with no key for a provider: not a pause, but no offers
   const w = world();
   w.b.credentials.delete(`${w.orgId}|runpod`); // status "none"
   assert.deepEqual(await w.pauses(w.emails.manager), [], "no paused[] entry");
-  const l4 = await w.quote("L4"); // also on Hyperstack, which has a key
-  assert.deepEqual([l4.canStart, l4.offers.map((o) => o.provider)], [true, ["hyperstack"]]);
+  const l4 = await w.quote("L4"); // also on Vast.ai, which has a key
+  assert.deepEqual([l4.canStart, l4.offers.map((o) => o.provider)], [true, ["vast"]]);
   const a100 = await w.quote("A100-80GB"); // RunPod only
   assert.deepEqual([a100.canStart, a100.reason, a100.reasonProvider, a100.offers], [false, "noCapacity", undefined, []]);
   const items = (await w.as(w.emails.member).call("listGpuTypes", { params: w.p })).items;
@@ -142,13 +142,13 @@ test("a byok organization with no key for a provider: not a pause, but no offers
   assert.equal(items.find((i) => i.gpuType === "L4")?.pricePerHour?.providerCost, 550_000);
   await assert.rejects(w.as(w.emails.member).call("startMachine", { params: w.p, body: { gpuType: "A100-80GB" } }), (e: unknown) => e instanceof ApiError && e.code === "noCapacity" && e.provider === undefined);
   // One provider paused and the other keyless: not every offer was dropped for a pause, so noCapacity.
-  w.b.setKeyStatus(w.orgId, "hyperstack", "revoked");
+  w.b.setKeyStatus(w.orgId, "vast", "revoked");
   const l4b = await w.quote("L4");
   assert.deepEqual([l4b.reason, l4b.reasonProvider], ["noCapacity", undefined]);
-  assert.deepEqual((await w.pauses(w.emails.member)).map((x) => x.provider), ["hyperstack"]);
+  assert.deepEqual((await w.pauses(w.emails.member)).map((x) => x.provider), ["vast"]);
   // Over the price limit: no keyless provider's offer is listed either.
-  w.b.setKeyStatus(w.orgId, "hyperstack", "ok");
+  w.b.setKeyStatus(w.orgId, "vast", "ok");
   w.b.projects.get(w.projectId)!.policy.maxPricePerHour = 100_000;
   const dear = await w.quote("L4");
-  assert.deepEqual([dear.reason, dear.offers.map((o) => o.provider)], ["priceCap", ["hyperstack"]]);
+  assert.deepEqual([dear.reason, dear.offers.map((o) => o.provider)], ["priceCap", ["vast"]]);
 });

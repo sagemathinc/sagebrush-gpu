@@ -595,7 +595,8 @@ test("removal: a confirmation first, which says what happens to machines still r
   assert.equal(k.b.credentials.size, 0);
 
   // With machines still running on the provider.
-  k.b.offers = k.b.offers.filter((o) => o.provider !== "runpod");
+  // (so an L4 lands on hyperstack, in either org: the demo's Vast offers stand in as Hyperstack's here)
+  k.b.offers = k.b.offers.filter((o) => o.provider !== "runpod").map((o) => (o.provider === "vast" ? { ...o, provider: "hyperstack" as const } : o));
   const project = k.b.addProject(k.orgA.id, {
     name: "Own keys lab",
     budget: 500_000_000,
