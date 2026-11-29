@@ -1584,5 +1584,11 @@
   "file": "src/objects.ts",
   "old": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"providerRefused\", \"setupFailed\"] as const;",
   "new": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"setupFailed\"] as const;"
+ },
+ {
+  "file": "src/authz.ts",
+  "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
+  "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
+  "note": "G04: a manager manages managers"
  }
 ]

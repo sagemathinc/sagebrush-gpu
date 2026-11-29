@@ -3,10 +3,11 @@
 // a member's team a live team of its project, caps a project at 200 live teams, and keeps
 // deleted teams on record without members.
 
-import { isNonNegativeMicros, newId, projectRoleAtLeast, toIso, type Allocation, type ProjectRole, type Team } from "@sbgpu/api";
+import { PROJECT_ROLES, isNonNegativeMicros, manageableRoles, newId, projectRoleAtLeast, toIso, type Allocation, type ProjectRole, type Team } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { D1_MAX_BOUND_PARAMETERS, chunks, type Db, type Stmt } from "./db.ts";
 import { HttpError, json } from "./http.ts";
+import { TARGET_CHANGED, committedMessage } from "./members.ts";
 
 const placeholders = (n: number) => Array.from({ length: n }, () => "?").join(",");
 
@@ -78,10 +79,13 @@ async function loadTeam(db: Db, projectId: string, teamId: string): Promise<Team
 export function teamWriteError(e: unknown): never {
   const msg = e instanceof Error ? e.message : String(e);
   if (msg.includes("over-allocation")) throw new HttpError("conflict", "allocations would exceed the project budget");
+  if (msg.includes("committed:")) throw new HttpError("conflict", committedMessage(msg));
   if (msg.includes("team-cap")) throw new HttpError("conflict", `a project has at most ${MAX_TEAMS_PER_PROJECT} teams`);
   if (msg.includes("teams_live_name")) throw new HttpError("conflict", "a team with that name exists");
   // the team was deleted between the check and the write
   if (msg.includes("team:")) throw new HttpError("conflict", "the team was deleted");
+  // a member's role changed between the check and the write (teamGuards)
+  if (msg.includes(TARGET_CHANGED)) throw new HttpError("conflict", "a member changed meanwhile; reload and try again");
   throw e;
 }
 
@@ -100,6 +104,77 @@ function teamName(x: unknown): string {
     throw new HttpError("badRequest", `a team name has 1 to ${MAX_TEAM_NAME_LENGTH} characters`);
   }
   return name;
+}
+
+/**
+ * The roles `actor` may NOT move between teams, as SQL literals (a closed list, never user text), or
+ * null when there are none (an owner manages everyone).
+ */
+function unmanaged(actor: ProjectRole): string | null {
+  const may = new Set<string>(manageableRoles(actor));
+  const not = PROJECT_ROLES.filter((r) => !may.has(r));
+  if (not.length === 0) return null;
+  for (const r of not) if (!/^[a-z]+$/.test(r)) throw new Error("a role is a lower-case word");
+  return not.map((r) => `'${r}'`).join(",");
+}
+
+/**
+ * Team membership follows the member hierarchy (Codex audit G04-1): a team write may not change the
+ * team of anyone the caller may not manage (a manager: owners and managers). Listing such a person
+ * already in the team changes nothing and is allowed; adding one, moving one from another team, or
+ * leaving one out of a replaced list (or deleting their team) is refused. Checked once on read (a
+ * clear 403) and again by the batch's own first statements (teamGuards), so a promotion between the
+ * two makes the write a conflict.
+ */
+async function checkTeamWrite(db: Db, actor: ProjectRole, projectId: string, teamId: string, listed: string[], replaces: boolean): Promise<string[]> {
+  const not = unmanaged(actor);
+  if (not === null) return [];
+  const keepers: string[] = [];
+  if (replaces) {
+    const inTeam = await db.all<{ id: string }>(
+      `SELECT id FROM members WHERE project_id = ? AND team_id = ? AND status <> 'removed' AND role IN (${not})`,
+      [projectId, teamId],
+    );
+    const list = new Set(listed);
+    if (inTeam.some((m) => !list.has(m.id))) throw new HttpError("forbidden", "your role doesn't allow changing an owner's or manager's team");
+    keepers.push(...inTeam.map((m) => m.id));
+    if (keepers.length > ID_CHUNK - 2) throw new HttpError("conflict", "too many owners and managers in this team to check at once");
+  }
+  for (const part of chunks(listed, ID_CHUNK)) {
+    const moved = await db.all<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM members WHERE project_id = ? AND id IN (${placeholders(part.length)}) AND role IN (${not}) AND team_id IS NOT ?`,
+      [projectId, ...part, teamId],
+    );
+    if ((moved[0]?.n ?? 0) > 0) throw new HttpError("forbidden", "your role doesn't allow changing an owner's or manager's team");
+  }
+  return keepers;
+}
+
+/**
+ * The same rule as checkTeamWrite, in the write itself: each statement refuses the whole batch (as
+ * TARGET_CHANGED) if, now, a listed person outside the caller's reach would change team, or (for a
+ * replaced list or a delete) one in the team would leave it. Empty for an owner.
+ */
+export function teamGuards(actor: ProjectRole, projectId: string, teamId: string, listed: string[], keepers: string[] | null): Stmt[] {
+  const not = unmanaged(actor);
+  if (not === null) return [];
+  const out: Stmt[] = [];
+  if (keepers !== null) {
+    const keep = keepers.length === 0 ? "" : ` AND id NOT IN (${placeholders(keepers.length)})`;
+    out.push({
+      sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM members WHERE project_id = ? AND team_id = ? AND status <> 'removed' AND role IN (${not})${keep})
+        THEN json('a member changed') END`,
+      params: [projectId, teamId, ...keepers],
+    });
+  }
+  for (const part of chunks(listed, ID_CHUNK)) {
+    out.push({
+      sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM members WHERE project_id = ? AND id IN (${placeholders(part.length)}) AND role IN (${not}) AND team_id IS NOT ?)
+        THEN json('a member changed') END`,
+      params: [projectId, ...part, teamId],
+    });
+  }
+  return out;
 }
 
 /** Distinct member ids, each a member (not removed) of the project. */
@@ -146,9 +221,13 @@ export const TEAM_HANDLERS: Handlers = {
     const ids = ctx.body.memberIds === undefined ? [] : await memberIds(db, projectId, ctx.body.memberIds);
     const allocation = ctx.body.allocation === undefined ? 0 : ctx.body.allocation;
     if (!isNonNegativeMicros(allocation)) throw new HttpError("badRequest", "an allocation is a non-negative whole number of micro-dollars");
+    const actor = ctx.projectRole as ProjectRole;
     const t = now();
     const id = newId("team");
+    // (the new team's id: nobody is in it yet, so every listed person changes team)
+    await checkTeamWrite(db, actor, projectId, id, ids, false);
     const stmts: Stmt[] = [
+      ...teamGuards(actor, projectId, id, ids, null),
       { sql: `INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, ?, ?)`, params: [id, projectId, name, t] },
       {
         sql: `INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, ?, ?)`,
@@ -171,8 +250,11 @@ export const TEAM_HANDLERS: Handlers = {
     }
     if (ctx.body.memberIds !== undefined) {
       // the list replaces the team's membership
-      // (in one batch: everyone leaves, then the listed members join)
+      // (in one batch: the hierarchy re-checked, everyone leaves, then the listed members join)
       const ids = await memberIds(db, projectId, ctx.body.memberIds);
+      const actor = ctx.projectRole as ProjectRole;
+      const keepers = await checkTeamWrite(db, actor, projectId, team.id, ids, true);
+      stmts.push(...teamGuards(actor, projectId, team.id, ids, keepers));
       stmts.push({ sql: `UPDATE members SET team_id = NULL WHERE team_id = ? AND project_id = ?`, params: [team.id, projectId] });
       stmts.push(...joinTeam(team.id, projectId, ids));
     }
@@ -184,12 +266,21 @@ export const TEAM_HANDLERS: Handlers = {
   async deleteTeam(ctx: Ctx) {
     const { db, now } = ctx.deps;
     const team = await loadTeam(db, ctx.params.projectId as string, ctx.params.teamId as string);
-    // members leave the team, its allocation returns to the project, and it stays on record
+    // (deleting a team takes everyone out of it: refused if that includes someone the caller may not manage)
+    const actor = ctx.projectRole as ProjectRole;
+    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);
+    // members leave the team, its allocation's unspent part returns to the project, and it stays on record
+    // (what it spent stays allocated, so the budget keeps covering it: 0023; refused while it has machines)
     // (live() refuses a team deleted meanwhile, so a second delete is a conflict)
     await batch(db, [
       live(team),
+      ...teamGuards(actor, team.project_id, team.id, [], []),
       { sql: `UPDATE members SET team_id = NULL WHERE team_id = ? AND project_id = ?`, params: [team.id, team.project_id] },
-      { sql: `UPDATE allocations SET amount = 0, updated_ms = ? WHERE id = ? AND project_id = ?`, params: [now(), team.allocation_id, team.project_id] },
+      {
+        sql: `UPDATE allocations SET amount = MIN(amount, MAX(0, (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id))), updated_ms = ?
+              WHERE id = ? AND project_id = ?`,
+        params: [now(), team.allocation_id, team.project_id],
+      },
       { sql: `UPDATE teams SET deleted_ms = ? WHERE id = ? AND project_id = ?`, params: [now(), team.id, team.project_id] },
     ]);
     return json(200, { ok: true });
@@ -200,8 +291,14 @@ export const TEAM_HANDLERS: Handlers = {
     const team = await loadTeam(db, ctx.params.projectId as string, ctx.params.teamId as string);
     const amount = ctx.body.amount;
     if (!isNonNegativeMicros(amount)) throw new HttpError("badRequest", "amount is a non-negative whole number of micro-dollars");
+    // A team's allocation is its members' spending authority, so it follows the same hierarchy as a
+    // member's own (G04-2): a manager may not set it while an owner or a manager is in the team. Checked
+    // on read and again in the batch, as for a delete (everyone in the team counts; nobody is kept).
+    const actor = ctx.projectRole as ProjectRole;
+    await checkTeamWrite(db, actor, team.project_id, team.id, [], true);
     await batch(db, [
       live(team),
+      ...teamGuards(actor, team.project_id, team.id, [], []),
       { sql: `UPDATE allocations SET amount = ?, updated_ms = ? WHERE id = ? AND project_id = ?`, params: [amount, now(), team.allocation_id, team.project_id] },
     ]);
     const a = await db.all<{ amount: number; updated_ms: number }>(`SELECT amount, updated_ms FROM allocations WHERE id = ?`, [team.allocation_id]);
