@@ -434,9 +434,9 @@ export type StopReason = (typeof STOP_REASONS)[number];
  * (providerRefused: the create itself was refused); and setupFailed for a create the provider took but
  * control couldn't finish with: create-failed with a machine left to clean up (its id couldn't be saved),
  * duplicate-name (a lost create found more than once), connect-deadline, eradication-failed,
- * provider-facts and second-enroll. sign-failed comes after enrollment, when the machine was already
- * running, so it ends as a stop, as do member-stop, abort, hard-stop, max-session and heartbeat-lost: no
- * start failure, and stopReason carries it.
+ * provider-facts, and second-enroll before that incarnation ran. What ends a machine that was already
+ * running is a stop, not a start failure: sign-failed (it comes after enrollment), a second-enroll replay
+ * after it ran, and member-stop, abort, hard-stop, max-session and heartbeat-lost. stopReason carries it.
  */
 export const START_FAILURES = ["createDeadline", "podExited", "providerRefused", "setupFailed"] as const;
 export type StartFailure = (typeof START_FAILURES)[number];
