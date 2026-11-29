@@ -1,6 +1,7 @@
 // The D1 runtime contract for 0034 and the machine reads: on the repo's pinned local D1 (Miniflare),
 // a machine admitted by the real admission is listed and read through the real routes (their
-// ledger sums on D1), and a stop record takes its row once, refuses what its CHECKs refuse, and is
+// ledger sums on D1, where a sum past the safe integer range comes back as a plain number, so
+// control's exactSum is what refuses it), and a stop record takes its row once, refuses what its CHECKs refuse, and is
 // never changed: the texts the rows match reach the caller from D1 as from the sqlite harness.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -60,4 +61,22 @@ test("on D1: an admitted machine is listed and read through the routes, and its 
   await ins(0, 0);
   assert.match(await failure(ins(1, 0)), /UNIQUE|PRIMARY/, "once per incarnation");
   assert.match(await failure(db.batch([stmt(`UPDATE machine_stops SET by_staff = 1 WHERE machine_id = ?`, a.machineId)])), /a stop request is never changed/);
+});
+
+test("on D1: a machine's spent past the safe integer range is refused, not rounded (D1 returns the sum as a number)", async () => {
+  await addMember(w, "b@example.com", "member", { allocation: 50_000_000 });
+  const cookie = await signIn(w, "b@example.com");
+  const userId = (await db.all<{ id: string }>(`SELECT id FROM users WHERE email = 'b@example.com'`))[0]!.id;
+  const offer: Offer = { provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: 1_000_000, stock: "high", observedAt: new Date(T0).toISOString() };
+  const a = await admitStart(db, T0, { userId, projectId: w.projectId, payer: "member", gpuType: "L4", gpuCount: 1, listed: { offer, listedAtMs: T0 } });
+  assert.ok(a.ok, JSON.stringify(a));
+  // (each entry in range, and so are the cost and margin sums; the total's, 10^16 + 2, is not)
+  const cost = 3_000_000_000_000_001;
+  const margin = 2_000_000_000_000_000;
+  await db.batch([0, 1].map((i) => stmt(
+    `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, machine_id, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
+     VALUES (?, ?, ?, ?, 'adjustment', ?, ?, 0, 0, ?, ?, ?, ?)`,
+    newId("ledgerEntry"), w.orgId, w.projectId, a.allocationId, a.machineId, T0 + i, cost, margin, cost + margin, T0,
+  )));
+  assert.equal((await call(w, "GET", `/v1/machines/${a.machineId}`, { cookie })).res.status, 500);
 });
