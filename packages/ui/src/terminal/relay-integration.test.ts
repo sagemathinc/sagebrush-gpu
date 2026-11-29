@@ -139,8 +139,11 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   // (the letter counted, A, is made by tr from octal, so the echoed command line has none)
   p.type(`head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND\r`);
   await p.until("the end of the large output", () => p.text.includes("\nEND"), 60_000);
-  // Every byte before the end mark (the PTY passes 'A' through unchanged).
-  const out = p.text.slice(0, p.text.indexOf("\nEND"));
+  // Every byte between the echoed command line and the end mark (the PTY passes 'A' through unchanged). The
+  // prompt and the shell's escape sequences (OSC 3008 context, titles, CSI moves such as ESC [ A) can hold an
+  // A of their own, depending on the host, so they're left out of the count.
+  const end = p.text.indexOf("\nEND");
+  const out = p.text.slice(p.text.lastIndexOf("ND\r\n", end) + 4, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   assert.equal(out.length - out.replace(/A/g, "").length, n);
   // A page that didn't ack the relay's receipts would have been closed 1013 past 1 MiB.
   assert.deepEqual(p.failures(), []);
