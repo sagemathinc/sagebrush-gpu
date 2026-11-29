@@ -392,7 +392,18 @@ test("quota: 12 reservations at once, across two database handles, pass exactly 
   const handle = (raw: DatabaseSync): Db => ({
     all: async <T,>(sql: string, p: SqlValue[] = []) => raw.prepare(sql).all(...p) as T[],
     run: async (sql: string, p: SqlValue[] = []) => ({ changes: Number(raw.prepare(sql).run(...p).changes) }),
-    batch: async () => assert.fail("unused"),
+    // (a batch is one transaction, as D1 runs it; IMMEDIATE takes the write lock first, so the two handles serialize)
+    batch: async (stmts) => {
+      raw.exec("BEGIN IMMEDIATE");
+      try {
+        const out = stmts.map((s) => ({ changes: Number(raw.prepare(s.sql).run(...s.params).changes) }));
+        raw.exec("COMMIT");
+        return out;
+      } catch (e) {
+        raw.exec("ROLLBACK");
+        throw e;
+      }
+    },
   });
   const [ha, hb] = [handle(a), handle(b)];
   const got = await Promise.all(Array.from({ length: 12 }, (_, i) => reserveCheck(i % 2 ? hb : ha, orgId, T0)));
@@ -415,7 +426,7 @@ test("schema: a reservation is only ever added, one at a time, within its whole 
   await assert.rejects(ins(window + 1, 1), /CHECK/);
   await assert.rejects(ins(window + HOUR, 0), /CHECK/);
   await assert.rejects(ins(window + HOUR, 11), /CHECK/);
-  await assert.rejects(ins(window + HOUR, 1).then(() => ins(window + HOUR, 1)), /UNIQUE|PRIMARY/);
+  await assert.rejects(ins(window + HOUR, 1).then(() => ins(window + HOUR, 1)), /UNIQUE|PRIMARY|credential_check_quota_org_id_window_start_ms:/);
   await assert.rejects(w.db.batch([stmt(`INSERT INTO credential_check_quota (org_id, window_start_ms, used) VALUES (?, ?, 1)`, newId("org"), window)]), /FOREIGN KEY/);
 });
 
