@@ -20,11 +20,14 @@ import { scopedDb, type EventRef, type Outcome } from "./stripe-ledger.ts";
 
 export const ORG_TABLES: readonly string[] = Object.freeze(["stripe_org_customers", "stripe_events", "org_payments", "org_payment_txns", "credit_events", "orgs"]);
 
+// (a payment's key is also its credit event's reference, "stripe:<key>", which 0006 bounds at 200 characters: so a
+// PaymentIntent or invoice id is at most 193, and a valid key never fails the write; Codex B09-F1)
+export const MAX_PAYMENT_KEY = 200 - "stripe:".length;
 const ID = {
   customer: /^cus_[A-Za-z0-9]{1,251}$/,
   event: /^evt_[A-Za-z0-9]{1,251}$/,
-  paymentIntent: /^pi_[A-Za-z0-9]{1,252}$/,
-  invoice: /^in_[A-Za-z0-9]{1,252}$/,
+  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),
+  invoice: new RegExp(`^in_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),
   txn: /^txn_[A-Za-z0-9]{1,251}$/,
 } as const;
 function id(kind: keyof typeof ID, v: string): string {

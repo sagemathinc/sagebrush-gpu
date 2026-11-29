@@ -53,3 +53,15 @@ test("D1: no kept row sits at rowid -1 (TESTS H1 on #125), and the writers still
   await creditOrgPayment(db, { eventId: "evt_c", type: "payment_intent.succeeded", nowMs: T }, { customerId: "cus_OrgC", kind: "card", stripeKey: "pi_c", txns: [{ id: "txn_c", amountMicros: 100, feeMicros: 3 }], courseFeeMicros: 0, via: "event" });
   assert.deepEqual({ ...(await one<{ unassigned: number; total: number }>(`SELECT unassigned_credit AS unassigned, total_credit AS total FROM orgs WHERE id = ?`, ORG_C)) }, { unassigned: 97, total: 97 });
 });
+
+test("D1: Codex B09-F1: a 193-character payment key credits (its reference is 0006's full 200), a 194-character one is refused before any write", async () => {
+  const ORG_D = `org_${"d".repeat(20)}`;
+  await db.batch([stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, unassigned_credit, total_credit) VALUES (?, 'Long', 'resold', 0, ?, 0, 0)`, ORG_D, T)]);
+  await recordOrgCustomer(db, ORG_D, "cus_OrgD", T);
+  const k193 = "pi_" + "x".repeat(190);
+  await creditOrgPayment(db, { eventId: "evt_d1", type: "payment_intent.succeeded", nowMs: T }, { customerId: "cus_OrgD", kind: "card", stripeKey: k193, txns: [{ id: "txn_d1", amountMicros: 100, feeMicros: 3 }], courseFeeMicros: 0, via: "event" });
+  assert.deepEqual({ ...(await one<{ total: number }>(`SELECT total_credit AS total FROM orgs WHERE id = ?`, ORG_D)) }, { total: 97 });
+  assert.equal((await one<{ n: number }>(`SELECT length(reference) AS n FROM credit_events WHERE org_id = ?`, ORG_D)).n, 200);
+  await assert.rejects(creditOrgPayment(db, { eventId: "evt_d2", type: "payment_intent.succeeded", nowMs: T }, { customerId: "cus_OrgD", kind: "card", stripeKey: k193 + "y", txns: [{ id: "txn_d2", amountMicros: 100, feeMicros: 3 }], courseFeeMicros: 0, via: "event" }), /not a Stripe/);
+  assert.deepEqual({ ...(await one<{ total: number }>(`SELECT total_credit AS total FROM orgs WHERE id = ?`, ORG_D)) }, { total: 97 });
+});

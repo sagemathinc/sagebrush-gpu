@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { sqliteDb, type TestDb } from "./testing/sqlite.ts";
 import { stmt } from "./db.ts";
 import { recordCustomer, LEDGER_TABLES, scopedDb, type EventRef } from "./stripe-ledger.ts";
-import { ORG_TABLES, creditOrgPayment, markOrgPending, recordOrgCustomer, type PaymentTxn } from "./org-payments.ts";
+import { MAX_PAYMENT_KEY, ORG_TABLES, creditOrgPayment, markOrgPending, recordOrgCustomer, type PaymentTxn } from "./org-payments.ts";
 
 const T = 1_800_000_000_000;
 const ISS = "https://api.workos.com/user_management/client_test";
@@ -131,6 +131,27 @@ test("TESTS H1 on #125: a credited payment's transactions are closed; only an ex
   // raw SQL can't append either, and the transaction is still free for the payment it belongs to
   assert.throws(() => db.raw.prepare(`INSERT INTO org_payment_txns (txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES ('txn_raw', ?, 'pi_1', 10, 0, ?)`).run(ORG_A, T), /closed/);
   assert.equal(await creditOrgPayment(db, ev(), { ...p, stripeKey: "pi_3", txns: [txn("second", 100, 3)] }), "written");
+});
+
+test("Codex B09-F1: a payment key is at most 193 characters, so its credit reference fits 0006's 200; a longer one is refused before any write", async () => {
+  assert.equal(MAX_PAYMENT_KEY, 193);
+  const key = (prefix: string, n: number) => prefix + "x".repeat(n - prefix.length);
+  // 193: credited, 97 of 100 less a fee of 3, and its reference is exactly 200 characters
+  for (const [kind, prefix, txnKey] of [["card", "pi_", "a"], ["invoice", "in_", "b"]] as const) {
+    const before = balances(ORG_A) as { total: number };
+    await creditOrgPayment(db, ev(), { customerId: "cus_OrgA", kind, stripeKey: key(prefix, 193), txns: [txn(txnKey, 100, 3)], courseFeeMicros: 0, via: "event" });
+    assert.equal((balances(ORG_A) as { total: number }).total, before.total + 97, `${kind} at 193`);
+    assert.equal(k(`SELECT count(*) AS k FROM credit_events WHERE reference = ? AND length(reference) = 200`, `stripe:${key(prefix, 193)}`), 1);
+  }
+  // 194 and 255: refused before any write, nothing of the batch written
+  const rows = () => k(`SELECT (SELECT count(*) FROM org_payments) + (SELECT count(*) FROM org_payment_txns) + (SELECT count(*) FROM credit_events) AS k`);
+  const n = rows();
+  for (const len of [194, 255])
+    for (const [kind, prefix] of [["card", "pi_"], ["invoice", "in_"]] as const) {
+      await assert.rejects(creditOrgPayment(db, ev(), { customerId: "cus_OrgA", kind, stripeKey: key(prefix, len), txns: [txn(`${kind}${len}`, 100, 3)], courseFeeMicros: 0, via: "event" }), /not a Stripe/, `${kind} at ${len}`);
+      await assert.rejects(markOrgPending(db, ev(), { customerId: "cus_OrgA", stripeKey: key(prefix, len) }), /not a Stripe/, `pending ${kind} at ${len}`);
+    }
+  assert.equal(rows(), n);
 });
 
 test("an unknown Customer, or a person's, credits nothing", async () => {
