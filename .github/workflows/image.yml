@@ -24,7 +24,7 @@ jobs:
       - name: no live archive was contacted
         run: |
           if grep -nE '(archive|security|ports)\.ubuntu\.com' build.log; then echo "the build reached a live archive"; exit 1; fi
-          grep -qE 'https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z noble' build.log
+          grep -qF 'https://snapshot.ubuntu.com/ubuntu/20261126T000000Z noble' build.log
       - name: smoke
         run: docker run --rm --entrypoint /bin/sh sbgpu-machine:ci /opt/sbgpu/smoke.sh
       - name: size (the launch disk floor)

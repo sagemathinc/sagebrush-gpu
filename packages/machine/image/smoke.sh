@@ -8,7 +8,10 @@ for tool in sh python3 curl tar gzip sha256sum wc timeout env sed uv sagebrush; 
 done
 [ "$(command -v python3)" = /usr/bin/python3 ] || { echo "python3 is shadowed" >&2; exit 1; }
 want() { grep -E "^$1==" /opt/sbgpu/lock/"$2" | sed -E 's/^[^=]+==([^ ]+).*/\1/'; }
-[ "$(uv --version | cut -d' ' -f2)" = "$(want uv tools.txt)" ] || { echo "uv version" >&2; exit 1; }
+# (each version read on its own line, so a failing command fails the smoke rather than being compared)
+uv_version="$(uv --version)"
+uv_version="${uv_version#uv }"
+[ "${uv_version%% *}" = "$(want uv tools.txt)" ] || { echo "uv version" >&2; exit 1; }
 /opt/sbgpu/env/bin/python - "$(want torch env.txt)" "$(want sagebrush env.txt)" "$(want jupyterlab env.txt)" <<'PY'
 import sys
 from importlib.metadata import version
@@ -22,11 +25,12 @@ import ipykernel  # noqa: F401  (the kernel JupyterLab starts)
 print("torch", torch.__version__, "cuda", torch.version.cuda, "sagebrush", want_sb)
 PY
 sagebrush remote --help >/dev/null
-[ "$(/opt/sbgpu/env/bin/jupyter lab --version)" = "$(want jupyterlab env.txt)" ] || { echo "jupyter lab version" >&2; exit 1; }
+jl_version="$(/opt/sbgpu/env/bin/jupyter lab --version)"
+[ "$jl_version" = "$(want jupyterlab env.txt)" ] || { echo "jupyter lab version" >&2; exit 1; }
 # apt: the snapshot is the only source, and nothing names a live archive
 [ ! -e /etc/apt/sources.list ] || { echo "sources.list present" >&2; exit 1; }
 [ "$(ls /etc/apt/sources.list.d)" = snapshot.sources ] || { echo "another apt source" >&2; exit 1; }
 if grep -rqE '(archive|security|ports)\.ubuntu\.com' /etc/apt; then echo "a live archive in /etc/apt" >&2; exit 1; fi
-grep -qE '^URIs: https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z$' /etc/apt/sources.list.d/snapshot.sources ||
+grep -qx 'URIs: https://snapshot.ubuntu.com/ubuntu/20261126T000000Z' /etc/apt/sources.list.d/snapshot.sources ||
   { echo "the snapshot source" >&2; exit 1; }
 echo "SMOKE OK"

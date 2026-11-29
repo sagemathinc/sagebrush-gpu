@@ -70,8 +70,18 @@ test("every Python install is hash-checked, from a lock file, with nothing fetch
   for (const c of installs) {
     assert.match(c, /--require-hashes/, c.trim());
     assert.match(c, /--no-deps/, c.trim()); // (the lock file lists every dependency itself)
-    assert.match(c, /-r \/opt\/sbgpu\/lock\/(tools|env)\.txt/, c.trim());
   }
+  // uv from the tools lock with pip, the member's environment from the env lock with uv; wheels only in both, since a
+  // source archive would resolve its build dependencies outside the lock
+  const [tools, env] = installs.map((c) => c.trim());
+  assert.match(tools!, /^\/opt\/sbgpu\/tools\/bin\/pip install /);
+  assert.match(tools!, / --only-binary :all: /);
+  assert.match(tools!, / -r \/opt\/sbgpu\/lock\/tools\.txt$/);
+  assert.match(env!, /^uv pip install --python \/opt\/sbgpu\/env\/bin\/python /);
+  assert.match(env!, / --no-build /);
+  assert.match(env!, / -r \/opt\/sbgpu\/lock\/env\.txt$/);
+  const lockSh = read("lock.sh");
+  assert.equal(lockSh.match(/uv pip compile \S+\.in --no-build --generate-hashes /g)?.length, 2);
   assert.doesNotMatch(DOCKERFILE, /\|\s*(sh|bash)\b/);
   assert.doesNotMatch(DOCKERFILE, /^\s*(ENTRYPOINT|CMD)\b/m); // (the launch supplies the launcher as the entrypoint)
 });
@@ -89,7 +99,10 @@ test("the lock files are hash-pinned and carry exactly the .in pins", () => {
     }
   }
   const env = lock(read("env.txt"));
-  assert.match(env.get("torch")!.version, /\+cu126$/); // (CUDA 12.6 wheels: drivers back to 525, the 16 GB cards in the plan)
+  assert.match(env.get("torch")!.version, /\+cu126$/);
+  for (const lib of ["nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-nccl-cu12"]) {
+    assert.ok(env.has(lib), lib); // (the CUDA libraries torch's wheel loads)
+  } // (CUDA 12.6 wheels: drivers back to 525, the 16 GB cards in the plan)
   assert.ok(env.has("sagebrush"));
   assert.ok(env.has("jupyterlab") && env.has("ipykernel")); // (William: "click a button to run Jupyter directly on the host")
   assert.ok(lock(read("tools.txt")).has("uv"));
@@ -101,10 +114,27 @@ test("the smoke test checks each pin against the lock files and the launcher's t
     assert.match(smoke, new RegExp(`for tool in [^;]*\\b${tool}\\b`), tool);
   }
   assert.match(smoke, /= \/usr\/bin\/python3 \]/);
+  assert.match(smoke, /^set -eu$/m);
   assert.match(smoke, /want torch env\.txt/);
+  assert.match(smoke, /^assert torch\.version\.cuda == "12\.6", torch\.version\.cuda$/m);
   assert.match(smoke, /want sagebrush env\.txt/);
-  assert.match(smoke, /jupyter lab --version\)" = "\$\(want jupyterlab env\.txt\)"/);
-  assert.match(smoke, /want uv tools\.txt/);
+  assert.match(smoke, /^assert version\("sagebrush"\) == want_sb, /m);
+  assert.match(smoke, /^assert version\("jupyterlab"\) == want_jl, /m);
+  assert.match(smoke, /^import ipykernel\b/m);
+  assert.match(smoke, /^sagebrush remote --help >\/dev\/null$/m);
+  // a version is read by an assignment of its own, so under set -e a failing command fails the smoke (inside a test's
+  // [ ... ] its exit status would be lost)
+  assert.match(smoke, /^uv_version="\$\(uv --version\)"$/m);
+  assert.match(smoke, /^\[ "\$\{uv_version%% \*\}" = "\$\(want uv tools\.txt\)" \]/m);
+  assert.match(smoke, /^jl_version="\$\(\/opt\/sbgpu\/env\/bin\/jupyter lab --version\)"$/m);
+  assert.match(smoke, /^\[ "\$jl_version" = "\$\(want jupyterlab env\.txt\)" \]/m);
+  assert.doesNotMatch(smoke, /\[ "\$\([^)]*--version/);
+  // the snapshot is the Dockerfile's, exactly, in the smoke test and in the workflow's build-log check
+  const snapshot = /^ARG APT_SNAPSHOT=(\d{8}T\d{6}Z)$/m.exec(DOCKERFILE)![1]!;
+  assert.match(smoke, new RegExp(`^grep -qx 'URIs: https://snapshot\\.ubuntu\\.com/ubuntu/${snapshot}' /etc/apt/sources\\.list\\.d/snapshot\\.sources \\|\\|$`, "m"));
+  const workflow = readFileSync(new URL("../../../.github/workflows/image.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes(`grep -qF 'https://snapshot.ubuntu.com/ubuntu/${snapshot} noble' build.log`));
+  assert.doesNotMatch(workflow, /--build-arg/);
   assert.match(smoke, /\[ "\$\(ls \/etc\/apt\/sources\.list\.d\)" = snapshot\.sources \]/);
   assert.match(smoke, /grep -rqE '\(archive\|security\|ports\)\\\.ubuntu\\\.com' \/etc\/apt/);
 });

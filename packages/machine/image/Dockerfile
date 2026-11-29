@@ -28,12 +28,13 @@ COPY tools.txt env.txt /opt/sbgpu/lock/
 
 # uv itself, hash-checked, in a venv of its own
 RUN python3 -m venv /opt/sbgpu/tools \
- && /opt/sbgpu/tools/bin/pip install --no-cache-dir --no-deps --require-hashes -r /opt/sbgpu/lock/tools.txt \
+ && /opt/sbgpu/tools/bin/pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r /opt/sbgpu/lock/tools.txt \
  && ln -s /opt/sbgpu/tools/bin/uv /usr/local/bin/uv
 
-# the member's environment: torch (CUDA 12.6 wheels, which carry the CUDA libraries) and sagebrush, hash-checked
+# the member's environment: torch (CUDA 12.6 wheels, which carry the CUDA libraries), sagebrush and JupyterLab,
+# hash-checked, wheels only (--no-build: a source archive would resolve its build dependencies outside the lock)
 RUN uv venv --python /usr/bin/python3 /opt/sbgpu/env \
- && uv pip install --python /opt/sbgpu/env/bin/python --no-cache --require-hashes --no-deps \
+ && uv pip install --python /opt/sbgpu/env/bin/python --no-cache --require-hashes --no-deps --no-build \
       --index-url https://download.pytorch.org/whl/cu126 --extra-index-url https://pypi.org/simple \
       --index-strategy unsafe-best-match -r /opt/sbgpu/lock/env.txt \
  && ln -s /opt/sbgpu/env/bin/sagebrush /usr/local/bin/sagebrush

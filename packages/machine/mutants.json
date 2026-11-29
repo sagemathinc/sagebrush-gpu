@@ -3397,8 +3397,8 @@
  },
  {
   "file": "image/Dockerfile",
-  "old": "pip install --no-cache-dir --no-deps --require-hashes -r",
-  "new": "pip install --no-cache-dir --no-deps -r",
+  "old": "pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r",
+  "new": "pip install --no-cache-dir --no-deps --only-binary :all: -r",
   "note": "image: uv installed without hashes"
  },
  {
@@ -3481,8 +3481,68 @@
  },
  {
   "file": "image/smoke.sh",
-  "old": "[ \"$(/opt/sbgpu/env/bin/jupyter lab --version)\" = \"$(want jupyterlab env.txt)\" ] || { echo \"jupyter lab version\" >&2; exit 1; }\n",
+  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" = \"$(want jupyterlab env.txt)\" ] || { echo \"jupyter lab version\" >&2; exit 1; }\n",
   "new": "",
   "note": "image smoke: JupyterLab not checked"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "--no-cache --require-hashes --no-deps --no-build \\",
+  "new": "--no-cache --require-hashes --no-deps \\",
+  "note": "image: the env may build source archives"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "--require-hashes --only-binary :all: -r",
+  "new": "--require-hashes -r",
+  "note": "image: uv may be built from a source archive"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "-r /opt/sbgpu/lock/env.txt",
+  "new": "-r /opt/sbgpu/lock/tools.txt",
+  "note": "image: the env installed from the tools lock"
+ },
+ {
+  "file": "image/lock.sh",
+  "old": "uv pip compile env.in --no-build ",
+  "new": "uv pip compile env.in ",
+  "note": "image lock: the env locked with source-only pins"
+ },
+ {
+  "file": "image/env.txt",
+  "old": "\nnvidia-cuda-runtime-cu12==",
+  "new": "\nnvidia-cuda-runtimx-cu12==",
+  "note": "image: the CUDA runtime missing from the env lock"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert torch.version.cuda == \"12.6\", torch.version.cuda\n",
+  "new": "",
+  "note": "image smoke: CUDA version not checked"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "import ipykernel  # noqa: F401  (the kernel JupyterLab starts)\n",
+  "new": "",
+  "note": "image smoke: ipykernel not imported"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "sagebrush remote --help >/dev/null\n",
+  "new": "",
+  "note": "image smoke: the CLI not run"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" =",
+  "new": "[ \"$(/opt/sbgpu/env/bin/jupyter lab --version)\" =",
+  "note": "image smoke: jupyter's exit status lost"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "ubuntu/20261126T000000Z' /etc/apt",
+  "new": "ubuntu/20261125T000000Z' /etc/apt",
+  "note": "image smoke: another snapshot accepted"
  }
 ]
