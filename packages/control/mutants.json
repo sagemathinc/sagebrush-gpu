@@ -9216,5 +9216,23 @@
   "old": "project: policy.maxConcurrentMachines,",
   "new": "project: DEFAULT_POLICY.maxConcurrentMachines,",
   "note": "the policy's project cap never read"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (why !== null) return refuse(why);\n",
+  "new": "",
+  "note": "the cap pre-check's refusal ignored (a write is attempted)"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.same !== 1) return \"busy\";\n",
+  "new": "",
+  "note": "a policy changed since the read answered by the old caps"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM projects WHERE id = ? AND policy_json = ?) AS same,",
+  "new": "(SELECT COUNT(*) FROM projects WHERE id = ?) + 0 * ? AS same,",
+  "note": "the cap read doesn't compare the policy"
  }
 ]

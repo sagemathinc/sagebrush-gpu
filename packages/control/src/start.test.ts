@@ -556,6 +556,43 @@ test("caps: a member moved to another team still counts against the old one unti
   ]));
 });
 
+for (const point of ["'alloc' AS kind", "AS team_members"]) test(`caps: a cap raised between the read and the cap's own check is busy, not the old cap's refusal; the retry admits (after ${point})`, async () => {
+  await policy({ ...ROOMY, maxConcurrentMachines: 1 });
+  const [a, b] = [await member(FOR(1)), await member(FOR(1))];
+  const real = w.db;
+  let raised = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!raised && sql.includes(point)) {
+        raised = true;
+        // (the project has room throughout: the cap goes to 2, then another member takes one place)
+        await policy({ ...ROOMY, maxConcurrentMachines: 2 });
+        await admitted(b.userId);
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(a.userId)), "busy");
+  assert.ok(raised);
+  assert.equal((await machines()).length, 1, "nothing written by the stale start");
+  await admitted(a.userId);
+});
+
+test("caps: a start past a cap is refused before any write is attempted", async () => {
+  await policy({});
+  const m = await member(FOR(2));
+  await admitted(m.userId);
+  let batches = 0;
+  const counting: Db = { ...w.db, async batch(ss) {
+    batches++;
+    return w.db.batch(ss);
+  } };
+  capped(await admitStart(counting, w.clock.t, req(m.userId)), "memberCap");
+  assert.equal(batches, 0);
+});
+
 test("caps race: the last place, taken by another start between the cap read and the write; the write's own condition refuses, nothing written (member, team and project places)", async () => {
   /** `start`'s cap read returns, then `rival` commits, then `start` writes. */
   async function race(start: StartRequest, rival: StartRequest) {

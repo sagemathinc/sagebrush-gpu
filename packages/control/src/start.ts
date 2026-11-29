@@ -352,7 +352,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   const mKey = memberAreaKey(projectId, ctx.member_id);
   const tKey = ctx.team_id === null ? null : teamAreaKey(projectId, ctx.team_id);
   const caps = { member: policy.maxMachinesPerMember, project: policy.maxConcurrentMachines, team: policy.maxGpusPerTeam };
-  const why = await capRefusal(db, ctx.member_id, mKey, projectId, tKey, ctx.team_id, gpuCount, caps);
+  const why = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
   if (why !== null) return refuse(why);
 
   // the write: the CAS, then the machine (no restore claim on either key; the member and team as read)
@@ -400,7 +400,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     const claimed = await db.all(`SELECT 1 FROM area_restores WHERE state = 'claimed' AND area_key IN (?, ?)`, [mKey, tKey ?? mKey]);
     if (claimed.length > 0) return refuse("restoreInProgress");
     // (a place taken by another start meanwhile)
-    const capped = await capRefusal(db, ctx.member_id, mKey, projectId, tKey, ctx.team_id, gpuCount, caps);
+    const capped = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
     if (capped !== null) return refuse(capped);
     const still = await db.all(`SELECT 1 FROM members WHERE id = ? AND project_id = ? AND user_id = ? AND status = 'active' AND team_id IS ?`, [ctx.member_id, projectId, userId, ctx.team_id]);
     return refuse(still.length === 1 ? "busy" : "notMember");
@@ -448,20 +448,24 @@ function capsParams(mKey: string, projectId: string, tKey: string | null, teamId
 /**
  * Which cap a start would pass now, if any (the member's first, then the team's, then the project's). A
  * member no longer active in the team the start was read under is notMember, as the write's own guard
- * would say, never a cap (their leaving would otherwise empty a member-count cap).
+ * would say, never a cap (their leaving would otherwise empty a member-count cap). A policy changed since
+ * the start read it is busy, as the write's own guard would say: the caps read are the old policy's, and
+ * the counts are now's, so neither a refusal nor a pass would be the current policy's answer.
  */
-async function capRefusal(db: Db, memberId: string, mKey: string, projectId: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): Promise<StartRefusal | null> {
+async function capRefusal(db: Db, memberId: string, mKey: string, projectId: string, policyJson: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): Promise<StartRefusal | null> {
   const r = (
-    await db.all<{ still: number; member_live: number; project_live: number; team_gpus: number; team_members: number }>(
+    await db.all<{ still: number; same: number; member_live: number; project_live: number; team_gpus: number; team_members: number }>(
       `SELECT (SELECT COUNT(*) FROM members WHERE id = ? AND status = 'active' AND team_id IS ?) AS still,
+              (SELECT COUNT(*) FROM projects WHERE id = ? AND policy_json = ?) AS same,
               (SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) AS member_live,
               (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) AS project_live,
               (SELECT COALESCE(SUM(gpu_count), 0) FROM machines WHERE team_area_key = ? AND state IN ${LIVE_STATES}) AS team_gpus,
               (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active') AS team_members`,
-      [memberId, teamId, mKey, projectId, tKey, teamId],
+      [memberId, teamId, projectId, policyJson, mKey, projectId, tKey, teamId],
     )
   )[0]!;
   if (r.still !== 1) return "notMember";
+  if (r.same !== 1) return "busy";
   if (r.member_live >= caps.member) return "memberCap";
   if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return "teamCap";
   if (r.project_live >= caps.project) return "projectCap";
