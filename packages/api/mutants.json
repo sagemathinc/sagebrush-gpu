@@ -1735,5 +1735,11 @@
   "old": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
   "new": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provisions\", access: { auth: \"agent\" },",
   "note": "provision route: the path"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES",
+  "new": "new TextEncoder().encode(token).length >= PROVISION_TOKEN_MAX_BYTES - 4000",
+  "note": "provision: a 4096-byte multibyte token refused"
  }
 ]

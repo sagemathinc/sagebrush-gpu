@@ -165,6 +165,10 @@ test("provisioning: the response is exactly a token for a handoff in range, or t
   }
   for (const handoff of [1, 2, 3]) assert.deepEqual(parseProvisionResponse({ kind: "token", token: "x", handoff }), { kind: "token", token: "x", handoff });
   assert.deepEqual(parseProvisionResponse({ kind: "token", token: tok, handoff: 1 }), { kind: "token", token: tok, handoff: 1 });
+  // (the cap counts UTF-8 bytes: 2048 two-byte characters are exactly 4096 bytes, accepted; one byte more is not)
+  const multi = "é".repeat(2048);
+  assert.deepEqual(parseProvisionResponse({ kind: "token", token: multi, handoff: 1 }), { kind: "token", token: multi, handoff: 1 });
+  assert.equal(parseProvisionResponse({ kind: "token", token: multi + "t", handoff: 1 }), null);
   for (const bad of [
     null, [], "x", {}, { kind: "other" }, { kind: "acknowledged" },
     { kind: "enrolled" }, { kind: "enrolled", remoteId: "x1" }, { kind: "enrolled", remoteId: "r1", token: "x" }, { kind: "enrolled", remoteId: "r1", handoff: 1 },
