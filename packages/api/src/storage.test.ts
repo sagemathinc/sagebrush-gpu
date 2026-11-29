@@ -67,7 +67,10 @@ test("purposes: a restore reads only, by key; a save and a final save also write
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.final, ["get", "head", "list", "put"]);
   for (const p of STORAGE_PURPOSES) assert.ok(STORAGE_PURPOSE_ACTIONS[p].every((a) => (STORAGE_ACTIONS as readonly string[]).includes(a)) && !(STORAGE_PURPOSE_ACTIONS[p] as readonly string[]).includes("delete"), p);
   assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["running"], save: ["running"], final: ["saving"] });
-  assert.ok(Object.isFrozen(STORAGE_PURPOSE_ACTIONS) && Object.isFrozen(STORAGE_PURPOSE_ACTIONS.restore) && Object.isFrozen(STORAGE_PURPOSE_STATES) && Object.isFrozen(STORAGE_PURPOSE_STATES.final));
+  for (const table of [STORAGE_PURPOSE_ACTIONS, STORAGE_PURPOSE_STATES]) {
+    assert.ok(Object.isFrozen(table));
+    for (const p of STORAGE_PURPOSES) assert.ok(Object.isFrozen(table[p]), p);
+  }
   assert.deepEqual([STORAGE_CREDENTIAL_TTL_MS, STORAGE_FINAL_TTL_MAX_MS, STORAGE_REFRESH_MARGIN_MS], [900_000, 3_600_000, 60_000]);
 });
 

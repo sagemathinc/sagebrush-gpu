@@ -1747,5 +1747,41 @@
   "old": "  if (typeof sha256 !== \"string\" || !SHA256.test(sha256)) throw",
   "new": "  if (!SHA256.test(sha256)) throw",
   "note": "a blob name that isn't a string, coerced"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "  save: ([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "note": "an unfrozen table entry: save: Object.freeze([\"get\", \"h"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "new": "  final: ([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "note": "an unfrozen table entry: final: Object.freeze([\"get\", \""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  restore: Object.freeze([\"running\"] as const),",
+  "new": "  restore: ([\"running\"] as const),",
+  "note": "an unfrozen table entry: restore: Object.freeze([\"runni"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"running\"] as const),",
+  "new": "  save: ([\"running\"] as const),",
+  "note": "an unfrozen table entry: save: Object.freeze([\"running\""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"saving\"] as const),",
+  "new": "  final: ([\"saving\"] as const),",
+  "note": "an unfrozen table entry: final: Object.freeze([\"saving\""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "  restore: ([\"get\", \"head\"] as const),",
+  "note": "an unfrozen table entry: restore: Object.freeze([\"get\","
  }
 ]
