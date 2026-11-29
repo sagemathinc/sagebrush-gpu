@@ -536,12 +536,6 @@
  },
  {
   "file": "src/testing/sqlite.ts",
-  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES } });",
-  "new": "  const raw = new DatabaseSync(\":memory:\");",
-  "note": "test db: no variable limit"
- },
- {
-  "file": "src/testing/sqlite.ts",
   "old": "export const D1_MAX_VARIABLES = 100;",
   "new": "export const D1_MAX_VARIABLES = 101;",
   "note": "test db: one variable over D1's limit"
@@ -5373,18 +5367,6 @@
  },
  {
   "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
-  "note": "no check period"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
-  "note": "a longer safety period"
- },
- {
-  "file": "src/hard-stop.ts",
   "old": "terminate_reason = 'hard-stop'",
   "new": "terminate_reason = 'max-session'",
   "note": "another reason"
@@ -6638,12 +6620,6 @@
  },
  {
   "file": "src/start.ts",
-  "old": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
-  "new": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
-  "note": "the guard after the machine dropped"
- },
- {
-  "file": "src/start.ts",
   "old": "         WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))\n           AND EXISTS",
   "new": "         WHERE (? IS NOT NULL OR ? IS NOT NULL)\n           AND EXISTS",
   "note": "the restore claim ignored"
@@ -6779,42 +6755,6 @@
   "old": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
   "new": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND ? IS NOT NULL\n",
   "note": "the CAS doesn't bind adjustments"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the project's start"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the project's end"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the policy"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the reserve"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the margin override"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the org's margin"
  },
  {
   "file": "src/start.ts",
@@ -7645,13 +7585,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9060,6 +9000,72 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-key guard"
+ },
+ {
+  "file": "src/testing/sqlite.ts",
+  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "new": "  const raw = new DatabaseSync(\":memory:\", { limits: { ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "note": "test db: no variable limit"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
+  "note": "no check period"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
+  "note": "a longer safety period"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
+  "new": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
+  "note": "the guard after the machine dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the project's start"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the project's end"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the reserve"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the margin override"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the org's margin"
  },
  {
   "file": "src/start.ts",
