@@ -8582,11 +8582,6 @@
  },
  {
   "file": "src/projects.ts",
-  "old": " WHERE id = ? AND EXISTS (SELECT 1 FROM credit_events WHERE id = ?)`,",
-  "new": " WHERE id = ? AND ? IS NOT NULL`,"
- },
- {
-  "file": "src/projects.ts",
   "old": "    if (kept[0]?.amount !== amount) throw new CreditReferenceConflict(",
   "new": "    if (false) throw new CreditReferenceConflict("
  },
@@ -9210,8 +9205,8 @@
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR instr(CAST(reference AS BLOB), x'00') > 0)`",
-  "new": ")`",
+  "old": " OR instr(CAST(reference AS BLOB), x'00') > 0 OR reference = 'OPENING",
+  "new": " OR reference = 'OPENING",
   "note": "the preflight misses a NUL"
  },
  {
@@ -9219,5 +9214,23 @@
   "old": "      OR upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
   "new": "      OR 0))",
   "note": "0034 keeps a legacy operator credit under the opening balance's text"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "WHERE id = ? AND changes() = 1 AND EXISTS",
+  "new": "WHERE id = ? AND EXISTS",
+  "note": "a replay whose id names an existing event moves the balances"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING' OR EXISTS",
+  "new": " OR EXISTS",
+  "note": "the preflight misses the opening balance's text"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = credit_events.org_id AND d.id <> credit_events.id AND upper(trim(d.reference)) = upper(trim(credit_events.reference))))`",
+  "new": ")`",
+  "note": "the preflight misses one organization's reference twice"
  }
 ]

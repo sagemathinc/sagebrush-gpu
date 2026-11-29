@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { startWorker, splitSql } from "@sbgpu/testing/worker";
 import { d1Db, type D1Like } from "./db.ts";
-import { addOrgCredit } from "./projects.ts";
+import { addOrgCredit, creditStatements } from "./projects.ts";
 
 const ORG = "org_aaaaaaaaaaaaaaaaaaaa";
 const DIR = new URL("../migrations/", import.meta.url);
@@ -51,6 +51,23 @@ test("on D1: a clean ASCII legacy reference is normalized by 0034, and typing it
     assert.deepEqual(stored.map((x) => x.r), ["WIRE 7"]);
     const o = await addOrgCredit(db, ORG, 5_000_000_000, "wire 7", 1_800_000_000_000);
     assert.equal(o.totalCredit, 5_000_000_000, "$5,000 once, not $10,000");
+  } finally {
+    await w.dispose();
+  }
+});
+
+test("on D1: a new credit moves both balances once; an id that names an existing event moves nothing", async () => {
+  const { w, db, apply0034 } = await before0034("WIRE 1");
+  try {
+    await apply0034();
+    const bal = async () => (await db.all<{ u: number; t: number }>(`SELECT unassigned_credit AS u, total_credit AS t FROM orgs WHERE id = ?`, [ORG]))[0];
+    await addOrgCredit(db, ORG, 7, "WIRE 2", 1_800_000_000_000);
+    assert.deepEqual(await bal(), { u: 5_000_000_007, t: 5_000_000_007 }, "the batch's changes() saw its own insert");
+    for (const amount of [5_000_000_000, 9]) {
+      const r = await db.batch(creditStatements("cre_old", ORG, amount, "WIRE 1", 1_800_000_000_001));
+      assert.deepEqual(r.map((x) => x.changes), [0, 0], String(amount));
+    }
+    assert.deepEqual(await bal(), { u: 5_000_000_007, t: 5_000_000_007 });
   } finally {
     await w.dispose();
   }

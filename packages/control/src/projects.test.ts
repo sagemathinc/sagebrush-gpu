@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_POLICY, isId, newId, type Organization, type Project } from "@sbgpu/api";
 import type { DatabaseSync } from "node:sqlite";
 import { sqliteDb } from "./testing/sqlite.ts";
-import { CreditReferenceConflict, PROJECTS_PAGE_SIZE, addOrgCredit, normalizeCreditReference } from "./projects.ts";
+import { CreditReferenceConflict, PROJECTS_PAGE_SIZE, addOrgCredit, creditStatements, normalizeCreditReference } from "./projects.ts";
 import { stmt } from "./db.ts";
 import { T0, addMember, call, code, person, signIn, world, type World } from "./testing/world.ts";
 
@@ -206,6 +206,21 @@ test("G02-2 upgrade: an operator credit stored before 0034 under the opening bal
   assert.equal((await db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 1);
 });
 
+test("G02-2: a replay or a conflict moves no balance even when its new event id names an existing event", async () => {
+  const w = await world({ budget: 0 });
+  const id = newId("creditEvent");
+  await w.db.batch(creditStatements(id, w.orgId, 5, "WIRE 7", T0));
+  assert.deepEqual(await orgRow(w), { u: 5, t: 5 });
+  // the same id again: a replay, then another amount
+  for (const amount of [5, 9]) {
+    const r = await w.db.batch(creditStatements(id, w.orgId, amount, "WIRE 7", T0 + 1));
+    assert.deepEqual(r.map((x) => x.changes), [0, 0], String(amount));
+  }
+  assert.deepEqual(await orgRow(w), { u: 5, t: 5 }, "still $5, not $10 or $19");
+  const ev = await w.db.all<{ amount: number }>(`SELECT amount FROM credit_events WHERE kind = 'credit'`);
+  assert.deepEqual(ev.map((e) => e.amount), [5]);
+});
+
 test("G02-2: a reference with a lone surrogate is refused, so two different ones can't become one key", async () => {
   const w = await world({ budget: 0 });
   for (const ref of ["PO-\uD800", "PO-\uD801", "\uDC00PO"]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /not well-formed/, JSON.stringify(ref));
@@ -229,7 +244,7 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
   const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0034_"));
   const sql = /`(SELECT count\(\*\) FROM credit_events[^`]*)`/.exec(row ?? "")?.[1];
   assert.ok(sql, "the 0034 row has its preflight");
-  const count = (reference: string) => {
+  const count = (...references: string[]) => {
     let n = -1;
     try {
       sqliteDb({
@@ -237,7 +252,9 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
           at: "0034",
           seed(raw) {
             raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Old', 'resold', 0, 0)`).run(ORG_A);
-            raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('cre_old', ?, 'credit', 5, ?, 0)`).run(ORG_A, reference);
+            for (const [i, reference] of references.entries()) {
+              raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 5, ?, 0)`).run(`cre_old${i}`, ORG_A, reference);
+            }
             n = Number((raw.prepare(sql!).get() as Record<string, unknown>)["count(*)"]);
           },
         },
@@ -249,6 +266,10 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
   };
   for (const ref of ["WIRE\u0000", "ab\u0000\u00e9", " wire 7", "café", "a  b", " stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
   for (const ref of ["WIRE 7", "PO-1"]) assert.equal(count(ref), 0, JSON.stringify(ref));
+  // in normalized form, but refused by 0034 all the same: the opening balance's text, and one reference twice
+  assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
+  assert.equal(count("WIRE 7", "WIRE 7"), 2);
+  assert.equal(count("WIRE 7", "WIRE 8"), 0);
 });
 
 test("addOrgCredit: operators add credit, recorded; refused without a valid amount, reference or org", async () => {
