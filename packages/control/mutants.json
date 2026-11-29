@@ -9069,20 +9069,20 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "const from = Math.min(Math.max(m.billedThroughMs, minuteStart(open.startMs)), now);",
-  "new": "const from = now;",
-  "note": "unbilled minutes not held (from the current minute)"
+  "old": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? now, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "new": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? 0, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "note": "unbilled minutes of the open placement not held"
  },
  {
   "file": "src/spend.ts",
-  "old": "reserveSeconds(policy.finalSaveReserveMinutes, estimate)), 60);",
-  "new": "reserveSeconds(policy.finalSaveReserveMinutes, 0)), 60);",
+  "old": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 60);",
+  "new": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, 0), 60);",
   "note": "the save estimate ignored"
  },
  {
   "file": "src/spend.ts",
-  "old": "reserveSeconds(policy.finalSaveReserveMinutes, estimate)), 60);",
-  "new": "reserveSeconds(policy.finalSaveReserveMinutes, estimate)), 0);",
+  "old": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 60);",
+  "new": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 0);",
   "note": "the reserve's extra minute dropped"
  },
  {
@@ -9093,8 +9093,8 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "remaining: meterRemaining(checkedAdd(amount, Math.max(0, -spent.total)), Math.max(0, spent.total), reserved),",
-  "new": "remaining: meterRemaining(checkedAdd(amount, Math.max(0, -spent.total)), Math.max(0, spent.total), 0),",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(amount, -spent.total)),",
   "note": "remaining without reserved"
  },
  {
@@ -9315,9 +9315,9 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "const from = Math.min(Math.max(m.billedThroughMs, minuteStart(open.startMs)), now);",
-  "new": "const from = Math.min(m.billedThroughMs, now);",
-  "note": "a stopped gap held at the running rate"
+  "old": "runningBound(m, Math.max(now, m.billedThroughMs), window)",
+  "new": "runningBound(m, m.billedThroughMs, window)",
+  "note": "the forward hold from the billed-through mark (unbilled minutes counted twice)"
  },
  {
   "file": "src/spend.ts",
@@ -9327,14 +9327,14 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "endMs: Math.min(iv.endMs as number, from) }))",
-  "new": "endMs: iv.endMs as number }))",
-  "note": "the earlier placements not clipped at the window (a restart within the minute counted twice)"
+  "old": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? now, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "new": "const before = m.intervals.map((iv) => ({ ...iv, endMs: iv.endMs ?? now })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "note": "the placements not clipped at the current minute (a current minute counted twice)"
  },
  {
   "file": "src/spend.ts",
-  "old": "remaining: meterRemaining(checkedAdd(amount, Math.max(0, -spent.total)), Math.max(0, spent.total), reserved),",
-  "new": "remaining: meterRemaining(amount, Math.max(0, spent.total), reserved),",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(amount - reserved, -Math.max(0, spent.total))),",
   "note": "a net credit not added to what remains"
  },
  {
@@ -9360,5 +9360,11 @@
   "old": "const only = ids === null ? null : JSON.stringify(ids);",
   "new": "const only = null as string | null; void ids;",
   "note": "the ids never restrict the query"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(checkedAdd(amount, -spent.total), -reserved)),",
+  "note": "the credit added before the reserve is taken (an intermediate past the range)"
  }
 ]

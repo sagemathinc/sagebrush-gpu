@@ -162,6 +162,30 @@ test("meter: a placement closed but not yet billed before a restart stays held, 
   assert.equal(m.reserved, reserveCharge([machineRate()], reserve()) + minuteCharge(machineRate(), 60));
 });
 
+test("meter: a machine started mid-minute, its first partial minute closed but not yet billed: held as the ledger will bill it (the same before and after billing)", async () => {
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 5_000_000 });
+  const alloc = await allocOf(mbr);
+  await running(mbr, alloc, T0 + 30_000);
+  const at = T0 + MIN;
+  const before = await meterOf(alloc, at);
+  await accrueAll(w.db, at);
+  const after = await meterOf(alloc, at);
+  assert.equal(after.spent.total, minuteCharge(machineRate(), 30), "the partial minute, billed");
+  assert.deepEqual([before.reserved + before.spent.total, before.remaining], [after.reserved + after.spent.total, after.remaining]);
+  assert.equal(before.remaining, 5_000_000 - minuteCharge(machineRate(), 30) - reserveCharge([machineRate()], reserve()));
+});
+
+test("meter: a credit near the safe range's end, with a reserve larger than the amount: the exact remaining (no intermediate sum past the range)", async () => {
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 100_000 });
+  const alloc = await allocOf(mbr);
+  const credit = 9_007_199_254_690_991;
+  await w.db.batch([adjustment(alloc, -credit)]);
+  await running(mbr, alloc);
+  const m = await meterOf(alloc, T0);
+  assert.equal(m.reserved, reserveCharge([machineRate()], reserve()));
+  assert.equal(m.remaining, 100_000 - m.reserved + credit);
+});
+
 test("meter: a net credit (spent below zero) adds to what remains", async () => {
   const alloc = await allocOf(await addMember(w, "a@example.com", "member", { allocation: 1_000_000 }));
   await w.db.batch([adjustment(alloc, -500_000)]);

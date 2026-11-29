@@ -31,7 +31,6 @@ import {
   isId,
   isProviderId,
   mergePolicy,
-  meterRemaining,
   minuteStart,
   projectRoleAtLeast,
   reserveSeconds,
@@ -166,13 +165,14 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
         reserved = checkedAdd(reserved, pendingCharge(m));
         continue;
       }
-      // (from the later of the billed-through mark and the open placement's own minute: unbilled
-      // placements before it count exactly, as the ledger will bill them, and a stopped gap costs nothing)
-      const from = Math.min(Math.max(m.billedThroughMs, minuteStart(open.startMs)), now);
-      const before = m.intervals.filter((iv) => iv !== open).map((iv) => ({ ...iv, endMs: Math.min(iv.endMs as number, from) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));
+      // (everything before the current minute that isn't billed yet counts exactly, as the ledger will
+      // bill it: every placement clipped there, so a stopped gap costs nothing and a partial minute is
+      // partial; from the current minute on, the ledger's own bound holds the current minute and the
+      // final-save window)
+      const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? now, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));
       if (before.length > 0) reserved = checkedAdd(reserved, pendingCharge({ ...m, intervals: before }));
-      const window = checkedAdd(checkedAdd((now - from) / 1000, reserveSeconds(policy.finalSaveReserveMinutes, estimate)), 60);
-      reserved = checkedAdd(reserved, runningBound(m, from, window));
+      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 60);
+      reserved = checkedAdd(reserved, runningBound(m, Math.max(now, m.billedThroughMs), window));
       rates.push(entrySplit(open.providerCostPerHour, 3600, open.marginBps));
     }
     const amount = a.amount!;
@@ -184,7 +184,9 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
       spent,
       reserved,
       // (a net credit (spent below zero) adds to what remains, as admission counts it)
-      remaining: meterRemaining(checkedAdd(amount, Math.max(0, -spent.total)), Math.max(0, spent.total), reserved),
+      // (amount - spent - reserved, never below zero; a net credit (spent below zero) adds to it, as
+      // admission counts it. Taken in that order, so only a result past the safe range is refused)
+      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),
       currentRatePerHour: rates.length > 0 ? addSplits(...rates) : ZERO,
       // (storage isn't metered by the control plane yet: none used)
       storage: { usedBytes: 0, quotaBytes: a.holder_kind === "member" ? policy.storageQuotaBytesPerMember : policy.storageQuotaBytesPerTeam },
