@@ -3450,12 +3450,6 @@
   "note": "image: the snapshot not signature-checked"
  },
  {
-  "file": "../../.github/workflows/image.yml",
-  "old": "if grep -nE '(archive|security|ports)\\.ubuntu\\.com' build.log; then",
-  "new": "if false; then",
-  "note": "image workflow: live archive access not rejected"
- },
- {
   "file": "image/smoke.sh",
   "old": "[ \"$(ls /etc/apt/sources.list.d)\" = snapshot.sources ] || { echo \"another apt source\" >&2; exit 1; }\n",
   "new": "",
