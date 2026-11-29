@@ -35,7 +35,7 @@ test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member'
   for (const [p, m] of [["prj_x", mbr], [prj, "mbr_x"], [mbr, prj], [prj, "team_00000000000000000001"], ["", ""]]) {
     assert.throws(() => storagePrefix(p as never, m as never), RangeError, `${p} ${m}`);
   }
-  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, 7, null]) {
+  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, `p/${prj}/m/mbr_0000000000000000000i/`, 7, null]) {
     assert.equal(isStoragePrefix(bad), false, String(bad));
   }
 });
@@ -52,7 +52,7 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
   for (const sha of [[SHA], new String(SHA), { toString: () => SHA }, 7, null]) assert.throws(() => blobKey(P, sha as never), RangeError, String(sha));
   for (const id of ["", "snp_x", "../HEAD", newId("machine")]) assert.throws(() => manifestKey(P, id as never), RangeError, id);
   // (a key is only ever under a member's prefix, never a prefix a manifest or a caller makes up)
-  for (const p of ["", "p/", `p/${prj}/`, `p/${prj}/m/../`, "b/", `${P}..`]) {
+  for (const p of ["", "p/", `p/${prj}/`, `p/${prj}/m/../`, "b/", `${P}..`, `p/${prj}/m/mbr_0000000000000000000i/`]) {
     assert.throws(() => blobKey(p, SHA), RangeError, p);
     assert.throws(() => manifestKey(p, snap), RangeError, p);
     assert.throws(() => headKey(p), RangeError, p);
@@ -83,6 +83,8 @@ test("the request: exactly an incarnation (a whole number, at least 1) and a pur
     { incarnation: 1.5, purpose: "save" }, { incarnation: "1", purpose: "save" }, { incarnation: 9007199254740992, purpose: "save" },
     { incarnation: 1, purpose: "delete" }, { incarnation: 1, purpose: "SAVE" }, { incarnation: 1, purpose: "save", prefix: "p/" },
     { incarnation: 1, purpose: "save", extra: undefined }, Object.assign(Object.create(null), { incarnation: 1, purpose: "save" }),
+    Object.defineProperty({ incarnation: 1, extra: true }, "purpose", { value: "save" }),
+    Object.defineProperty({ incarnation: 1, purpose: "save" }, "hidden", { value: 1 }),
   ]) {
     assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
   }

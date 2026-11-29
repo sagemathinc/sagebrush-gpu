@@ -536,12 +536,6 @@
  },
  {
   "file": "src/testing/sqlite.ts",
-  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES } });",
-  "new": "  const raw = new DatabaseSync(\":memory:\");",
-  "note": "test db: no variable limit"
- },
- {
-  "file": "src/testing/sqlite.ts",
   "old": "export const D1_MAX_VARIABLES = 100;",
   "new": "export const D1_MAX_VARIABLES = 101;",
   "note": "test db: one variable over D1's limit"
@@ -5373,18 +5367,6 @@
  },
  {
   "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
-  "note": "no check period"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
-  "note": "a longer safety period"
- },
- {
-  "file": "src/hard-stop.ts",
   "old": "terminate_reason = 'hard-stop'",
   "new": "terminate_reason = 'max-session'",
   "note": "another reason"
@@ -9060,6 +9042,30 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-key guard"
+ },
+ {
+  "file": "src/testing/sqlite.ts",
+  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "new": "  const raw = new DatabaseSync(\":memory:\", { limits: { ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "note": "test db: no variable limit"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
+  "note": "no check period"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
+  "note": "a longer safety period"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
  },
  {
   "file": "src/storage.ts",

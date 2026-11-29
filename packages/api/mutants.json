@@ -1636,8 +1636,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "if (keys.length !== 2 ||",
-  "new": "if (keys.length < 2 ||",
+  "old": "  if (Object.keys(x).sort().join(\",\") !== \"incarnation,purpose\" || Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "new": "  if (Object.keys(x).length !== 2) return false;",
   "note": "extra request fields accepted"
  },
  {
@@ -1783,5 +1783,17 @@
   "old": "  restore: Object.freeze([\"get\", \"head\"] as const),",
   "new": "  restore: ([\"get\", \"head\"] as const),",
   "note": "an unfrozen table entry: restore: Object.freeze([\"get\","
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "new": "false) return false;",
+  "note": "a hidden extra key accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
+  "new": "  return isId(\"project\", project);",
+  "note": "a prefix's member id not checked against the id alphabet"
  }
 ]

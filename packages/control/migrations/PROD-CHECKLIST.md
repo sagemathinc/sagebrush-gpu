@@ -5,6 +5,17 @@ his session, after they have run on DEV (control's first DEV deploy applies them
 control's first PROD deploy, every file below needs that OK. A new migration adds its line here in the same
 PR (a test checks that every file in this directory is listed).
 
+The order, each step as soon as the one before is done and its reviews are CLEAR (no step waits for a date; the first pilot starts Feb 1, 2027):
+- **DEV.** Control's first DEV deploy runs at one pinned main commit. DEV counts as never
+  deployed. The DEV script pins the full ordered list of files at that commit, and stops unless the files
+  DEV has applied are the first files of that list (none is fine) and its pending files are exactly the rest.
+- **Packet to William.** For each file: its DEV evidence. With them, the pinned list and the
+  PROD script's hash. Once it's sent, no new migrations except fixes; a fix sent after the packet needs its own OK.
+- **PROD.** Control's first PROD deploy applies every file below, in name order, each with
+  William's OK. The PROD script, at the hash in the packet, stops unless PROD has applied none of them and
+  its pending files are exactly the pinned list, and it records a restore point before applying. This comes
+  before the load run and drills.
+
 | File | What it does |
 |---|---|
 | 0001_ledger.sql | The ledger and what it charges against. |
