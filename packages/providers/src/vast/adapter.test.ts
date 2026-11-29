@@ -1138,6 +1138,14 @@ test("Y05 r2 F2, F3: at launch, a machine's ask with no holdable price is skippe
   assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
 });
 
+test("a launch whose only ask for the machine has no price at all (negative, or not a number) finds no capacity, and creates nothing", async () => {
+  for (const dph of [-0.45, "0.45", null]) {
+    const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: dph })] })]);
+    await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "no_capacity", JSON.stringify(dph));
+    assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+  }
+});
+
 test("Y05 r2 F4: a Vast price past control's $1,000/h ceiling is no offer", async () => {
   const { a } = adapter([ok({ offers: [offer({ dph_total: 1000.000001 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 1000 })] })]);
   assert.deepEqual((await a.listOffers({ gpuCount: 1 })).map((o) => o.providerCostPerHour), [1_000_000_000]);

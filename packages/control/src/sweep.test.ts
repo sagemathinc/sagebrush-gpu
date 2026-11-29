@@ -406,6 +406,8 @@ test("Y05 (TESTS H1): a later orphan's back-off runs from when it was claimed, n
 test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget another run's newer claim on it", async () => {
   const T = w.clock.t;
   rp.terminateFails.add("pod-late");
+  // (a pod of ours already listed, so the older run reads the attempt rows and reaches its cleanup)
+  rp.add("pod-already-there", name(newId("machine")));
   // the older run lists (no pod-late yet), then waits while a newer run lists, claims and tries it
   let release!: () => void;
   const hold = new Promise<void>((ok) => (release = ok));

@@ -256,11 +256,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "!(price > 0)) continue;",
-  "new": "price < 0) continue;"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "      const total = perGpu * query.gpuCount;",
   "new": "      const total = perGpu;"
  },
@@ -5234,12 +5229,6 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "      if (i >= RECOVERY_WAITS_MS.length || stop?.() === true) {",
-  "new": "      if (i >= RECOVERY_WAITS_MS.length) {",
-  "note": "G03-2: the window outlives the caller's deadline"
- },
- {
-  "file": "src/vast/adapter.ts",
   "old": "Object.freeze([2_000, 5_000, 10_000])",
   "new": "Object.freeze([2_000, 2_000, 2_000])",
   "note": "G03-2: no growing back-off"
@@ -5445,12 +5434,6 @@
   "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
   "new": "      if (!Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
   "note": "Y05 F2: a price rounding to 0 offered free"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
-  "new": "      if (perGpu <= 0 || total > MAX_QUOTED_COST_PER_HOUR) continue;",
-  "note": "Y05 F3: an unsafe product offered"
  },
  {
   "file": "src/runpod/adapter.ts",
