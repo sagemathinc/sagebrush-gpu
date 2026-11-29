@@ -9357,12 +9357,6 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "(? IS NULL OR mm.allocation_id IN (SELECT value FROM json_each(?)))",
-  "new": "(? IS NULL OR 1 OR ? IS NULL)",
-  "note": "an unwanted allocation's running machines listed"
- },
- {
-  "file": "src/spend.ts",
   "old": "const only = ids === null ? null : JSON.stringify(ids);",
   "new": "const only = null as string | null; void ids;",
   "note": "the ids never restrict the query"

@@ -148,6 +148,20 @@ test("meter: a machine stopped for an hour, then restarted, holds nothing for th
   assert.equal(before.reserved, reserveCharge([machineRate()], reserve()));
 });
 
+test("meter: a placement closed but not yet billed before a restart stays held, exactly, beside the new one's hold", async () => {
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 50_000_000 });
+  const alloc = await allocOf(mbr);
+  const id = await running(mbr, alloc);
+  // (its first minute closed but never billed, then a restart an hour later)
+  await w.db.batch([
+    ...closeAccrual(id, 1, T0 + MIN),
+    stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id),
+    ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN }),
+  ]);
+  const m = await meterOf(alloc, T0 + 61 * MIN);
+  assert.equal(m.reserved, reserveCharge([machineRate()], reserve()) + minuteCharge(machineRate(), 60));
+});
+
 test("meter: a net credit (spent below zero) adds to what remains", async () => {
   const alloc = await allocOf(await addMember(w, "a@example.com", "member", { allocation: 1_000_000 }));
   await w.db.batch([adjustment(alloc, -500_000)]);
