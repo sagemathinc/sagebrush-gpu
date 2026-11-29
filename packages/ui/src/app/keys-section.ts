@@ -82,6 +82,7 @@ function KeyRow({ keys, orgId, row }: { keys: ProviderKeys; orgId: string; row: 
             spellcheck="false"
             autocapitalize="off"
             aria-label=${`${set ? "New key" : "Key"} for ${name}`}
+            placeholder=${`Paste ${set ? "a new" : "the"} ${name} API key`}
             disabled=${pending}
             onKeyDown=${(e: KeyboardEvent) => e.key === "Enter" && save()}
           />
