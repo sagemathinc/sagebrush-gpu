@@ -279,10 +279,35 @@ test("ledger: managers only; newest first, in pages, every entry once; a malform
   } while (cursor !== null);
   assert.deepEqual([pages, sizes, LEDGER_PAGE_SIZE], [2, [200, 200], 200]);
   assert.deepEqual([...seen].sort(), [...ids].sort());
-  for (const bad of ["x", "1.led_short", "abc.led_00000000000000000000", "99999999999999999.led_00000000000000000000", "9007199254740992.led_00000000000000000000", ""]) {
+  for (const bad of ["x", "1.led_short", "abc.led_00000000000000000000", "99999999999999999.led_00000000000000000000", "9007199254740992.led_00000000000000000000", "",
+    // (the ledger's own id form only: not another kind's prefix, nor a letter outside the id alphabet)
+    `${T0}.mch_00000000000000000000`, `${T0}.led_0000000000000000000i`]) {
     assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/ledger?cursor=${encodeURIComponent(bad)}`, { cookie: boss.cookie })).res.status, 400, bad);
   }
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/ledger`, { cookie: mbr.cookie })).res.status, 403);
+});
+
+test("ledger: entries tied on one creation time across a page boundary: 200, then the last one, every entry once", async () => {
+  const boss = await person(w, "m@example.com", "manager");
+  const alloc = await allocOf((await person(w, "a@example.com", "member")).memberId);
+  const ids: string[] = [];
+  const stmts = [];
+  for (let i = 0; i <= LEDGER_PAGE_SIZE; i++) {
+    const id = newId("ledgerEntry");
+    ids.push(id);
+    stmts.push(stmt(
+      `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
+       VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, 1, 0, 1, ?)`,
+      id, w.orgId, w.projectId, alloc, T0, T0,
+    ));
+  }
+  for (let i = 0; i < stmts.length; i += 50) await w.db.batch(stmts.slice(i, i + 50));
+  const page = async (cursor: string | null) =>
+    (await call(w, "GET", `/v1/projects/${w.projectId}/ledger${cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`}`, { cookie: boss.cookie })).json as { items: { id: string }[]; next: string | null };
+  const first = await page(null);
+  const second = await page(first.next);
+  assert.deepEqual([first.items.length, second.items.length, second.next], [LEDGER_PAGE_SIZE, 1, null]);
+  assert.deepEqual([...first.items, ...second.items].map((e) => e.id), [...ids].sort().reverse(), "by id, descending, within the tie");
 });
 
 void ({} as SqlValue);
@@ -339,6 +364,29 @@ test("who's spending: a team meter's line per member (former ones marked), their
   assert.deepEqual([u.members, u.other], [[{ memberId: e, former: false, spent: 5 * minute, running: [L4(me)] }, { memberId: c, former: false, spent: minute, running: [] }], 0]);
   const own = await meterOf(await allocOf(a), at);
   assert.deepEqual(["members" in own, "other" in own], [false, false]);
+});
+
+test("who's spending: a former member's billed spend, a current member running, and an adjustment: both lines, the former marked, other the adjustment", async () => {
+  const [gone, here] = (await Promise.all(["g", "h"].map((x) => addMember(w, `${x}@example.com`, "member", { allocation: 0 })))) as [string, string];
+  const team = newId("team");
+  const alloc = newId("allocation");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
+    ...[gone, here].map((m) => stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m)),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 50000000, ?)`, alloc, w.projectId, team, T0),
+  ]);
+  const old = await running(gone, alloc);
+  await accrueAll(w.db, T0);
+  await w.db.batch([...closeAccrual(old, 1, T0 + MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, old)]);
+  await accrueAll(w.db, T0 + MIN);
+  const live = await running(here, alloc, T0 + MIN);
+  await w.db.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, gone), adjustment(alloc, 410)]);
+  const m = await meterOf(alloc, T0 + MIN);
+  const billed = minuteCharge(machineRate(), 60);
+  assert.deepEqual([m.members, m.other, m.spent.total], [[
+    { memberId: here, former: false, spent: 0, running: [{ machineId: live, gpuType: "L4", gpuCount: 1 }] },
+    { memberId: gone, former: true, spent: billed, running: [] },
+  ], 410, billed + 410]);
 });
 
 test("who's spending: a team with no spend yet has no lines and nothing other; ties go by member id", async () => {
@@ -422,6 +470,49 @@ test("money stays exact: a day's sum past the safe range is refused, while each 
   await w.db.batch([bigEntry(a, 0), bigEntry(b, 1)]);
   assert.deepEqual((await meters(w.db, w.projectId, T0, null)).map((m) => m.spent.total), [BIG_COST + BIG_MARGIN, BIG_COST + BIG_MARGIN]);
   await assert.rejects(spendCsv(w.db, w.projectId, T0, "day"), REFUSED);
+});
+
+test("spend.csv by day: each day's total in range exports, though the allocation's lifetime total is past it (no meter is read)", async () => {
+  const { staff, alloc } = await memberAndTeam();
+  const half = 5_000_000_000_000_000; // ($5,000,000,000: two of them pass 2^53 - 1)
+  await w.db.batch([adjustment(alloc, half, 1), adjustment(alloc, half, 2)]);
+  await assert.rejects(meters(w.db, w.projectId, T0, [alloc]), RangeError);
+  assert.deepEqual(await csvLines(staff.cookie, "day"), ["2027-02-02,5000000000,0,5000000000", "2027-02-03,5000000000,0,5000000000"]);
+});
+
+test("spend.csv by member and by team: a member or team added at any point of the export's reads gives a consistent file (with it or without), never an error", async () => {
+  const staff = await person(w, "s@example.com", "assistant");
+  const real = w.db;
+  for (const by of ["member", "team"] as const) {
+    for (let k = 0; ; k++) {
+      // (the addition lands after the export's k-th read)
+      let reads = 0;
+      let added = false;
+      const tag = `${by}${k}`;
+      const add = () => {
+        const team = newId("team");
+        return by === "member"
+          ? addMember({ ...w, db: real }, `${tag}@example.com`, "member", { allocation: 0 })
+          : real.batch([
+            stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, ?, ?)`, team, w.projectId, tag, T0),
+            stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?)`, newId("allocation"), w.projectId, team, T0),
+          ]);
+      };
+      const db = { ...real, async all<T>(sql: string, p?: SqlValue[]) {
+        const out = await real.all<T>(sql, p);
+        if (reads++ === k) {
+          added = true;
+          await add();
+        }
+        return out;
+      } };
+      const text = await spendCsv(db, w.projectId, T0, by);
+      if (!added) break;
+      const lines = text.split("\r\n").slice(1, -1);
+      const mine = lines.filter((l) => l.startsWith(by === "member" ? `${tag}@example.com,` : `${tag},`));
+      assert.ok(mine.length <= 1, `${tag}: ${text}`);
+    }
+  }
 });
 
 test("money stays exact: no parseFloat or toFixed in the money modules (api, control)", async () => {

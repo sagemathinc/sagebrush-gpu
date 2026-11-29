@@ -28,6 +28,7 @@ import {
   csvDecimal,
   entrySplit,
   exactSum,
+  isId,
   isProviderId,
   mergePolicy,
   meterRemaining,
@@ -221,7 +222,9 @@ const usd = (micros: number): CsvDecimal => csvDecimal(usdDecimal(micros));
  * leaves our control once downloaded. Any change to its columns or to who may read it is a privacy change.
  */
 export async function spendCsv(db: Db, projectId: string, nowMs: number, by: SpendCsvGrouping): Promise<string> {
-  const ms = new Map((await meters(db, projectId, nowMs, null)).map((m) => [m.allocationId, m]));
+  // (the roster is read before the meters: allocations are never deleted (0026), so each listed
+  // allocation has its meter, and a member or team added in between is simply not in this export)
+  const metersNow = async () => new Map((await meters(db, projectId, nowMs, null)).map((m) => [m.allocationId, m]));
   const rows: CsvValue[][] = [];
   if (by === "member") {
     rows.push(["email", "name", "team", "allocation_usd", "provider_cost_usd", "margin_usd", "total_usd", "remaining_usd"]);
@@ -232,6 +235,7 @@ export async function spendCsv(db: Db, projectId: string, nowMs: number, by: Spe
        WHERE m.project_id = ? AND m.status <> 'removed' ORDER BY m.email, m.id`,
       [projectId],
     );
+    const ms = await metersNow();
     for (const r of list) {
       const m = ms.get(r.allocation_id)!;
       rows.push([r.email, r.name, r.team, usd(m.amount), usd(m.spent.providerCost), usd(m.spent.margin), usd(m.spent.total), usd(m.remaining)]);
@@ -244,11 +248,13 @@ export async function spendCsv(db: Db, projectId: string, nowMs: number, by: Spe
        WHERE t.project_id = ? AND t.deleted_ms IS NULL ORDER BY t.name, t.id`,
       [projectId],
     );
+    const ms = await metersNow();
     for (const r of list) {
       const m = ms.get(r.allocation_id)!;
       rows.push([r.name, r.members, usd(m.amount), usd(m.spent.providerCost), usd(m.spent.margin), usd(m.spent.total), usd(m.remaining)]);
     }
   } else {
+    // (by day: the ledger's daily sums only, never an allocation's lifetime figures)
     rows.push(["date_utc", "provider_cost_usd", "margin_usd", "total_usd"]);
     const list = await db.all<{ day: string; provider_cost: string; margin: string; total: string }>(
       `SELECT strftime('%Y-%m-%d', period_start_ms / 1000, 'unixepoch') AS day,
@@ -280,14 +286,14 @@ interface EntryRow {
   created_ms: number;
 }
 
-const CURSOR = /^(\d{1,16})\.([a-z]{3}_[0-9a-z]{20})$/;
+const CURSOR = /^(\d{1,16})\.(.+)$/;
 
 /** The project's ledger, newest first: a page and the cursor of the next (created_ms.id of its last entry). */
 export async function ledgerPage(db: Db, projectId: string, cursor: string | null): Promise<{ items: LedgerEntry[]; next: string | null }> {
   let after: [number, string] | null = null;
   if (cursor !== null) {
     const m = CURSOR.exec(cursor);
-    if (!m || !Number.isSafeInteger(Number(m[1]))) throw new HttpError("badRequest", "bad cursor");
+    if (!m || !Number.isSafeInteger(Number(m[1])) || !isId("ledgerEntry", m[2])) throw new HttpError("badRequest", "bad cursor");
     after = [Number(m[1]), m[2]!];
   }
   const rows = await db.all<EntryRow>(

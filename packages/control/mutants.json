@@ -7645,13 +7645,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9165,14 +9165,14 @@
  },
  {
   "file": "src/spend.ts",
-  "old": "    if (!m || !Number.isSafeInteger(Number(m[1]))) throw new HttpError(\"badRequest\", \"bad cursor\");",
-  "new": "    if (!m) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "old": "    if (!m || !Number.isSafeInteger(Number(m[1])) || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "    if (!m || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
   "note": "cursor past the safe range accepted"
  },
  {
   "file": "src/spend.ts",
-  "old": "const CURSOR = /^(\\d{1,16})\\.([a-z]{3}_[0-9a-z]{20})$/;",
-  "new": "const CURSOR = /^(\\d{1,16})\\.(.*)$/;",
+  "old": "    if (!m || !Number.isSafeInteger(Number(m[1])) || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "    if (!m || !Number.isSafeInteger(Number(m[1]))) throw new HttpError(\"badRequest\", \"bad cursor\");",
   "note": "cursor id unchecked"
  },
  {
@@ -9300,5 +9300,29 @@
   "old": "      ...(a.holder_kind === \"team\" ? teamSpend(",
   "new": "      ...(true ? teamSpend(",
   "note": "member meters get lines"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "!isId(\"ledgerEntry\", m[2])",
+  "new": "!isId(\"machine\", m[2])",
+  "note": "cursor checked as another kind's id"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": " AND (created_ms < ? OR (created_ms = ? AND id < ?))\"}",
+  "new": " AND (created_ms < ? OR (created_ms = ? AND id < ? AND 0))\"}",
+  "note": "entries tied with the page's last dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    rows.push([\"email\", \"name\", \"team\", \"allocation_usd\", \"provider_cost_usd\", \"margin_usd\", \"total_usd\", \"remaining_usd\"]);\n    const list = await db.all<{ email: string; name: string | null; team: string | null; allocation_id: string }>(\n      `SELECT m.email, m.name, t.name AS team, a.id AS allocation_id FROM members m\n       JOIN allocations a ON a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id\n       LEFT JOIN teams t ON t.id = m.team_id\n       WHERE m.project_id = ? AND m.status <> 'removed' ORDER BY m.email, m.id`,\n      [projectId],\n    );\n    const ms = await metersNow();\n",
+  "new": "    rows.push([\"email\", \"name\", \"team\", \"allocation_usd\", \"provider_cost_usd\", \"margin_usd\", \"total_usd\", \"remaining_usd\"]);\n    const ms = await metersNow();\n    const list = await db.all<{ email: string; name: string | null; team: string | null; allocation_id: string }>(\n      `SELECT m.email, m.name, t.name AS team, a.id AS allocation_id FROM members m\n       JOIN allocations a ON a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id\n       LEFT JOIN teams t ON t.id = m.team_id\n       WHERE m.project_id = ? AND m.status <> 'removed' ORDER BY m.email, m.id`,\n      [projectId],\n    );\n",
+  "note": "the member export reads the meters before the roster"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    rows.push([\"date_utc\",",
+  "new": "    await metersNow();\n    rows.push([\"date_utc\",",
+  "note": "the day export reads the allocations' lifetime meters"
  }
 ]
