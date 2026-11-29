@@ -1690,7 +1690,7 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  if (!SHA256.test(sha256)) throw",
+  "old": "  if (typeof sha256 !== \"string\" || !SHA256.test(sha256)) throw",
   "new": "  if (false) throw",
   "note": "any blob name"
  },
@@ -1741,5 +1741,11 @@
   "old": "return `${under(prefix)}HEAD`;",
   "new": "return `${prefix}HEAD`;",
   "note": "headKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (typeof sha256 !== \"string\" || !SHA256.test(sha256)) throw",
+  "new": "  if (!SHA256.test(sha256)) throw",
+  "note": "a blob name that isn't a string, coerced"
  }
 ]

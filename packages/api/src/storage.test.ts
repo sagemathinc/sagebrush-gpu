@@ -48,6 +48,8 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
   for (const sha of ["", SHA.slice(1), SHA + "a", SHA.toUpperCase(), "../" + SHA.slice(3), `${SHA.slice(2)}/x`, "g".repeat(64)]) {
     assert.throws(() => blobKey(P, sha), RangeError, sha);
   }
+  // (a name that isn't a string at all, however it prints)
+  for (const sha of [[SHA], new String(SHA), { toString: () => SHA }, 7, null]) assert.throws(() => blobKey(P, sha as never), RangeError, String(sha));
   for (const id of ["", "snp_x", "../HEAD", newId("machine")]) assert.throws(() => manifestKey(P, id as never), RangeError, id);
   // (a key is only ever under a member's prefix, never a prefix a manifest or a caller makes up)
   for (const p of ["", "p/", `p/${prj}/`, `p/${prj}/m/../`, "b/", `${P}..`]) {

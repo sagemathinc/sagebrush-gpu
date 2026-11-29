@@ -124,7 +124,7 @@ function under(prefix: string): string {
 
 /** A blob's key: only <prefix>b/<64 hex>, never anything a manifest names (S3). Dedupe is within a prefix only (S5). */
 export function blobKey(prefix: string, sha256: string): string {
-  if (!SHA256.test(sha256)) throw new RangeError("a blob is named by its sha256, 64 lowercase hex digits");
+  if (typeof sha256 !== "string" || !SHA256.test(sha256)) throw new RangeError("a blob is named by its sha256, 64 lowercase hex digits");
   return `${under(prefix)}b/${sha256}`;
 }
 
