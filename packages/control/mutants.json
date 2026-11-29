@@ -8576,6 +8576,492 @@
   "note": "a team's allocation without its write-time guard"
  },
  {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (allocations)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (allocations)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (area_restores)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (area_restores)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credential_check_quota)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credential_check_quota)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (launch_rates)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (launch_rates)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (ledger_entries)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (ledger_entries)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (machine_accruals)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (machine_accruals)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (members)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (members)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (teams)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (teams)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (stripe_customers)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_customers)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (stripe_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (stripe_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credential_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (allocations_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (allocations_id_project_id: id, project_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (allocations_project_id_holder_kind_holder_id: project_id, holder_kind, holder_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (allocations)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (area_restores_live: area_key)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (area_restores_live: area_key)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (area_restores_jti: jti)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (area_restores_jti: jti)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (area_restores_op_id: op_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (area_restores_op_id: op_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (area_restores)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credential_check_quota_org_id_window_start_ms: org_id, window_start_ms)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (credential_check_quota_org_id_window_start_ms: org_id, window_start_ms)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (credential_check_quota)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credit_events_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (launch_rates_machine_id_incarnation: machine_id, incarnation)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (ledger_entries_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (ledger_compute_minute: machine_id, period_start_ms)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (machine_accruals_one_open: machine_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (machine_accruals_one_open: machine_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (machine_accruals_machine_id_incarnation: machine_id, incarnation)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (machine_accruals_machine_id_incarnation: machine_id, incarnation)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (machine_accruals)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (members_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (members_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (members_project_id_email: project_id, email)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (members_project_id_email: project_id, email)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (members)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (teams_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (teams_id: id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (teams_id_project_id: id, project_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (teams_id_project_id: id, project_id)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (teams_live_name: project_id, lower(name))'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'an update never meets another kept row (teams_live_name: project_id, lower(name))'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s rowid never changes (teams)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a kept-row guard that refuses nothing"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "CREATE TRIGGER teams_rowid_positive AFTER INSERT ON teams WHEN NEW.rowid <= 0",
+  "new": "CREATE TRIGGER teams_rowid_positive AFTER INSERT ON teams WHEN NEW.rowid < 0",
+  "note": "rowid 0 allowed"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "WHEN EXISTS (SELECT 1 FROM members WHERE rowid = NEW.rowid)",
+  "new": "WHEN EXISTS (SELECT 1 FROM members WHERE rowid = NEW.rowid AND NEW.rowid < 0)",
+  "note": "members' rowid guard only for negative rowids"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM credential_events WHERE id = NEW.id)",
+  "new": "WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM credential_events WHERE id = NEW.id + 1)",
+  "note": "credential_events' key guard on the wrong key"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "WHEN (NEW.deleted_ms IS NULL) AND EXISTS (SELECT 1 FROM teams WHERE project_id = NEW.project_id AND lower(name) = lower(NEW.name) AND (deleted_ms IS NULL) AND rowid <> OLD.rowid)",
+  "new": "WHEN (NEW.deleted_ms IS NULL) AND EXISTS (SELECT 1 FROM teams WHERE project_id = NEW.project_id AND lower(name) = lower(NEW.name) AND (deleted_ms IS NULL))",
+  "note": "a team's own row counts as another: every live team update refused"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "CREATE TRIGGER credential_check_quota_rowid_fixed BEFORE UPDATE ON credential_check_quota WHEN NEW.rowid IS NOT OLD.rowid",
+  "new": "CREATE TRIGGER credential_check_quota_rowid_fixed BEFORE UPDATE ON credential_check_quota WHEN NEW.rowid > OLD.rowid + 1000",
+  "note": "the quota row's rowid may move"
+ },
+ {
+  "file": "src/credential-assurance.ts",
+  "old": "  return up!.changes + ins!.changes === 1;",
+  "new": "  return up!.changes + ins!.changes >= 0;",
+  "note": "every check granted"
+ },
+ {
+  "file": "src/credential-assurance.ts",
+  "old": "SET used = used + 1 WHERE org_id = ? AND window_start_ms = ? AND used < ?",
+  "new": "SET used = used + 1 WHERE org_id = ? AND window_start_ms = ? AND used <= ?",
+  "note": "one past the cap"
+ },
+ {
+  "file": "src/credential-assurance.ts",
+  "old": "       WHERE NOT EXISTS (SELECT 1 FROM credential_check_quota WHERE org_id = ? AND window_start_ms = ?)`,",
+  "new": "       WHERE 1 OR NOT EXISTS (SELECT 1 FROM credential_check_quota WHERE org_id = ? AND window_start_ms = ?)`,",
+  "note": "insert the hour's row though it exists"
+ },
+ {
+  "file": "src/members.ts",
+  "old": " || msg.includes(\"members_project_id_email:\")) throw",
+  "new": ") throw",
+  "note": "a duplicate member is a 500, not a conflict"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "if (num(f) <= highest)",
+  "new": "if (num(f) < highest)",
+  "note": "the base's highest number reusable"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "  for (const f of base) if (!head.includes(f)) problems.push(",
+  "new": "  for (const f of base) if (false) problems.push(",
+  "note": "an applied migration may be renamed"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "    if (seen.has(n)) problems.push(",
+  "new": "    if (false) problems.push(",
+  "note": "duplicate numbers allowed"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "const NAME = /^(\\d{4})_[a-z0-9_]+\\.sql$/;",
+  "new": "const NAME = /^(\\d+)_[A-Za-z0-9_]+\\.sql$/;",
+  "note": "loose names"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "  for (const f of ok.filter((f) => !baseSet.has(f)))",
+  "new": "  for (const f of ok.filter((f) => !baseSet.has(f) && false))",
+  "note": "no order check at all"
+ },
+ {
+  "file": "src/migration-order.ts",
+  "old": "  for (const f of edited) if (baseSet.has(f) && head.includes(f)) problems.push(",
+  "new": "  for (const f of edited) if (false) problems.push(",
+  "note": "an applied migration may be edited"
+ },
+ {
+  "file": "src/testing/kept-rows.ts",
+  "old": "    if (!COVERED[table]?.[k.terms.join(\", \")])\n      out.push(`CREATE TRIGGER ${name}_kept",
+  "new": "    if (true)\n      out.push(`CREATE TRIGGER ${name}_kept",
+  "note": "the rule ignores COVERED (demands new guards on covered keys)"
+ },
+ {
+  "file": "src/testing/kept-rows.ts",
+  "old": "    if (!everyUpdateRefused)\n      out.push(`CREATE TRIGGER ${name}_moved",
+  "new": "    if (false)\n      out.push(`CREATE TRIGGER ${name}_moved",
+  "note": "the rule never demands update key guards"
+ },
+ {
+  "file": "src/testing/kept-rows.ts",
+  "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && /\\bWHEN NEW\\.rowid <= 0\\b/i.test(s) && aborts(s))) problems.push(",
+  "new": "      if (false) problems.push(",
+  "note": "the rule never demands the positive-rowid guard"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (account_freezes)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a account_freezes row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (balance_entries)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a balance_entries row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (credential_events)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a credential_events row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plan_fetches)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a gpu_plan_fetches row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plans)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a gpu_plans row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "migrations/0033_rowid_kept.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (org_payments)'); END;",
+  "new": "BEGIN SELECT 1; END;",
+  "note": "a org_payments row at key <= 0 (Codex P2 on #143)"
+ },
+ {
+  "file": "src/testing/kept-rows.ts",
+  "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
+  "new": "      if (false) problems.push(",
+  "note": "the rule never demands the positive-key guard"
+ },
+ {
   "file": "src/spend.ts",
   "old": "      if (open.endMs !== null) {\n        reserved = checkedAdd(reserved, pendingCharge(m));",
   "new": "      if (open.endMs !== null) {\n        reserved = checkedAdd(reserved, 0 * pendingCharge(m));",
