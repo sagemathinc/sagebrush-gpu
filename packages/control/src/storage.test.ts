@@ -1,0 +1,174 @@
+// The storage credentials route (storage.ts): an enrolled agent's credentials for its own member's
+// prefix, per purpose and state; each refusal with nothing minted or recorded; the mint record (P4,
+// never a secret: P3); no storage wired; a stop marked during the mint; and 0036's schema. Mock-only:
+// the mint is mockStorage's.
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { STORAGE_CREDENTIAL_TTL_MS, newId, signToken, storagePrefix, type AgentClaims, type Key } from "@sbgpu/api";
+import { stmt } from "./db.ts";
+import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
+import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
+
+async function keyPair() {
+  const k = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as { privateKey: Key; publicKey: Key };
+  const priv = (await crypto.subtle.exportKey("jwk", k.privateKey)) as Record<string, unknown>;
+  const pub = (await crypto.subtle.exportKey("jwk", k.publicKey)) as Record<string, unknown>;
+  return { priv: { kty: priv.kty, crv: priv.crv, d: priv.d, x: priv.x }, pub: { kty: pub.kty, crv: pub.crv, x: pub.x } };
+}
+const KP = await keyPair();
+const PINS = JSON.stringify({ k1: KP.pub });
+const SIGNER = (await loadAgentSigner(JSON.stringify(KP.priv), "k1", PINS))!;
+const KEYS = (await loadAgentPublicKeys(PINS))!;
+const H = "a".repeat(64);
+
+let w: World;
+let minted: number;
+let asked: MintRequest[] = [];
+function storage(o: { during?: () => Promise<unknown> } = {}): StorageDeps {
+  const m = mockStorage((n) => crypto.getRandomValues(new Uint8Array(n)));
+  return { ...m, async mint(r) {
+    minted++;
+    asked.push(r);
+    await o.during?.();
+    return m.mint(r);
+  } };
+}
+async function setup(s: StorageDeps | null = storage()) {
+  minted = 0;
+  asked = [];
+  w = await world({ agentSigner: async () => SIGNER, agentPublicKeys: async () => KEYS, ...(s ? { storage: s } : {}) });
+}
+beforeEach(() => setup());
+
+/** An enrolled container machine of a new member, running (or `state`), and its agent token. */
+async function machine(state = "running") {
+  const memberId = await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
+  const id = newId("machine");
+  await w.db.batch([
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms, admitted_cost_per_hour, admitted_margin_bps)
+       VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'EU-SE-1', 'starting', 1, ?, 1000000, 3000)`,
+      `m:${w.projectId}:${memberId}`, id, w.projectId, alloc, memberId, T0,
+    ),
+    stmt(
+      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
+       VALUES (?, 1, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`,
+      id, H, T0, T0,
+    ),
+    stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 1, 1000000, 3000)`, id),
+    stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, max_end_ms = ?, heartbeat_due_ms = ?, outcome = 'enrolled', next_ms = NULL WHERE machine_id = ?`, `pod-${id.slice(4, 12)}`, T0 + 1000, T0 + 3_600_000, T0 + 200_000, id),
+    stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, id),
+    ...(state === "running" ? [] : [stmt(`UPDATE machines SET state = ? WHERE id = ?`, state, id)]),
+  ]);
+  const now = Math.floor(w.clock.t / 1000);
+  const claims: AgentClaims = { v: 1, kind: "agent", jti: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url"), iat: now, exp: now + 3600, mch: id, inc: 1 };
+  return { id, memberId, token: await signToken(claims, SIGNER.privateKey, SIGNER.kid) };
+}
+async function ask(token: string, body: unknown) {
+  const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/storage-credentials`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  const text = await res.text();
+  return { status: res.status, json: JSON.parse(text) as Record<string, unknown> & { error?: { code: string } } };
+}
+const mints = async () => (await w.db.all<Record<string, unknown>>(`SELECT * FROM storage_mints ORDER BY rowid`)).map((r) => ({ ...r }));
+
+test("restore and save: the member's own prefix, the purpose's actions, 15 minutes; each mint recorded, without its secret", async () => {
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "restore" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const prefix = storagePrefix(w.projectId, m.memberId);
+  assert.deepEqual(
+    { prefix: r.json.prefix, purpose: r.json.purpose, actions: r.json.actions, expiresAt: r.json.expiresAt, endpoint: r.json.endpoint, bucket: r.json.bucket },
+    { prefix, purpose: "restore", actions: ["get", "head"], expiresAt: new Date(T0 + STORAGE_CREDENTIAL_TTL_MS).toISOString(), endpoint: "http://127.0.0.1:9000", bucket: "sbgpu-local" },
+  );
+  for (const k of ["accessKeyId", "secretAccessKey", "sessionToken"]) assert.equal(typeof r.json[k], "string", k);
+  const s = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([s.status, s.json.actions, s.json.prefix], [200, ["get", "head", "list", "put"], prefix]);
+  // (what the mint was asked for: the member's prefix, exactly the purpose's actions, 15 minutes)
+  assert.deepEqual(asked, [
+    { prefix, actions: ["get", "head"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+    { prefix, actions: ["get", "head", "list", "put"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+  ]);
+  const rows = await mints();
+  assert.deepEqual(rows, [
+    { machine_id: m.id, incarnation: 1, purpose: "restore", access_key_id: r.json.accessKeyId, minted_ms: T0, expires_ms: T0 + STORAGE_CREDENTIAL_TTL_MS },
+    { machine_id: m.id, incarnation: 1, purpose: "save", access_key_id: s.json.accessKeyId, minted_ms: T0, expires_ms: T0 + STORAGE_CREDENTIAL_TTL_MS },
+  ]);
+  const text = JSON.stringify(rows);
+  assert.ok(!text.includes(r.json.secretAccessKey as string) && !text.includes(r.json.sessionToken as string), "no secret recorded");
+  // (another member's machine gets their own prefix)
+  const n = await machine();
+  assert.equal((await ask(n.token, { incarnation: 1, purpose: "save" })).json.prefix, storagePrefix(w.projectId, n.memberId));
+});
+
+test("refusals, nothing minted or recorded: a final save (not yet), another incarnation, a state without the purpose, a bad body", async () => {
+  const m = await machine();
+  const refusedWith = async (token: string, body: unknown, status: number, code: string, label: string) => {
+    const r = await ask(token, body);
+    assert.deepEqual([r.status, r.json.error?.code], [status, code], label);
+  };
+  await refusedWith(m.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "no final save before a stop yet");
+  await refusedWith(m.token, { incarnation: 2, purpose: "save" }, 409, "invalidState", "another incarnation");
+  for (const body of [{}, { incarnation: 1 }, { incarnation: 1, purpose: "delete" }, { incarnation: 1, purpose: "save", prefix: "p/" }, { incarnation: 0, purpose: "save" }, []]) {
+    await refusedWith(m.token, body, 400, "badRequest", JSON.stringify(body));
+  }
+  // (saving: the agent token still authenticates, but neither a restore nor a periodic save is minted)
+  const saving = await machine("saving");
+  await refusedWith(saving.token, { incarnation: 1, purpose: "save" }, 409, "invalidState", "saving: save");
+  await refusedWith(saving.token, { incarnation: 1, purpose: "restore" }, 409, "invalidState", "saving: restore");
+  await refusedWith(saving.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "saving: no final save before a stop yet");
+  // (a stop's mark ends the agent token itself)
+  const stopped = await machine();
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, stopped.id)]);
+  assert.equal((await ask(stopped.token, { incarnation: 1, purpose: "save" })).status, 401);
+  assert.equal(minted, 0);
+  assert.deepEqual(await mints(), []);
+});
+
+test("no storage wired: unavailable, nothing minted", async () => {
+  await setup(null);
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code], [503, "unavailable"]);
+  assert.deepEqual(await mints(), []);
+});
+
+test("a stop marked during the mint: invalidState, and the credential is neither recorded nor answered", async () => {
+  let id = "";
+  await setup(storage({ during: () => w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, id)]) }));
+  const m = await machine();
+  id = m.id;
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
+  assert.equal(minted, 1);
+  assert.deepEqual(await mints(), []);
+});
+
+test("a state change during the mint (running to saving, the launch still enrolled): invalidState, nothing recorded or answered", async () => {
+  let id = "";
+  await setup(storage({ during: () => w.db.batch([stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, id)]) }));
+  const m = await machine();
+  id = m.id;
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
+  assert.deepEqual(await mints(), []);
+});
+
+test("schema (0036): a mint record is never changed or removed, lives at most an hour, and holds no secret column", async () => {
+  const m = await machine();
+  const ins = (expires: number, purpose = "save") => w.db.batch([stmt(
+    `INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (?, 1, ?, 'k', ?, ?)`, m.id, purpose, T0, expires,
+  )]);
+  await assert.rejects(ins(T0 + 3_600_001), /CHECK/, "past an hour");
+  await assert.rejects(ins(T0), /CHECK/, "already expired");
+  await assert.rejects(ins(T0 + 1, "delete"), /CHECK/);
+  await ins(T0 + 3_600_000);
+  await assert.rejects(w.db.batch([stmt(`UPDATE storage_mints SET expires_ms = ?`, T0 + 1)]), /never changed/);
+  await assert.rejects(w.db.batch([stmt(`DELETE FROM storage_mints`)]), /never removed/);
+  await assert.rejects(w.db.batch([stmt(`INSERT OR REPLACE INTO storage_mints (rowid, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (1, ?, 1, 'save', 'k2', ?, ?)`, m.id, T0, T0 + 1)]), /a kept row is never replaced/);
+  const cols = (await w.db.all<{ name: string }>(`SELECT name FROM pragma_table_info('storage_mints')`)).map((c) => c.name);
+  assert.deepEqual(cols, ["machine_id", "incarnation", "purpose", "access_key_id", "minted_ms", "expires_ms"]);
+});

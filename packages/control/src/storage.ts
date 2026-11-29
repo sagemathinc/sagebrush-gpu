@@ -1,0 +1,117 @@
+// The storage credentials route (POST /v1/agent/storage-credentials; the contract is @sbgpu/api's
+// storage.ts): an enrolled agent gets S3-compatible temporary credentials for its member's prefix, for
+// one purpose, at its machine's current incarnation, only in that purpose's states (S4).
+//
+// - Minting is behind StorageDeps.mint: R2's temporary credentials in production (with their own proof
+//   rows against real R2, S1 and P2), and mockStorage's in tests and local mode. Null where no storage is
+//   wired: the route then answers unavailable, never a credential for nothing.
+// - Every mint is recorded in storage_mints (0036) in its own batch before it's answered (P4): machine,
+//   incarnation, purpose, access key id and expiry, never a secret (P3). With no per-credential
+//   revocation, that record is what bounds a leak's window.
+// - A final save's credential isn't minted yet: no stop moves a machine to saving before its launch is
+//   marked to end, so nothing can be in a state for it. It comes with the stop-after-save path, which
+//   records the stop request that fixes its absolute expiry (SEC's R1) and refuses a stop that skips the
+//   save (R2).
+
+import {
+  STORAGE_CREDENTIAL_TTL_MS,
+  STORAGE_PURPOSE_ACTIONS,
+  STORAGE_PURPOSE_STATES,
+  isAgentStorageCredentialsRequest,
+  storagePrefix,
+  toIso,
+  type AgentClaims,
+  type AgentStorageCredentialsResponse,
+  type MachineState,
+  type StorageAction,
+  type StoragePurpose,
+} from "@sbgpu/api";
+import type { Ctx, Handlers } from "./app.ts";
+import { stmt } from "./db.ts";
+import { HttpError, json } from "./http.ts";
+
+/** One credential: scoped to `prefix`, for exactly `actions`, living `ttlMs`. */
+export interface MintRequest {
+  prefix: string;
+  actions: readonly StorageAction[];
+  ttlMs: number;
+}
+
+export interface MintedCredential {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+}
+
+export interface StorageDeps {
+  bucket: string;
+  /** https; http only to a loopback host, in local mode. */
+  endpoint: string;
+  mint(r: MintRequest): Promise<MintedCredential>;
+}
+
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** Tests' and local mode's storage (the agent's S3 stub accepts any credential): random values, no network. */
+export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = "http://127.0.0.1:9000", bucket = "sbgpu-local"): StorageDeps {
+  return {
+    bucket,
+    endpoint,
+    async mint() {
+      return { accessKeyId: `mock${b64(randomBytes(12))}`, secretAccessKey: b64(randomBytes(30)), sessionToken: b64(randomBytes(30)) };
+    },
+  };
+}
+
+const refused = (message: string) => new HttpError("invalidState", message);
+
+export const STORAGE_HANDLERS: Handlers = {
+  async agentStorageCredentials(ctx: Ctx) {
+    const { deps } = ctx;
+    const c = ctx.agent as AgentClaims;
+    if (!isAgentStorageCredentialsRequest(ctx.body)) throw new HttpError("badRequest", "the body is exactly { incarnation, purpose }");
+    const { incarnation, purpose } = ctx.body;
+    if (incarnation !== c.inc) throw refused("not this machine's current incarnation");
+    if (purpose === "final") throw refused("no final save before a stop yet");
+    const storage = deps.storage;
+    if (!storage) throw new HttpError("unavailable", "storage isn't configured");
+    // (the machine as it is now, at this incarnation: the agent token's own check ran before the handler,
+    // and this re-reads the state the purpose needs)
+    const m = (
+      await deps.db.all<{ state: MachineState; project_id: string; member_id: string }>(
+        `SELECT m.state, m.project_id, m.member_id FROM machines m
+         JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+         WHERE m.id = ? AND m.incarnation = ?`,
+        [c.mch, incarnation],
+      )
+    )[0];
+    if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw refused(`not in a state for ${purpose}`);
+    const prefix = storagePrefix(m.project_id, m.member_id);
+    const actions = STORAGE_PURPOSE_ACTIONS[purpose as StoragePurpose];
+    const now = deps.now();
+    const expiresMs = now + STORAGE_CREDENTIAL_TTL_MS;
+    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });
+    // (recorded before it's answered, and only while the machine is still as read: a stop marked
+    // meanwhile writes nothing and answers invalidState)
+    const recorded = await deps.db.batch([
+      stmt(
+        `INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms)
+         SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
+           SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,
+        c.mch, incarnation, purpose, cred.accessKeyId, now, expiresMs, c.mch, incarnation, m.state,
+      ),
+    ]);
+    if (recorded[0]?.changes !== 1) throw refused(`not in a state for ${purpose}`);
+    const out: AgentStorageCredentialsResponse = {
+      ...cred,
+      endpoint: storage.endpoint,
+      bucket: storage.bucket,
+      prefix,
+      purpose: purpose as StoragePurpose,
+      actions,
+      expiresAt: toIso(expiresMs),
+    };
+    return json(200, out);
+  },
+};

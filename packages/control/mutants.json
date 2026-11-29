@@ -9060,5 +9060,77 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-key guard"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!isAgentStorageCredentialsRequest(ctx.body)) throw",
+  "new": "    if (false) throw",
+  "note": "any body accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (purpose === \"final\") throw",
+  "new": "    if (false) throw",
+  "note": "a final save minted while saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!storage) throw new HttpError(\"unavailable\"",
+  "new": "    if (false) throw new HttpError(\"unavailable\"",
+  "note": "no storage wired: no clear refusal"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw",
+  "new": "    if (!m) throw",
+  "note": "any state minted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const expiresMs = now + STORAGE_CREDENTIAL_TTL_MS;",
+  "new": "    const expiresMs = now + 2 * STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "the answered expiry past the credential's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "note": "every credential minted with a save's actions"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (recorded[0]?.changes !== 1) throw",
+  "new": "    if (false) throw",
+  "note": "an unrecorded mint answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
+  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL)`,",
+  "note": "the record's state guard dropped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
+  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
+  "note": "the record's guard ignores a stop's mark"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      actions,\n      expiresAt: toIso(expiresMs),",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      expiresAt: toIso(expiresMs),",
+  "note": "the answered actions not the purpose's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://127.0.0.1:9000\",",
+  "new": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://0.0.0.0:9000\",",
+  "note": "local mode's endpoint not loopback"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...PROJECT_HANDLERS, ...STORAGE_HANDLERS, ...VM_HANDLERS",
+  "new": "...PROJECT_HANDLERS, ...VM_HANDLERS",
+  "note": "the storage handlers not wired"
  }
 ]
