@@ -59,7 +59,7 @@ test("the member's page: GPU prices, the machine and the meter, in byok words", 
   const text = page.text();
   assert.match(text, /\$0\.\d\d\/h billed by the provider to your organization/); // the GPU row
   assert.match(text, /Metered so far: \$\d/); // the machine card
-  assert.match(text, /runpod · [^·]+ · \$0\.\d\d\/h|hyperstack · [^·]+ · \$0\.\d\d\/h/);
+  assert.match(text, /RunPod · [^·]+ · \$0\.\d\d\/h|Hyperstack · [^·]+ · \$0\.\d\d\/h|Vast\.ai · [^·]+ · \$0\.\d\d\/h/);
   assert.doesNotMatch(text, FORBIDDEN);
   assert.doesNotMatch(text, /Cost so far/);
   page.unmount();

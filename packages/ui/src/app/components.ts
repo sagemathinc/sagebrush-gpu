@@ -1,6 +1,7 @@
 // The screens, written with htm (tagged templates) so they run in Node without a JSX
 // build step. Decisions live in view.ts and store.ts; these only lay them out.
 
+import { PROVIDER_NAMES } from "../providers.ts";
 import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { SavesSection, SaveWithName } from "./saves-section.ts";
@@ -251,7 +252,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
       <strong>${m.gpuCount}× ${m.gpuType}</strong>
       <span class="badge">${machineStateLabel(m)}</span>
     </header>
-    <p class="small muted">${m.provider} · ${m.dataCenter} · ${formatPriceSplit(m.pricePerHour.providerCost, m.pricePerHour.margin, store.billingMode.value)}</p>
+    <p class="small muted">${PROVIDER_NAMES[m.provider] ?? m.provider} · ${m.dataCenter} · ${formatPriceSplit(m.pricePerHour.providerCost, m.pricePerHour.margin, store.billingMode.value)}</p>
     <p>${BILLING_WORDS[store.billingMode.value].costSoFar}: ${formatUsd(m.spent.total)}${m.startedAt && m.state === "running" ? html` · started ${ago(m.startedAt, now)}` : null}</p>
     ${pct != null
       ? html`<p><label>Saving workspace: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label></p>`
