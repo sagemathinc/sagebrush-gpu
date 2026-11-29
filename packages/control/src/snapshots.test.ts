@@ -5,7 +5,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_POLICY, SNAPSHOT_REFUSALS, newId } from "@sbgpu/api";
 import { stmt } from "./db.ts";
-import { T0, call, person, world, type World } from "./testing/world.ts";
+import { T0, addMember, call, person, signIn, world, type World } from "./testing/world.ts";
 
 let w: World;
 beforeEach(async () => {
@@ -62,6 +62,43 @@ test("snapshots: the area must be member or team, in the contract's words; staff
   const boss = await person(w, "m@example.com", "manager");
   assert.equal((await list(boss.cookie, "?area=member")).res.status, 200);
   assert.equal((await list(boss.cookie, "?area=team")).res.status, 404, "a manager in no team has no team area");
+});
+
+test("snapshots: each project's own retention figures, for a caller in two projects", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const other = newId("project");
+  await w.db.batch([
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms, policy_json) VALUES (?, ?, 'Other', ?, ?, 0, ?, ?)`, other, w.orgId, T0, T0 + 86_400_000, T0, JSON.stringify({ snapshotKeepLast: 47, snapshotNamedMax: 19 })),
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ snapshotKeepLast: 3, snapshotNamedMax: 2 }), w.projectId),
+  ]);
+  await addMember(w, "a@example.com", "member", { projectId: other });
+  await signIn(w, "a@example.com");
+  const there = await call(w, "GET", `/v1/projects/${other}/snapshots?area=member`, { cookie: a.cookie });
+  assert.deepEqual([there.res.status, there.json], [200, { items: [], keepLast: 47, namedMax: 19 }]);
+  assert.deepEqual((await list(a.cookie, "?area=member")).json, { items: [], keepLast: 3, namedMax: 2 });
+});
+
+test("snapshots: the team area answers the project's retention figures too", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const team = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, a.memberId),
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ snapshotKeepLast: 1, snapshotNamedMax: 0 }), w.projectId),
+  ]);
+  assert.deepEqual((await list(a.cookie, "?area=team")).json, { items: [], keepLast: 1, namedMax: 0 });
+});
+
+test("snapshots: an organization owner with no active membership in the project has no area (notFound, in the contract's words)", async () => {
+  const o = await person(w, "owner@example.com", "member");
+  const userId = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = 'owner@example.com'`))[0]!.id;
+  await w.db.batch([
+    stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'owner')`, w.orgId, userId),
+    stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, o.memberId),
+  ]);
+  const r = await list(o.cookie, "?area=member");
+  assert.equal(r.res.status, 404);
+  assert.deepEqual(r.json.error, { code: "notFound", message: SNAPSHOT_REFUSALS.notFound.message });
 });
 
 test("snapshots: the route's access: signed out, or not a member of this project, is refused before the area is read", async () => {

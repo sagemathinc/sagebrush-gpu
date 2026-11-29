@@ -9114,5 +9114,17 @@
   "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
   "new": "WHERE m.project_id = ? AND ? IS NOT NULL AND m.status = 'active'",
   "note": "another member's row answers for the caller"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND m.user_id = ? AND 1",
+  "note": "an inactive member's row answers"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE ? IS NOT NULL AND m.user_id = ? AND m.status = 'active'",
+  "note": "another project's row answers"
  }
 ]
