@@ -3,15 +3,15 @@
 // now and one that ran yesterday, billed minute by minute, and a credit adjustment. Never deployed:
 // only the local runner calls it, once, against a fresh local D1 (or node:sqlite in its own test).
 //
-// The ids are fixed, so the README's flows can name them. Where control has a writer it's used (the
-// org's credit, the accruals and their billing); the other rows are the statements the routes write
-// (createProject, inviteMembers, createTeam, setTeamAllocation), with these ids. The users have no
+// The ids are fixed, so the README's flows can name them. The rows are the statements control's writers
+// and routes write (addOrgCredit, createProject, inviteMembers, createTeam, setTeamAllocation, the
+// accruals as the launch path opens them), with these ids, in one batch; the ledger's own accrueAll
+// then bills the minutes. The users have no
 // identity yet: signing in with a seeded email links one, as it does for an invitation.
 
 import { minuteStart, newId } from "@sbgpu/api";
-import { stmt, type Db } from "../db.ts";
+import { stmt, type Db, type Stmt } from "../db.ts";
 import { accrueAll, closeAccrual, openAccrual } from "../ledger.ts";
-import { addOrgCredit } from "../projects.ts";
 import { memberAreaKey, teamAreaKey } from "../start.ts";
 
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(20, "0")}`;
@@ -39,32 +39,54 @@ export const DEMO = {
 const DAY = 86_400_000;
 const MIN = 60_000;
 
-/** Seeds the demo once; false (nothing written) when it's already there. */
+/**
+ * Seeds the demo: every row in one batch (all or nothing), then the ledger bills the machines' minutes.
+ * True when this call wrote the rows; false when they were already there. Either way it ends with the
+ * billing caught up, so a run interrupted after the rows completes on the next one.
+ */
 export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
   const d = DEMO;
-  if ((await db.all(`SELECT 1 FROM orgs WHERE id = ?`, [d.orgId])).length > 0) return false;
   const now = minuteStart(nowMs);
+  const fresh = (await db.all(`SELECT 1 FROM orgs WHERE id = ?`, [d.orgId])).length === 0;
+  if (fresh) await db.batch(rows(now));
+  const billed = await accrueAll(db, now);
+  if (billed.failed.length > 0) throw new Error(`the demo's billing failed: ${billed.failed.join(", ")}`);
+  return fresh;
+}
+
+function rows(now: number): Stmt[] {
+  const d = DEMO;
   const t0 = now - 7 * DAY;
   const u = d.users;
   const m = d.members;
   const a = d.allocations;
-
-  // the organization (an operator's, outside the API), its owner, and its credit (control's writer)
-  await db.batch([
-    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Demo Institute', 'resold', ?, ?)`, d.orgId, d.rate.marginBps, t0),
-    ...Object.values(u).map((x) => stmt(`INSERT INTO users (id, email, name, created_ms) VALUES (?, ?, ?, ?)`, x.id, x.email, x.name, t0)),
-    stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'owner')`, d.orgId, u.owner.id),
-  ]);
-  await addOrgCredit(db, d.orgId, d.money.orgCredit, "demo seed", t0);
-
-  // the project, its budget from the org's credit (createProject), its people (inviteMembers, already
-  // signed in: active), the team and its allocation (createTeam, setTeamAllocation)
+  const r = d.rate;
   const person = (key: keyof typeof m, role: string, team: string | null) =>
     stmt(`INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       m[key], d.projectId, u[key].id, u[key].email, u[key].name, role, team, t0);
   const allocation = (allocId: string, kind: "member" | "team", holder: string, amount: number) =>
     stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, ?, ?, ?, ?)`, allocId, d.projectId, kind, holder, amount, t0);
-  await db.batch([
+  const machine = (machineId: string, memberId: string, allocId: string, teamKey: string | null, startMs: number) => [
+    stmt(
+      `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms,
+                             member_area_key, team_area_key, admitted_cost_per_hour, admitted_margin_bps)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'running', 1, ?, ?, ?, ?, ?)`,
+      machineId, d.projectId, allocId, memberId, r.provider, r.gpuType, r.dataCenter, startMs,
+      memberAreaKey(d.projectId, memberId), teamKey, r.providerCostPerHour, r.marginBps,
+    ),
+    ...openAccrual(machineId, { incarnation: 1, provider: r.provider, providerCostPerHour: r.providerCostPerHour, marginBps: r.marginBps, startMs }),
+  ];
+  // (yesterday's run: 10:00 to 12:00 UTC of the previous UTC day, whatever the time of day now)
+  const yesterday = now - (now % DAY) - DAY + 10 * 60 * MIN;
+  return [
+    // the organization (an operator's, outside the API), its owner, and its credit (addOrgCredit's statements)
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Demo Institute', 'resold', ?, ?)`, d.orgId, r.marginBps, t0),
+    ...Object.values(u).map((x) => stmt(`INSERT INTO users (id, email, name, created_ms) VALUES (?, ?, ?, ?)`, x.id, x.email, x.name, t0)),
+    stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'owner')`, d.orgId, u.owner.id),
+    stmt(`UPDATE orgs SET unassigned_credit = unassigned_credit + ?, total_credit = total_credit + ? WHERE id = ?`, d.money.orgCredit, d.money.orgCredit, d.orgId),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'demo seed', ?)`, newId("creditEvent"), d.orgId, d.money.orgCredit, t0),
+    // the project, its budget from the org's credit (createProject), its people (inviteMembers, already
+    // signed in: active), the team and its allocation (createTeam, setTeamAllocation)
     stmt(`UPDATE orgs SET unassigned_credit = unassigned_credit - ? WHERE id = ?`, d.money.projectBudget, d.orgId),
     stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'GPU Course (demo)', ?, ?, ?, ?)`,
       d.projectId, d.orgId, t0, now + 90 * DAY, d.money.projectBudget, t0),
@@ -81,33 +103,18 @@ export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
     allocation(a.student2, "member", m.student2, d.money.student),
     allocation(a.student3, "member", m.student3, d.money.student),
     allocation(a.team, "team", d.teamId, d.money.team),
-  ]);
-
-  // the machines: student1's own, running for the last 95 minutes; student2's on the team's money,
-  // two hours yesterday. Accrued and billed by the ledger's own writers.
-  const r = d.rate;
-  const machine = (machineId: string, memberId: string, allocId: string, teamKey: string | null, startMs: number) => [
+    // the machines (their accruals as the launch path opens them; the ledger bills them after the batch):
+    // student2's on the team's money, two hours yesterday, then stopped; student1's own, running for the
+    // last 95 minutes
+    ...machine(d.machines.yesterday, m.student2, a.team, teamAreaKey(d.projectId, d.teamId), yesterday),
+    ...closeAccrual(d.machines.yesterday, 1, yesterday + 120 * MIN),
+    stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, d.machines.yesterday),
+    ...machine(d.machines.running, m.student1, a.student1, null, now - 95 * MIN),
+    // a credit to student3 (an operator's adjustment, as the ledger records one)
     stmt(
-      `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms,
-                             member_area_key, team_area_key, admitted_cost_per_hour, admitted_margin_bps)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'running', 1, ?, ?, ?, ?, ?)`,
-      machineId, d.projectId, allocId, memberId, r.provider, r.gpuType, r.dataCenter, startMs,
-      memberAreaKey(d.projectId, memberId), teamKey, r.providerCostPerHour, r.marginBps,
+      `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, note, created_ms)
+       VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, ?, 0, ?, 'demo: a refund for a failed start', ?)`,
+      id("led", 1), d.orgId, d.projectId, a.student3, now - 2 * DAY, d.money.adjustment, d.money.adjustment, now - 2 * DAY,
     ),
-    ...openAccrual(machineId, { incarnation: 1, provider: r.provider, providerCostPerHour: r.providerCostPerHour, marginBps: r.marginBps, startMs }),
   ];
-  const yesterday = now - DAY;
-  await db.batch(machine(d.machines.yesterday, m.student2, a.team, teamAreaKey(d.projectId, d.teamId), yesterday));
-  await db.batch([...closeAccrual(d.machines.yesterday, 1, yesterday + 120 * MIN), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, d.machines.yesterday)]);
-  await db.batch(machine(d.machines.running, m.student1, a.student1, null, now - 95 * MIN));
-  const billed = await accrueAll(db, now);
-  if (billed.failed.length > 0) throw new Error(`the demo's billing failed: ${billed.failed.join(", ")}`);
-
-  // a credit to student3 (an operator's adjustment, as the ledger records one)
-  await db.batch([stmt(
-    `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, note, created_ms)
-     VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, ?, 0, ?, 'demo: a refund for a failed start', ?)`,
-    id("led", 1), d.orgId, d.projectId, a.student3, now - 2 * DAY, d.money.adjustment, d.money.adjustment, now - 2 * DAY,
-  )]);
-  return true;
 }
