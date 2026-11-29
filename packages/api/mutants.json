@@ -1723,5 +1723,17 @@
   "old": "!Number.isSafeInteger(o.incarnation) || o.incarnation < 1) return null;",
   "new": "!Number.isInteger(o.incarnation) || o.incarnation < 1) return null;",
   "note": "provision: an unsafe-integer incarnation"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "new": "  agentProvision: { method: \"PUT\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "note": "provision route: the method"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "new": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provisions\", access: { auth: \"agent\" },",
+  "note": "provision route: the path"
  }
 ]

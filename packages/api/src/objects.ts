@@ -684,6 +684,8 @@ export interface AgentWorkspaceTokenResponse {
  *   its member is no longer active (removed; a member moved to another team keeps their machine); a stale handoff
  *   (not the latest); any report after the enrolled ack but the same ack again; an ack with another remote id; or a
  *   mint past AGENT_PROVISION_HANDOFFS. The agent stops; control replaces or ends the machine.
+ * - `unauthenticated` (401) or `forbidden` (403): the Worker refused the agent token itself before the handler ran
+ *   (the machine is starting, stopping or gone, or the token expired). The agent stops, exactly as for invalidState.
  * - `badRequest` (400): the body isn't exactly this shape. The agent stops.
  * - A network failure or a 5xx: the agent may retry the same request, with what that means for each report:
  *   - `report: null` with `handoff: null`: a retry after a lost answer mints the next handoff, spending one of the
@@ -694,12 +696,11 @@ export interface AgentWorkspaceTokenResponse {
  *     never re-sent, a late duplicate can't be told from a retry, and minting n+2 would kill the n+1 token the daemon
  *     may be using.
  */
-export interface AgentProvisionRequest {
-  incarnation: number;
-  /** The latest handoff the agent holds, or null for none. Must be a number with any report but null. */
-  handoff: number | null;
-  report: null | { outcome: "enrolled"; remoteId: string } | { outcome: AgentProvisionFailure };
-}
+export type AgentProvisionRequest =
+  /** Asks for a token: `handoff` is the latest handoff the agent holds, or null for none. */
+  | { incarnation: number; handoff: number | null; report: null }
+  /** Reports on handoff `handoff` (always a number with a report). */
+  | { incarnation: number; handoff: number; report: { outcome: "enrolled"; remoteId: string } | { outcome: AgentProvisionFailure } };
 export const AGENT_PROVISION_FAILURES = ["refused", "unknown", "token-used"] as const;
 export type AgentProvisionFailure = (typeof AGENT_PROVISION_FAILURES)[number];
 /** Token handoffs per machine incarnation, the first included. */

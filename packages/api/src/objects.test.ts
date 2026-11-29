@@ -26,6 +26,7 @@ import {
   REMOTE_ID_PATTERN,
   parseProvisionResponse,
   parseProvisionRequest,
+  type AgentProvisionRequest,
 } from "./objects.ts";
 
 test("project role order", () => {
@@ -203,4 +204,13 @@ test("provisioning: the request names its handoff, and is exactly one of the rep
   ]) {
     assert.equal(parseProvisionRequest(bad), null, JSON.stringify(bad));
   }
+});
+
+test("provisioning: the request type itself requires a numbered handoff with any report", () => {
+  const ask: AgentProvisionRequest = { incarnation: 1, handoff: null, report: null };
+  const ack: AgentProvisionRequest = { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1" } };
+  // @ts-expect-error a report with no handoff named is not an AgentProvisionRequest (tsc -b fails if this compiles)
+  const bad: AgentProvisionRequest = { incarnation: 1, handoff: null, report: { outcome: "refused" } };
+  assert.equal(parseProvisionRequest(bad), null);
+  assert.ok(parseProvisionRequest(ask) && parseProvisionRequest(ack));
 });

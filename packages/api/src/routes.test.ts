@@ -133,3 +133,9 @@ test("the snapshot routes: a member's own areas, on the project", () => {
   assert.match(ROUTES.startMachine.note ?? "", /startDuringRestore/);
   assert.match(ROUTES.restartMachine.note ?? "", /startDuringRestore/);
 });
+
+test("the provision route: POST /v1/agent/provision, on the agent token", () => {
+  assert.equal(ROUTES.agentProvision.method, "POST");
+  assert.equal(ROUTES.agentProvision.path, "/v1/agent/provision");
+  assert.deepEqual(ROUTES.agentProvision.access, { auth: "agent" });
+});
