@@ -223,7 +223,9 @@ export function StartPanel({ store }: { store: Store }): VNode {
   const labels = store.labels.value;
   return html`<section class="card">
     <h2>Start a machine</h2>
-    ${items.length === 0
+    ${store.gpuTypesError.value != null
+      ? html`<p class="warn">The GPU list couldn't be loaded: ${store.gpuTypesError.value}. Reload the page to try again.</p>`
+      : items.length === 0
       ? html`<p>No GPU types are allowed in this ${labels.project} yet.</p>`
       : html`<table class="gpus">
           <thead><tr><th scope="col">GPU</th><th scope="col">Price per hour</th><th scope="col"></th><th scope="col"></th></tr></thead>

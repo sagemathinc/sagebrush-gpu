@@ -86,6 +86,8 @@ export class Store {
   readonly meters = signal<SpendMeter[]>([]);
   readonly machines = signal<Machine[]>([]);
   readonly gpuTypes = signal<PriceListItem[]>([]);
+  /** Why the GPU list couldn't be read (the rest of the project page still shows); null when it was. */
+  readonly gpuTypesError = signal<string | null>(null);
   readonly quotes = signal<Readonly<Record<string, Quote>>>({});
   /** The last start refused in words the page can show (startRefusalText), beside its GPU type. */
   readonly startRefusal = signal<{ gpuType: string; text: string } | null>(null);
@@ -334,6 +336,7 @@ export class Store {
         this.meters.value = [];
         this.machines.value = [];
         this.gpuTypes.value = [];
+        this.gpuTypesError.value = null;
         this.quotes.value = {};
         this.startRefusal.value = null;
         this.paused.value = [];
@@ -351,14 +354,23 @@ export class Store {
     await this.#act(`load:${generation}`, async () => {
       try {
         const params = { projectId };
+        // (the GPU list fails on its own: the project, its meters, machines and saves still show; a sign-out
+        // is still a failure of the whole load)
         const [project, gpuTypes] = await Promise.all([
           this.client.call("getProject", { params }),
-          this.client.call("listGpuTypes", { params }),
+          this.client.call("listGpuTypes", { params }).then(
+            (r) => ({ items: r.items, error: null }),
+            (err: unknown) => {
+              if (err instanceof ApiError && err.code === "unauthenticated") throw err;
+              return { items: [] as PriceListItem[], error: err instanceof Error ? err.message : String(err) };
+            },
+          ),
         ]);
         if (generation !== this.#generation) return;
         batch(() => {
           this.project.value = project;
           this.gpuTypes.value = gpuTypes.items;
+          this.gpuTypesError.value = gpuTypes.error;
         });
         await this.#refresh(generation);
       } catch (err) {
