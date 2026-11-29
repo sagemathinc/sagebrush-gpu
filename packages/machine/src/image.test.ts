@@ -91,6 +91,7 @@ test("the lock files are hash-pinned and carry exactly the .in pins", () => {
   const env = lock(read("env.txt"));
   assert.match(env.get("torch")!.version, /\+cu126$/); // (CUDA 12.6 wheels: drivers back to 525, the 16 GB cards in the plan)
   assert.ok(env.has("sagebrush"));
+  assert.ok(env.has("jupyterlab") && env.has("ipykernel")); // (William: "click a button to run Jupyter directly on the host")
   assert.ok(lock(read("tools.txt")).has("uv"));
 });
 
@@ -102,6 +103,7 @@ test("the smoke test checks each pin against the lock files and the launcher's t
   assert.match(smoke, /= \/usr\/bin\/python3 \]/);
   assert.match(smoke, /want torch env\.txt/);
   assert.match(smoke, /want sagebrush env\.txt/);
+  assert.match(smoke, /jupyter lab --version\)" = "\$\(want jupyterlab env\.txt\)"/);
   assert.match(smoke, /want uv tools\.txt/);
   assert.match(smoke, /\[ "\$\(ls \/etc\/apt\/sources\.list\.d\)" = snapshot\.sources \]/);
   assert.match(smoke, /grep -rqE '\(archive\|security\|ports\)\\\.ubuntu\\\.com' \/etc\/apt/);

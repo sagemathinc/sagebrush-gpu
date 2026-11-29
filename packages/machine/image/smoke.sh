@@ -9,17 +9,20 @@ done
 [ "$(command -v python3)" = /usr/bin/python3 ] || { echo "python3 is shadowed" >&2; exit 1; }
 want() { grep -E "^$1==" /opt/sbgpu/lock/"$2" | sed -E 's/^[^=]+==([^ ]+).*/\1/'; }
 [ "$(uv --version | cut -d' ' -f2)" = "$(want uv tools.txt)" ] || { echo "uv version" >&2; exit 1; }
-/opt/sbgpu/env/bin/python - "$(want torch env.txt)" "$(want sagebrush env.txt)" <<'PY'
+/opt/sbgpu/env/bin/python - "$(want torch env.txt)" "$(want sagebrush env.txt)" "$(want jupyterlab env.txt)" <<'PY'
 import sys
 from importlib.metadata import version
 import torch
-want_torch, want_sb = sys.argv[1], sys.argv[2]
+want_torch, want_sb, want_jl = sys.argv[1], sys.argv[2], sys.argv[3]
 assert torch.__version__ == want_torch, (torch.__version__, want_torch)
 assert torch.version.cuda == "12.6", torch.version.cuda
 assert version("sagebrush") == want_sb, version("sagebrush")
+assert version("jupyterlab") == want_jl, version("jupyterlab")
+import ipykernel  # noqa: F401  (the kernel JupyterLab starts)
 print("torch", torch.__version__, "cuda", torch.version.cuda, "sagebrush", want_sb)
 PY
 sagebrush remote --help >/dev/null
+[ "$(/opt/sbgpu/env/bin/jupyter lab --version)" = "$(want jupyterlab env.txt)" ] || { echo "jupyter lab version" >&2; exit 1; }
 # apt: the snapshot is the only source, and nothing names a live archive
 [ ! -e /etc/apt/sources.list ] || { echo "sources.list present" >&2; exit 1; }
 [ "$(ls /etc/apt/sources.list.d)" = snapshot.sources ] || { echo "another apt source" >&2; exit 1; }
