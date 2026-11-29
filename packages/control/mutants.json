@@ -9210,5 +9210,11 @@
   "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
   "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
   "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "note": "another incarnation's command taken"
  }
 ]
