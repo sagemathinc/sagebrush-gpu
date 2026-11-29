@@ -536,8 +536,8 @@
  },
  {
   "file": "src/testing/sqlite.ts",
-  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES } });",
-  "new": "  const raw = new DatabaseSync(\":memory:\");",
+  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "new": "  const raw = new DatabaseSync(\":memory:\", { limits: { ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
   "note": "test db: no variable limit"
  },
  {
@@ -654,7 +654,7 @@
  },
  {
   "file": "src/members.ts",
-  "old": "if (msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
+  "old": "if ((msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) || msg.includes(\"members_project_id_email:\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
   "new": ""
  },
  {
@@ -5882,12 +5882,6 @@
   "old": "    if (mode[0]?.billing_mode !== \"byok\") throw credentialRefusal(\"notByok\");\n",
   "new": "",
   "note": "resold org verifies"
- },
- {
-  "file": "src/credential-assurance.ts",
-  "old": "DO UPDATE SET used = used + 1 WHERE used < ?`,",
-  "new": "DO UPDATE SET used = used + 1 WHERE used <= ?`,",
-  "note": "quota cap 11"
  },
  {
   "file": "src/credential-assurance.ts",
