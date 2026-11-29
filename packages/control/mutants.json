@@ -8069,6 +8069,30 @@
   "new": ""
  },
  {
+  "file": "src/org-payments.ts",
+  "old": "export const MAX_PAYMENT_KEY = 200 - \"stripe:\".length;",
+  "new": "export const MAX_PAYMENT_KEY = 201 - \"stripe:\".length;",
+  "note": "a 194-character key accepted: its reference overflows 0006 (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,252}$`),",
+  "note": "the old PaymentIntent bound (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  invoice: new RegExp(`^in_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  invoice: new RegExp(`^in_[A-Za-z0-9]{1,252}$`),",
+  "note": "the old invoice bound (Codex B09-F1)"
+ },
+ {
+  "file": "src/org-payments.ts",
+  "old": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 3}}$`),",
+  "new": "  paymentIntent: new RegExp(`^pi_[A-Za-z0-9]{1,${MAX_PAYMENT_KEY - 4}}$`),",
+  "note": "one short: a valid 193-character key refused"
+ },
+ {
   "file": "migrations/0027_org_payments.sql",
   "old": "BEGIN SELECT RAISE(ABORT, 'a credited payment''s balance transactions are closed'); END;",
   "new": "BEGIN SELECT 1; END;"
