@@ -67,6 +67,11 @@ test("D1: inserts and updates meeting a kept row are refused (money rows include
     assert.deepEqual(await all(`SELECT rowid, * FROM ${t} ORDER BY rowid`), before, `${t} unchanged`);
   }
   await assert.rejects(db.batch([stmt(`INSERT INTO teams (rowid, id, project_id, name, created_ms) VALUES (-1, ?, ?, 'Z', ?)`, newId("team"), PRJ, T)]), /a row's rowid is positive \(teams\)/);
+  // (Codex P2 on #143: an integer key stays positive too; an auto insert after the refusal still works)
+  const ce = (id: number | null) => stmt(`INSERT INTO credential_events (id, org_id, provider, credential_id, credential_version, kind, fingerprint, status, actor, at_ms) VALUES (?, ?, 'runpod', 'crd_${"a".repeat(20)}', 1, 'check', '${"0".repeat(16)}', 'ok', NULL, ?)`, id, ORG, T);
+  await assert.rejects(db.batch([ce(-1)]), /a row's key is positive \(credential_events\)/);
+  await db.batch([ce(null)]);
+  assert.deepEqual((await all(`SELECT count(*) AS n, min(id) AS lo FROM credential_events`))[0], { n: 1, lo: 1 });
 });
 
 test("D1: ordinary writes still work: an insert, a rename, and the check quota counting", async () => {

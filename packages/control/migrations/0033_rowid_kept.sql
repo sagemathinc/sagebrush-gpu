@@ -6,7 +6,9 @@
 --   has (an insert that lets SQLite choose sees NEW.rowid as -1 here, which no kept row has), and
 --   <table>_rowid_positive (AFTER INSERT, where NEW.rowid is the real one) keeps rowids positive, so no row sits at
 --   -1 to meet every ordinary insert after it (SEC's N1 on #125). credential_events' rowid is its INTEGER PRIMARY
---   KEY: an insert naming an existing id is refused (an auto insert sees NEW.id as NULL);
+--   KEY: an insert naming an existing id is refused. An auto insert sees NEW.id as -1 here too, AUTOINCREMENT or
+--   not, so every kept table whose rowid is its INTEGER PRIMARY KEY also gets <table>_key_positive (AFTER INSERT):
+--   no row sits at a key <= 0 for an auto insert to meet (Codex P2 on #143);
 -- - each unique key on insert: <key>_kept refuses an insert meeting a kept row's key (a partial key only where the
 --   index holds: the index's WHERE on both rows), except the keys whose older reviewed triggers already refuse
 --   them (allocations, balance_entries, stripe_customers, stripe_events: their writers' replays rely on those);
@@ -85,6 +87,18 @@ BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (credit_events)'); END;
 CREATE TRIGGER credential_events_id_kept BEFORE INSERT ON credential_events
 WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM credential_events WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (credential_events)'); END;
+
+-- The kept tables whose rowid is their INTEGER PRIMARY KEY: the key stays positive.
+CREATE TRIGGER account_freezes_key_positive AFTER INSERT ON account_freezes WHEN NEW.seq <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (account_freezes)'); END;
+CREATE TRIGGER balance_entries_key_positive AFTER INSERT ON balance_entries WHEN NEW.seq <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (balance_entries)'); END;
+CREATE TRIGGER credential_events_key_positive AFTER INSERT ON credential_events WHEN NEW.id <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (credential_events)'); END;
+CREATE TRIGGER gpu_plan_fetches_key_positive AFTER INSERT ON gpu_plan_fetches WHEN NEW.seq <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plan_fetches)'); END;
+CREATE TRIGGER gpu_plans_key_positive AFTER INSERT ON gpu_plans WHEN NEW.seq <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s key is positive (gpu_plans)'); END;
 
 -- The unique keys, on insert and on update (generated: testing/kept-rows.ts, keyGuards).
 

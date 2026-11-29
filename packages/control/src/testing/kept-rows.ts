@@ -3,7 +3,8 @@
 // made by conflict resolution (INSERT OR REPLACE, REPLACE, UPDATE OR REPLACE) fires no trigger. So every kept table
 // must refuse each way a statement can meet a kept row's identity:
 // - its rowid, on insert: a BEFORE INSERT guard (NEW.rowid is -1 for an insert that lets SQLite choose), and an AFTER
-//   INSERT guard keeping rowids positive; or, when the rowid is an INTEGER PRIMARY KEY k, a guard on NEW.k;
+//   INSERT guard keeping rowids positive; or, when the rowid is an INTEGER PRIMARY KEY k, a guard on NEW.k and an AFTER
+//   INSERT guard keeping k positive (NEW.k is -1 for an auto insert in a BEFORE trigger, AUTOINCREMENT or not);
 // - each declared unique key (a PRIMARY KEY or UNIQUE constraint, or a unique index, partial or on expressions), on
 //   insert: a guard refusing when a row has the key, unless an older reviewed trigger already refuses it (COVERED);
 // - unless the table refuses every update: its rowid on update (never changes), and each unique key on update (no
@@ -172,6 +173,8 @@ export function keptRowProblems(schema: readonly SchemaRow[], columns: (table: s
       const k = pk[0]!.name;
       const meets = new RegExp(`\\bWHERE ${k} = NEW\\.${k}\\)`, "i");
       if (!triggers.some((s) => /\bBEFORE INSERT ON\b/i.test(s) && aborts(s) && meets.test(s))) problems.push(`${t}: no BEFORE INSERT guard on its key ${k}`);
+      // (an auto insert sees NEW.<key> as -1 in a BEFORE trigger, AUTOINCREMENT or not: no row may sit at a key <= 0)
+      if (!triggers.some((s) => /\bAFTER INSERT ON\b/i.test(s) && new RegExp(`\\bWHEN NEW\\.${k} <= 0\\b`, "i").test(s) && aborts(s))) problems.push(`${t}: no AFTER INSERT guard keeping its key ${k} positive`);
     } else {
       if (!triggers.some((s) => /\bBEFORE INSERT ON\b/i.test(s) && aborts(s) && new RegExp(`\\bWHEN EXISTS \\(SELECT 1 FROM ${t} WHERE rowid = NEW\\.rowid\\)`, "i").test(s)))
         problems.push(`${t}: no BEFORE INSERT guard on its rowid`);

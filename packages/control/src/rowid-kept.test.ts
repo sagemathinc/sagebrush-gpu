@@ -38,6 +38,10 @@ test("the rule flags each missing guard, by kind", () => {
     CREATE TRIGGER a_frozen BEFORE UPDATE ON a BEGIN SELECT RAISE(ABORT, 'frozen'); END;
     CREATE TABLE c (seq INTEGER PRIMARY KEY);
     CREATE TRIGGER c_kept BEFORE DELETE ON c BEGIN SELECT RAISE(ABORT, 'kept'); END;
+    CREATE TABLE e (seq INTEGER PRIMARY KEY AUTOINCREMENT);
+    CREATE TRIGGER e_kept BEFORE DELETE ON e BEGIN SELECT RAISE(ABORT, 'kept'); END;
+    CREATE TRIGGER e_frozen BEFORE UPDATE ON e BEGIN SELECT RAISE(ABORT, 'frozen'); END;
+    CREATE TRIGGER e_seq_kept BEFORE INSERT ON e WHEN NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM e WHERE seq = NEW.seq) BEGIN SELECT RAISE(ABORT, 'x'); END;
     CREATE TRIGGER c_frozen BEFORE UPDATE ON c BEGIN SELECT RAISE(ABORT, 'frozen'); END;
     CREATE TABLE d (k TEXT PRIMARY KEY, n TEXT, gone INTEGER) WITHOUT ROWID;
     CREATE UNIQUE INDEX d_live ON d (lower(n)) WHERE gone IS NULL;
@@ -50,11 +54,13 @@ test("the rule flags each missing guard, by kind", () => {
     "a: no AFTER INSERT guard keeping its rowid positive",
     "a: missing a_k_kept",
     "c: no BEFORE INSERT guard on its key seq",
+    "c: no AFTER INSERT guard keeping its key seq positive",
     "d: missing d_k_kept",
     "d: missing d_k_moved",
     "d: missing d_live_kept",
     "d: missing d_live_moved",
     "d: missing d_key_fixed",
+    "e: no AFTER INSERT guard keeping its key seq positive",
   ]);
   // a guard present but not the generated text (here: refusing nothing) is still missing
   raw.exec(`CREATE TRIGGER a_k_kept BEFORE INSERT ON a WHEN EXISTS (SELECT 1 FROM a WHERE k = NEW.k) BEGIN SELECT 1; END;`);
@@ -137,6 +143,11 @@ test("no row sits at rowid -1 or 0, and ordinary writes still work (inserts, the
   ce(kept + 1);
   ce(null);
   assert.equal((raw.prepare(`SELECT count(*) AS n FROM credential_events`).get() as { n: number }).n, 3);
+  // (Codex P2 on #143: an auto insert sees NEW.id as -1 in a BEFORE trigger, so no row may sit at a key <= 0)
+  for (const id of [-1, 0]) assert.throws(() => ce(id), /a row's key is positive \(credential_events\)/, `credential event at ${id}`);
+  assert.equal((raw.prepare(`SELECT count(*) AS n FROM credential_events WHERE id <= 0`).get() as { n: number }).n, 0);
+  ce(null);
+  assert.equal((raw.prepare(`SELECT count(*) AS n FROM credential_events`).get() as { n: number }).n, 4, "an auto insert after the refusals");
   // the quota still counts to its cap, hour by hour
   let granted = 0;
   for (let i = 0; i < 200; i++) granted += (await reserveCheck(w.db, w.orgId, T0)) ? 1 : 0;
