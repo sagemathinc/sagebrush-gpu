@@ -69,7 +69,7 @@ function asConflict(e: unknown): never {
   if (msg.includes("over-allocation")) throw new HttpError("conflict", "allocations would exceed the project budget");
   if (msg.includes("committed:")) throw new HttpError("conflict", committedMessage(msg));
   if (msg.includes("last-owner")) throw new HttpError("conflict", "a project keeps at least one active owner");
-  if (msg.includes("UNIQUE") && msg.includes("members.")) throw new HttpError("conflict", "already a member of this project");
+  if ((msg.includes("UNIQUE") && msg.includes("members.")) || msg.includes("members_project_id_email:")) throw new HttpError("conflict", "already a member of this project");
   if (msg.includes("team:")) throw new HttpError("badRequest", "no such team in this project");
   if (msg.includes(TARGET_CHANGED)) throw new HttpError("conflict", "that member changed meanwhile; reload and try again");
   throw e;
