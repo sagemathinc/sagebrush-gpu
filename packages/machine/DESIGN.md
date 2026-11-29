@@ -268,6 +268,27 @@ Jupyter runs on the machine on loopback only, with a random token known to the a
 
 ## 5. Workspaces: the storage gateway and `ws-sync`
 
+**For the first pilot this section is superseded by the storage data plane (design r2, SEC DESIGN CLEAR S1-S6).**
+The agent talks to R2 itself, with credentials scoped to one member's prefix. There is no gateway Worker, and these
+sections are rewritten as the data plane's PRs land. What's built so far:
+
+- **The client** (`sbgpu_agent/s3.py`): S3 SigV4 signed with hashlib and hmac (pinned to AWS's published examples),
+  path-style requests, https only (http only to a loopback host, in local mode), bounded answers.
+- **The credentials** come from `POST /v1/agent/storage-credentials {incarnation, purpose}`. They are checked before
+  use:
+  - exactly the response's fields;
+  - the purpose asked for, with its actions;
+  - a member's prefix exactly;
+  - an expiry within the purpose's lifetime.
+  They live in memory only, and their repr shows the access key id alone.
+- **The keys** are only `HEAD`, `b/<sha256>` and `s/<snapshot id>.json` under the prefix, as control's own key builders
+  make them. A listing is only of `b/` or `s/`, and a listed key outside them is refused. There is no delete.
+- **The failures** are save-status's fixed words: `credentials`, `network`, `conflict` (a failed `If-Match` or
+  `If-None-Match`), `too-large` and `unreadable`.
+- **The stub** (`sbgpu_agent/s3stub.py`), for tests and local mode only:
+  - in tests it checks every signature, the payload's sha256 and the credential's scope;
+  - in local mode (control's `mockStorage`) it accepts any signed request, on `python3 -I -S .../s3stub.py --port 9000`.
+
 ### 5.1 Layout in R2 (content-addressed)
 
 ```
