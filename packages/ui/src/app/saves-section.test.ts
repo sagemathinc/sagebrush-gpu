@@ -90,6 +90,15 @@ test("an area with no saves yet says so", async () => {
   assert.match(s.card("member")!.textContent!, /No saves yet\. A machine saves your work while it runs and when it stops\./);
 });
 
+test("an empty team area says only that it has no saves (what saves to it isn't the member's machine)", async () => {
+  const s = await open();
+  s.b.seedSnapshot(s.mine);
+  await s.reload();
+  const team = s.card("team")!.textContent!;
+  assert.match(team, /No saves yet\./);
+  assert.doesNotMatch(team, /saves your work/);
+});
+
 test("naming: name a save, rename it, remove the name; a taken name or one over the limit is refused before sending", async () => {
   const s = await open();
   const first = s.b.seedSnapshot(s.mine);

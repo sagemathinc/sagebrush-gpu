@@ -56,7 +56,7 @@ function SavesCard({ store, area, title, list }: { store: Store; area: SnapshotA
       ${`The newest ${list.keepLast} unnamed saves are kept, and every named one (up to ${list.namedMax}). Name a save to keep it.`}
     </p>
     ${rows.length === 0
-      ? html`<p class="muted">No saves yet. A machine saves your work while it runs and when it stops.</p>`
+      ? html`<p class="muted">${area === "member" ? "No saves yet. A machine saves your work while it runs and when it stops." : "No saves yet."}</p>`
       : html`<table class="saves">
           <thead><tr><th scope="col">When</th><th scope="col">How</th><th scope="col">Size</th><th scope="col">Name</th><th scope="col"><span class="visually-hidden">Restore</span></th></tr></thead>
           <tbody>${rows.map(
