@@ -37,3 +37,8 @@ PR (a test checks that every file in this directory is listed).
 | 0030_sweep_attempts.sql | When the orphan sweep last tried to end each orphan machine, for its back-off. Scheduling only: holds no money; nothing launches or charges from it. |
 | 0031_vast_providers.sql | Vast is a provider control knows: 'vast' admitted wherever a provider is checked (container mode only), by rebuilding those tables with every row, index and trigger kept. Every row is put back with its foreign keys checked, so a row whose parent is missing fails the whole file and changes nothing; `PRAGMA foreign_key_check` (read-only) shows none beforehand. |
 | 0032_d1_patterns.sql | The area-key and snapshot-id CHECKs on machines and area_restores in patterns D1 can evaluate (D1 refuses a pattern over 50 bytes, so before it no machine could be stored with its area keys). Accepts the same values; goes with 0031 in the same OK. Rebuilds both tables as 0031 does, so the same note applies: a row whose parent is missing fails the whole file and changes nothing. |
+| 0033_rowid_kept.sql | Kept rows can't be replaced through SQLite's row identity: every kept table refuses an insert naming a kept row's rowid (or, for credential_events, its id), and keeps rowids positive. Only triggers are added; no row is touched. |
+
+Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
+ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025. 0027
+and 0029 belong to open PRs; if one is renumbered, its old number joins this list.

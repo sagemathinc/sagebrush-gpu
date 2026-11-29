@@ -377,7 +377,7 @@ test("0015: a container launch accrues exactly its rate from its intent; it move
   await recordContainerIntent(w.db, { machineId: m3, incarnation: 1, agentSha256: AGENT, credentialKind: "ours", rate: RATE, createdMs: T0, tokenSha256: sha(m3) });
   await assert.rejects(
     w.db.run(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 1, 1, 0)`, [m3]),
-    /UNIQUE|PRIMARY KEY/,
+    /UNIQUE|PRIMARY KEY|launch_rates_machine_id_incarnation:/,
   );
 });
 
