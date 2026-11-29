@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { STORAGE_CREDENTIAL_TTL_MS, newId, signToken, storagePrefix, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
-import { mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
+import { RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -155,6 +155,38 @@ test("a state change during the mint (running to saving, the launch still enroll
   const r = await ask(m.token, { incarnation: 1, purpose: "save" });
   assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
   assert.deepEqual(await mints(), []);
+});
+
+test("one live credential per purpose (SEC C1): a repeat is rateLimited with nothing minted; one within the renewal window is minted", async () => {
+  const m = await machine();
+  assert.equal((await ask(m.token, { incarnation: 1, purpose: "save" })).status, 200);
+  for (const at of [T0, T0 + 60_000, T0 + STORAGE_CREDENTIAL_TTL_MS - RENEW_WITHIN_MS - 1]) {
+    w.clock.t = at;
+    const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+    assert.deepEqual([r.status, r.json.error?.code], [429, "rateLimited"], String(at - T0));
+  }
+  assert.equal(minted, 1, "a refused repeat mints nothing");
+  // (another purpose has its own)
+  assert.equal((await ask(m.token, { incarnation: 1, purpose: "restore" })).status, 200);
+  w.clock.t = T0 + STORAGE_CREDENTIAL_TTL_MS - RENEW_WITHIN_MS;
+  const renewed = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.equal(renewed.status, 200, "within the renewal window");
+  assert.deepEqual((await mints()).map((x) => x.purpose), ["save", "restore", "save"]);
+});
+
+test("one live credential per purpose, racing (SEC C1): a mint recorded meanwhile refuses the other, nothing recorded twice", async () => {
+  let token = "";
+  let raced = false;
+  await setup(storage({ during: async () => {
+    if (raced) return;
+    raced = true;
+    assert.equal((await ask(token, { incarnation: 1, purpose: "save" })).status, 200, "the rival");
+  } }));
+  const m = await machine();
+  token = m.token;
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [429, "rateLimited", false]);
+  assert.equal((await mints()).length, 1);
 });
 
 test("schema (0036): a mint record is never changed or removed, lives at most an hour, and holds no secret column", async () => {

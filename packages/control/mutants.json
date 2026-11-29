@@ -9099,20 +9099,20 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    if (recorded[0]?.changes !== 1) throw",
-  "new": "    if (false) throw",
+  "old": "    if (recorded[0]?.changes !== 1) {",
+  "new": "    if (false) {",
   "note": "an unrecorded mint answered"
  },
  {
   "file": "src/storage.ts",
-  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
-  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL)`,",
+  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
+  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL)\n           AND NOT EXISTS",
   "note": "the record's state guard dropped"
  },
  {
   "file": "src/storage.ts",
-  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
-  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,",
+  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
+  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
   "note": "the record's guard ignores a stop's mark"
  },
  {
@@ -9132,5 +9132,29 @@
   "old": "...PROJECT_HANDLERS, ...STORAGE_HANDLERS, ...VM_HANDLERS",
   "new": "...PROJECT_HANDLERS, ...VM_HANDLERS",
   "note": "the storage handlers not wired"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const expiresMs",
+  "new": "    const expiresMs",
+  "note": "a repeat mints before it's refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           AND NOT EXISTS (${LIVE_MINT})`,",
+  "new": "           AND (? IS NOT NULL OR ? OR ? OR ? OR 1)`,",
+  "note": "two racing mints both recorded"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "no renewal window (a mint whenever asked)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n      throw refused",
+  "new": "      throw refused",
+  "note": "a lost race answered invalidState"
  }
 ]

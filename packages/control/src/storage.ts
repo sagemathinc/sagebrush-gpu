@@ -17,6 +17,7 @@ import {
   STORAGE_CREDENTIAL_TTL_MS,
   STORAGE_PURPOSE_ACTIONS,
   STORAGE_PURPOSE_STATES,
+  STORAGE_REFRESH_MARGIN_MS,
   isAgentStorageCredentialsRequest,
   storagePrefix,
   toIso,
@@ -27,7 +28,7 @@ import {
   type StoragePurpose,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { stmt } from "./db.ts";
+import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 
 /** One credential: scoped to `prefix`, for exactly `actions`, living `ttlMs`. */
@@ -64,6 +65,16 @@ export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = "
 }
 
 const refused = (message: string) => new HttpError("invalidState", message);
+const TOO_SOON = () => new HttpError("rateLimited", "this machine already holds a live credential for that purpose");
+
+/** A new credential only once the latest one for that purpose has this little left: the refresh margin, plus slack for clocks. */
+export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;
+/** A mint of that machine incarnation and purpose still live past now + RENEW_WITHIN_MS (parameters: machine, incarnation, purpose, that time). */
+const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;
+
+async function tooSoon(db: Db, machineId: string, incarnation: number, purpose: string, nowMs: number): Promise<boolean> {
+  return (await db.all(LIVE_MINT, [machineId, incarnation, purpose, nowMs + RENEW_WITHIN_MS])).length > 0;
+}
 
 export const STORAGE_HANDLERS: Handlers = {
   async agentStorageCredentials(ctx: Ctx) {
@@ -89,6 +100,9 @@ export const STORAGE_HANDLERS: Handlers = {
     const prefix = storagePrefix(m.project_id, m.member_id);
     const actions = STORAGE_PURPOSE_ACTIONS[purpose as StoragePurpose];
     const now = deps.now();
+    // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
+    // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
+    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
     const expiresMs = now + STORAGE_CREDENTIAL_TTL_MS;
     const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });
     // (recorded before it's answered, and only while the machine is still as read: a stop marked
@@ -98,11 +112,15 @@ export const STORAGE_HANDLERS: Handlers = {
         `INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms)
          SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
-           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)`,
-        c.mch, incarnation, purpose, cred.accessKeyId, now, expiresMs, c.mch, incarnation, m.state,
+           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)
+           AND NOT EXISTS (${LIVE_MINT})`,
+        c.mch, incarnation, purpose, cred.accessKeyId, now, expiresMs, c.mch, incarnation, m.state, c.mch, incarnation, purpose, now + RENEW_WITHIN_MS,
       ),
     ]);
-    if (recorded[0]?.changes !== 1) throw refused(`not in a state for ${purpose}`);
+    if (recorded[0]?.changes !== 1) {
+      if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
+      throw refused(`not in a state for ${purpose}`);
+    }
     const out: AgentStorageCredentialsResponse = {
       ...cred,
       endpoint: storage.endpoint,
