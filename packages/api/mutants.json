@@ -1588,8 +1588,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
-  "new": "restore: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"put\"] as const),",
   "note": "a restore can write"
  },
  {
@@ -1606,21 +1606,21 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "save: Object.freeze([\"running\"] as const),",
-  "new": "save: Object.freeze([\"running\", \"stopping\"] as const),",
-  "note": "a periodic save while stopping"
+  "old": "save: Object.freeze([\"running\"] as const),\n  final",
+  "new": "save: Object.freeze([\"running\", \"saving\"] as const),\n  final",
+  "note": "a periodic save while saving"
  },
  {
   "file": "src/storage.ts",
-  "old": "final: Object.freeze([\"saving\", \"stopping\"] as const),",
-  "new": "final: Object.freeze([\"running\", \"saving\", \"stopping\"] as const),",
+  "old": "final: Object.freeze([\"saving\"] as const),\n});",
+  "new": "final: Object.freeze([\"running\", \"saving\"] as const),\n});",
   "note": "a final save's credential while running"
  },
  {
   "file": "src/storage.ts",
-  "old": "restore: Object.freeze([\"starting\", \"running\"] as const),",
-  "new": "restore: Object.freeze([\"starting\", \"running\", \"stopping\"] as const),",
-  "note": "a restore while stopping"
+  "old": "restore: Object.freeze([\"running\"] as const),\n  save",
+  "new": "restore: Object.freeze([\"running\", \"saving\"] as const),\n  save",
+  "note": "a restore while saving"
  },
  {
   "file": "src/storage.ts",
@@ -1717,5 +1717,11 @@
   "old": "path: \"/v1/agent/storage-credentials\", access",
   "new": "path: \"/v1/agent/storage-credential\", access",
   "note": "the storage credentials route's path"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "note": "a restore can list"
  }
 ]

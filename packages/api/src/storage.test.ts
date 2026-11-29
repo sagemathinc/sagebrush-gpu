@@ -56,14 +56,14 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
   }
 });
 
-test("purposes: a restore reads only; a save and a final save also write; none can delete; each only in its states", () => {
+test("purposes: a restore reads only, by key; a save and a final save also write; none can delete; each only in its states", () => {
   assert.deepEqual([...STORAGE_PURPOSES], ["restore", "save", "final"]);
   assert.deepEqual([...STORAGE_ACTIONS].sort(), ["get", "head", "list", "put"]);
-  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head", "list"]);
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.save, ["get", "head", "list", "put"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.final, ["get", "head", "list", "put"]);
   for (const p of STORAGE_PURPOSES) assert.ok(STORAGE_PURPOSE_ACTIONS[p].every((a) => (STORAGE_ACTIONS as readonly string[]).includes(a)) && !(STORAGE_PURPOSE_ACTIONS[p] as readonly string[]).includes("delete"), p);
-  assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["starting", "running"], save: ["running"], final: ["saving", "stopping"] });
+  assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["running"], save: ["running"], final: ["saving"] });
   assert.ok(Object.isFrozen(STORAGE_PURPOSE_ACTIONS) && Object.isFrozen(STORAGE_PURPOSE_ACTIONS.restore) && Object.isFrozen(STORAGE_PURPOSE_STATES) && Object.isFrozen(STORAGE_PURPOSE_STATES.final));
   assert.deepEqual([STORAGE_CREDENTIAL_TTL_MS, STORAGE_FINAL_TTL_MAX_MS, STORAGE_REFRESH_MARGIN_MS], [900_000, 3_600_000, 60_000]);
 });

@@ -24,22 +24,27 @@ export type StoragePurpose = (typeof STORAGE_PURPOSES)[number];
 export const STORAGE_ACTIONS = ["get", "head", "list", "put"] as const;
 export type StorageAction = (typeof STORAGE_ACTIONS)[number];
 
-/** Each purpose's actions: a restore reads only (P1); a save and a final save also write. */
+/**
+ * Each purpose's actions: a restore reads only, and only by key (P1: it follows HEAD to its manifest and
+ * blobs, and never lists); a save and a final save also list and write.
+ */
 export const STORAGE_PURPOSE_ACTIONS: Readonly<Record<StoragePurpose, readonly StorageAction[]>> = Object.freeze({
-  restore: Object.freeze(["get", "head", "list"] as const),
+  restore: Object.freeze(["get", "head"] as const),
   save: Object.freeze(["get", "head", "list", "put"] as const),
   final: Object.freeze(["get", "head", "list", "put"] as const),
 });
 
 /**
- * The machine states each purpose is minted in, at the asking incarnation (S4): a restore while
- * starting (before the member's session opens) or running; a periodic save only while running; a final
- * save only while saving or stopping. Anything else, an ended or revoked machine included, is refused.
+ * The machine states each purpose is minted in, at the asking incarnation (S4), within what the agent
+ * token itself admits (starting, running or saving, with the launch enrolled; tokens.ts): a restore while
+ * running, before the member's session opens; a periodic save only while running; a final save only while
+ * saving, the final save before a stop. Anything else is refused: a stopping machine (its launch is
+ * already marked to end), an ended or revoked one.
  */
-export const STORAGE_PURPOSE_STATES: Readonly<Record<StoragePurpose, readonly ("starting" | "running" | "saving" | "stopping")[]>> = Object.freeze({
-  restore: Object.freeze(["starting", "running"] as const),
+export const STORAGE_PURPOSE_STATES: Readonly<Record<StoragePurpose, readonly ("running" | "saving")[]>> = Object.freeze({
+  restore: Object.freeze(["running"] as const),
   save: Object.freeze(["running"] as const),
-  final: Object.freeze(["saving", "stopping"] as const),
+  final: Object.freeze(["saving"] as const),
 });
 
 /** A restore's or a periodic save's credential lifetime. */
@@ -61,7 +66,7 @@ export interface AgentStorageCredentialsRequest {
  *
  * Refusals (the agent doesn't save or restore, and says so in words):
  * - `invalidState` (409): the machine isn't in a state for this purpose (STORAGE_PURPOSE_STATES), or
- *   the incarnation isn't the machine's current one;
+ *   the incarnation isn't the machine's current one, or (for a final save) its stop skips the save;
  * - `unauthenticated` (401) or `forbidden` (403): the Worker refused the agent token itself (the
  *   machine is gone or the token expired);
  * - `badRequest` (400): the body isn't exactly AgentStorageCredentialsRequest.
@@ -70,7 +75,7 @@ export interface AgentStorageCredentialsResponse {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken: string;
-  /** The S3 endpoint, https. */
+  /** The S3 endpoint: https; http only to a loopback host, in local mode (the agent refuses anything else). */
   endpoint: string;
   bucket: string;
   /** The member's prefix (storagePrefix): every key the credential reaches starts with it. */
