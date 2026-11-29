@@ -128,8 +128,10 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
   );
   // who's spending, per team allocation: each member's compute spend and machines accruing now
   const who = new Map<string, Map<string, MemberSpend>>();
+  // (only the wanted allocations' figures are read: another's, past the safe range or not, is never summed)
+  const want = ids === null ? null : new Set(ids);
   for (const r of rows) {
-    if (r.kind !== "who" && r.kind !== "run") continue;
+    if ((r.kind !== "who" && r.kind !== "run") || (want !== null && !want.has(r.allocation_id))) continue;
     let team = who.get(r.allocation_id);
     if (!team) who.set(r.allocation_id, (team = new Map()));
     let m = team.get(r.member_id!);
@@ -151,7 +153,7 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
   const now = minuteStart(nowMs);
   const out: SpendMeter[] = [];
   for (const a of rows) {
-    if (a.kind !== "alloc" || (ids !== null && !ids.includes(a.allocation_id))) continue;
+    if (a.kind !== "alloc" || (want !== null && !want.has(a.allocation_id))) continue;
     let reserved = 0;
     let asOf = now;
     const rates: PriceSplit[] = [];
@@ -163,7 +165,11 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
         reserved = checkedAdd(reserved, pendingCharge(m));
         continue;
       }
-      const from = Math.min(m.billedThroughMs, now);
+      // (from the later of the billed-through mark and the open placement's own minute: unbilled
+      // placements before it count exactly, as the ledger will bill them, and a stopped gap costs nothing)
+      const from = Math.min(Math.max(m.billedThroughMs, minuteStart(open.startMs)), now);
+      const before = m.intervals.filter((iv) => iv !== open).map((iv) => ({ ...iv, endMs: Math.min(iv.endMs as number, from) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));
+      if (before.length > 0) reserved = checkedAdd(reserved, pendingCharge({ ...m, intervals: before }));
       const window = checkedAdd(checkedAdd((now - from) / 1000, reserveSeconds(policy.finalSaveReserveMinutes, estimate)), 60);
       reserved = checkedAdd(reserved, runningBound(m, from, window));
       rates.push(entrySplit(open.providerCostPerHour, 3600, open.marginBps));
@@ -176,7 +182,8 @@ export async function meters(db: Db, projectId: string, nowMs: number, ids: read
       amount,
       spent,
       reserved,
-      remaining: meterRemaining(amount, Math.max(0, spent.total), reserved),
+      // (a net credit (spent below zero) adds to what remains, as admission counts it)
+      remaining: meterRemaining(checkedAdd(amount, Math.max(0, -spent.total)), Math.max(0, spent.total), reserved),
       currentRatePerHour: rates.length > 0 ? addSplits(...rates) : ZERO,
       // (storage isn't metered by the control plane yet: none used)
       storage: { usedBytes: 0, quotaBytes: a.holder_kind === "member" ? policy.storageQuotaBytesPerMember : policy.storageQuotaBytesPerTeam },
@@ -224,7 +231,8 @@ const usd = (micros: number): CsvDecimal => csvDecimal(usdDecimal(micros));
 export async function spendCsv(db: Db, projectId: string, nowMs: number, by: SpendCsvGrouping): Promise<string> {
   // (the roster is read before the meters: allocations are never deleted (0026), so each listed
   // allocation has its meter, and a member or team added in between is simply not in this export)
-  const metersNow = async () => new Map((await meters(db, projectId, nowMs, null)).map((m) => [m.allocationId, m]));
+  // (the listed allocations' meters only: an excluded one, a removed member's or a deleted team's, is never computed)
+  const metersOf = async (ids: string[]) => new Map((await meters(db, projectId, nowMs, ids)).map((m) => [m.allocationId, m]));
   const rows: CsvValue[][] = [];
   if (by === "member") {
     rows.push(["email", "name", "team", "allocation_usd", "provider_cost_usd", "margin_usd", "total_usd", "remaining_usd"]);
@@ -235,7 +243,7 @@ export async function spendCsv(db: Db, projectId: string, nowMs: number, by: Spe
        WHERE m.project_id = ? AND m.status <> 'removed' ORDER BY m.email, m.id`,
       [projectId],
     );
-    const ms = await metersNow();
+    const ms = await metersOf(list.map((r) => r.allocation_id));
     for (const r of list) {
       const m = ms.get(r.allocation_id)!;
       rows.push([r.email, r.name, r.team, usd(m.amount), usd(m.spent.providerCost), usd(m.spent.margin), usd(m.spent.total), usd(m.remaining)]);
@@ -248,7 +256,7 @@ export async function spendCsv(db: Db, projectId: string, nowMs: number, by: Spe
        WHERE t.project_id = ? AND t.deleted_ms IS NULL ORDER BY t.name, t.id`,
       [projectId],
     );
-    const ms = await metersNow();
+    const ms = await metersOf(list.map((r) => r.allocation_id));
     for (const r of list) {
       const m = ms.get(r.allocation_id)!;
       rows.push([r.name, r.members, usd(m.amount), usd(m.spent.providerCost), usd(m.spent.margin), usd(m.spent.total), usd(m.remaining)]);

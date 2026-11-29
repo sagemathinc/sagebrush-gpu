@@ -131,6 +131,30 @@ test("meter: a machine counts against the allocation it's charged to: a member's
   assert.equal(theirs.reserved, reserveCharge([machineRate()], reserve()));
 });
 
+test("meter: a machine stopped for an hour, then restarted, holds nothing for the stopped time (the same before and after the billing pass that bills nothing)", async () => {
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 5_000_000 });
+  const alloc = await allocOf(mbr);
+  const id = await running(mbr, alloc);
+  await w.db.batch(closeAccrual(id, 1, T0 + MIN));
+  await accrueAll(w.db, T0 + MIN);
+  // (restarted an hour later, billing not yet run since: the billed-through mark is still the first minute's end)
+  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id), ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN })]);
+  const at = T0 + 61 * MIN;
+  const before = await meterOf(alloc, at);
+  const report = await accrueAll(w.db, at);
+  assert.equal(report.entries, 0, "the stopped hour bills nothing");
+  const after = await meterOf(alloc, at);
+  assert.deepEqual([before.reserved, before.remaining], [after.reserved, after.remaining]);
+  assert.equal(before.reserved, reserveCharge([machineRate()], reserve()));
+});
+
+test("meter: a net credit (spent below zero) adds to what remains", async () => {
+  const alloc = await allocOf(await addMember(w, "a@example.com", "member", { allocation: 1_000_000 }));
+  await w.db.batch([adjustment(alloc, -500_000)]);
+  const m = await meterOf(alloc, T0);
+  assert.deepEqual([m.spent.total, m.reserved, m.remaining], [-500_000, 0, 1_500_000]);
+});
+
 test("meter: no machines: nothing reserved, the full amount remaining; an overspent allocation never goes below zero", async () => {
   const mbr = await addMember(w, "a@example.com", "member", { allocation: 1_000 });
   const alloc = await allocOf(mbr);
@@ -432,11 +456,11 @@ async function memberAndTeam() {
   return { staff, alloc: await allocOf(mbr), teamAlloc };
 }
 
-test("spend.csv: a credit is a negative number in every grouping, never text", async () => {
+test("spend.csv: a credit is a negative number in every grouping, never text, and adds to what remains", async () => {
   const { staff, alloc, teamAlloc } = await memberAndTeam();
   await w.db.batch([adjustment(alloc, -500_000), adjustment(teamAlloc, -1)]);
-  assert.ok((await csvLines(staff.cookie, "member")).includes("a@example.com,,,0,-0.5,0,-0.5,0"));
-  assert.deepEqual(await csvLines(staff.cookie, "team"), ["T,0,0,-0.000001,0,-0.000001,0"]);
+  assert.ok((await csvLines(staff.cookie, "member")).includes("a@example.com,,,0,-0.5,0,-0.5,0.5"));
+  assert.deepEqual(await csvLines(staff.cookie, "team"), ["T,0,0,-0.000001,0,-0.000001,0.000001"]);
   assert.deepEqual(await csvLines(staff.cookie, "day"), ["2027-02-01,-0.500001,0,-0.500001"]);
 });
 
@@ -444,7 +468,7 @@ test("spend.csv: the safe integer range's ends export exactly, both signs", asyn
   const { staff, alloc, teamAlloc } = await memberAndTeam();
   await w.db.batch([adjustment(alloc, Number.MAX_SAFE_INTEGER, 1), adjustment(teamAlloc, -Number.MAX_SAFE_INTEGER, 2)]);
   assert.ok((await csvLines(staff.cookie, "member")).includes("a@example.com,,,0,9007199254.740991,0,9007199254.740991,0"));
-  assert.deepEqual(await csvLines(staff.cookie, "team"), ["T,0,0,-9007199254.740991,0,-9007199254.740991,0"]);
+  assert.deepEqual(await csvLines(staff.cookie, "team"), ["T,0,0,-9007199254.740991,0,-9007199254.740991,9007199254.740991"]);
   assert.deepEqual(await csvLines(staff.cookie, "day"), ["2027-02-02,9007199254.740991,0,9007199254.740991", "2027-02-03,-9007199254.740991,0,-9007199254.740991"]);
 });
 
@@ -513,6 +537,25 @@ test("spend.csv by member and by team: a member or team added at any point of th
       assert.ok(mine.length <= 1, `${tag}: ${text}`);
     }
   }
+});
+
+test("spend.csv by member and by team: an excluded allocation (a removed member's, a deleted team's) is never summed, even past the safe range", async () => {
+  const staff = await person(w, "s@example.com", "assistant");
+  await addMember(w, "kept@example.com", "member", { allocation: 0 });
+  const gone = await addMember(w, "gone@example.com", "member", { allocation: 0 });
+  const team = newId("team");
+  const teamAlloc = newId("allocation");
+  const kept = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Gone', ?), (?, ?, 'Kept', ?)`, team, w.projectId, T0, kept, w.projectId, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?), (?, ?, 'team', ?, 0, ?)`, teamAlloc, w.projectId, team, T0, newId("allocation"), w.projectId, kept, T0),
+  ]);
+  const half = 5_000_000_000_000_000;
+  for (const alloc of [await allocOf(gone), teamAlloc]) await w.db.batch([adjustment(alloc, half, 1), adjustment(alloc, half, 2)]);
+  await w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, gone), stmt(`UPDATE teams SET deleted_ms = ? WHERE id = ?`, T0, team)]);
+  const members = await csvLines(staff.cookie, "member");
+  assert.ok(members.some((l) => l.startsWith("kept@example.com,")) && !members.some((l) => l.startsWith("gone@example.com,")), members.join("|"));
+  assert.deepEqual(await csvLines(staff.cookie, "team"), ["Kept,0,0,0,0,0,0"]);
 });
 
 test("money stays exact: no parseFloat or toFixed in the money modules (api, control)", async () => {
