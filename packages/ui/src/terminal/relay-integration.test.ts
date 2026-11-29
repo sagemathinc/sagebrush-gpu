@@ -136,24 +136,25 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   const p = new Page();
   await p.live();
   const n = 3_000_000;
-  // The end mark carries a nonce, so neither the echoed command line (where it is split by printf) nor a
-  // prompt can be mistaken for it. The letter counted, A, is made by tr from octal, so the echo has none.
-  const nonce = Math.random().toString(16).slice(2, 10).toUpperCase().replace(/A/g, "B");
-  const mark = `\nEND${nonce}D`;
-  p.type(`head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND${nonce}\r`);
+  // The output is fenced by a start and an end mark, each carrying a nonce and split by printf in the echoed
+  // command line, so neither the echo nor a prompt can be taken for one. The letter counted, A, is made by tr
+  // from octal, so the echo has none.
+  const nonce = Math.random().toString(16).slice(2, 10).toUpperCase();
+  const start = `STR${nonce}T`;
+  const mark = `END${nonce}D`;
+  p.type(`printf 'S%sT' TR${nonce}; head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND${nonce}\r`);
   await p.until("the end of the large output", () => p.text.includes(mark), 60_000);
-  // The output is one unbroken run of exactly n A's, starting a line and ending right before the mark (a
-  // CR between them where the PTY maps newlines). A's elsewhere (the prompt, the shell's escape sequences)
-  // are separate runs; a lost, extra or foreign byte breaks or lengthens the run, or sits at its edge. The
-  // shell's escape sequences (OSC 3008 context, titles, CSI moves) are removed first: one may mark the
-  // command's start right before its output.
+  // Between the marks: exactly n A's and the line end printf writes before the end mark (CR LF where the PTY
+  // maps newlines), escape sequences removed (the shell emits none while the command runs, but a host's
+  // could). A lost, extra or foreign byte anywhere in it fails.
   const end = p.text.indexOf(mark);
-  const before = p.text.slice(0, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
-  let run = { at: -1, length: 0 };
-  for (const m of before.matchAll(/A+/g)) if (m[0].length > run.length) run = { at: m.index, length: m[0].length };
-  assert.equal(run.length, n, "the longest run of A's");
-  assert.match(before.slice(0, run.at), /\n\r*$/, "the run starts a line");
-  assert.match(before.slice(run.at + run.length), /^\r?$/, "nothing between the run and the end mark");
+  const from = p.text.lastIndexOf(start, end);
+  assert.ok(from >= 0, "the start mark");
+  const payload = p.text.slice(from + start.length, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const body = payload.replace(/\r?\n$/, "");
+  assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
+  assert.equal(body.length, n, "the payload's length");
+  assert.equal(body.replace(/A/g, ""), "", "the payload is A's only");
   // A page that didn't ack the relay's receipts would have been closed 1013 past 1 MiB.
   assert.deepEqual(p.failures(), []);
   assert.equal(p.status.kind, "live");
