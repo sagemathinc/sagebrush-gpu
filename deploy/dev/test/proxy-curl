@@ -1,0 +1,20 @@
+#!/bin/bash
+# A curl for one test row: GET / answers as through a CONNECT proxy, the proxy's "200 Connection established" block
+# first, then the site's 503 (with its CSP); PROXY_MODE=csp-on-proxy: a CSP only in the proxy's block, then the site's 200. Every other request goes to the real curl ($REAL_CURL).
+url=${*: -1}
+if [[ "$url" == */ ]]; then
+  d=""; o=""; prev=""
+  for a in "$@"; do [ "$prev" = -D ] && d=$a; [ "$prev" = -o ] && o=$a; prev=$a; done
+  if [ "${PROXY_MODE:-}" = csp-on-proxy ]; then
+    # (a CSP only in the proxy's block; the site's 200 has none)
+    printf 'HTTP/1.1 200 Connection established\r\ncontent-security-policy: default-src '"'"'self'"'"'\r\n\r\nHTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\r\n' > "$d"
+    printf '<html></html>' > "$o"
+    printf '200'
+  else
+    printf 'HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 503 Service Unavailable\r\ncontent-security-policy: default-src '"'"'self'"'"'\r\n\r\n' > "$d"
+    printf 'down' > "$o"
+    printf '503'
+  fi
+  exit 0
+fi
+exec "$REAL_CURL" "$@"

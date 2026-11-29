@@ -1,0 +1,4 @@
+The stderr of the pinned wrangler 4.116.0's `deployments status --env= --json --config wrangler.json` when there is
+no Worker, as the TESTS lane captured it (Nov 29) against a local fake Cloudflare API (fake account and token; no
+Cloudflare call): the API's 10007 answer, and a Worker with no deployments. Real bytes, ANSI colours included; in
+both cases stdout was a single newline.

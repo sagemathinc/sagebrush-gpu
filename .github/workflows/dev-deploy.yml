@@ -1,0 +1,103 @@
+# Control's DEV deploy (William, Nov 29 2026: "github workflow"; the first DEV deploy too). One run, started by hand
+# and approved by the "dev" environment's required reviewer: D1 migrations (gpu-d1-dev.sh), then the Worker
+# (deploy/dev/deploy-control.sh), each in list mode first (read-only checks) and only with apply=true for real.
+# deploy/dev/setup.sh makes the environment, its variables and secrets. PROD is never touched here.
+# SEC's conditions on the shared-account token (C1-C4): dispatch only, environment dev (main only, required
+# reviewer), no pull_request trigger in this file; every action pinned by full SHA, tools from lockfiles with
+# --ignore-scripts, the token only in the env of the migration and deploy steps; the deploy refuses a config whose
+# D1 binding isn't sbgpu-control at the environment's D1_ID.
+name: dev-deploy
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "false: list mode only (read-only checks); true: migrate and deploy"
+        type: boolean
+        default: false
+      first_deploy:
+        description: "the first deploy (no Worker yet): sends the Worker's secrets with it"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: dev-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: dev
+    permissions:
+      contents: read
+    env:
+      APPLY_INPUT: ${{ inputs.apply }}
+      FIRST_INPUT: ${{ inputs.first_deploy }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.21.0"
+      - name: the tools, from their lockfiles, without install scripts
+        run: |
+          mkdir -p "$RUNNER_TEMP/wr" && cp deploy/dev/wrangler-package.json "$RUNNER_TEMP/wr/package.json" && cp deploy/dev/wrangler-package-lock.json "$RUNNER_TEMP/wr/package-lock.json"
+          (cd "$RUNNER_TEMP/wr" && npm ci --ignore-scripts --no-audit --no-fund)
+          [ -f deploy/d1/gpu-d1-dev.sh ] || { echo "the D1 migration step (deploy/d1) isn't in this commit yet"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/cf" && cp deploy/d1/cf-package.json "$RUNNER_TEMP/cf/package.json" && cp deploy/d1/cf-package-lock.json "$RUNNER_TEMP/cf/package-lock.json"
+          (cd "$RUNNER_TEMP/cf" && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: D1 migrations (list mode, then apply)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DB_ID: ${{ vars.D1_ID }}
+          REPO_DIR: ${{ github.workspace }}
+          LOG_DIR: ${{ runner.temp }}/logs
+        run: |
+          CF_DIR="$RUNNER_TEMP/cf" bash deploy/d1/gpu-d1-dev.sh < /dev/null
+          if [ "$APPLY_INPUT" = true ]; then CF_DIR="$RUNNER_TEMP/cf" APPLY=1 bash deploy/d1/gpu-d1-dev.sh < /dev/null; fi
+      - name: the Worker's secrets, for the first deploy only (a mode-600 file; no Cloudflare token here)
+        if: inputs.first_deploy
+        env:
+          AGENT_SIGNING_JWK: ${{ secrets.AGENT_SIGNING_JWK }}
+          CREDENTIAL_FINGERPRINT_KEY: ${{ secrets.CREDENTIAL_FINGERPRINT_KEY }}
+          CREDENTIAL_KEKS: ${{ secrets.CREDENTIAL_KEKS }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          STRIPE_API_KEY: ${{ secrets.STRIPE_API_KEY }}
+          STRIPE_WEBHOOK_SECRETS: ${{ secrets.STRIPE_WEBHOOK_SECRETS }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/s"
+          node -e '
+            const names = ["AGENT_SIGNING_JWK", "CREDENTIAL_FINGERPRINT_KEY", "CREDENTIAL_KEKS", "RUNPOD_API_KEY", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRETS"];
+            const o = {};
+            for (const n of names) { if (!process.env[n]) { console.error("missing secret " + n); process.exit(1); } o[n] = process.env[n]; }
+            require("fs").writeFileSync(process.argv[1], JSON.stringify(o), { mode: 0o600 });
+          ' "$RUNNER_TEMP/s/secrets.json"
+      - name: deploy the Worker (list mode, then apply)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DB_ID: ${{ vars.D1_ID }}
+          DEPLOY_SHA: ${{ github.sha }}
+          LOG_DIR: ${{ runner.temp }}/logs
+        run: |
+          export WR_DIR="$RUNNER_TEMP/wr"
+          if [ "$FIRST_INPUT" = true ]; then export FIRST_DEPLOY=1 SECRETS_FILE="$RUNNER_TEMP/s/secrets.json"; fi
+          bash deploy/dev/deploy-control.sh < /dev/null
+          if [ "$APPLY_INPUT" = true ]; then APPLY=1 bash deploy/dev/deploy-control.sh < /dev/null; fi
+      - name: remove the secrets file
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/s"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dev-deploy-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 30
+          if-no-files-found: warn

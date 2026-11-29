@@ -1,0 +1,35 @@
+#!/bin/bash
+# A stub wrangler for the deploy script's tests: answers from $STUB (files), records calls.
+echo "$*" >> "$STUB/calls"
+case "$1 ${2:-}" in
+  "--version "*) echo 4.116.0 ;;
+  "d1 list") cat "$STUB/d1.json" ;;
+  "d1 execute") cat "$STUB/applied.json" ;;
+  "deployments status")
+    if [ -f "$STUB/status-err" ]; then cat "$STUB/status-err" >&2; exit 1
+    elif [ -f "$STUB/status-json" ]; then cat "$STUB/status-json"
+    elif [ -f "$STUB/split" ]; then echo '{"versions":[{"version_id":"aaaaaaaa-0000-4000-8000-000000000001","percentage":50},{"version_id":"aaaaaaaa-0000-4000-8000-000000000002","percentage":50}]}'
+    elif [ -f "$STUB/live" ]; then printf '{"versions":[{"version_id":"%s","percentage":100}]}\n' "$(cat "$STUB/live")"; else
+      # (no Worker: the pinned CLI's real answer, captured by TESTS: a lone newline on stdout, coloured stderr;
+      # empty-deployments: a Worker with no deployments; stdout-junk: something on stdout too)
+      if [ -f "$STUB/stdout-junk" ]; then echo '{"oops":1}'; else echo; fi
+      if [ -f "$STUB/empty-deployments" ]; then cat "$FIXTURES/no-deployments.stderr" >&2; else cat "$FIXTURES/no-worker-10007.stderr" >&2; fi
+      exit 1
+    fi ;;
+  "secret list") cat "$STUB/secrets.json" ;;
+  "versions view") printf '{"id":"%s","annotations":{"workers/message":"%s"}}\n' "$3" "$(cat "$STUB/msg.$3" 2>/dev/null)" ;;
+  "rollback "*) [ -f "$STUB/rollback-noop" ] || echo "$2" > "$STUB/live" ;;
+  "deploy "*)
+    if [[ " $* " == *" --dry-run "* ]]; then exec "$REAL_WR" "$@"; fi
+    m=""; prev=""; for a in "$@"; do [ "$prev" = --message ] && m=$a; prev=$a; done
+    [ -f "$STUB/deploy-fails" ] && { echo "deploy error"; exit 1; }
+    [ -f "$STUB/deploy-echo" ] && cat "$STUB/deploy-echo"
+    N=bbbbbbbb-0000-4000-8000-00000000000e; rm -f "$STUB/status-json"; [ -f "$STUB/after-status" ] && cp "$STUB/after-status" "$STUB/status-json"; echo "$N" > "$STUB/live"; if [ -f "$STUB/foreign" ]; then echo "someone else" > "$STUB/msg.$N"; else echo "$m" > "$STUB/msg.$N"; fi
+    # (concurrent: someone else deployed the same SHA right after us, and theirs is live; created-other: wrangler
+    # reports creating a version other than the live one)
+    if [ -f "$STUB/concurrent" ]; then K=cccccccc-0000-4000-8000-00000000000c; echo "$K" > "$STUB/live"; if [[ "$m" == *" run "* ]]; then echo "${m% run *} run 00000000000000000000000000000000"; else echo "$m"; fi > "$STUB/msg.$K"; fi
+    echo "Deployed"
+    # (no-created: wrangler prints no version id, so only the run id in the message tells our version apart)
+    if [ -f "$STUB/no-created" ]; then :; elif [ -f "$STUB/created-other" ]; then echo "Current Version ID: dddddddd-0000-4000-8000-00000000000d"; else echo "Current Version ID: $N"; fi ;;
+  *) echo "stub: unhandled $*" >&2; exit 2 ;;
+esac

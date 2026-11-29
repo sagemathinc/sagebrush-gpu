@@ -1,0 +1,5 @@
+{
+  "name": "gpu-control-wrangler",
+  "private": true,
+  "dependencies": { "pnpm": "11.9.0", "wrangler": "4.116.0" }
+}

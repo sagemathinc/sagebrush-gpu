@@ -1,0 +1,15 @@
+#!/bin/bash
+# stub gh for setup-test.sh: records every call's argv; a secret's value (stdin) is kept only as its sha256
+echo "gh $*" >> "$STUB/calls"
+case "$1 ${2:-}" in
+  "auth status") exit 0 ;;
+  "repo view") echo ADMIN ;;
+  "api users/williamstein") echo 1234 ;;
+  "api repos/sagemathinc/sagebrush-gpu/environments/dev") [ -f "$STUB/env" ] || exit 1 ;;
+  "api -X") if [ "$3" = PUT ]; then cat > /dev/null; touch "$STUB/env"; fi ;;
+  "secret list") ls "$STUB/secrets" 2>/dev/null ;;
+  "variable list") ls "$STUB/vars" 2>/dev/null ;;
+  "secret set") mkdir -p "$STUB/secrets"; sha256sum | cut -d' ' -f1 > "$STUB/secrets/$3" ;;
+  "variable set") mkdir -p "$STUB/vars"; v=""; prev=""; for a in "$@"; do [ "$prev" = --body ] && v=$a; prev=$a; done; printf '%s' "$v" > "$STUB/vars/$3" ;;
+  *) echo "stub: unhandled $*" >&2; exit 2 ;;
+esac

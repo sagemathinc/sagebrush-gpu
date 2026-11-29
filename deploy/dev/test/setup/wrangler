@@ -1,0 +1,9 @@
+#!/bin/bash
+# stub wrangler for setup-test.sh
+echo "wrangler $*" >> "$STUB/calls"
+case "$1 ${2:-}" in
+  "whoami ") echo "Account Name: Test   Account ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;
+  "d1 list") if [ -f "$STUB/d1" ]; then printf '[{"uuid":"%s","name":"sbgpu-control"}]\n' "$(cat "$STUB/d1")"; else echo "[]"; fi ;;
+  "d1 create") echo 11111111-2222-4333-8444-555555555555 > "$STUB/d1"; echo "created" ;;
+  *) echo "stub: unhandled $*" >&2; exit 2 ;;
+esac
