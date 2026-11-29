@@ -902,3 +902,11 @@ test("Y05: a price that rounds to no micro-dollar is no offer; an unholdable pri
   for (const n of [17, Number.MAX_SAFE_INTEGER, 2 ** 53]) await assert.rejects(adapter([]).a.listOffers({ gpuCount: n }), RangeError, String(n));
   assert.equal((await list([gpu("NVIDIA L4", 0.69)], 16))[0]!.gpuCount, 16);
 });
+
+test("Y05 r2 F4: a RunPod rate past control's $1,000/h ceiling is no offer, per GPU or for the count", async () => {
+  const gpu = (id: string, secure: number) => ({ id, name: id, secure: true, price: { secure, community: 0.3 }, dataCenters: [{ id: "EU-FR-1", name: "EU-FR-1", availability: "HIGH" }] });
+  const list = (gpus: unknown[], gpuCount = 1) => adapter([{ status: 200, body: { gpus } }]).a.listOffers({ gpuCount });
+  assert.deepEqual((await list([gpu("NVIDIA A40", 1001), gpu("NVIDIA L4", 0.69)])).map((o) => o.gpuType), ["L4"]);
+  assert.deepEqual((await list([gpu("NVIDIA A40", 1000)])).map((o) => o.providerCostPerHour), [1_000_000_000], "the ceiling itself is an offer");
+  assert.deepEqual((await list([gpu("NVIDIA A40", 125.01), gpu("NVIDIA L4", 0.69)], 8)).map((o) => o.gpuType), ["L4"], "8 x $125.01 is past it");
+});

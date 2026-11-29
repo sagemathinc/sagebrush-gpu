@@ -402,3 +402,36 @@ test("Y05 (TESTS H1): a later orphan's back-off runs from when it was claimed, n
   await runContainerSweep(env()).catch(() => {});
   assert.equal(rp.callsById.get("later"), 2, "and tried again once its 60 s have passed");
 });
+
+test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget another run's newer claim on it", async () => {
+  const T = w.clock.t;
+  rp.terminateFails.add("pod-late");
+  // the older run lists (no pod-late yet), then waits while a newer run lists, claims and tries it
+  let release!: () => void;
+  const hold = new Promise<void>((ok) => (release = ok));
+  const list = rp.listMachines.bind(rp);
+  let first = true;
+  rp.listMachines = async () => {
+    const out = await list();
+    if (first) {
+      first = false;
+      await hold;
+    }
+    return out;
+  };
+  const older = runContainerSweep(env());
+  await new Promise((r) => setTimeout(r, 0));
+  rp.listMachines = list;
+  rp.add("pod-late", name(newId("machine")));
+  w.clock.t = T + 1;
+  await assert.rejects(runContainerSweep(env()), /pod-late: its termination wasn't taken/);
+  assert.equal(rp.callsById.get("pod-late"), 1);
+  // the older run ends: pod-late wasn't in its list, but the claim is newer than its list, so it stays
+  release();
+  await older.catch(() => {});
+  assert.deepEqual((await rows()).get("pod-late"), { attempts: 1, last_ms: T + 1 }, "the newer claim is kept");
+  // and within its back-off, the next run doesn't call the provider again
+  w.clock.t = T + 2;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("pod-late"), 1, "one termination request in the first 60 s");
+});

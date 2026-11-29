@@ -4222,8 +4222,8 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "const ask = offers.find((o) => o.gpuType === spec.gpuType && o.dataCenter === spec.dataCenter);",
-  "new": "const ask = offers[0];"
+  "old": "const matching = offers.filter((o) => o.gpuType === spec.gpuType && o.dataCenter === spec.dataCenter);",
+  "new": "const matching = offers;"
  },
  {
   "file": "src/vast/adapter.ts",
@@ -5442,14 +5442,14 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total)) continue;",
-  "new": "      if (!Number.isSafeInteger(total)) continue;",
+  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
+  "new": "      if (!Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
   "note": "Y05 F2: a price rounding to 0 offered free"
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total)) continue;",
-  "new": "      if (perGpu <= 0) continue;",
+  "old": "      if (perGpu <= 0 || !Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;",
+  "new": "      if (perGpu <= 0 || total > MAX_QUOTED_COST_PER_HOUR) continue;",
   "note": "Y05 F3: an unsafe product offered"
  },
  {
@@ -5466,20 +5466,50 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "      if (cost <= 0) continue;\n",
+  "old": "      if (cost === null) continue;\n",
   "new": "",
   "note": "Y05 F2: a Vast price rounding to 0 offered free"
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "    if (askCost <= 0) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");\n",
-  "new": "",
-  "note": "Y05 F2: a Vast launch on a free ask"
+  "old": "  try {\n    cost = usdToMicros(usdPerHour);\n  } catch {\n    return null;\n  }",
+  "new": "  cost = usdToMicros(usdPerHour);",
+  "note": "Y05: one unholdable Vast price fails the whole listing"
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "      try {\n        cost = usdToMicros(o.usdPerHour);\n      } catch {\n        continue;\n      }",
-  "new": "      cost = usdToMicros(o.usdPerHour);",
-  "note": "Y05: one unholdable Vast price fails the whole listing"
+  "old": "  return cost > 0 && cost <= MAX_QUOTED_COST_PER_HOUR ? cost : null;",
+  "new": "  return cost > 0 ? cost : null;",
+  "note": "Vast: no $1,000/h ceiling"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "  return cost > 0 && cost <= MAX_QUOTED_COST_PER_HOUR ? cost : null;",
+  "new": "  return cost <= MAX_QUOTED_COST_PER_HOUR ? cost : null;",
+  "note": "Vast: a free ask is a price"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "if (cost !== null && (ask === undefined || cost < askCost)) [ask, askCost] = [o, cost];",
+  "new": "if (cost !== null && ask === undefined) [ask, askCost] = [o, cost];",
+  "note": "Vast launch: the first priced ask, not the cheapest"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "if (cost !== null && (ask === undefined || cost < askCost)) [ask, askCost] = [o, cost];",
+  "new": "if (ask === undefined || cost < askCost) [ask, askCost] = [o, cost ?? 0];",
+  "note": "Vast launch: an unpriced ask taken"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "    if (ask === undefined) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");\n",
+  "new": "    if (ask === undefined) throw new ProviderError(\"vast\", \"no_capacity\", \"Vast: the offer has no price now\");\n",
+  "note": "Vast launch: no priced ask is no_capacity"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": " || total > MAX_QUOTED_COST_PER_HOUR) continue;",
+  "new": ") continue;",
+  "note": "RunPod: no $1,000/h ceiling"
  }
 ]

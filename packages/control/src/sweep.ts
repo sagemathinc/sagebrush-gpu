@@ -72,6 +72,8 @@ export type OrphanReason = "no-launch" | "launch-terminated" | "not-the-launch-p
 export async function runContainerSweep(env: SweepEnv): Promise<number> {
   const p = env.provider;
   if (!p || env.installation === null) throw new Error("the sweep has no adapter or installation");
+  // (before the list: a claim made after it, by another run, is newer than anything this run saw)
+  const listedAt = env.clock();
   const list = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => p.listMachines(), "unavailable");
   if (list === "unavailable") throw new Error("the pod list couldn't be read");
   const problems: string[] = [];
@@ -155,9 +157,13 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   if (foreign > 0) env.alert(`${foreign} pod(s) of another installation; left as they are`);
   if (waiting > 0) env.alert(`${waiting} orphan pod(s) waiting to be tried again (back-off; most attempts ${mostAttempts}${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? ", at the hourly cap" : ""})`);
   // Forgotten only when proved no orphan: not listed live at all, or kept by its launch (once a pod of
-  // ours was listed; a run with none leaves the rows for the next that has one).
+  // ours was listed; a run with none leaves the rows for the next that has one). A row claimed since
+  // this run listed is another run's, about a pod this list may not show yet: kept (Codex Y05 r2 F1; one
+  // stamped in the very millisecond of the list can't be told apart, and is forgotten as before).
   const gone = tried === null ? [] : [...(tried as Map<string, unknown>).keys()].filter((id) => !liveOurs.has(id) || kept.has(id));
-  for (const id of gone) await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ?`, [SWEEP_PROVIDER, id]);
+  for (const id of gone) {
+    await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]);
+  }
   if (problems.length > 0) throw new Error(problems.join("; "));
   return ended;
 }

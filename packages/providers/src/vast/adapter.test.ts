@@ -1124,3 +1124,21 @@ test("Y05: one Vast price too large to hold is skipped, and the rest of the list
   const got = await a.listOffers({ gpuCount: 1 });
   assert.deepEqual(got.map((o) => o.providerCostPerHour), [500_000]);
 });
+
+test("Y05 r2 F2, F3: at launch, a machine's ask with no holdable price is skipped and its cheapest priced ask is created", async () => {
+  for (const bad of [0.0000004, 1e13, 1001]) {
+    const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: bad }), offer({ id: 9102, dph_total: 0.55 }), offer({ id: 9101, dph_total: 0.5 })] }), ok({ success: true, new_contract: 31337 }), ok({ instances: inst() })]);
+    const r = await a.launch(SPEC);
+    assert.equal(r.providerMachineId, "31337", String(bad));
+    assert.deepEqual(calls.filter((c) => c.init.method === "PUT").map((c) => c.url), ["https://console.vast.ai/api/v0/asks/9101/"], String(bad));
+  }
+  // the cheapest priced ask above the cap: refused, nothing created
+  const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: 1e13 }), offer({ id: 9101, dph_total: 0.61 })] })]);
+  await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && /above the price cap/.test(e.message));
+  assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+});
+
+test("Y05 r2 F4: a Vast price past control's $1,000/h ceiling is no offer", async () => {
+  const { a } = adapter([ok({ offers: [offer({ dph_total: 1000.000001 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 1000 })] })]);
+  assert.deepEqual((await a.listOffers({ gpuCount: 1 })).map((o) => o.providerCostPerHour), [1_000_000_000]);
+});

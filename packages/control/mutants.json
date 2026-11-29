@@ -8214,8 +8214,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  for (const id of gone) await env.db.run(",
-  "new": "  for (const id of [] as string[]) await env.db.run(",
+  "old": "  for (const id of gone) {\n    await env.db.run(",
+  "new": "  for (const id of [] as string[]) {\n    await env.db.run(",
   "note": "back-off: rows of machines no longer orphans kept"
  },
  {
@@ -8403,5 +8403,17 @@
   "old": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
   "new": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
   "note": "Y05 H1: a claim stamped with the run's start time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND ? IS NOT NULL`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "an older sweep forgets a newer claim"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  const listedAt = env.clock();\n",
+  "new": "  const listedAt = Number.MAX_SAFE_INTEGER;\n",
+  "note": "the list time is no bound"
  }
 ]
