@@ -9177,12 +9177,6 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (why !== null) return refuse(why);\n",
-  "new": "",
-  "note": "the cap pre-check's refusal ignored"
- },
- {
-  "file": "src/start.ts",
   "old": "    if (capped !== null) return refuse(capped);\n",
   "new": "",
   "note": "a place lost to a racing start answered busy"

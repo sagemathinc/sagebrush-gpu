@@ -740,16 +740,22 @@ test("H1 control: the ledger's own billing between the read and the write doesn'
   assert.equal(b.ok, true, JSON.stringify(b));
 });
 
-test("membership: a team change between the read and the write writes nothing", async () => {
+// (each change lands at two points: after the money read, which the cap read then sees; and after the
+// cap read, so only the write's own guard stands)
+const POINTS = ["'alloc' AS kind", "AS team_members"];
+
+for (const point of POINTS) test(`membership: a team change between the read and the write writes nothing (after ${point})`, async () => {
   const m = await member(ONE());
   const team = newId("team");
   await w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T3', ?)`, team, w.projectId, T0), stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m.memberId)]);
+  // (an explicit team cap: a member-count cap would itself refuse once they leave, hiding the write's own guard)
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ ...ROOMY, maxGpusPerTeam: 1000 }), w.projectId)]);
   const real = w.db;
   const mid: Db = {
     ...real,
     async all<T>(sql: string, p?: SqlValue[]) {
       const out = await real.all<T>(sql, p);
-      if (sql.includes("'alloc' AS kind")) await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
+      if (sql.includes(point)) await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
       return out;
     },
   };
@@ -757,14 +763,14 @@ test("membership: a team change between the read and the write writes nothing", 
   assert.equal((await machines()).length, 0);
 });
 
-test("membership: a member removed between the read and the write writes nothing", async () => {
+for (const point of POINTS) test(`membership: a member removed between the read and the write writes nothing (after ${point})`, async () => {
   const m = await member(ONE());
   const real = w.db;
   const mid: Db = {
     ...real,
     async all<T>(sql: string, p?: SqlValue[]) {
       const out = await real.all<T>(sql, p);
-      if (sql.includes("'alloc' AS kind")) await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m.memberId)]);
+      if (sql.includes(point)) await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m.memberId)]);
       return out;
     },
   };
