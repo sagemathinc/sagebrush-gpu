@@ -5,7 +5,7 @@
 // the real admission takes a start on it, so the local stack starts from a state control accepts.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { idKind, minuteCharge, minuteStart, type Offer } from "@sbgpu/api";
+import { entrySplit, idKind, minuteCharge, minuteStart, type Offer } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, type D1Like, type Db } from "../db.ts";
 import { admitStart } from "../start.ts";
@@ -22,6 +22,17 @@ async function complete(db: Db, at: number) {
   assert.deepEqual(await one(`SELECT total_credit, unassigned_credit FROM orgs WHERE id = ?`, [DEMO.orgId]), { total_credit: 5_000_000_000, unassigned_credit: 3_000_000_000 });
   assert.deepEqual(await one(`SELECT budget, (SELECT SUM(amount) FROM allocations WHERE project_id = ?) AS allocated FROM projects WHERE id = ?`, [DEMO.projectId, DEMO.projectId]), { budget: 2_000_000_000, allocated: 600_000_000 });
   const minute = minuteCharge(DEMO.rate, 60);
+  // (RunPod's L4 at $0.44 an hour, a minute at the org's 30%: 7,333 provider cost, 2,200 margin)
+  assert.deepEqual(entrySplit(DEMO.rate.providerCostPerHour, 60, DEMO.rate.marginBps), { providerCost: 7_333, margin: 2_200, total: 9_533 });
+  assert.equal(minute, 9_533);
+  const perAlloc = await db.all<{ id: string; amount: number }>(`SELECT id, amount FROM allocations WHERE project_id = ? ORDER BY id`, [DEMO.projectId]);
+  assert.deepEqual(perAlloc.map((r) => ({ ...r })), [
+    { id: "alc_00000000000000000001", amount: 0 }, { id: "alc_00000000000000000002", amount: 0 },
+    { id: DEMO.allocations.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, amount: 100_000_000 }, { id: DEMO.allocations.student3, amount: 100_000_000 },
+    { id: DEMO.allocations.team, amount: 300_000_000 },
+  ]);
+  const margins = await db.all<{ m: number; n: number }>(`SELECT margin AS m, COUNT(*) AS n FROM ledger_entries WHERE kind = 'compute' GROUP BY margin`);
+  assert.deepEqual(margins.map((r) => ({ ...r })), [{ m: 2_200, n: (at - now) / MIN + 95 + 120 }], "every billed minute carries the 30% margin");
   const running = 95 + (at - now) / MIN;
   const billed = await db.all<{ allocation_id: string; n: number; total: number }>(`SELECT allocation_id, COUNT(*) AS n, SUM(total) AS total FROM ledger_entries GROUP BY allocation_id ORDER BY allocation_id`);
   assert.deepEqual(billed.map((r) => ({ ...r })), [
@@ -74,6 +85,14 @@ test("the demo seed: interrupted while billing, the retry bills the rest; a late
   await complete(db, now);
   assert.equal(await seedDemo(db, NOW + 3 * MIN), false);
   await complete(db, now + 3 * MIN);
+});
+
+test("the demo seed: a repeat a day and a minute later bills every minute since, in one call", async () => {
+  const db = sqliteDb();
+  await seedDemo(db, NOW);
+  const later = now + 1441 * MIN;
+  assert.equal(await seedDemo(db, later), false);
+  await complete(db, later);
 });
 
 test("the demo seed: yesterday's two hours are yesterday's, whatever the time now (seeded at 23:30Z)", async () => {
