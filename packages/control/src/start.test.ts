@@ -614,6 +614,58 @@ test("caps: a start past a cap is refused before any write is attempted", async 
   assert.equal(batches, 0);
 });
 
+test("caps: another project's live machines never count against this project's cap", async () => {
+  await policy({ ...ROOMY, maxConcurrentMachines: 1 });
+  const other = newId("project");
+  await w.db.batch([stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, T0, T0 + 86_400_000, T0)]);
+  // (a live machine in another project, written as admission would)
+  const alloc = newId("allocation");
+  const mbr = newId("member");
+  await w.db.batch([
+    stmt(`INSERT INTO members (id, project_id, email, role, status, created_ms) VALUES (?, ?, 'x@example.com', 'member', 'invited', ?)`, mbr, other, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, alloc, other, mbr, T0),
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+       VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'running', 1, ?)`,
+      memberAreaKey(other, mbr), newId("machine"), other, alloc, mbr, T0,
+    ),
+  ]);
+  const m = await member(FOR(1));
+  await admitted(m.userId);
+});
+
+test("caps: the order of refusals: money before any cap; then the member's, the team's, the project's", async () => {
+  // (no money and no place: the money's refusal)
+  await policy({ ...ROOMY, maxConcurrentMachines: 0 });
+  const poor = await member(0);
+  refused(await admitStart(w.db, w.clock.t, req(poor.userId)), "allocationTooLow");
+  // (every cap at zero: the member's; the team's and the project's: the team's)
+  const m = await member(FOR(1));
+  await team(0, m.memberId);
+  await policy({ maxMachinesPerMember: 0, maxGpusPerTeam: 0, maxConcurrentMachines: 0 });
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "memberCap", "member, team and project");
+  await policy({ ...ROOMY, maxGpusPerTeam: 0, maxConcurrentMachines: 0 });
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "teamCap", "team and project");
+});
+
+test("caps: each cap's refusal attempts no write (the member's, the team's, the project's)", async () => {
+  const m = await member(FOR(2));
+  await team(0, m.memberId);
+  const counting = () => {
+    const c = { batches: 0, db: { ...w.db, async batch(ss: Stmt[]) {
+      c.batches++;
+      return w.db.batch(ss);
+    } } as Db };
+    return c;
+  };
+  for (const [p, why] of [[{ ...ROOMY, maxGpusPerTeam: 0 }, "teamCap"], [{ ...ROOMY, maxConcurrentMachines: 0 }, "projectCap"]] as const) {
+    await policy(p);
+    const c = counting();
+    capped(await admitStart(c.db, w.clock.t, req(m.userId)), why);
+    assert.equal(c.batches, 0, why);
+  }
+});
+
 test("caps race: the last place, taken by another start between the cap read and the write; the write's own condition refuses, nothing written (member, team and project places)", async () => {
   /** `start`'s cap read returns, then `rival` commits, then `start` writes. */
   async function race(start: StartRequest, rival: StartRequest) {

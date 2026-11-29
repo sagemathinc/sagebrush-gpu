@@ -9240,5 +9240,29 @@
   "old": "(SELECT COUNT(*) FROM projects WHERE id = ? AND policy_json = ?) AS same,",
   "new": "(SELECT COUNT(*) FROM projects WHERE id = ?) + 0 * ? AS same,",
   "note": "the cap read doesn't compare the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) AS project_live",
+  "new": "(SELECT COUNT(*) FROM machines WHERE ? IS NOT NULL AND state IN ${LIVE_STATES}) AS project_live",
+  "note": "the cap read counts every project's machines"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "AND (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ?",
+  "new": "AND (SELECT COUNT(*) FROM machines WHERE ? IS NOT NULL AND state IN ${LIVE_STATES}) < ?",
+  "note": "the write counts every project's machines"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.member_live >= caps.member) return \"memberCap\";\n  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n",
+  "new": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n  if (r.member_live >= caps.member) return \"memberCap\";\n",
+  "note": "the team cap answered before the member's"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n  if (r.project_live >= caps.project) return \"projectCap\";\n",
+  "new": "  if (r.project_live >= caps.project) return \"projectCap\";\n  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n",
+  "note": "the project cap answered before the team's"
  }
 ]
