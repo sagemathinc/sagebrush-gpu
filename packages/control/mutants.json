@@ -9187,8 +9187,8 @@
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR instr(CAST(reference AS BLOB), x'00') > 0 OR reference = 'OPENING",
-  "new": " OR reference = 'OPENING",
+  "old": " OR instr(CAST(reference AS BLOB), x'00') > 0 OR lower(substr(ltrim",
+  "new": " OR lower(substr(ltrim",
   "note": "the preflight misses a NUL"
  },
  {
@@ -9238,5 +9238,11 @@
   "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
   "new": "",
   "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR lower(substr(ltrim(reference), 1, 7)) IN ('stripe:', 'manual:') OR reference = 'OPENING",
+  "new": " OR reference = 'OPENING",
+  "note": "the preflight misses a reserved prefix in another case"
  }
 ]

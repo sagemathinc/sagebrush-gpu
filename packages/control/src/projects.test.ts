@@ -252,9 +252,14 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
           at: "0034",
           seed(raw) {
             raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Old', 'resold', 0, 0)`).run(ORG_A);
+            // (a reserved prefix in another case can't be inserted since 0027: such a row would predate its
+            // trigger, so the trigger is lifted for the seed and put back as it was)
+            const trigger = (raw.prepare(`SELECT sql FROM sqlite_master WHERE name = 'credit_events_reserved_reference'`).get() as { sql: string }).sql;
+            raw.exec(`DROP TRIGGER credit_events_reserved_reference`);
             for (const [i, reference] of references.entries()) {
               raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 5, ?, 0)`).run(`cre_old${i}`, ORG_A, reference);
             }
+            raw.exec(trigger);
             n = Number((raw.prepare(sql!).get() as Record<string, unknown>)["count(*)"]);
           },
         },
@@ -270,6 +275,8 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
   assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
   assert.equal(count("WIRE 7", "WIRE 7"), 2);
   assert.equal(count("WIRE 7", "WIRE 8"), 0);
+  // and a reserved prefix in another case, which only code writes, in its lower-case form
+  for (const ref of ["STRIPE:PI_7", "MANUAL:OLD", "Stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
 });
 
 test("addOrgCredit: operators add credit, recorded; refused without a valid amount, reference or org", async () => {
