@@ -37,8 +37,8 @@ export const DEMO = {
 } as const;
 
 const DAY = 86_400_000;
-/** Billing runs a seed takes at most (each bills up to a day a machine): a year's catch-up. */
-const MAX_BILLING_RUNS = 400;
+/** Billing runs a seed takes at most (each bills or crosses up to a day a machine): ten years' catch-up. */
+const MAX_BILLING_RUNS = 3700;
 const MIN = 60_000;
 
 /**
@@ -55,11 +55,12 @@ export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
   // across an idle stretch without billing anything: so it runs until a run neither bills nor moves a mark)
   const marks = async () => JSON.stringify(await db.all(`SELECT id, billed_through_ms FROM machines WHERE project_id = ? ORDER BY id`, [d.projectId]));
   for (let run = 0; ; run++) {
-    if (run >= MAX_BILLING_RUNS) throw new Error("the demo's billing didn't catch up");
     const before = await marks();
     const billed = await accrueAll(db, now);
     if (billed.failed.length > 0) throw new Error(`the demo's billing failed: ${billed.failed.join(", ")}`);
     if (billed.entries === 0 && (await marks()) === before) break;
+    // (only a run that still moved something counts toward the bound, so a caught-up seed never throws)
+    if (run + 1 >= MAX_BILLING_RUNS) throw new Error("the demo's billing didn't catch up");
   }
   return fresh;
 }

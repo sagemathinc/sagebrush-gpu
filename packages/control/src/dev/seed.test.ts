@@ -53,10 +53,16 @@ async function complete(db: Db, at: number) {
     { allocation_id: DEMO.allocations.student3, n: 1, total: -5_000_000 },
     { allocation_id: DEMO.allocations.team, n: 120, total: 120 * minute },
   ]);
-  const ms = await db.all<{ id: string; state: string; billed_through_ms: number }>(`SELECT id, state, billed_through_ms FROM machines ORDER BY id`);
+  const ms = await db.all<{ id: string; state: string; billed_through_ms: number; member_id: string; allocation_id: string }>(`SELECT id, state, billed_through_ms, member_id, allocation_id FROM machines ORDER BY id`);
   assert.deepEqual(ms.map((r) => ({ ...r })), [
-    { id: DEMO.machines.running, state: "running", billed_through_ms: at },
-    { id: DEMO.machines.yesterday, state: "stopped", billed_through_ms: Date.UTC(2027, 0, 31, 12) },
+    { id: DEMO.machines.running, state: "running", billed_through_ms: at, member_id: DEMO.members.student1, allocation_id: DEMO.allocations.student1 },
+    { id: DEMO.machines.yesterday, state: "stopped", billed_through_ms: Date.UTC(2027, 0, 31, 12), member_id: DEMO.members.student2, allocation_id: DEMO.allocations.team },
+  ]);
+  // (the refund is an adjustment; the credit history is the deposit, then the project's funding)
+  assert.deepEqual((await db.all<{ kind: string; total: number }>(`SELECT kind, total FROM ledger_entries WHERE allocation_id = ?`, [DEMO.allocations.student3])).map((r) => ({ ...r })), [{ kind: "adjustment", total: -5_000_000 }]);
+  assert.deepEqual((await db.all<{ kind: string; amount: number; project_id: string | null }>(`SELECT kind, amount, project_id FROM credit_events WHERE org_id = ? ORDER BY rowid`, [DEMO.orgId])).map((r) => ({ ...r })), [
+    { kind: "credit", amount: 5_000_000_000, project_id: null },
+    { kind: "to_project", amount: 2_000_000_000, project_id: DEMO.projectId },
   ]);
   const ids = [DEMO.orgId, DEMO.projectId, DEMO.teamId, ...Object.values(DEMO.users).map((u) => u.id), ...Object.values(DEMO.members), ...Object.values(DEMO.allocations), ...Object.values(DEMO.machines)];
   assert.deepEqual(ids.filter((x) => idKind(x) === null), [], "every fixed id is well formed");
@@ -110,6 +116,20 @@ test("the demo seed: a repeat after an idle stretch (the machine stopped, then r
   assert.equal(await seedDemo(db, now + 1441 * MIN), false);
   const billed = await db.all<{ n: number; through: number }>(`SELECT (SELECT COUNT(*) FROM ledger_entries WHERE machine_id = ?) AS n, (SELECT billed_through_ms FROM machines WHERE id = ?) AS through`, [DEMO.machines.running, DEMO.machines.running]);
   assert.deepEqual({ ...billed[0] }, { n: 96, through: now + 1441 * MIN });
+});
+
+test("the demo seed: a repeat after 400 idle days completes (crossing them takes hundreds of runs), never throwing once caught up", async () => {
+  const db = sqliteDb();
+  await seedDemo(db, NOW);
+  const idle = 400 * 1440 * MIN;
+  await db.batch([
+    stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, now + idle + 1440 * MIN, DEMO.projectId),
+    ...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
+    ...openAccrual(DEMO.machines.running, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + idle }),
+  ]);
+  assert.equal(await seedDemo(db, now + idle + MIN), false);
+  const through = (await db.all<{ t: number }>(`SELECT billed_through_ms AS t FROM machines WHERE id = ?`, [DEMO.machines.running]))[0]!.t;
+  assert.equal(through, now + idle + MIN);
 });
 
 test("the demo seed: a repeat a day and a minute later bills every minute since, in one call", async () => {
