@@ -778,6 +778,30 @@ for (const point of POINTS) test(`membership: a member removed between the read 
   assert.equal((await machines()).length, 0);
 });
 
+// (with the default team cap, the team's active member count: their leaving empties it, and the refusal
+// is still notMember, not teamCap)
+for (const point of POINTS) test(`membership: the sole member leaving their team mid-start is notMember, not the emptied team cap (after ${point})`, async () => {
+  const m = await member(ONE());
+  await team(0, m.memberId);
+  await policy({ ...ROOMY, maxGpusPerTeam: null });
+  const real = w.db;
+  let moved = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!moved && sql.includes(point)) {
+        moved = true;
+        await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(m.userId)), "notMember");
+  assert.ok(moved);
+  assert.equal((await machines()).length, 0);
+});
+
 // ---------------------------------------------------------------- the scheduled stale-starts job
 
 test("stale starts (scheduled): through the cron's own entry, at 119999 ms nothing moves and the start is still counted; at 120000 it fails and the money is released", async () => {
