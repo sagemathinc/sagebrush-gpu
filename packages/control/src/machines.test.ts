@@ -291,6 +291,32 @@ test("view: why it stopped, from the launch's reason and who asked; why it never
   );
 });
 
+test("stop-all: a mark that loses a race to the watchdog's (after the selection, before the batch) isn't reported as stopping", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const id = await machine(a.memberId);
+  const real = w.deps.db;
+  let raced = false;
+  w.deps.db = {
+    ...real,
+    async batch(ss) {
+      if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+        raced = true;
+        w.deps.db = real;
+        await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, T0, id)]);
+      }
+      return real.batch(ss);
+    },
+  };
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  w.deps.db = real;
+  assert.ok(raced);
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "heartbeat-lost" });
+  assert.equal((await stops(id)).length, 0);
+  assert.deepEqual(r.json.stopping, [], "the watchdog won: this call didn't stop it");
+});
+
 test("stop-all: machines admitted before launches existed, past starting, never fill the batch (a full batch of them, then a container)", async () => {
   const a = await person(w, "legacy@example.com", "member");
   const staff = await person(w, "staff@example.com", "assistant");
