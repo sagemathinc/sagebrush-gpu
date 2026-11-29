@@ -3451,15 +3451,15 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "FRESH_TOKEN = (\"fresh-token\", \"token-used\")",
-  "new": "FRESH_TOKEN = (\"fresh-token\",)",
-  "note": "provisioning: token_used final, not a fresh token"
+  "old": "FRESH_TOKEN = (\"refused\", \"unknown\", \"token-used\")",
+  "new": "FRESH_TOKEN = (\"refused\", \"unknown\")",
+  "note": "provisioning: token-used final, not a fresh token"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    11: \"fresh-token\",",
-  "new": "    11: \"unknown\",",
-  "note": "provisioning: an unknown outcome not given a fresh token"
+  "old": "    11: \"unknown\",  # (after",
+  "new": "    11: \"unexpected\",  # (after",
+  "note": "provisioning: exit 11 not the contract's unknown"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
@@ -3493,14 +3493,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        report_remote(rid)\n",
-  "new": "",
+  "old": "                    report_remote(handoff, rid)\n",
+  "new": "                    pass\n",
   "note": "provisioning: the remote id not reported"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "            stop(proc)\n            if e.outcome in FRESH_TOKEN:",
-  "new": "            if e.outcome in FRESH_TOKEN:",
+  "old": "                    stop(proc)\n                    failed = (handoff, e.outcome)\n",
+  "new": "                    failed = (handoff, e.outcome)\n",
   "note": "provisioning: a failed daemon left running"
  },
  {
@@ -3523,8 +3523,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    if r.returncode != 0 or len(r.stdout) > limit:",
-  "new": "    if r.returncode != 0:",
+  "old": "        while len(buf) <= limit:\n",
+  "new": "        while True:\n",
   "note": "provisioning: status read without bound"
  },
  {
@@ -3586,5 +3586,95 @@
   "old": "{ printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
   "new": "printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
   "note": "the gatefile timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    10: \"refused\",  # (expired",
+  "new": "    10: \"unknown\",  # (expired",
+  "note": "provisioning: exit 10 not reported as refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    13: \"token-used\",  # (another",
+  "new": "    13: \"refused\",  # (another",
+  "note": "provisioning: exit 13 not reported as token-used"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "raise ProvisionError(OUTCOMES.get(exit_code(proc, deadline, clock), \"unexpected-exit\"))",
+  "new": "raise ProvisionError(OUTCOMES.get(exit_code(proc, deadline, clock), \"unknown\"))",
+  "note": "provisioning: an unexpected exit given a fresh token"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        token, handoff = fetch_token(failed)\n",
+  "new": "        token, handoff = fetch_token(None)\n",
+  "note": "provisioning: a failure not reported on the next request"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    try:\n        extra = fetch_token(failed)  # (the last failure reported: control answers invalidState)\n    except Exception:\n        pass\n    else:\n        extra[0][:] = bytes(len(extra[0]))  # (a mint past the limit is never used)\n",
+  "new": "",
+  "note": "provisioning: the last failure not reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        extra[0][:] = bytes(len(extra[0]))  # (a mint past the limit is never used)\n",
+  "new": "        pass\n",
+  "note": "provisioning: a mint past the limit not zeroed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if processes(member.uid):\n        raise ProvisionError(\"member-process\")",
+  "new": "    if False:\n        raise ProvisionError(\"member-process\")",
+  "note": "provisioning: a member process during the handoff accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if any(sid != proc.pid for _, sid in processes(member.uid)):\n",
+  "new": "            if False:\n",
+  "note": "provisioning: a member process after enrollment accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if str(uid).encode() not in uids:\n",
+  "new": "            if str(uid).encode() != uids[0]:\n",
+  "note": "provisioning: the scan reads only the real uid"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            out.append((int(name), int(fields[3])))",
+  "new": "            out.append((int(name), int(fields[2])))",
+  "note": "provisioning: the scan reads the group, not the session"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if attempt == REPORT_TRIES - 1:\n                        raise\n",
+  "new": "                    raise\n",
+  "note": "provisioning: a lost ack not retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        except BaseException:\n            stop(proc)\n            raise\n",
+  "new": "        except BaseException:\n            raise\n",
+  "note": "provisioning: a daemon left running after an error"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        _discard(proc)\n",
+  "new": "",
+  "note": "provisioning: the daemon's later output not drained"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            chunk = os.read(fd, min(65536, limit + 1 - len(buf)))\n",
+  "new": "            chunk = os.read(fd, 65536)\n",
+  "note": "provisioning: reads past the bound"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if not ok:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
+  "new": "        if False:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
+  "note": "provisioning: a bounded read leaves its child running"
  }
 ]

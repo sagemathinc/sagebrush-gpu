@@ -2,14 +2,22 @@
 note r2, and the enrollment design r11).  The agent (root: PID 1 in a container, or root in a VM):
 
   1. makes the member's ordinary user (never root), with /run/user/<uid> (0700, theirs);
-  2. gets the one provisioned token from control (fetch_token: a separate agent route after enroll), as bytes;
+  2. gets the one provisioned token from control (fetch_token: POST /v1/agent/provision), as bytes;
   3. starts `sagebrush remote --provisioned --token-fd N` as that user, in a clean minimal environment, the token
      written into a pipe whose read end only the daemon inherits.  The token is never in argv, the environment, a
      file or a log, and the agent zeroes its own copy as soon as the pipe has it;
-  4. reads the daemon's one `{"event":"enrolled","remote_id",...}` line and reports the remote id to control once
-     (report_remote: idempotent on control's side);
-  5. supervises it.  A refused or spent token (exit 10, 11 or 13) means a fresh token through a fresh handoff, at most
-     MAX_TOKENS in all; then the machine is replaced (ReplaceMachine).  Revoked or replaced (3, 4) is the end.
+  4. reads the daemon's one `{"event":"enrolled","remote_id",...}` line and reports the remote id to control
+     (report_remote: idempotent on control's side, so a lost ack is retried against the same daemon);
+  5. supervises it.  A refused, unknown or spent token (exit 10, 11 or 13) is reported with its outcome on the next
+     token request, which mints a fresh handoff, at most MAX_TOKENS in all; the last failure is reported too (control
+     answers invalidState) and the machine is replaced (ReplaceMachine).  Revoked or replaced (3, 4) is the end.
+
+The handoff's one invariant beyond the pipe (SEC, #155 S1): a process of the member's uid could open
+/proc/<daemon>/fd/<N> and read the token, since the daemon is an ordinary process of that uid.  So from the
+daemon's start until its token is spent (enrolled: a provisioned token is single use), no other process of that uid
+may exist.  Only root makes one, and the agent opens no member session (terminals, Jupyter) before provisioning is
+done; provision() also checks it, before the handoff (any process of the uid refuses it) and after enrollment (any
+outside the daemon's own session stops the daemon and fails the handoff, "member-process").
 
 Before a planned stop, drain() runs `sagebrush remote drain` as the member within the time the final-save reserve
 gives, then stops the daemon (SIGTERM, then SIGKILL).  status() reads `sagebrush remote status --json` for the
@@ -45,12 +53,14 @@ OUTCOMES = {
     2: "usage",
     3: "revoked",
     4: "replaced",
-    10: "fresh-token",  # (refused: expired, revoked, terminating)
-    11: "fresh-token",  # (unknown after the landing query said no, or couldn't answer)
+    10: "refused",  # (expired, revoked, terminating)
+    11: "unknown",  # (after the landing query said no, or couldn't answer)
     12: "runtime",
     13: "token-used",  # (another machine redeemed it)
 }
-FRESH_TOKEN = ("fresh-token", "token-used")
+# The failures a fresh token may fix: exactly the contract's AGENT_PROVISION_FAILURES, each reported by that word.
+FRESH_TOKEN = ("refused", "unknown", "token-used")
+REPORT_TRIES = 3  # (the enrolled ack, against the same daemon)
 
 
 class ProvisionError(Exception):
@@ -160,7 +170,7 @@ def wait_enrolled(proc, timeout=ENROLL_TIMEOUT_S, clock=time.monotonic):
     for _ in range(ENROLL_LINES_MAX):
         line = read_line(proc.stdout, deadline, clock)
         if line is None:
-            raise ProvisionError(OUTCOMES.get(exit_code(proc, deadline, clock), "unknown"))
+            raise ProvisionError(OUTCOMES.get(exit_code(proc, deadline, clock), "unexpected-exit"))  # (final: not exit 11)
         try:
             event = json.loads(line.decode("utf-8"))
         except ValueError:
@@ -181,49 +191,154 @@ def exit_code(proc, deadline, clock=time.monotonic):
 
 
 def stop(proc, grace=STOP_GRACE_S):
-    """SIGTERM to the daemon's session, then SIGKILL after `grace` seconds.  Returns its exit code."""
-    if proc.poll() is not None:
-        return proc.returncode
-    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            pass
-        try:
-            return proc.wait(wait)
-        except subprocess.TimeoutExpired:
+    """SIGTERM to the daemon's session, then SIGKILL after `grace` seconds; reaped, its stdout closed.  Returns its
+    exit code."""
+    try:
+        if proc.poll() is not None:
+            return proc.returncode
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass
+            try:
+                return proc.wait(wait)
+            except subprocess.TimeoutExpired:
+                continue
+        return proc.poll()
+    finally:
+        if proc.stdout is not None and proc.returncode is not None:
+            proc.stdout.close()
+
+
+def member_processes(uid, proc_root="/proc"):
+    """(pid, session id) of every process any of whose uids (real, effective, saved, filesystem) is `uid`."""
+    out = []
+    for name in os.listdir(proc_root):
+        if not name.isdigit():
             continue
-    return proc.poll()
+        try:
+            with open(os.path.join(proc_root, name, "status"), "rb") as f:
+                uids = next((line.split()[1:5] for line in f if line.startswith(b"Uid:")), [])
+            if str(uid).encode() not in uids:
+                continue
+            with open(os.path.join(proc_root, name, "stat"), "rb") as f:
+                fields = f.read().rsplit(b")", 1)[1].split()
+            out.append((int(name), int(fields[3])))  # (after the name: state, ppid, pgrp, session)
+        except (OSError, IndexError, ValueError):
+            continue  # (gone meanwhile)
+    return out
+
+
+def _discard(proc):
+    """Reads and drops the daemon's later output, so a full pipe never blocks it.  The reading thread owns the pipe
+    from here on (proc.stdout becomes None) and closes it at EOF, so its fd number is never read after reuse."""
+    import threading
+    stream, proc.stdout = proc.stdout, None
+
+    def run():
+        try:
+            while os.read(stream.fileno(), 65536):
+                pass
+        except OSError:
+            pass
+        finally:
+            stream.close()
+    threading.Thread(target=run, daemon=True).start()
 
 
 def provision(member, fetch_token, report_remote, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH,
-              timeout=ENROLL_TIMEOUT_S):
-    """Steps 2-4: a token, the daemon, its remote id reported.  Returns (process, remote id).  A token refused or
-    spent gets a fresh one, at most MAX_TOKENS handoffs in all, then ReplaceMachine; any other failure is a
-    ProvisionError with its outcome.  fetch_token() returns the token as a bytearray; report_remote(id) acks it."""
+              timeout=ENROLL_TIMEOUT_S, processes=member_processes):
+    """Steps 2-4: a token, the daemon, its remote id reported.  Returns (process, remote id).
+
+    fetch_token(failed) returns (the token as a bytearray, its handoff number): `failed` is None for the first, else
+    (the handoff that failed, its outcome), which control records and answers with the next handoff.  A refused,
+    unknown or spent token gets a fresh one, at most MAX_TOKENS handoffs in all; the last failure is reported the
+    same way (control refuses a mint past them) and then ReplaceMachine.  Any other failure is a ProvisionError with
+    its outcome.  report_remote(handoff, remote id) acks the enrolled daemon; it is retried, and if it never
+    succeeds the daemon is stopped before the error propagates.  The daemon is always stopped and reaped on any
+    failure, so no untracked daemon is left behind."""
+    if processes(member.uid):
+        raise ProvisionError("member-process")  # (S1: nothing of the member's may run during the handoff)
+    failed = None
     for _ in range(MAX_TOKENS):
-        proc = start_daemon(member, fetch_token(), popen=popen, switch=switch, sagebrush=sagebrush)
+        token, handoff = fetch_token(failed)
+        proc = start_daemon(member, token, popen=popen, switch=switch, sagebrush=sagebrush)
         try:
-            rid = wait_enrolled(proc, timeout)
-        except ProvisionError as e:
+            try:
+                rid = wait_enrolled(proc, timeout)
+            except ProvisionError as e:
+                if e.outcome in FRESH_TOKEN:
+                    stop(proc)
+                    failed = (handoff, e.outcome)
+                    continue
+                raise
+            if any(sid != proc.pid for _, sid in processes(member.uid)):
+                raise ProvisionError("member-process")
+            for attempt in range(REPORT_TRIES):
+                try:
+                    report_remote(handoff, rid)
+                    break
+                except Exception:
+                    if attempt == REPORT_TRIES - 1:
+                        raise
+        except BaseException:
             stop(proc)
-            if e.outcome in FRESH_TOKEN:
-                continue
             raise
-        report_remote(rid)
+        _discard(proc)
         return proc, rid
+    try:
+        extra = fetch_token(failed)  # (the last failure reported: control answers invalidState)
+    except Exception:
+        pass
+    else:
+        extra[0][:] = bytes(len(extra[0]))  # (a mint past the limit is never used)
     raise ReplaceMachine()
 
 
-def _run_bounded(argv, kw, limit, timeout):
-    """stdout of argv (at most `limit` bytes), or None: a failure, a timeout or too much output."""
+def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic):
+    """stdout of argv (at most `limit` bytes), or None: a failure, a timeout or too much output.  Read as it comes,
+    never more than limit + 1 bytes held; on a timeout or too much, the child's session is killed and reaped."""
     try:
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, **kw)
-    except (OSError, subprocess.SubprocessError):
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, **kw)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    if r.returncode != 0 or len(r.stdout) > limit:
+    deadline = clock() + timeout
+    buf = bytearray()
+    ok = False
+    try:
+        fd = proc.stdout.fileno()
+        while len(buf) <= limit:
+            left = deadline - clock()
+            if left <= 0:
+                break
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(fd, min(65536, limit + 1 - len(buf)))
+            if not chunk:
+                ok = True
+                break
+            buf += chunk
+    finally:
+        if not ok:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            code = proc.wait(max(0.1, deadline - clock()) if ok else STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            code = proc.wait()
+            ok = False
+        proc.stdout.close()
+    if not ok or code != 0 or len(buf) > limit:
         return None
-    return r.stdout
+    return bytes(buf)
 
 
 def _nonneg(x):
@@ -251,7 +366,7 @@ def dirty_bytes(status):
 def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S):
     """`sagebrush remote status --json` as the member: the parsed object, or None."""
     kw = as_member(member, switch)
-    kw.pop("start_new_session")
+    kw.pop("start_new_session")  # (_run_bounded starts its own)
     out = _run_bounded([sagebrush, "remote", "status", "--json"], kw, STATUS_MAX, timeout)
     try:
         obj = json.loads(out.decode("utf-8")) if out is not None else None

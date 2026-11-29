@@ -195,15 +195,20 @@ A training run with no terminal attached keeps the GPU busy, so the machine isn'
 
 Each machine serves one member, through `sagebrush remote --provisioned` (the remote-compute stack: notebooks, sync, the Native Python kernel, save-to-cloud). The agent (`sbgpu_agent/provision.py`):
 1. **The member's user.** It makes the member's ordinary user, `student` (never uid or gid 0), and `/run/user/<uid>` (0700, theirs).
-2. **The token.** It gets the one provisioned token from control, on an agent route after enroll.
+2. **The token.** It gets the one provisioned token from control (`POST /v1/agent/provision`, the contract's handoffs), as bytes.
 3. **The daemon.** It starts `sagebrush remote --provisioned --token-fd N` as that user (their uid and gid, no supplementary groups) in an environment built from nothing.
    - The token goes into a pipe whose read end only the daemon inherits. It is never in argv, the environment, a file or a log, and the agent zeroes its own copy once the pipe has it.
-4. **The remote id.** It reads the daemon's one `{"event":"enrolled","remote_id"}` line (bounded in lines, bytes and time) and reports the remote id to control once.
+   - **No other process of the member's uid during the handoff.** The daemon is an ordinary process of that uid, so another one could open `/proc/<daemon>/fd/<N>` and read the token. From the daemon's start until its token is spent (enrolled: a provisioned token is single use), nothing else of that uid may exist. Only root makes one, and the agent opens no member session (terminals, Jupyter) before provisioning is done. The agent also checks it, from `/proc` (any of the real, effective, saved and filesystem uids):
+     - before the handoff, any process of the uid refuses it;
+     - after enrollment, any outside the daemon's own session stops the daemon and fails the handoff (`member-process`).
+4. **The remote id.** It reads the daemon's one `{"event":"enrolled","remote_id"}` line (bounded in lines, bytes and time) and reports the remote id to control. The ack is idempotent on control's side, so a lost one is retried against the same daemon. If it never lands, the daemon is stopped before the error goes up. The daemon's later output is read and dropped, so a full pipe never blocks it.
 5. **Supervision.** It supervises the daemon:
-   - A refused or spent token (exit 10, 11 or 13) gets a fresh token through a fresh handoff, at most 3 handoffs in all; then control replaces the machine.
-   - Any other early exit is final.
+   - A refused, unknown or spent token (exit 10, 11 or 13) is reported with the contract's word (`refused`, `unknown`, `token-used`) on the next token request, which mints a fresh handoff, at most 3 in all.
+   - The third failure is reported the same way (control refuses a mint past the limit), and then control replaces the machine.
+   - Any other early exit, an unexpected exit code included, is final.
+   - On any failure the daemon is stopped and reaped, so no untracked daemon is ever left.
 
-**Before a planned stop**, the agent runs `sagebrush remote drain` as the member. Its budget is the final-save reserve for the last reported dirty bytes (the ledger's own formula, pinned by a test), less the stop's grace. The agent then stops the daemon: SIGTERM, then SIGKILL. `dirtyBytes` in the heartbeat is pending sync plus what pending saves still have to send, from `sagebrush remote status --json`.
+**Before a planned stop**, the agent runs `sagebrush remote drain` as the member. Its budget is the final-save reserve for the last reported dirty bytes (the ledger's own formula, pinned by a test), less the stop's grace. The agent then stops the daemon: SIGTERM, then SIGKILL. `dirtyBytes` in the heartbeat is pending sync plus what pending saves still have to send, from `sagebrush remote status --json`. Each of those reads holds at most its bound plus one byte however much the member's state makes the command write, and a child that writes too much or runs late is killed (its session) and reaped.
 
 ## 4. The relay
 

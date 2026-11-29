@@ -3,6 +3,7 @@ follows remote-compute's PROVISIONED note r2: it reads the token from the inheri
 (argv, environment, the token, the fds it holds), and then does what its script for that run says: print the
 enrolled line and serve until SIGTERM, or exit with a given code."""
 
+import gc
 import json
 import os
 import signal
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -77,6 +79,16 @@ while True:
 '''
 
 
+def write_json(path, obj):
+    with open(path, "w") as f:
+        json.dump(obj, f)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="sbgpu-prov-")
@@ -86,7 +98,7 @@ class Base(unittest.TestCase):
             f.write(STUB % {"python": sys.executable})
         os.chmod(self.sagebrush, 0o755)
         self.member = P.Member("student", os.getuid(), os.getgid(), self.home)
-        self.procs = []
+        self.procs = getattr(self, "procs", [])  # (a test that runs setUp again keeps the daemons to stop)
         self.reported = []
 
     def tearDown(self):
@@ -94,26 +106,44 @@ class Base(unittest.TestCase):
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
-            p.stdout.close()
+            if p.stdout is not None:
+                p.stdout.close()
+
+    def assertGone(self):
+        pid = self.runs()[-1]["pid"]
+        with self.assertRaises(ProcessLookupError):  # (stopped and reaped, not left running)
+            os.kill(pid, 0)
 
     def script(self, steps):
-        json.dump(steps, open(os.path.join(self.home, "script.json"), "w"))
+        write_json(os.path.join(self.home, "script.json"), steps)
 
     def runs(self):
         try:
-            return json.load(open(os.path.join(self.home, "runs.json")))
+            return read_json(os.path.join(self.home, "runs.json"))
         except FileNotFoundError:
             return []
 
     def tokens(self, n):
+        """fetch_token: the next of n tokens with its handoff number, recording what each request reported; past n,
+        control's invalidState."""
         self.issued = [bytearray(TOKEN + b"%d" % i) for i in range(n)]
-        it = iter(self.issued)
-        return lambda: next(it)
+        self.fetched = []
+
+        def fetch(failed):
+            self.fetched.append(failed)
+            if len(self.fetched) > n:
+                raise RuntimeError("invalidState")
+            return self.issued[len(self.fetched) - 1], len(self.fetched)
+        return fetch
+
+    def report(self, handoff, rid):
+        self.reported.append((handoff, rid))
 
     def provision(self, n_tokens=3, **kw):
         kw.setdefault("timeout", 10)
-        proc, rid = P.provision(self.member, self.tokens(n_tokens), self.reported.append, switch=False,
-                                sagebrush=self.sagebrush, **kw)
+        kw.setdefault("processes", lambda uid: [])  # (this test runs as the "member": its own processes aren't one)
+        kw.setdefault("report_remote", self.report)
+        proc, rid = P.provision(self.member, self.tokens(n_tokens), switch=False, sagebrush=self.sagebrush, **kw)
         self.procs.append(proc)
         return proc, rid
 
@@ -122,7 +152,8 @@ class TestHandoff(Base):
     def test_enrolls_and_reports_the_remote_id_once(self):
         proc, rid = self.provision()
         self.assertEqual(rid, "r1")
-        self.assertEqual(self.reported, ["r1"])
+        self.assertEqual(self.reported, [(1, "r1")])
+        self.assertEqual(self.fetched, [None])
         self.assertIsNone(proc.poll())  # (the daemon stays in the foreground)
         run, = self.runs()
         self.assertEqual(run["argv"][:3], ["remote", "--provisioned", "--token-fd"])
@@ -169,8 +200,30 @@ class TestHandoff(Base):
     def test_the_agent_keeps_no_pipe_end(self):
         before = set(os.listdir("/proc/self/fd"))
         proc, _ = self.provision()
-        after = set(os.listdir("/proc/self/fd"))
-        self.assertEqual(after - before, {str(proc.stdout.fileno())})
+        new = set(os.listdir("/proc/self/fd")) - before
+        self.assertEqual(len(new), 1)  # (only the daemon's stdout, which a reader thread now owns)
+        self.assertTrue(os.readlink("/proc/self/fd/" + new.pop()).startswith("pipe:"))
+        self.assertIsNone(proc.stdout)
+
+    def test_a_retried_handoff_leaves_no_pipe_end_of_the_failed_one(self):
+        self.script([{"exit": 10}, {"exit": 13}, {"enroll": "r3"}])
+        before = set(os.listdir("/proc/self/fd"))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            self.provision()
+            gc.collect()  # (a pipe left to the garbage collector would be closed here, with a warning)
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+        self.assertEqual(len(set(os.listdir("/proc/self/fd")) - before), 1)  # (the last daemon's stdout only)
+
+    def test_later_output_never_blocks_the_daemon(self):
+        self.script([{"enroll": "r1"}])
+        proc, _ = self.provision()
+        # (the stub serves quietly; a daemon writing far past a pipe's 64 KiB must not block: the reader drops it)
+        flood = subprocess.Popen([sys.executable, "-c", "import os,sys; os.write(1, b'x' * 1000000)"],
+                                 stdout=subprocess.PIPE)
+        P._discard(flood)
+        self.assertEqual(flood.wait(10), 0)
+        self.assertIsNone(proc.poll())
 
     def test_lines_before_the_enrolled_line_are_skipped(self):
         self.script([{"enroll": "rABC_9-x", "before": ["starting", "{\"event\":\"other\"}", "[1]"]}])
@@ -182,7 +235,8 @@ class TestHandoff(Base):
             with self.assertRaises(P.ProvisionError):
                 P.start_daemon(self.member, bad, switch=False, sagebrush=self.sagebrush)
         self.assertEqual(self.runs(), [])
-        P.start_daemon(self.member, bytearray(b"x" * P.TOKEN_MAX), switch=False, sagebrush=self.sagebrush).kill()
+        p = P.start_daemon(self.member, bytearray(b"x" * P.TOKEN_MAX), switch=False, sagebrush=self.sagebrush)
+        self.procs.append(p)
 
     def test_as_the_member_in_production(self):
         seen = {}
@@ -206,18 +260,32 @@ class TestOutcomes(Base):
             proc, rid = self.provision()
             self.assertEqual(rid, "r2", code)
             self.assertEqual([r["token"] for r in self.runs()], [(TOKEN + b"0").decode(), (TOKEN + b"1").decode()])
-            self.assertEqual(self.reported, ["r2"])
+            self.assertEqual(self.reported, [(2, "r2")])
+            # (the next request says why, in the contract's own word)
+            self.assertEqual(self.fetched, [None, (1, {10: "refused", 11: "unknown", 13: "token-used"}[code])])
 
-    def test_after_max_tokens_the_machine_is_replaced(self):
+    def test_the_outcome_words_are_the_contracts(self):
+        self.assertEqual(P.FRESH_TOKEN, ("refused", "unknown", "token-used"))  # (AGENT_PROVISION_FAILURES)
+        self.assertEqual({c: P.OUTCOMES[c] for c in (10, 11, 13)}, {10: "refused", 11: "unknown", 13: "token-used"})
+
+    def test_after_max_tokens_the_last_failure_is_reported_and_the_machine_replaced(self):
         self.script([{"exit": 10}, {"exit": 13}, {"exit": 11}, {"enroll": "r9"}])
         with self.assertRaises(P.ReplaceMachine):
-            self.provision(n_tokens=5)
+            self.provision(n_tokens=3)  # (the fourth request is control's invalidState)
         self.assertEqual(len(self.runs()), P.MAX_TOKENS)
+        self.assertEqual(self.fetched, [None, (1, "refused"), (2, "token-used"), (3, "unknown")])
         self.assertEqual(self.reported, [])
+
+    def test_a_mint_past_the_limit_is_never_used(self):
+        self.script([{"exit": 10}, {"exit": 10}, {"exit": 10}, {"enroll": "r9"}])
+        with self.assertRaises(P.ReplaceMachine):
+            self.provision(n_tokens=4)  # (control answering a fourth token anyway)
+        self.assertEqual(len(self.runs()), P.MAX_TOKENS)
+        self.assertEqual(bytes(self.issued[3]), bytes(len(self.issued[3])))
 
     def test_other_exits_are_final(self):
         for code, outcome in ((2, "usage"), (3, "revoked"), (4, "replaced"), (12, "runtime"), (0, "stopped"),
-                              (7, "unknown")):
+                              (7, "unexpected-exit")):
             self.setUp()
             self.script([{"exit": code}, {"enroll": "r2"}])
             with self.assertRaises(P.ProvisionError) as e:
@@ -259,10 +327,88 @@ class TestOutcomes(Base):
             self.provision()
         self.assertGone()
 
-    def assertGone(self):
-        pid = self.runs()[-1]["pid"]
-        with self.assertRaises(ProcessLookupError):  # (stopped and reaped, not left running)
-            os.kill(pid, 0)
+    def test_a_lost_ack_is_retried_against_the_same_daemon(self):
+        calls = []
+
+        def flaky(handoff, rid):
+            calls.append((handoff, rid))
+            if len(calls) < P.REPORT_TRIES:
+                raise RuntimeError("network")
+        proc, rid = self.provision(report_remote=flaky)
+        self.assertEqual(calls, [(1, "r1")] * P.REPORT_TRIES)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIsNone(proc.poll())
+
+    def test_an_ack_that_never_lands_stops_the_daemon(self):
+        def down(handoff, rid):
+            raise RuntimeError("network")
+        with self.assertRaises(RuntimeError):
+            self.provision(report_remote=down)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertGone()
+
+    def test_any_error_after_the_start_stops_the_daemon(self):
+        def boom(proc, timeout):
+            deadline = time.monotonic() + 10
+            while not self.runs() and time.monotonic() < deadline:  # (the daemon has started and read its token)
+                time.sleep(0.05)
+            raise OSError("boom")
+        with mock.patch.object(P, "wait_enrolled", boom):
+            with self.assertRaises(OSError):
+                self.provision()
+        self.assertGone()
+
+
+
+class TestNoOtherMemberProcess(Base):
+    """SEC #155 S1: another process of the member's uid could read the token through /proc/<daemon>/fd/<N>."""
+
+    def test_a_member_process_before_the_handoff_refuses_it(self):
+        with self.assertRaises(P.ProvisionError) as e:
+            self.provision(processes=lambda uid: [(4242, 4242)])
+        self.assertEqual(e.exception.outcome, "member-process")
+        self.assertEqual(self.fetched, [])  # (no token asked for, no daemon started)
+        self.assertEqual(self.runs(), [])
+
+    def test_one_outside_the_daemons_session_after_enrollment_fails_it(self):
+        seen = []
+
+        def processes(uid):
+            seen.append(uid)
+            return [] if len(seen) == 1 else [(self.runs()[-1]["pid"], self.runs()[-1]["pid"]), (4242, 4242)]
+        with self.assertRaises(P.ProvisionError) as e:
+            self.provision(processes=processes)
+        self.assertEqual(e.exception.outcome, "member-process")
+        self.assertEqual(seen, [os.getuid(), os.getuid()])
+        self.assertEqual(self.reported, [])
+        self.assertGone()
+
+    def test_the_daemons_own_session_is_fine(self):
+        def processes(uid):
+            runs = self.runs()
+            return [(r["pid"], r["pid"]) for r in runs]
+        self.assertEqual(self.provision(processes=processes)[1], "r1")
+
+    def test_the_scan_reads_every_uid_and_the_session(self):
+        root = tempfile.mkdtemp(prefix="sbgpu-proc-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", root])
+
+        def proc(pid, uids, sid, name="sh"):
+            os.makedirs(os.path.join(root, str(pid)))
+            with open(os.path.join(root, str(pid), "status"), "w") as f:
+                f.write("Name:\t%s\nUid:\t%s\nGid:\t0\t0\t0\t0\n" % (name, "\t".join(map(str, uids))))
+            with open(os.path.join(root, str(pid), "stat"), "w") as f:
+                f.write("%d (%s) S 1 %d %d 0 -1\n" % (pid, name, sid, sid))
+        proc(10, (1001, 1001, 1001, 1001), 10)
+        proc(11, (0, 0, 1001, 0), 11)  # (saved uid only: it can become the member)
+        proc(12, (0, 0, 0, 1001), 12, name="a) b")  # (filesystem uid, and a name with ") " in it)
+        proc(13, (0, 0, 0, 0), 13)
+        proc(14, (10010, 10010, 10010, 10010), 14)  # (not a prefix match)
+        os.makedirs(os.path.join(root, "15"))  # (gone meanwhile: no files)
+        os.makedirs(os.path.join(root, "self"))
+        self.assertEqual(sorted(P.member_processes(1001, root)), [(10, 10), (11, 11), (12, 12)])
+        mine = P.member_processes(os.getuid())
+        self.assertIn((os.getpid(), os.getsid(0)), mine)
 
 
 class TestStatusAndDrain(Base):
@@ -271,7 +417,7 @@ class TestStatusAndDrain(Base):
               "last_saved_to_cloud": None, "local_only": {"files": 0, "bytes": 0}, "kernels": [], "draining": False}
 
     def test_status_and_dirty_bytes(self):
-        json.dump(self.STATUS, open(os.path.join(self.home, "status.json"), "w"))
+        write_json(os.path.join(self.home, "status.json"), self.STATUS)
         st = P.status(self.member, switch=False, sagebrush=self.sagebrush)
         self.assertEqual(st["remote_id"], "r1")
         self.assertEqual(P.dirty_bytes(st), 1300)
@@ -292,6 +438,33 @@ class TestStatusAndDrain(Base):
         self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.sagebrush))
         self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.home + "/missing"))
 
+    def test_output_is_read_bounded_and_the_child_killed(self):
+        """SEC #155 S2: never more than limit + 1 bytes held, however much the child writes."""
+        held = []
+        real = os.read
+
+        def counting(fd, n):
+            data = real(fd, n)
+            held.append(len(data))
+            return data
+        flood = [sys.executable, "-c", "import os\nwhile True: os.write(1, b'x' * 65536)"]
+        with mock.patch.object(P.os, "read", counting):
+            started = time.monotonic()
+            self.assertIsNone(P._run_bounded(flood, {}, 1024, 10))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertLessEqual(sum(held), 1025)
+
+    def test_a_late_or_failing_child_is_none_and_reaped(self):
+        started = time.monotonic()
+        self.assertIsNone(P._run_bounded([sys.executable, "-c", "import time; time.sleep(60)"], {}, 1024, 0.5))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIsNone(P._run_bounded([sys.executable, "-c", "print('x'); raise SystemExit(3)"], {}, 1024, 5))
+        self.assertEqual(P._run_bounded([sys.executable, "-c", "print('ok')"], {}, 1024, 5), b"ok\n")
+        self.assertEqual(P._run_bounded([sys.executable, "-c", "import sys; sys.stdout.write('x' * 1024)"], {}, 1024, 5),
+                         b"x" * 1024)
+        self.assertIsNone(P._run_bounded([sys.executable, "-c", "import sys; sys.stdout.write('x' * 1025)"], {}, 1024, 5))
+        self.assertIsNone(P._run_bounded(["/nonexistent/sagebrush"], {}, 1024, 5))
+
     def test_the_reserve_matches_the_ledgers(self):
         self.assertEqual(P.final_save_reserve_seconds(0), 60)
         self.assertEqual(P.final_save_reserve_seconds(1), 61)
@@ -303,17 +476,18 @@ class TestStatusAndDrain(Base):
 
     def test_drain_within_the_reserve_then_stop(self):
         proc, _ = self.provision()
-        json.dump({"left": {"pending_saves": [], "pending_sync": {"files": 0, "bytes": 0}}},
-                  open(os.path.join(self.home, "drain.json"), "w"))
+        write_json(os.path.join(self.home, "drain.json"),
+                   {"left": {"pending_saves": [], "pending_sync": {"files": 0, "bytes": 0}}})
         left, code = P.drain(self.member, proc, 40_000_000, switch=False, sagebrush=self.sagebrush, grace=2)
         self.assertEqual(left["pending_sync"], {"files": 0, "bytes": 0})
         self.assertEqual(code, 0)
-        argv, = [json.loads(l) for l in open(os.path.join(self.home, "drain.log"))]
+        with open(os.path.join(self.home, "drain.log")) as f:
+            argv, = [json.loads(l) for l in f]
         self.assertEqual(argv, ["remote", "drain", "--timeout", str(62 - 4), "--json"])
 
     def test_a_drain_that_overruns_is_cut_and_the_daemon_still_stopped(self):
         proc, _ = self.provision()
-        json.dump({"left": {}, "sleep": 30}, open(os.path.join(self.home, "drain.json"), "w"))
+        write_json(os.path.join(self.home, "drain.json"), {"left": {}, "sleep": 30})
         with mock.patch.object(P, "final_save_reserve_seconds", lambda d: 3):
             started = time.monotonic()
             left, code = P.drain(self.member, proc, 0, switch=False, sagebrush=self.sagebrush, grace=1)
