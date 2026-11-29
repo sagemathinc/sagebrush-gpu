@@ -3412,5 +3412,47 @@
   "old": "{ printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
   "new": "printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
   "note": "the gatefile timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return ipaddress.ip_address(u.hostname).is_loopback",
+  "new": "        return True",
+  "note": "local machine: any host is loopback"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not loopback(url):\n        raise ControlError(None, \"local mode talks to a loopback control plane only\")\n",
+  "new": "",
+  "note": "local machine: the transport refuses nothing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not loopback(control_url):\n        return EXIT_USAGE\n",
+  "new": "",
+  "note": "local machine: run takes any control"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if u.scheme not in (\"http\", \"https\") or not u.hostname or u.username or u.password:",
+  "new": "    if u.scheme not in (\"http\", \"https\") or not u.hostname:",
+  "note": "local machine: credentials in the URL accepted"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    child.kill(\"SIGTERM\");\n    const timer",
+  "new": "    const timer",
+  "note": "local machine: terminate sends no SIGTERM"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    if (!pin) {\n",
+  "new": "    if (false) {\n",
+  "note": "local machine: a pod without a pin started"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()] };",
+  "new": "  return { onCreate, onTerminate: (_p: LocalPodEvent) => {}, stopAll, running: () => [...running.keys()] };",
+  "note": "local machine: terminate does nothing"
  }
 ]
