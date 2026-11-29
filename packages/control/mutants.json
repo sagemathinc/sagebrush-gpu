@@ -9087,8 +9087,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    const expiresMs = now + STORAGE_CREDENTIAL_TTL_MS;",
-  "new": "    const expiresMs = now + 2 * STORAGE_CREDENTIAL_TTL_MS;",
+  "old": "    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;",
+  "new": "    const expiresMs = mintedMs + 2 * STORAGE_CREDENTIAL_TTL_MS;",
   "note": "the answered expiry past the credential's"
  },
  {
@@ -9135,8 +9135,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const expiresMs",
-  "new": "    const expiresMs",
+  "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const cred",
+  "new": "    const cred",
   "note": "a repeat mints before it's refused"
  },
  {
@@ -9153,8 +9153,20 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n      throw refused",
+  "old": "      if (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs)) throw TOO_SOON();\n      throw refused",
   "new": "      throw refused",
   "note": "a lost race answered invalidState"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const mintedMs = Math.max(now, deps.now());",
+  "new": "    const mintedMs = now;",
+  "note": "a slow mint recorded as of before it ran"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      purpose: purpose as StoragePurpose,",
+  "new": "      purpose: \"restore\",",
+  "note": "the answered purpose not the asked one"
  }
 ]

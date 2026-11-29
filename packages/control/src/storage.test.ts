@@ -86,7 +86,7 @@ test("restore and save: the member's own prefix, the purpose's actions, 15 minut
   );
   for (const k of ["accessKeyId", "secretAccessKey", "sessionToken"]) assert.equal(typeof r.json[k], "string", k);
   const s = await ask(m.token, { incarnation: 1, purpose: "save" });
-  assert.deepEqual([s.status, s.json.actions, s.json.prefix], [200, ["get", "head", "list", "put"], prefix]);
+  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put"], prefix]);
   // (what the mint was asked for: the member's prefix, exactly the purpose's actions, 15 minutes)
   assert.deepEqual(asked, [
     { prefix, actions: ["get", "head"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
@@ -102,6 +102,17 @@ test("restore and save: the member's own prefix, the purpose's actions, 15 minut
   // (another member's machine gets their own prefix)
   const n = await machine();
   assert.equal((await ask(n.token, { incarnation: 1, purpose: "save" })).json.prefix, storagePrefix(w.projectId, n.memberId));
+});
+
+test("a slow mint (two minutes): recorded and answered from when it returned, so the record's window covers the credential's", async () => {
+  await setup(storage({ during: async () => {
+    w.clock.t += 120_000;
+  } }));
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.expiresAt, new Date(T0 + 120_000 + STORAGE_CREDENTIAL_TTL_MS).toISOString());
+  assert.deepEqual((await mints()).map((x) => [x.minted_ms, x.expires_ms]), [[T0 + 120_000, T0 + 120_000 + STORAGE_CREDENTIAL_TTL_MS]]);
 });
 
 test("refusals, nothing minted or recorded: a final save (not yet), another incarnation, a state without the purpose, a bad body", async () => {

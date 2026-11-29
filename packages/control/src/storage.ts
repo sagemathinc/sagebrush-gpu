@@ -103,8 +103,10 @@ export const STORAGE_HANDLERS: Handlers = {
     // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
     // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
     if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
-    const expiresMs = now + STORAGE_CREDENTIAL_TTL_MS;
     const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });
+    // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
+    const mintedMs = Math.max(now, deps.now());
+    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;
     // (recorded before it's answered, and only while the machine is still as read: a stop marked
     // meanwhile writes nothing and answers invalidState)
     const recorded = await deps.db.batch([
@@ -114,11 +116,11 @@ export const STORAGE_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)
            AND NOT EXISTS (${LIVE_MINT})`,
-        c.mch, incarnation, purpose, cred.accessKeyId, now, expiresMs, c.mch, incarnation, m.state, c.mch, incarnation, purpose, now + RENEW_WITHIN_MS,
+        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
     if (recorded[0]?.changes !== 1) {
-      if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
+      if (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs)) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
     }
     const out: AgentStorageCredentialsResponse = {
