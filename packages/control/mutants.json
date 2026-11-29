@@ -9243,8 +9243,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "(l.outcome IS NULL OR (l.mode = 'container' AND l.outcome IN",
-  "new": "(l.outcome IS NULL OR (l.outcome IN",
+  "old": "(l.outcome IS NULL AND m.state = 'starting') OR (l.mode = 'container' AND l.outcome IN",
+  "new": "(l.outcome IS NULL AND m.state = 'starting') OR (l.outcome IN",
   "note": "VMs fill the stop-all batch"
  },
  {
@@ -9264,5 +9264,11 @@
   "old": "       (SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,",
   "new": "       0 AS spent_provider,",
   "note": "provider cost spent dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome IS NULL AND m.state = 'starting') OR",
+  "new": "(l.outcome IS NULL) OR",
+  "note": "legacy machines past starting fill the stop-all batch"
  }
 ]

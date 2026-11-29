@@ -291,6 +291,26 @@ test("view: why it stopped, from the launch's reason and who asked; why it never
   );
 });
 
+test("stop-all: machines admitted before launches existed, past starting, never fill the batch (a full batch of them, then a container)", async () => {
+  const a = await person(w, "legacy@example.com", "member");
+  const staff = await person(w, "staff@example.com", "assistant");
+  const alloc = await allocOf(a.memberId);
+  // (ids that sort before any random one, so they'd take the whole first batch)
+  const ids = Array.from({ length: STOP_ALL_BATCH }, (_, i) => `mch_${String(i).padStart(20, "0")}`);
+  await w.db.batch(ids.map((id) => stmt(
+    `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+     VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'running', 1, ?)`,
+    `m:${w.projectId}:${a.memberId}`, id, w.projectId, alloc, a.memberId, T0,
+  )));
+  const target = await machine(a.memberId, "enrolled");
+  assert.ok(ids.every((id) => id < target));
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(r.json.stopping, [target]);
+  assert.equal(await stateOf(target), "stopping");
+  assert.equal(await stateOf(ids[0]!), "running", "a legacy machine is left as it is");
+});
+
 test("stop-all: a batch at a time, VMs never filling it; the next call carries on", async () => {
   const a = await person(w, "a@example.com", "member");
   const staff = await person(w, "s@example.com", "assistant");

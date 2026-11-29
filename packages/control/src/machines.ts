@@ -257,10 +257,12 @@ export const MACHINE_HANDLERS: Handlers = {
     const { db, now } = ctx.deps;
     const skip = !saveFlag(ctx);
     const projectId = ctx.params.projectId as string;
-    // (the live machines a stop can mark: VMs are left out here, so they never fill a batch)
+    // (only the live machines a stop can mark, so the rest never fill a batch: a start with no launch yet,
+    // or a container launch in a markable outcome; VMs, and a machine admitted before launches existed that
+    // is past starting, are left out)
     const rows = await db.all<Row>(
       `${SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND (l.outcome IS NULL OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
+         AND ((l.outcome IS NULL AND m.state = 'starting') OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
       [projectId, STOP_ALL_BATCH],
     );
     const stopping: string[] = [];
