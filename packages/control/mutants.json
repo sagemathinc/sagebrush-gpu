@@ -4184,24 +4184,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (held.length === 0) return false;\n  try {",
-  "new": "  return false;\n  try {",
-  "note": "held ids dropped when no claim is won"
- },
- {
-  "file": "src/container.ts",
-  "old": "    );\n    return false;\n  } catch {\n    // (nothing durable",
-  "new": "    );\n  } catch {\n    // (nothing durable",
-  "note": "a handed-over pod also ended unrecorded"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
-  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
-  "note": "a failed claim taken for a won one"
- },
- {
-  "file": "src/container.ts",
   "old": "    if (p) await withDeadline(() => p.terminate(id), undefined);\n    const s = p ?",
   "new": "    const s = p ?",
   "note": "a held pod left up when nothing is writable"
@@ -9060,6 +9042,24 @@
   "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
   "new": "",
   "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (held.length === 0) return false;\n  try {",
+  "new": "  return false;\n  try {",
+  "note": "held ids dropped when no claim is won"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    );\n    return false;\n  } catch {\n    // (nothing durable",
+  "new": "    );\n  } catch {\n    // (nothing durable",
+  "note": "a handed-over pod also ended unrecorded"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
+  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
+  "note": "a failed claim taken for a won one"
  },
  {
   "file": "src/container.ts",
