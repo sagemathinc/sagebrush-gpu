@@ -8,12 +8,12 @@
 // A stop (container mode, the only launch path) marks the machine's live launch to terminate
 // (member-stop), in one batch with the machine leaving running (stopMachineStmt, #102) and the
 // record of who asked: the container watchdog then revokes and ends the pod. A machine admitted
-// but with no launch intent yet is failed at once (abandonStart). A machine already ending or
+// but with no launch intent yet is failed at once (while there's still none). A machine already ending or
 // ended answers as it is. There is no save before the stop yet (the agent has no save protocol):
 // work not saved by then is lost.
 
 import {
-  entrySplit,
+  priceSplit,
   isProviderId,
   projectRoleAtLeast,
   toIso,
@@ -29,7 +29,6 @@ import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { exactSum } from "./projects.ts";
-import { abandonStart } from "./start.ts";
 
 /** Machines a page, at most. */
 export const MACHINES_PAGE_SIZE = 100;
@@ -136,7 +135,8 @@ export function machineView(r: Row): Machine {
     gpuCount: r.gpu_count,
     provider: isProviderId(r.provider) ? r.provider : "runpod",
     dataCenter: r.data_center,
-    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : entrySplit(r.rate, 3600, r.margin_bps),
+    // (a rate is already per hour: split it as it is, never through seconds, which could pass the safe range)
+    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : priceSplit(r.rate, r.margin_bps),
     state: r.state,
     incarnation: r.incarnation,
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
@@ -197,8 +197,17 @@ function saveFlag(ctx: Ctx): boolean {
 export async function stopOne(db: Db, r: Row, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
   if (!LIVE.includes(r.state) || r.outcome === "terminate" || r.outcome === "terminated") return false;
   if (r.outcome === null) {
-    // admitted, but no launch intent yet: it never launches (its liability is released)
-    return r.state === "starting" ? abandonStart(db, r.id, r.incarnation) : false;
+    // admitted, but no launch intent yet: it never launches (its liability is released), only while
+    // there's still no intent; one recorded meanwhile is stopped as a launch, re-read
+    if (r.state !== "starting") return false;
+    const abandoned = await db.run(
+      `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)`,
+      [r.id, r.incarnation, r.id, r.incarnation],
+    );
+    if (abandoned.changes === 1) return true;
+    const now = (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [r.id]))[0];
+    return now !== undefined && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
   }
   if (r.launch_mode !== "container") throw new HttpError("invalidState", "this machine can't be stopped here yet");
   try {

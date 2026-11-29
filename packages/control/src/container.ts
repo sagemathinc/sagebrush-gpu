@@ -292,8 +292,8 @@ async function endCleanup(env: ContainerEnv, p: ContainerProvider, r: ContainerR
  * The machine's half of the revocation, for every batch that marks a container launch to
  * terminate: a running or saving machine moves to stopping at that incarnation, only while its
  * container launch there is ending (after the mark, in the same batch). A starting machine is
- * left as it is (the start path's helper fails it when the launch is terminated), and so is a
- * VM's, or a machine that moved on.
+ * left as it is until its launch is confirmed terminated (that batch fails it, releasing its
+ * liability), and so is a VM's, or a machine that moved on.
  */
 export function stopMachineStmt(machineId: string, incarnation: number): Stmt {
   return {
@@ -389,6 +389,8 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
         params: [at, r.machine_id, r.incarnation],
       },
       { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },
+      // (a launch ended before it enrolled: its machine never ran, and fails at that incarnation)
+      { sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'`, params: [r.machine_id, r.incarnation] },
       ...closeAccrual(r.machine_id, r.incarnation, at),
     ]);
   }

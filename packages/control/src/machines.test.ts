@@ -7,6 +7,8 @@ import { entrySplit, newId, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, startFailureOf, stopReasonOf } from "./machines.ts";
+import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
+import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
 
 let w: World;
@@ -187,7 +189,7 @@ test("stop: staff may stop any machine (the manager's stop); skipping the save n
   assert.deepEqual((await stops(id2)).map((x) => ({ ...x })), [{ by_staff: 1, skip_save: 1 }]);
 });
 
-test("stop: a start admitted but never launched fails at once (its liability released); one being created is marked, and stays starting until it ends", async () => {
+test("stop: a start admitted but never launched fails at once (its liability released); one being created is marked, and fails once the watchdog ends it", async () => {
   const a = await person(w, "a@example.com", "member");
   const admitted = await machine(a.memberId, "admitted");
   const r = await stop(a.cookie, admitted);
@@ -196,11 +198,67 @@ test("stop: a start admitted but never launched fails at once (its liability rel
   const creating = await machine(a.memberId, "creating");
   await stop(a.cookie, creating);
   assert.deepEqual(await launchOf(creating), { outcome: "terminate", terminate_reason: "member-stop" });
-  assert.equal(await stateOf(creating), "starting", "option (i): the terminated batch fails it");
-  // once ended, it never ran: no save was lost, and it isn't a start failure (a person stopped it)
-  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 5000, creating), stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, creating)]);
+  assert.equal(await stateOf(creating), "starting", "until its launch is confirmed ended");
+  // the container watchdog ends it (the provider shows no pod with its name): the terminated batch
+  // fails the machine, so its liability is released; it never ran, so no save was lost, and it isn't
+  // a start failure (a person stopped it)
+  w.clock.t = T0 + 5000;
+  const noPods: ContainerProvider = {
+    async launch() { throw new Error("no launch here"); },
+    async status(id) { return { provider: "runpod", providerMachineId: id, machineId: null, parsedName: null, state: "terminated" } as unknown as ProviderMachineStatus; },
+    async terminate() {},
+    async listMachines() { return []; },
+  };
+  await runContainerWatchdog({ installation: "test", db: w.db, clock: () => w.clock.t, provider: noPods, expect: { image: "i", launcher: ["l"], bootEnv: "B" }, randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0 });
+  assert.deepEqual(await launchOf(creating), { outcome: "terminated", terminate_reason: "member-stop" });
+  assert.equal(await stateOf(creating), "failed");
   const v = (await call(w, "GET", `/v1/machines/${creating}`, { cookie: a.cookie })).json as unknown as Machine;
-  assert.deepEqual([v.state, v.stopReason, v.finalSaveIncomplete, v.startFailure, v.startedAt], ["failed", "user", false, null, null]);
+  assert.deepEqual([v.state, v.stopReason, v.finalSaveIncomplete, v.startFailure, v.startedAt, v.stoppedAt], ["failed", "user", false, null, null, new Date(T0 + 5000).toISOString()]);
+});
+
+test("stop: a launch intent recorded between the stop's read and its write is stopped as a launch (one mark, one record), for one stop and for stop-all", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  for (const route of ["one", "all"] as const) {
+    const id = await machine(a.memberId, "admitted");
+    const real = w.deps.db;
+    let landed = false;
+    w.deps.db = {
+      ...real,
+      async run(sql, p) {
+        // (the intent commits just before the stop's abandon, which then finds it)
+        if (!landed && sql.includes("UPDATE machines SET state = 'failed'")) {
+          landed = true;
+          await real.batch([
+            stmt(
+              `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
+               VALUES (?, 1, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`,
+              id, H, T0, T0,
+            ),
+            stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 1, 1000000, 3000)`, id),
+          ]);
+        }
+        return real.run(sql, p);
+      },
+    };
+    const r = route === "one" ? await stop(a.cookie, id) : await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+    w.deps.db = real;
+    assert.ok(landed, route);
+    assert.equal(r.res.status, 200, route);
+    assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "member-stop" }, route);
+    assert.equal(await stateOf(id), "starting", `${route}: until its launch is confirmed ended`);
+    assert.equal((await stops(id)).length, 1, route);
+    if (route === "all") assert.ok((r.json.stopping as string[]).includes(id));
+  }
+});
+
+test("view: a legacy machine's hourly price from its accrual's rate, exact at a rate whose seconds would pass the safe range", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "none", { legacy: true });
+  await w.db.batch(openAccrual(id, { incarnation: 1, provider: "runpod", providerCostPerHour: 3_000_000_000_000, marginBps: 3000, startMs: T0 + 1000 }));
+  const r = await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual((r.json as unknown as Machine).pricePerHour, { providerCost: 3_000_000_000_000, margin: 900_000_000_000, total: 3_900_000_000_000 });
 });
 
 test("stop: a launch another mark ended first is left as it is (no second mark, no record); a VM is refused; an ended machine answers as it is", async () => {

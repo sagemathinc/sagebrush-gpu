@@ -9129,8 +9129,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : entrySplit(r.rate, 3600, r.margin_bps),",
-  "new": "    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : entrySplit(r.rate, 3600, 0),",
+  "old": "priceSplit(r.rate, r.margin_bps),",
+  "new": "priceSplit(r.rate, 0),",
   "note": "price without margin"
  },
  {
@@ -9177,8 +9177,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return r.state === \"starting\" ? abandonStart(db, r.id, r.incarnation) : false;",
-  "new": "    return false;",
+  "old": "    if (abandoned.changes === 1) return true;",
+  "new": "    if (abandoned.changes === 1) return false;",
   "note": "an admitted start not abandoned"
  },
  {
@@ -9270,5 +9270,29 @@
   "old": "(l.outcome IS NULL AND m.state = 'starting') OR",
   "new": "(l.outcome IS NULL) OR",
   "note": "legacy machines past starting fill the stop-all batch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)`,",
+  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "note": "a stop's abandon fails a machine whose intent just landed"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return now !== undefined && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;",
+  "new": "    return false;",
+  "note": "an intent landed mid-stop left running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "priceSplit(r.rate, r.margin_bps),",
+  "new": "priceSplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
+  "note": "the hourly price through seconds"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      { sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'`, params: [r.machine_id, r.incarnation] },\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
  }
 ]
