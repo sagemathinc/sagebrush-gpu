@@ -4533,5 +4533,11 @@
   "old": "return m.startFailure ? \"Didn't start\" : \"Failed\";",
   "new": "return m.startFailure && m.startFailure !== \"providerRefused\" ? \"Didn't start\" : \"Failed\";",
   "note": "a provider refusal labelled Failed"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "${m.startFailure ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
+  "new": "${m.startFailure === \"createDeadline\" || m.startFailure === \"podExited\" ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
+  "note": "the card explains only the two older start failures"
  }
 ]
