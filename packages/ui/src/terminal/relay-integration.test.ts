@@ -159,8 +159,11 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
   assert.equal(body.length, n, "the payload's length");
   assert.equal(body.replace(/A/g, ""), "", "the payload is A's only");
-  // and right after the end mark, its own line end and nothing of the payload
-  assert.match(p.text.slice(end + mark.length, end + mark.length + 2), /^\r?\n/, "the end mark's line end follows it directly");
+  // and right after the end mark, its own line end, the same as the one before it (CR LF where the PTY maps
+  // newlines), however it's framed
+  const nl = payload.endsWith("\r\n") ? "\r\n" : "\n";
+  await p.until("the end mark's line end", () => p.text.length >= end + mark.length + nl.length);
+  assert.equal(p.text.slice(end + mark.length, end + mark.length + nl.length), nl, "the end mark's line end follows it directly");
   // A page that didn't ack the relay's receipts would have been closed 1013 past 1 MiB.
   assert.deepEqual(p.failures(), []);
   assert.equal(p.status.kind, "live");
@@ -169,6 +172,8 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   assert.equal(p.text.indexOf(start), from, "one start mark, to the end");
   assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark, to the end");
   assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark, to the end");
+  // nor any of the payload after its end (a prompt's own A's are a few at most)
+  assert.doesNotMatch(p.text.slice(end), /A{16}/, "no payload after the end mark, to the end");
 });
 
 test("3. terminal credit: a slow screen pauses the shell's output at the high-water mark, and acks resume it with no loss", async () => {
