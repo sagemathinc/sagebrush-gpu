@@ -119,10 +119,10 @@ test("the demo seed: a repeat after an idle stretch (the machine stopped, then r
   assert.deepEqual({ ...billed[0] }, { n: 96, through: now + 1441 * MIN });
 });
 
-test("the demo seed: a repeat after 400 idle days completes (crossing them takes hundreds of runs), never throwing once caught up", async () => {
+test("the demo seed: a repeat after 3,699 idle days completes on the bound's last moving run, then its settling run (never throwing once caught up)", async () => {
   const db = sqliteDb();
   await seedDemo(db, NOW);
-  const idle = 400 * 1440 * MIN;
+  const idle = 3699 * 1440 * MIN;
   await db.batch([
     stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, now + idle + 1440 * MIN, DEMO.projectId),
     ...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
