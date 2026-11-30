@@ -9282,5 +9282,11 @@
   "old": "priceSplit(r.rate, r.margin_bps),",
   "new": "priceSplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
   "note": "the hourly price through seconds"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
  }
 ]
