@@ -159,10 +159,16 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
   assert.equal(body.length, n, "the payload's length");
   assert.equal(body.replace(/A/g, ""), "", "the payload is A's only");
+  // and right after the end mark, its own line end and nothing of the payload
+  assert.match(p.text.slice(end + mark.length, end + mark.length + 2), /^\r?\n/, "the end mark's line end follows it directly");
   // A page that didn't ack the relay's receipts would have been closed 1013 past 1 MiB.
   assert.deepEqual(p.failures(), []);
   assert.equal(p.status.kind, "live");
   await p.finish();
+  // (and once the shell has exited, still each mark once: nothing was replayed as the session ended)
+  assert.equal(p.text.indexOf(start), from, "one start mark, to the end");
+  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark, to the end");
+  assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark, to the end");
 });
 
 test("3. terminal credit: a slow screen pauses the shell's output at the high-water mark, and acks resume it with no loss", async () => {
