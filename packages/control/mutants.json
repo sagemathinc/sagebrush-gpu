@@ -9105,14 +9105,14 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
-  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL)\n           AND NOT EXISTS",
+  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
   "note": "the record's state guard dropped"
  },
  {
   "file": "src/storage.ts",
-  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
-  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)\n           AND NOT EXISTS",
+  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
   "note": "the record's guard ignores a stop's mark"
  },
  {
