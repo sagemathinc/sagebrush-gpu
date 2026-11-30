@@ -9129,8 +9129,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "if (cmd.done_ms !== null || r.state === \"saving\") return json(200, OK);",
-  "new": "if (cmd.done_ms !== null) return json(200, OK);",
+  "old": "    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") {}",
   "note": "a progress report closes the command"
  },
  {
@@ -9147,8 +9147,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "if (r.commandId === null) return json(200, OK);",
-  "new": "if (r.commandId === null) throw new HttpError(\"invalidState\", \"no command\");",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      if (future) throw BAD();\n      throw new HttpError(\"invalidState\", \"no command\");",
   "note": "a periodic report refused"
  },
  {
@@ -9204,5 +9204,35 @@
   "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
   "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
   "note": "another incarnation's command taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();",
+  "new": "  if (s.lastSavedAt !== null && typeof s.lastSavedAt !== \"string\") throw BAD();",
+  "note": "lastSavedAt in any format"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const future = r.lastSavedMs !== null && r.lastSavedMs > now + SKEW_MS;",
+  "new": "const future = false;",
+  "note": "no slack bound on lastSavedAt"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      return json(200, OK);",
+  "note": "no slack bound without a command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future) throw BAD();\n    if (cmd.done_ms !== null) return json(200, OK);",
+  "note": "the slack checked before a closed command's replay"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (future) throw BAD();\n    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") return json(200, OK);",
+  "note": "no slack bound on an open command"
  }
 ]

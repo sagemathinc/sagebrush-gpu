@@ -156,6 +156,9 @@ test("save-status refusals (D1): another machine's command or another incarnatio
     [{ state: "done" }, "a state outside the contract's"],
     [{ state: "saving", progress: { bytesDone: 5, bytesTotal: 4 } }, "progress past its total"],
     [{ extra: 1 }, "an extra field"],
+    [{ snapshotId: newId("snapshot"), lastSavedAt: "-000001-01-01T00:00:00.000Z" }, "a lastSavedAt outside the contract's time format (an expanded year)"],
+    [{ snapshotId: newId("snapshot"), lastSavedAt: "2026-02-30T00:00:00.000Z" }, "an impossible date"],
+    [{ snapshotId: newId("snapshot"), lastSavedAt: new Date(T0 + 30_001).toISOString() }, "a save past the clocks' slack"],
   ] as const) {
     const x = await status(m.token, mine, save as Record<string, unknown>);
     assert.deepEqual([x.status, x.json.error?.code], [400, "badRequest"], label);
@@ -165,9 +168,26 @@ test("save-status refusals (D1): another machine's command or another incarnatio
   assert.deepEqual(await row(mine), { delivered_ms: null, done_ms: null, outcome: null, error: null, snapshot_id: null });
 });
 
+test("save-status: a replay on a closed command is ok even once control's clock has stepped back past the slack; an open one is refused", async () => {
+  const m = await machine();
+  const id = await command(m.id);
+  const at = new Date(T0 + 30_000).toISOString();
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot"), lastSavedAt: at })).status, 200, "at the slack's edge");
+  const closed = await row(id);
+  w.clock.t = T0 - 1;
+  const replay = await status(m.token, id, { snapshotId: newId("snapshot"), lastSavedAt: at });
+  assert.deepEqual([replay.status, replay.json], [200, { ok: true }], JSON.stringify(replay.json));
+  assert.deepEqual(await row(id), closed, "nothing changes");
+  const open = await command(m.id, "stop-after-save");
+  assert.equal((await status(m.token, open, { snapshotId: newId("snapshot"), lastSavedAt: at })).status, 400);
+  assert.equal((await row(open)).done_ms, null);
+  w.clock.t = T0;
+});
+
 test("save-status with no command (a periodic save, or the best effort on SIGTERM): ok, nothing closed", async () => {
   const m = await machine();
   const save = await command(m.id);
+  assert.equal((await status(m.token, null, { snapshotId: newId("snapshot"), lastSavedAt: new Date(T0 + 30_001).toISOString() })).status, 400, "a save past the clocks' slack");
   assert.deepEqual((await status(m.token, null, { snapshotId: newId("snapshot") })).json, { ok: true });
   assert.deepEqual((await status(m.token, null, { state: "failed", error: "deadline" })).json, { ok: true });
   assert.equal((await row(save)).done_ms, null);

@@ -11,7 +11,7 @@
 // - A report with no command (a periodic save, or the best effort on SIGTERM) is accepted and changes
 //   nothing here: the heartbeat's own save field is the machine's record of it.
 
-import { isId, toIso, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
+import { isId, isIsoTime, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -58,20 +58,17 @@ interface Report {
   state: "idle" | "saving" | "failed";
   snapshotId: string | null;
   error: SaveFailure | null;
+  lastSavedMs: number | null;
 }
 
 /** AgentSaveStatusRequest in its exact shape, at the token's incarnation; anything else is a 400. */
-function parse(b: unknown, inc: number, nowMs: number): Report {
+function parse(b: unknown, inc: number): Report {
   if (!exactKeys(b, "commandId,incarnation,save") || b.incarnation !== inc) throw BAD();
   if (b.commandId !== null && !isId("command", b.commandId)) throw BAD();
   const s = b.save;
   if (!exactKeys(s, "error,lastSavedAt,progress,snapshotId,state")) throw BAD();
   if (s.state !== "idle" && s.state !== "saving" && s.state !== "failed") throw BAD();
-  if (s.lastSavedAt !== null) {
-    if (typeof s.lastSavedAt !== "string" || s.lastSavedAt.length > 40) throw BAD();
-    const ms = Date.parse(s.lastSavedAt);
-    if (!Number.isSafeInteger(ms) || toIso(ms) !== s.lastSavedAt || ms > nowMs + SKEW_MS) throw BAD();
-  }
+  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();
   if (s.progress !== null) {
     const p = s.progress;
     if (!exactKeys(p, "bytesDone,bytesTotal") || !int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, p.bytesTotal as number)) throw BAD();
@@ -82,7 +79,8 @@ function parse(b: unknown, inc: number, nowMs: number): Report {
   if (s.state === "idle" && (s.error !== null || (b.commandId !== null && s.snapshotId === null))) throw BAD();
   if (s.state === "failed" && (s.error === null || s.snapshotId !== null)) throw BAD();
   if (s.state === "saving" && (s.error !== null || s.snapshotId !== null)) throw BAD();
-  return { commandId: b.commandId as string | null, state: s.state, snapshotId: s.snapshotId as string | null, error: s.error as SaveFailure | null };
+  return { commandId: b.commandId as string | null, state: s.state, snapshotId: s.snapshotId as string | null, error: s.error as SaveFailure | null,
+    lastSavedMs: s.lastSavedAt === null ? null : Date.parse(s.lastSavedAt as string) };
 }
 
 const OK: Ok = { ok: true };
@@ -92,14 +90,21 @@ export const COMMAND_HANDLERS: Handlers = {
     const { deps } = ctx;
     const c = ctx.agent as AgentClaims;
     const now = deps.now();
-    const r = parse(ctx.body, c.inc, now);
-    if (r.commandId === null) return json(200, OK);
+    const r = parse(ctx.body, c.inc);
+    // (a save from the future, past the clocks' slack, is refused: except as a replay on a closed command, below)
+    const future = r.lastSavedMs !== null && r.lastSavedMs > now + SKEW_MS;
+    if (r.commandId === null) {
+      if (future) throw BAD();
+      return json(200, OK);
+    }
     // (D1: only a command of the caller's own machine incarnation)
     const cmd = (
       await deps.db.all<{ done_ms: number | null }>(`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc])
     )[0];
     if (!cmd) throw new HttpError("invalidState", "no such command for this machine");
-    if (cmd.done_ms !== null || r.state === "saving") return json(200, OK);
+    if (cmd.done_ms !== null) return json(200, OK);
+    if (future) throw BAD();
+    if (r.state === "saving") return json(200, OK);
     // closed once: a replay that lands second changes nothing (and never before the command was
     // created, whatever the clock, as its delivery is marked)
     await deps.db.batch([
