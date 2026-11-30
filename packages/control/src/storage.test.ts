@@ -187,6 +187,40 @@ test("one live credential per purpose (SEC C1): a repeat is rateLimited with not
   assert.deepEqual((await mints()).map((x) => x.purpose), ["save", "restore", "save"]);
 });
 
+test("the machine moved to another member during the mint: invalidState, nothing recorded or answered (the prefix read is no longer its own)", async () => {
+  let id = "";
+  let to = "";
+  await setup(storage({ during: () => w.db.batch([stmt(`UPDATE machines SET member_id = ? WHERE id = ?`, to, id)]) }));
+  const other = await machine();
+  const m = await machine();
+  id = m.id;
+  to = other.memberId;
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
+  assert.equal(minted, 1);
+  assert.deepEqual(await mints(), []);
+});
+
+test("the answer carries the mint's own values, each in its own field", async () => {
+  const fixed = { accessKeyId: "AKfixed0001", secretAccessKey: "SKfixed0002", sessionToken: "STfixed0003" };
+  await setup({ ...mockStorage((n) => new Uint8Array(n)), async mint() {
+    minted++;
+    return { ...fixed };
+  } });
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.accessKeyId, r.json.secretAccessKey, r.json.sessionToken], [200, fixed.accessKeyId, fixed.secretAccessKey, fixed.sessionToken]);
+  assert.equal((await mints())[0]?.access_key_id, fixed.accessKeyId);
+});
+
+test("one live credential per incarnation (SEC C1): another incarnation's live record doesn't refuse this one's", async () => {
+  const m = await machine();
+  await w.db.batch([stmt(`INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (?, 2, 'save', 'other', ?, ?)`, m.id, T0, T0 + STORAGE_CREDENTIAL_TTL_MS)]);
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual((await mints()).map((x) => [x.incarnation, x.access_key_id]), [[2, "other"], [1, r.json.accessKeyId]]);
+});
+
 test("one live credential per purpose, racing (SEC C1): a mint recorded meanwhile refuses the other, nothing recorded twice", async () => {
   let token = "";
   let raced = false;

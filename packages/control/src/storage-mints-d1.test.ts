@@ -27,7 +27,10 @@ let w: World;
 let mf: StartedWorker;
 let db: Db;
 before(async () => {
-  mf = await startWorker({ entry: "packages/control/src/entry.ts", d1Databases: ["DB"], migrations: { DB: ["packages/control/migrations"] }, bindings: { APP_ORIGIN: "https://gpu.example.com", MACHINE_DOMAIN: "m.example.com" } });
+  mf = await startWorker({ entry: "packages/control/src/entry.ts", d1Databases: ["DB"], migrations: { DB: ["packages/control/migrations"] }, bindings: {
+    APP_ORIGIN: "https://gpu.example.com", MACHINE_DOMAIN: "m.example.com",
+    AGENT_SIGNING_JWK: JSON.stringify(KP.priv), AGENT_SIGNING_KID: "k1", AGENT_PUBLIC_KEYS: PINS,
+  } });
   db = d1Db((await mf.mf.getD1Database("DB")) as unknown as D1Like);
   // (a test world for its app, helpers and clock, its database D1; its org and project seeded there as world() seeds them)
   w = await world({ agentSigner: async () => SIGNER, agentPublicKeys: async () => KEYS, storage: mockStorage((n) => crypto.getRandomValues(new Uint8Array(n))) });
@@ -41,7 +44,7 @@ before(async () => {
 after(async () => mf?.dispose());
 
 /** An enrolled container machine of a new member, running (or `state`), and its agent token. */
-async function machine(state = "running") {
+async function machine(state = "running", issuedMs = w.clock.t) {
   const memberId = await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
   const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
   const id = newId("machine");
@@ -61,7 +64,7 @@ async function machine(state = "running") {
     stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, id),
     ...(state === "running" ? [] : [stmt(`UPDATE machines SET state = ? WHERE id = ?`, state, id)]),
   ]);
-  const now = Math.floor(w.clock.t / 1000);
+  const now = Math.floor(issuedMs / 1000);
   const claims: AgentClaims = { v: 1, kind: "agent", jti: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url"), iat: now, exp: now + 3600, mch: id, inc: 1 };
   return { id, memberId, token: await signToken(claims, SIGNER.privateKey, SIGNER.kid) };
 }
@@ -97,4 +100,15 @@ test("on D1: a save credential is minted and recorded for the machine's member; 
   assert.match(await failure(db.batch([stmt(`UPDATE storage_mints SET expires_ms = ?`, T0 + 1)])), /a storage mint record is never changed/);
   assert.match(await failure(db.batch([stmt(`DELETE FROM storage_mints`)])), /a storage mint record is never removed/);
   assert.match(await failure(db.batch([stmt(`INSERT OR REPLACE INTO storage_mints (rowid, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (1, ?, 1, 'save', 'k2', ?, ?)`, m.id, T0, T0 + 1)])), /a kept row is never replaced/);
+});
+
+test("through the deployed Worker, where no storage is wired: unavailable, nothing minted or recorded", async () => {
+  // (the Worker's own clock is the real one: a token issued now)
+  const m = await machine("running", Date.now());
+  const res = (await mf.mf.dispatchFetch("https://gpu.example.com/v1/agent/storage-credentials", {
+    method: "POST", headers: { authorization: `Bearer ${m.token}`, "content-type": "application/json" }, body: JSON.stringify({ incarnation: 1, purpose: "save" }),
+  })) as unknown as Response;
+  const body = JSON.parse(await res.text()) as Record<string, unknown> & { error?: { code: string } };
+  assert.deepEqual([res.status, body.error?.code, "accessKeyId" in body], [503, "unavailable", false]);
+  assert.deepEqual(await db.all(`SELECT 1 FROM storage_mints WHERE machine_id = ?`, [m.id]), []);
 });

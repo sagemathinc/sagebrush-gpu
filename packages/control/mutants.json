@@ -9180,5 +9180,35 @@
   "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
   "new": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS;",
   "note": "a shorter renewal window"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs",
+  "new": "m.state, m.project_id, m.project_id, c.mch, incarnation, purpose, mintedMs",
+  "note": "the record's guard ignores a member move"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND ? IS NOT NULL)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores the project and member"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const out: AgentStorageCredentialsResponse = {\n      ...cred,",
+  "new": "    const out: AgentStorageCredentialsResponse = {\n      ...cred,\n      secretAccessKey: cred.sessionToken,\n      sessionToken: cred.secretAccessKey,",
+  "note": "the credential's fields swapped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;",
+  "new": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND ? IS NOT NULL AND purpose = ? AND expires_ms > ?`;",
+  "note": "the renewal bound across incarnations"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "        storage: null,",
+  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
+  "note": "storage wired in the Worker before its proof rows"
  }
 ]

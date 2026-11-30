@@ -107,24 +107,24 @@ export const STORAGE_HANDLERS: Handlers = {
     // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
     const mintedMs = Math.max(now, deps.now());
     const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;
-    // (recorded before it's answered, and only while the machine is still as read: a stop marked
-    // meanwhile writes nothing and answers invalidState)
+    // (recorded before it's answered, and only while the machine is still as read, its project and member
+    // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
     const recorded = await deps.db.batch([
       stmt(
         `INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms)
          SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
-           WHERE m.id = ? AND m.incarnation = ? AND m.state = ?)
+           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)
            AND NOT EXISTS (${LIVE_MINT})`,
-        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
+        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
     if (recorded[0]?.changes !== 1) {
       // (which guard: the machine moved on first, whatever else happened; else another mint was recorded)
       const still = await deps.db.all(
         `SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
-         WHERE m.id = ? AND m.incarnation = ? AND m.state = ?`,
-        [c.mch, incarnation, m.state],
+         WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?`,
+        [c.mch, incarnation, m.state, m.project_id, m.member_id],
       );
       if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
