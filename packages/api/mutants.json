@@ -1636,7 +1636,7 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  if (Object.keys(x).sort().join(\",\") !== \"incarnation,purpose\" || Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "old": "  if (Object.keys(x).sort().join(\",\") !== \"incarnation,purpose\" || Reflect.ownKeys(x).length !== 2) return false;",
   "new": "  if (Object.keys(x).length !== 2) return false;",
   "note": "extra request fields accepted"
  },
@@ -1786,7 +1786,7 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "old": "Reflect.ownKeys(x).length !== 2) return false;",
   "new": "false) return false;",
   "note": "a hidden extra key accepted"
  },
@@ -1795,5 +1795,29 @@
   "old": "  return isId(\"project\", project) && isId(\"member\", member);",
   "new": "  return isId(\"project\", project);",
   "note": "a prefix's member id not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_PURPOSES = Object.freeze([\"restore\", \"save\", \"final\"] as const);",
+  "new": "export const STORAGE_PURPOSES = [\"restore\", \"save\", \"final\"] as const;",
+  "note": "the purposes can grow at runtime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_ACTIONS = Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const);",
+  "new": "export const STORAGE_ACTIONS = [\"get\", \"head\", \"list\", \"put\"] as const;",
+  "note": "the actions can grow at runtime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const SHA256 = /^[0-9a-f]{64}$/;",
+  "new": "const SHA256 = /^[a-f]{64}$/;",
+  "note": "a digest's digits refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "Reflect.ownKeys(x).length !== 2) return false;",
+  "new": "Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "note": "a symbol key accepted"
  }
 ]

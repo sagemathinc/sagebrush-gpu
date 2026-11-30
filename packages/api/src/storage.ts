@@ -17,11 +17,11 @@
 import { isId, type MemberId, type ProjectId, type SnapshotId } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
 
-export const STORAGE_PURPOSES = ["restore", "save", "final"] as const;
+export const STORAGE_PURPOSES = Object.freeze(["restore", "save", "final"] as const);
 export type StoragePurpose = (typeof STORAGE_PURPOSES)[number];
 
 /** What a credential allows, by S3 operation: never delete. */
-export const STORAGE_ACTIONS = ["get", "head", "list", "put"] as const;
+export const STORAGE_ACTIONS = Object.freeze(["get", "head", "list", "put"] as const);
 export type StorageAction = (typeof STORAGE_ACTIONS)[number];
 
 /**
@@ -93,8 +93,8 @@ function isPlainObject(x: unknown): x is Record<string, unknown> {
 /** Exactly the request's shape: these two fields, an incarnation (a whole number, at least 1) and a purpose. */
 export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageCredentialsRequest {
   if (!isPlainObject(x)) return false;
-  // (exactly these two, as own enumerable keys: a hidden or inherited one doesn't count)
-  if (Object.keys(x).sort().join(",") !== "incarnation,purpose" || Object.getOwnPropertyNames(x).length !== 2) return false;
+  // (exactly these two, as own enumerable keys: no hidden, inherited or symbol key besides)
+  if (Object.keys(x).sort().join(",") !== "incarnation,purpose" || Reflect.ownKeys(x).length !== 2) return false;
   return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
     && (STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);
 }
