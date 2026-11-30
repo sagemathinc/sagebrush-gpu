@@ -34,6 +34,13 @@ async function complete(db: Db, at: number) {
     { id: DEMO.allocations.student3, holder_kind: "member", holder_id: DEMO.members.student3, amount: 100_000_000 },
     { id: DEMO.allocations.team, holder_kind: "team", holder_id: DEMO.teamId, amount: 300_000_000 },
   ]);
+  // (the fixed ids and sign-in emails, as literals: the README's flows name them, and a sign-in links by email)
+  assert.deepEqual([DEMO.orgId, DEMO.projectId, DEMO.teamId], ["org_00000000000000000001", "prj_00000000000000000001", "team_00000000000000000001"]);
+  assert.deepEqual((await db.all<{ id: string; email: string }>(`SELECT id, email FROM users ORDER BY id`)).map((r) => ({ ...r })), [
+    { id: "usr_00000000000000000001", email: "owner@demo.test" }, { id: "usr_00000000000000000002", email: "ta@demo.test" },
+    { id: "usr_00000000000000000003", email: "student1@demo.test" }, { id: "usr_00000000000000000004", email: "student2@demo.test" },
+    { id: "usr_00000000000000000005", email: "student3@demo.test" },
+  ]);
   // (who's where: the owner owns the org; two students in the team; the roles)
   assert.deepEqual((await db.all<{ user_id: string; role: string }>(`SELECT user_id, role FROM org_members WHERE org_id = ?`, [DEMO.orgId])).map((r) => ({ ...r })), [{ user_id: DEMO.users.owner.id, role: "owner" }]);
   assert.deepEqual((await db.all<{ id: string; user_id: string; role: string; status: string; team_id: string | null }>(`SELECT id, user_id, role, status, team_id FROM members WHERE project_id = ? ORDER BY id`, [DEMO.projectId])).map((r) => ({ ...r })), [
