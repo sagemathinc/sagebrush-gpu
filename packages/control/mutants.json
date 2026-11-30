@@ -9114,5 +9114,71 @@
   "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
   "new": "    void ([",
   "note": "the back-off runs from the claim, not the request"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "areas.length === 1 ? areas[0]! : null",
+  "new": "areas.length >= 1 ? areas[0]! : null",
+  "note": "a repeated area accepted"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "if (!r || (area === \"team\" && r.team_id === null))",
+  "new": "if (!r)",
+  "note": "a team area without a team listed"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "keepLast: policy.snapshotKeepLast,",
+  "new": "keepLast: DEFAULT_POLICY.snapshotKeepLast,",
+  "note": "the project's keepLast ignored"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "namedMax: policy.snapshotNamedMax };",
+  "new": "namedMax: DEFAULT_POLICY.snapshotNamedMax };",
+  "note": "the project's namedMax ignored"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "throw new HttpError(SNAPSHOT_REFUSALS.badRequest.code, SNAPSHOT_REFUSALS.badRequest.message);",
+  "new": "throw new HttpError(SNAPSHOT_REFUSALS.badRequest.code, \"bad area\");",
+  "note": "the bad area refusal's words"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "throw new HttpError(SNAPSHOT_REFUSALS.notFound.code, SNAPSHOT_REFUSALS.notFound.message);",
+  "new": "throw new HttpError(SNAPSHOT_REFUSALS.notFound.code, \"no team\");",
+  "note": "the no-team refusal's words"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "const body: ListSnapshotsResponse = { items: [],",
+  "new": "const body: ListSnapshotsResponse = { items: [{}] as never,",
+  "note": "a list that isn't empty"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...VM_HANDLERS",
+  "new": "...PROJECT_HANDLERS, ...VM_HANDLERS",
+  "note": "the snapshot handlers not wired"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND ? IS NOT NULL AND m.status = 'active'",
+  "note": "another member's row answers for the caller"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND m.user_id = ? AND 1",
+  "note": "an inactive member's row answers"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE ? IS NOT NULL AND m.user_id = ? AND m.status = 'active'",
+  "note": "another project's row answers"
  }
 ]
