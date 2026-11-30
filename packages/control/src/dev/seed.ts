@@ -37,7 +37,10 @@ export const DEMO = {
 } as const;
 
 const DAY = 86_400_000;
-/** Billing runs a seed takes at most (each bills or crosses up to a day a machine): ten years' catch-up. */
+/**
+ * Billing runs a seed takes at most (each bills or crosses up to a day a machine): a seed up to 3,699 days
+ * behind catches up; one further behind throws, and a rerun continues from where it stopped.
+ */
 const MAX_BILLING_RUNS = 3700;
 const MIN = 60_000;
 

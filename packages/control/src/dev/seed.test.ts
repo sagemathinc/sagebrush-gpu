@@ -36,12 +36,12 @@ async function complete(db: Db, at: number) {
   ]);
   // (who's where: the owner owns the org; two students in the team; the roles)
   assert.deepEqual((await db.all<{ user_id: string; role: string }>(`SELECT user_id, role FROM org_members WHERE org_id = ?`, [DEMO.orgId])).map((r) => ({ ...r })), [{ user_id: DEMO.users.owner.id, role: "owner" }]);
-  assert.deepEqual((await db.all<{ id: string; role: string; status: string; team_id: string | null }>(`SELECT id, role, status, team_id FROM members WHERE project_id = ? ORDER BY id`, [DEMO.projectId])).map((r) => ({ ...r })), [
-    { id: DEMO.members.owner, role: "owner", status: "active", team_id: null },
-    { id: DEMO.members.assistant, role: "assistant", status: "active", team_id: null },
-    { id: DEMO.members.student1, role: "member", status: "active", team_id: null },
-    { id: DEMO.members.student2, role: "member", status: "active", team_id: DEMO.teamId },
-    { id: DEMO.members.student3, role: "member", status: "active", team_id: DEMO.teamId },
+  assert.deepEqual((await db.all<{ id: string; user_id: string; role: string; status: string; team_id: string | null }>(`SELECT id, user_id, role, status, team_id FROM members WHERE project_id = ? ORDER BY id`, [DEMO.projectId])).map((r) => ({ ...r })), [
+    { id: DEMO.members.owner, user_id: DEMO.users.owner.id, role: "owner", status: "active", team_id: null },
+    { id: DEMO.members.assistant, user_id: DEMO.users.assistant.id, role: "assistant", status: "active", team_id: null },
+    { id: DEMO.members.student1, user_id: DEMO.users.student1.id, role: "member", status: "active", team_id: null },
+    { id: DEMO.members.student2, user_id: DEMO.users.student2.id, role: "member", status: "active", team_id: DEMO.teamId },
+    { id: DEMO.members.student3, user_id: DEMO.users.student3.id, role: "member", status: "active", team_id: DEMO.teamId },
   ]);
   assert.deepEqual(await one(`SELECT margin_bps, billing_mode FROM orgs WHERE id = ?`, [DEMO.orgId]), { margin_bps: 3000, billing_mode: "resold" });
   const margins = await db.all<{ m: number; n: number }>(`SELECT margin AS m, COUNT(*) AS n FROM ledger_entries WHERE kind = 'compute' GROUP BY margin`);
@@ -119,18 +119,21 @@ test("the demo seed: a repeat after an idle stretch (the machine stopped, then r
   assert.deepEqual({ ...billed[0] }, { n: 96, through: now + 1441 * MIN });
 });
 
-test("the demo seed: a repeat after 3,699 idle days completes on the bound's last moving run, then its settling run (never throwing once caught up)", async () => {
+for (const days of [3699, 3700]) test(`the demo seed: a repeat after ${days} idle days ${days === 3699 ? "completes on the bound's last moving run, then its settling run" : "is past the bound: it throws, and a rerun continues it"}`, async () => {
   const db = sqliteDb();
   await seedDemo(db, NOW);
-  const idle = 3699 * 1440 * MIN;
+  const idle = days * 1440 * MIN;
   await db.batch([
     stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, now + idle + 1440 * MIN, DEMO.projectId),
     ...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
     ...openAccrual(DEMO.machines.running, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + idle }),
   ]);
-  assert.equal(await seedDemo(db, now + idle + MIN), false);
+  if (days === 3700) await assert.rejects(seedDemo(db, now + idle + MIN), /didn't catch up/);
+  else assert.equal(await seedDemo(db, now + idle + MIN), false);
   const through = (await db.all<{ t: number }>(`SELECT billed_through_ms AS t FROM machines WHERE id = ?`, [DEMO.machines.running]))[0]!.t;
+  // (past the bound the billing may be caught up yet unconfirmed: the seed throws all the same, and a rerun continues it)
   assert.equal(through, now + idle + MIN);
+  if (days === 3700) assert.equal(await seedDemo(db, now + idle + MIN), false, "a rerun continues it");
 });
 
 test("the demo seed: an idle stretch crossed by another project's machine (same database) is billed through too", async () => {
