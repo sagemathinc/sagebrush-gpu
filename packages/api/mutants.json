@@ -1819,5 +1819,11 @@
   "old": "Reflect.ownKeys(x).length !== 2) return false;",
   "new": "Object.getOwnPropertyNames(x).length !== 2) return false;",
   "note": "a symbol key accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (![\"incarnation\", \"purpose\"].every((k) => \"value\" in Object.getOwnPropertyDescriptor(x, k)!)) return false;",
+  "new": "",
+  "note": "an accessor's value taken"
  }
 ]

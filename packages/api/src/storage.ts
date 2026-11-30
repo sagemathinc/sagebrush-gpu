@@ -95,6 +95,8 @@ export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageC
   if (!isPlainObject(x)) return false;
   // (exactly these two, as own enumerable keys: no hidden, inherited or symbol key besides)
   if (Object.keys(x).sort().join(",") !== "incarnation,purpose" || Reflect.ownKeys(x).length !== 2) return false;
+  // (plain data properties only: an accessor could answer one value now and another later)
+  if (!["incarnation", "purpose"].every((k) => "value" in Object.getOwnPropertyDescriptor(x, k)!)) return false;
   return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
     && (STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);
 }

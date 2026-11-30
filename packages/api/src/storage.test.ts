@@ -93,6 +93,8 @@ test("the request: exactly an incarnation (a whole number, at least 1) and a pur
     Object.defineProperty({ incarnation: 1, purpose: "save" }, "hidden", { value: 1 }),
     { incarnation: 1, purpose: "save", [Symbol("extra")]: true },
     Object.defineProperty({ incarnation: 1, purpose: "save" }, Symbol("hidden"), { value: 1 }),
+    Object.defineProperty({ incarnation: 1 }, "purpose", { get: () => "save", enumerable: true }),
+    Object.defineProperty({ purpose: "save" }, "incarnation", { get: () => 1, enumerable: true }),
   ]) {
     assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
   }
