@@ -146,6 +146,12 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
       continue;
     }
     attempted++;
+    // (the back-off runs from the request itself: the claim's write may have taken time; Codex Y05 r3 F2)
+    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [
+      env.clock(),
+      SWEEP_PROVIDER,
+      s.providerMachineId,
+    ]);
     const took = await withDeadline(() => p.terminate(s.providerMachineId).then(() => true), false);
     if (took) {
       ended++;
@@ -158,11 +164,11 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   if (waiting > 0) env.alert(`${waiting} orphan pod(s) waiting to be tried again (back-off; most attempts ${mostAttempts}${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? ", at the hourly cap" : ""})`);
   // Forgotten only when proved no orphan: not listed live at all, or kept by its launch (once a pod of
   // ours was listed; a run with none leaves the rows for the next that has one). A row claimed since
-  // this run listed is another run's, about a pod this list may not show yet: kept (Codex Y05 r2 F1; one
-  // stamped in the very millisecond of the list can't be told apart, and is forgotten as before).
+  // this run listed is another run's, about a pod this list may not show yet: kept (Codex Y05 r2 F1), and so
+  // is one stamped in the very millisecond of the list, which can't be told apart (the next run forgets it).
   const gone = tried === null ? [] : [...(tried as Map<string, unknown>).keys()].filter((id) => !liveOurs.has(id) || kept.has(id));
   for (const id of gone) {
-    await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]);
+    await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]);
   }
   if (problems.length > 0) throw new Error(problems.join("; "));
   return ended;

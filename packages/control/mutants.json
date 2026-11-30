@@ -8589,7 +8589,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
   "new": "AND ? IS NOT NULL`, [SWEEP_PROVIDER, id, listedAt]",
   "note": "an older sweep forgets a newer claim"
  },
@@ -9108,5 +9108,17 @@
   "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
   "new": "",
   "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "a claim in the list's own millisecond is forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
+  "new": "    void ([",
+  "note": "the back-off runs from the claim, not the request"
  }
 ]

@@ -6,7 +6,7 @@ import type { ProviderMachineStatus, LaunchSpec } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { recordContainerId, recordContainerIntent, type ContainerProvider } from "./container.ts";
-import { SWEEP_BACKOFF_BASE_MS, SWEEP_BACKOFF_CAP_MS, SWEEP_END_BATCH, backoffMs, runContainerSweep, type SweepEnv } from "./sweep.ts";
+import { SWEEP_BACKOFF_BASE_MS, SWEEP_BACKOFF_CAP_MS, SWEEP_CLAIM, SWEEP_END_BATCH, backoffMs, runContainerSweep, type SweepEnv } from "./sweep.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -210,6 +210,7 @@ test("back-off (0030): the attempt is recorded before the call; a machine no lon
   rp.failAll = null;
   rp.add("pod-b", name(newId("machine")));
   rp.terminateFails.add("pod-b");
+  w.clock.t += 1; // (a row is forgotten only by a run that listed after it was stamped)
   await assert.rejects(runContainerSweep(env()));
   // pod-a is gone from the list: its row goes; pod-b's stays
   assert.deepEqual((await w.db.all<{ id: string }>(`SELECT provider_machine_id AS id FROM sweep_attempts ORDER BY id`)).map((r) => r.id), ["pod-b"]);
@@ -221,6 +222,7 @@ test("back-off (0030): the attempt is recorded before the call; a machine no lon
   rp.listFails = false;
   const m = await launch("pod-own");
   rp.add("pod-own", name(m));
+  w.clock.t += 1;
   await runContainerSweep(env());
   assert.deepEqual((await w.db.all<{ id: string }>(`SELECT provider_machine_id AS id FROM sweep_attempts`)).map((r) => r.id), []);
 });
@@ -328,6 +330,7 @@ test("back-off: a pod whose launch row can't be read keeps its row; one its laun
   await seed("pod-own", 2, w.clock.t);
   rp.pods.delete("pod-a"); // (no longer listed: forgotten too)
   rp.pods.delete("pod-c");
+  w.clock.t += 1; // (a row is forgotten only by a run that listed after it was stamped)
   await runContainerSweep(env());
   assert.deepEqual([...(await rows()).keys()], []);
 });
@@ -403,6 +406,37 @@ test("Y05 (TESTS H1): a later orphan's back-off runs from when it was claimed, n
   assert.equal(rp.callsById.get("later"), 2, "and tried again once its 60 s have passed");
 });
 
+test("Y05 r3 F2: the back-off runs from the termination request, though the claim's write took time", async () => {
+  const T = w.clock.t;
+  rp.add("pod-slow", name(newId("machine")));
+  rp.terminateFails.add("pod-slow");
+  // the first claim write takes 4 s
+  const run = w.db.run.bind(w.db);
+  let slowed = false;
+  w.db.run = (async (sql: string, params?: unknown[]) => {
+    const r = await run(sql, params as never);
+    if (!slowed && sql === SWEEP_CLAIM) {
+      slowed = true;
+      w.clock.t += 4_000;
+      elapsed += 4_000;
+    }
+    return r;
+  }) as typeof w.db.run;
+  try {
+    await assert.rejects(runContainerSweep(env()), /pod-slow: its termination wasn't taken/);
+  } finally {
+    w.db.run = run;
+  }
+  assert.deepEqual((await rows()).get("pod-slow"), { attempts: 1, last_ms: T + 4_000 }, "stamped at the request");
+  w.clock.t = T + 60_000;
+  elapsed = 0;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("pod-slow"), 1, "56 s after the request: still waiting");
+  w.clock.t = T + 64_000;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("pod-slow"), 2);
+});
+
 test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget another run's newer claim on it", async () => {
   const T = w.clock.t;
   rp.terminateFails.add("pod-late");
@@ -425,13 +459,13 @@ test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget an
   await new Promise((r) => setTimeout(r, 0));
   rp.listMachines = list;
   rp.add("pod-late", name(newId("machine")));
-  w.clock.t = T + 1;
+  // (the newer claim in the very millisecond of the older list: still kept; Codex Y05 r3 F1)
   await assert.rejects(runContainerSweep(env()), /pod-late: its termination wasn't taken/);
   assert.equal(rp.callsById.get("pod-late"), 1);
   // the older run ends: pod-late wasn't in its list, but the claim is newer than its list, so it stays
   release();
   await older.catch(() => {});
-  assert.deepEqual((await rows()).get("pod-late"), { attempts: 1, last_ms: T + 1 }, "the newer claim is kept");
+  assert.deepEqual((await rows()).get("pod-late"), { attempts: 1, last_ms: T }, "the newer claim is kept");
   // and within its back-off, the next run doesn't call the provider again
   w.clock.t = T + 2;
   await runContainerSweep(env()).catch(() => {});
