@@ -18,6 +18,7 @@ async function boot(root: HTMLElement): Promise<void> {
   let demoAccounts: DemoAccount[] | undefined;
   let search = "";
   let devTerminal: { url: string; token: string } | undefined;
+  let pilotBar: (() => unknown) | undefined;
 
   if (SBGPU_MOCK && params.get("mock") === "1") {
     const { seedDemo } = await import("../mock/seed.ts");
@@ -42,10 +43,18 @@ async function boot(root: HTMLElement): Promise<void> {
       account("An assistant", demo.emails.assistant),
       account("The owner", demo.emails.owner),
     ];
-    // Fake seconds per real second; the default makes a boot take 9 s and a minute 6 s.
-    const speed = Math.max(1, Math.min(600, Number(params.get("speed") ?? "10") || 10));
-    setInterval(() => demo.backend.advance(1000 * speed), 1000);
-    search = `?mock=1${params.has("speed") ? `&speed=${speed}` : ""}${byok ? "&billing=byok" : ""}`;
+    // Fake seconds per real second; the default makes a boot take 9 s and a minute 6 s. The pilot bar
+    // changes it (0 pauses), and its clock is redrawn each tick.
+    const speed = signal(Math.max(0, Math.min(600, Number(params.get("speed") ?? "10") || 10)));
+    const tick = signal(0);
+    setInterval(() => {
+      if (speed.value > 0) demo.backend.advance(1000 * speed.value);
+      tick.value++;
+    }, 1000);
+    const { PilotBar } = await import("./pilot.ts");
+    const pilot = { backend: demo.backend, orgId: demo.orgId, byok, speed, tick };
+    pilotBar = () => html`<${PilotBar} pilot=${pilot} store=${store} />`;
+    search = `?mock=1${params.has("speed") ? `&speed=${speed.value}` : ""}${byok ? "&billing=byok" : ""}`;
     // A local mock terminal (packages/machine's mock-terminal) for every machine: ?relay=ws://127.0.0.1:8790/api/relay/v1/page
     const relay = params.get("relay");
     if (relay != null) {
@@ -80,7 +89,7 @@ async function boot(root: HTMLElement): Promise<void> {
   });
   const Root = () => {
     const nav: Nav = { path: path.value, search, go };
-    return html`<${App} store=${store} nav=${nav} demoAccounts=${demoAccounts} />`;
+    return html`<${App} store=${store} nav=${nav} demoAccounts=${demoAccounts} />${pilotBar ? pilotBar() : null}`;
   };
   render(html`<${Root} />`, root);
 }

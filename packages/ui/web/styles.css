@@ -132,3 +132,20 @@ section.terminal { margin-top: 0.75rem; border: 1px solid var(--line); border-ra
 section.terminal header { display: flex; align-items: center; gap: 0.75rem; padding: 0.35rem 0.6rem; background: #f0f2ee; }
 section.terminal header .actions { margin: 0 0 0 auto; }
 section.terminal .screen { height: 22rem; padding: 0.25rem; }
+
+/* the demo build's pilot bar (?mock=1 only) */
+aside.pilot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.4rem 0.75rem; background: #24302a; color: #f2f4f1; font-size: 0.85rem; box-shadow: 0 -1px 4px rgb(0 0 0 / 0.2); }
+aside.pilot button { padding: 0.15rem 0.55rem; font-size: 0.8rem; }
+aside.pilot button.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+aside.pilot .pilot-tag { font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; font-size: 0.72rem; opacity: 0.8; }
+aside.pilot .pilot-clock { font-variant-numeric: tabular-nums; }
+aside.pilot .pilot-speeds { display: inline-flex; gap: 0.25rem; }
+aside.pilot details.pilot-menu { position: relative; }
+aside.pilot details.pilot-menu summary { cursor: pointer; padding: 0.15rem 0.5rem; border: 1px solid rgb(255 255 255 / 0.35); border-radius: 0.3rem; }
+aside.pilot details.pilot-menu ul { position: absolute; bottom: 2rem; left: 0; margin: 0; padding: 0.4rem; list-style: none; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 0.4rem; box-shadow: 0 4px 16px rgb(0 0 0 / 0.2); min-width: 16rem; max-width: calc(100vw - 1.5rem); }
+aside.pilot details.pilot-menu li { margin: 0.15rem 0; }
+aside.pilot details.pilot-menu li button, aside.pilot details.pilot-menu li a { display: block; width: 100%; text-align: left; }
+aside.pilot .pilot-note { flex-basis: 100%; opacity: 0.9; }
+body:has(aside.pilot) { padding-bottom: 5.5rem; }
+aside.pilot button.secondary { background: transparent; color: #f2f4f1; border-color: rgb(255 255 255 / 0.45); }
+aside.pilot details.pilot-menu li button.secondary { color: var(--fg); border-color: var(--line); }
