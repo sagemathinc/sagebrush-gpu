@@ -1825,5 +1825,11 @@
   "old": "  if (![\"incarnation\", \"purpose\"].every((k) => \"value\" in Object.getOwnPropertyDescriptor(x, k)!)) return false;",
   "new": "",
   "note": "an accessor's value taken"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_",
+  "new": "const PREFIX = /p\\/prj_",
+  "note": "a prefix unanchored at its start"
  }
 ]
