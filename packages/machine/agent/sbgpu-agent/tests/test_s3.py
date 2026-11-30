@@ -5,7 +5,9 @@ scope, conditional PUTs, listings and their pages, and the fixed failure words."
 import hashlib
 import os
 import sys
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sbgpu_agent import s3  # noqa: E402
@@ -300,7 +302,8 @@ class Client(unittest.TestCase):
         for bad in (page(OTHER + BLOB), page(PREFIX + SNAP), page(PREFIX + "b/x"), page(PREFIX + "b/../HEAD"),
                     (200, {}, b"<Error/>"), (200, {}, b"not xml"),
                     (200, {}, b"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"),
-                    (200, {}, b"<ListBucketResult><IsTruncated>maybe</IsTruncated></ListBucketResult>")):
+                    (200, {}, b"<ListBucketResult><IsTruncated>maybe</IsTruncated></ListBucketResult>"),
+                    page(PREFIX + BLOB, more="t" * 1025)):  # (a continuation token past its 1024-byte cap)
             c, _ = self.client(bad)
             with self.assertRaises(s3.S3Error) as e:
                 c.list("b/")
@@ -310,6 +313,44 @@ class Client(unittest.TestCase):
         self.assertEqual(rec.calls[0][1], "https://r2.example.com/sbgpu-dev?list-type=2&prefix=p%%2Fprj_%s%%2Fm%%2Fmbr_%s%%2Fb%%2F"
                          % (ID, ID))
         self.assertIn("continuation-token=t1&", rec.calls[1][1])
+
+
+class RealTransport(unittest.TestCase):
+    """TESTS #157 T1: the real transport never follows a redirect, which would re-send the Authorization header and
+    the session token to wherever the Location points."""
+
+    def server(self, status, location=None):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, dict(self.headers)))
+                self.send_response(status)
+                if location:
+                    self.send_header("location", location)
+                self.send_header("content-length", "0")
+                self.end_headers()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "http://127.0.0.1:%d" % srv.server_address[1], seen
+
+    def test_a_redirect_is_refused_and_nothing_reaches_its_target(self):
+        target, target_seen = self.server(200)
+        for code in (301, 302, 303, 307, 308):
+            origin, origin_seen = self.server(code, target + "/sbgpu-local/" + PREFIX + BLOB)
+            a = answer(endpoint=origin, bucket="sbgpu-local")
+            c = s3.S3(s3.credentials(a, "save", now=NOW, local=True), now=lambda: NOW)
+            with self.assertRaises(s3.S3Error) as e:
+                c.get(BLOB)
+            self.assertEqual((e.exception.word, e.exception.status), ("unreadable", code))
+            self.assertEqual(len(origin_seen), 1)
+            self.assertIn(SESSION, origin_seen[0][1].values())  # (the origin did get the signed request)
+        self.assertEqual(target_seen, [])  # (and the redirect's target got nothing: no token, no signature)
 
 
 class AgainstTheStub(unittest.TestCase):
@@ -377,6 +418,7 @@ class AgainstTheStub(unittest.TestCase):
         req = urllib.request.Request(self.stub.endpoint + "/sbgpu-local/" + PREFIX + BLOB, method="DELETE")
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req, timeout=5)
+        e.exception.close()
         self.assertEqual(e.exception.code, 403)
 
     def test_local_mode_accepts_any_signed_request(self):

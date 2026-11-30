@@ -3598,5 +3598,17 @@
   "old": "        t = datetime.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]),\n                              tzinfo=datetime.timezone.utc)\n    except (ValueError, OverflowError):\n        return None\n    return calendar.timegm(t.utctimetuple())",
   "new": "        return calendar.timegm((int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]), 0, 0, 0))\n    except (ValueError, OverflowError):\n        return None",
   "note": "storage: an expiry's fields normalized, not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        r = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)",
+  "new": "        r = urllib.request.build_opener().open(req, timeout=timeout)",
+  "note": "storage: redirects followed (the credential re-sent elsewhere)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            if not isinstance(token, str) or not token or len(token) > 1024:",
+  "new": "            if not isinstance(token, str) or not token:",
+  "note": "storage: a continuation token past its cap accepted"
  }
 ]
