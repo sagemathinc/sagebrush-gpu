@@ -129,7 +129,8 @@ class CredentialChecks(unittest.TestCase):
     def test_the_endpoint(self):
         for bad in ("http://r2.example.com", "https://r2.example.com/bucket", "https://u:p@r2.example.com",
                     "https://r2.example.com?x=1", "https://r2.example.com#f", "ftp://r2.example.com", "https://",
-                    "https://r2.example.com:99999", "https://r2.example.com%2f.evil", "file:///etc"):
+                    "https://r2.example.com:99999", "https://r2.example.com%2f.evil", "file:///etc", "https://[::1",
+                    "https://[zz]/"):  # (the last two: urlsplit itself refuses them, as a credentials word)
             self.refused(answer(endpoint=bad))
         self.assertEqual(s3.credentials(answer(endpoint="https://r2.example.com:8443/"), "save", now=NOW).netloc,
                          "r2.example.com:8443")
@@ -232,7 +233,8 @@ class Client(unittest.TestCase):
     def test_the_failure_words(self):
         err = b"<Error><Code>AccessDenied</Code></Error>"
         for status, word in ((401, "credentials"), (403, "credentials"), (412, "conflict"), (500, "network"),
-                             (503, "network"), (429, "network"), (400, "unreadable"), (301, "unreadable")):
+                             (501, "network"), (503, "network"), (599, "network"), (429, "network"),
+                             (400, "unreadable"), (301, "unreadable")):
             c, _ = self.client((status, {}, err))
             with self.assertRaises(s3.S3Error) as e:
                 c.get(BLOB)
@@ -251,6 +253,28 @@ class Client(unittest.TestCase):
         with self.assertRaises(s3.S3Error) as e:
             c.get(BLOB, limit=10)
         self.assertEqual(e.exception.word, "too-large")
+
+    def test_a_gets_limit_only_lowers_the_ceiling(self):
+        c, rec = self.client()
+        for bad in (s3.CHUNK_MAX + 1, -1, 1.5, True, "10", None):
+            with self.assertRaises(ValueError):
+                c.get(BLOB, limit=bad)
+        self.assertEqual(rec.calls, [])  # (refused before any request)
+        c, rec = self.client((200, {"etag": '"e"'}, b"x"), (200, {"etag": '"e"'}, b""))
+        c.get(BLOB, limit=s3.CHUNK_MAX)
+        c.get(BLOB, limit=0)
+        self.assertEqual([call[4] for call in rec.calls], [s3.CHUNK_MAX, 0])
+
+    def test_unparseable_xml_is_a_word_not_an_exception(self):
+        odd = b'<?xml version="1.0" encoding="x-no-such-encoding"?><Error><Code>X</Code></Error>'
+        c, _ = self.client((403, {}, odd))
+        with self.assertRaises(s3.S3Error) as e:
+            c.get(BLOB)
+        self.assertEqual(e.exception.word, "credentials")  # (by its status; the body's code just unread)
+        c, _ = self.client((200, {}, odd.replace(b"Error", b"ListBucketResult")))
+        with self.assertRaises(s3.S3Error) as e:
+            c.list("b/")
+        self.assertEqual(e.exception.word, "unreadable")
 
     def test_a_missing_object_is_none(self):
         c, _ = self.client((404, {}, b""), (404, {}, b""))
@@ -338,6 +362,25 @@ class RealTransport(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return "http://127.0.0.1:%d" % srv.server_address[1], seen
+
+    def test_a_garbled_status_line_is_a_network_failure(self):
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def answer_garbage():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"NOT-HTTP garbage\r\n\r\n")
+        threading.Thread(target=answer_garbage, daemon=True).start()
+        a = answer(endpoint="http://127.0.0.1:%d" % srv.getsockname()[1], bucket="sbgpu-local")
+        c = s3.S3(s3.credentials(a, "save", now=NOW, local=True), now=lambda: NOW)
+        with self.assertRaises(s3.S3Error) as e:
+            c.get(BLOB)
+        self.assertEqual(e.exception.word, "network")
 
     def test_a_redirect_is_refused_and_nothing_reaches_its_target(self):
         target, target_seen = self.server(200)

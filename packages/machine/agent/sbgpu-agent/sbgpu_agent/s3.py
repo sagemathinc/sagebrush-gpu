@@ -16,6 +16,7 @@ import calendar
 import datetime
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import re
 import time
@@ -112,7 +113,10 @@ def credentials(answer, purpose, now=None, local=False):
         if not isinstance(answer[field], str) or not pattern.match(answer[field]):
             raise bad("a malformed %s" % field)
     endpoint = answer["endpoint"]
-    u = urllib.parse.urlsplit(endpoint) if isinstance(endpoint, str) and len(endpoint) <= 512 else None
+    try:
+        u = urllib.parse.urlsplit(endpoint) if isinstance(endpoint, str) and len(endpoint) <= 512 else None
+    except ValueError:  # (a malformed authority, such as an unclosed "[")
+        u = None
     try:
         port_ok = u is not None and (u.port is None or 0 < u.port < 65536)
     except ValueError:
@@ -191,12 +195,12 @@ def http_transport(method, url, headers, body, timeout, limit):
         r = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         r = e
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise S3Error("network", None, type(e).__name__)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+        raise S3Error("network", None, type(e).__name__)  # (BadStatusLine and the like included)
     try:
         data = r.read(limit + 1) if r.fp else b""
         return r.status if hasattr(r, "status") else r.code, {k.lower(): v for k, v in r.headers.items()}, data
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise S3Error("network", None, type(e).__name__)
     finally:
         r.close()
@@ -207,7 +211,7 @@ def http_transport(method, url, headers, body, timeout, limit):
 def _error_code(data):
     try:
         root = ET.fromstring(data)
-    except ET.ParseError:
+    except (ET.ParseError, LookupError, ValueError):  # (an unknown encoding is a LookupError)
         return ""
     code = root.findtext("Code") if root.tag == "Error" else None
     return code if isinstance(code, str) and len(code) <= 64 else ""
@@ -261,12 +265,14 @@ class S3:
             return S3Error("credentials", status, code or "refused")
         if status == 412:
             return S3Error("conflict", status, code or "precondition failed")
-        if status in (500, 502, 503, 504) or status == 429:
+        if 500 <= status <= 599 or status == 429:
             return S3Error("network", status, code or "storage unavailable")
         return S3Error("unreadable", status, code or "unexpected answer")
 
     def get(self, key, limit=CHUNK_MAX):
-        """(bytes, etag) of the object, or None if there is none."""
+        """(bytes, etag) of the object, or None if there is none.  `limit` may only lower the 32 MiB ceiling."""
+        if type(limit) is not int or not 0 <= limit <= CHUNK_MAX:
+            raise ValueError("a GET's limit is a whole number of bytes, at most CHUNK_MAX")
         status, headers, data = self._request("get", "GET", self._key(key), limit=limit)
         if status == 404:
             return None
@@ -327,7 +333,7 @@ class S3:
     def _page(self, data, want):
         try:
             root = ET.fromstring(data)
-        except ET.ParseError:
+        except (ET.ParseError, LookupError, ValueError):
             raise S3Error("unreadable", 200, "a listing that isn't XML")
         ns = root.tag[: root.tag.index("}") + 1] if root.tag.startswith("{") else ""
         if root.tag != ns + "ListBucketResult":

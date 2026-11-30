@@ -3610,5 +3610,41 @@
   "old": "            if not isinstance(token, str) or not token or len(token) > 1024:",
   "new": "            if not isinstance(token, str) or not token:",
   "note": "storage: a continuation token past its cap accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if type(limit) is not int or not 0 <= limit <= CHUNK_MAX:\n",
+  "new": "        if False:\n",
+  "note": "storage: a GET's limit past the ceiling accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if 500 <= status <= 599 or status == 429:",
+  "new": "        if status in (500, 502, 503, 504) or status == 429:",
+  "note": "storage: a 501 not a network failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except (ET.ParseError, LookupError, ValueError):  # (an unknown encoding is a LookupError)\n",
+  "new": "    except ET.ParseError:\n",
+  "note": "storage: an error body's unknown encoding escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            root = ET.fromstring(data)\n        except (ET.ParseError, LookupError, ValueError):",
+  "new": "            root = ET.fromstring(data)\n        except ET.ParseError:",
+  "note": "storage: a listing's unknown encoding escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:",
+  "new": "    except (urllib.error.URLError, OSError, ValueError) as e:",
+  "note": "storage: a garbled status line escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except ValueError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
+  "new": "    except KeyError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
+  "note": "storage: a malformed endpoint authority escapes"
  }
 ]
