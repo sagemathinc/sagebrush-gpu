@@ -21,6 +21,16 @@ import {
   storagePrefix,
 } from "./storage.ts";
 
+import type { Endpoints } from "./routes.ts";
+import type { AgentStorageCredentialsResponse, StorageAction, StoragePurpose } from "./storage.ts";
+
+// (compile-time checks, held by the workspace typecheck: the route's response has every field required, and its
+// request's purpose is exactly the closed set)
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];
+type Route = Endpoints["agentStorageCredentials"];
+const TYPES_HOLD: [Same<RequiredKeys<Route["response"]>, keyof AgentStorageCredentialsResponse>, Same<Route["body"]["purpose"], "restore" | "save" | "final">, Same<StoragePurpose, "restore" | "save" | "final">, Same<Route["response"]["actions"], readonly StorageAction[]>] = [true, true, true, true];
+
 const prj = "prj_00000000000000000001";
 const mbr = "mbr_00000000000000000001";
 const P = `p/${prj}/m/${mbr}/`;
@@ -109,6 +119,12 @@ test("the request: exactly an incarnation (a whole number, at least 1) and a pur
   ]) {
     assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
   }
+  // (a refused accessor is never read: no getter runs)
+  let reads = 0;
+  const getter = Object.defineProperty({ incarnation: 1 }, "purpose", { get: () => { reads++; throw new Error("read"); }, enumerable: true });
+  assert.equal(isAgentStorageCredentialsRequest(getter), false);
+  assert.equal(reads, 0);
+  assert.deepEqual(TYPES_HOLD, [true, true, true, true]);
 });
 
 test("the route: POST /v1/agent/storage-credentials, on the agent token", () => {
