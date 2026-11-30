@@ -9270,5 +9270,17 @@
   "old": "      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
   "new": "      ...cred,\n      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
   "note": "the minter's other fields passed through"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores a project move"
+ },
+ {
+  "file": "migrations/0036_storage_mints.sql",
+  "old": "CHECK (length(access_key_id) BETWEEN 1 AND 128)",
+  "new": "CHECK (length(access_key_id) BETWEEN 0 AND 128)",
+  "note": "an empty access key id recorded"
  }
 ]

@@ -201,6 +201,40 @@ test("the machine moved to another member during the mint: invalidState, nothing
   assert.deepEqual(await mints(), []);
 });
 
+test("the machine moved to another project during the mint (same member, incarnation and launch): invalidState, nothing recorded; the next ask is for the new prefix", async () => {
+  let id = "";
+  const to = newId("project");
+  let moved = false;
+  await setup(storage({ during: async () => {
+    // (a project move carries its allocation, by the machine's foreign key: the member and the launch stay)
+    if (!moved) await w.db.batch([stmt(`UPDATE machines SET project_id = ?, allocation_id = ? WHERE id = ?`, to, alloc, id)]);
+    moved = true;
+  } }));
+  const alloc = newId("allocation");
+  const m = await machine();
+  id = m.id;
+  await w.db.batch([
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, to, w.orgId, T0, T0 + 86_400_000, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, alloc, to, m.memberId, T0),
+  ]);
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
+  assert.deepEqual(await mints(), []);
+  const again = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([again.status, again.json.prefix], [200, storagePrefix(to as never, m.memberId as never)]);
+});
+
+test("a minter's empty access key id is never recorded or answered", async () => {
+  await setup({ ...mockStorage((n) => new Uint8Array(n)), async mint() {
+    minted++;
+    return { accessKeyId: "", secretAccessKey: "s", sessionToken: "t" };
+  } });
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual([r.status, "accessKeyId" in r.json, "secretAccessKey" in r.json], [500, false, false]);
+  assert.deepEqual(await mints(), []);
+});
+
 test("the answer carries the mint's own values, each in its own field, and nothing else the minter returned", async () => {
   const fixed = { accessKeyId: "AKfixed0001", secretAccessKey: "SKfixed0002", sessionToken: "STfixed0003" };
   await setup({ ...mockStorage((n) => new Uint8Array(n)), async mint() {
