@@ -536,12 +536,6 @@
  },
  {
   "file": "src/testing/sqlite.ts",
-  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES } });",
-  "new": "  const raw = new DatabaseSync(\":memory:\");",
-  "note": "test db: no variable limit"
- },
- {
-  "file": "src/testing/sqlite.ts",
   "old": "export const D1_MAX_VARIABLES = 100;",
   "new": "export const D1_MAX_VARIABLES = 101;",
   "note": "test db: one variable over D1's limit"
@@ -654,7 +648,7 @@
  },
  {
   "file": "src/members.ts",
-  "old": "if (msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
+  "old": "if ((msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) || msg.includes(\"members_project_id_email:\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
   "new": ""
  },
  {
@@ -5373,18 +5367,6 @@
  },
  {
   "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
-  "note": "no check period"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
-  "note": "a longer safety period"
- },
- {
-  "file": "src/hard-stop.ts",
   "old": "terminate_reason = 'hard-stop'",
   "new": "terminate_reason = 'max-session'",
   "note": "another reason"
@@ -5882,12 +5864,6 @@
   "old": "    if (mode[0]?.billing_mode !== \"byok\") throw credentialRefusal(\"notByok\");\n",
   "new": "",
   "note": "resold org verifies"
- },
- {
-  "file": "src/credential-assurance.ts",
-  "old": "DO UPDATE SET used = used + 1 WHERE used < ?`,",
-  "new": "DO UPDATE SET used = used + 1 WHERE used <= ?`,",
-  "note": "quota cap 11"
  },
  {
   "file": "src/credential-assurance.ts",
@@ -7645,13 +7621,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9060,5 +9036,29 @@
   "old": "      if (!triggers.some((s) => /\\bAFTER INSERT ON\\b/i.test(s) && new RegExp(`\\\\bWHEN NEW\\\\.${k} <= 0\\\\b`, \"i\").test(s) && aborts(s))) problems.push(",
   "new": "      if (false) problems.push(",
   "note": "the rule never demands the positive-key guard"
+ },
+ {
+  "file": "src/testing/sqlite.ts",
+  "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "new": "  const raw = new DatabaseSync(\":memory:\", { limits: { ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
+  "note": "test db: no variable limit"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
+  "note": "no check period"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
+  "note": "a longer safety period"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
  }
 ]
