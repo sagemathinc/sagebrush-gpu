@@ -9249,8 +9249,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    const out: AgentStorageCredentialsResponse = {\n      ...cred,",
-  "new": "    const out: AgentStorageCredentialsResponse = {\n      ...cred,\n      secretAccessKey: cred.sessionToken,\n      sessionToken: cred.secretAccessKey,",
+  "old": "      secretAccessKey: cred.secretAccessKey,\n      sessionToken: cred.sessionToken,",
+  "new": "      secretAccessKey: cred.sessionToken,\n      sessionToken: cred.secretAccessKey,",
   "note": "the credential's fields swapped"
  },
  {
@@ -9264,5 +9264,11 @@
   "old": "        storage: null,",
   "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
   "note": "storage wired in the Worker before its proof rows"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "new": "      ...cred,\n      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "note": "the minter's other fields passed through"
  }
 ]

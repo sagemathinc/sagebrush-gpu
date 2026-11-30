@@ -129,8 +129,11 @@ export const STORAGE_HANDLERS: Handlers = {
       if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
     }
+    // (exactly the credential's three fields: nothing else a minter returns reaches the agent)
     const out: AgentStorageCredentialsResponse = {
-      ...cred,
+      accessKeyId: cred.accessKeyId,
+      secretAccessKey: cred.secretAccessKey,
+      sessionToken: cred.sessionToken,
       endpoint: storage.endpoint,
       bucket: storage.bucket,
       prefix,

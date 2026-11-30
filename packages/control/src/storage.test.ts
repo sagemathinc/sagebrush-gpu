@@ -201,14 +201,15 @@ test("the machine moved to another member during the mint: invalidState, nothing
   assert.deepEqual(await mints(), []);
 });
 
-test("the answer carries the mint's own values, each in its own field", async () => {
+test("the answer carries the mint's own values, each in its own field, and nothing else the minter returned", async () => {
   const fixed = { accessKeyId: "AKfixed0001", secretAccessKey: "SKfixed0002", sessionToken: "STfixed0003" };
   await setup({ ...mockStorage((n) => new Uint8Array(n)), async mint() {
     minted++;
-    return { ...fixed };
+    return { ...fixed, expiration: "2027-02-01T09:15:00Z", accountId: "x" };
   } });
   const m = await machine();
   const r = await ask(m.token, { incarnation: 1, purpose: "save" });
+  assert.deepEqual(Object.keys(r.json).sort(), ["accessKeyId", "actions", "bucket", "endpoint", "expiresAt", "prefix", "purpose", "secretAccessKey", "sessionToken"], "exactly the contract's fields, whatever else the minter returned");
   assert.deepEqual([r.status, r.json.accessKeyId, r.json.secretAccessKey, r.json.sessionToken], [200, fixed.accessKeyId, fixed.secretAccessKey, fixed.sessionToken]);
   assert.equal((await mints())[0]?.access_key_id, fixed.accessKeyId);
 });
