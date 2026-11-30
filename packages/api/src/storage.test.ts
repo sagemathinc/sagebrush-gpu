@@ -42,6 +42,8 @@ test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member'
 
 test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HEAD; anything else is refused", () => {
   assert.equal(blobKey(P, SHA), `${P}b/${SHA}`);
+  // (every lowercase hex digit is a digit of a name)
+  for (const sha of ["0".repeat(64), "0123456789abcdef".repeat(4), "f".repeat(64)]) assert.equal(blobKey(P, sha), `${P}b/${sha}`, sha);
   const snap = newId("snapshot");
   assert.equal(manifestKey(P, snap), `${P}s/${snap}.json`);
   assert.equal(headKey(P), `${P}HEAD`);
@@ -61,6 +63,10 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
 
 test("purposes: a restore reads only, by key; a save and a final save also write; none can delete; each only in its states", () => {
   assert.deepEqual([...STORAGE_PURPOSES], ["restore", "save", "final"]);
+  // (the closed sets can't grow at runtime: a caller adding a purpose or an action is refused)
+  assert.ok(Object.isFrozen(STORAGE_PURPOSES) && Object.isFrozen(STORAGE_ACTIONS));
+  assert.throws(() => (STORAGE_PURPOSES as unknown as string[]).push("archive"), TypeError);
+  assert.equal(isAgentStorageCredentialsRequest({ incarnation: 1, purpose: "archive" }), false);
   assert.deepEqual([...STORAGE_ACTIONS].sort(), ["get", "head", "list", "put"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.save, ["get", "head", "list", "put"]);
@@ -85,6 +91,10 @@ test("the request: exactly an incarnation (a whole number, at least 1) and a pur
     { incarnation: 1, purpose: "save", extra: undefined }, Object.assign(Object.create(null), { incarnation: 1, purpose: "save" }),
     Object.defineProperty({ incarnation: 1, extra: true }, "purpose", { value: "save" }),
     Object.defineProperty({ incarnation: 1, purpose: "save" }, "hidden", { value: 1 }),
+    { incarnation: 1, purpose: "save", [Symbol("extra")]: true },
+    Object.defineProperty({ incarnation: 1, purpose: "save" }, Symbol("hidden"), { value: 1 }),
+    Object.defineProperty({ incarnation: 1 }, "purpose", { get: () => "save", enumerable: true }),
+    Object.defineProperty({ purpose: "save" }, "incarnation", { get: () => 1, enumerable: true }),
   ]) {
     assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
   }
