@@ -27,12 +27,12 @@ async function complete(db: Db, at: number) {
   // (RunPod's L4 at $0.44 an hour, a minute at the org's 30%: 7,333 provider cost, 2,200 margin)
   assert.deepEqual(entrySplit(DEMO.rate.providerCostPerHour, 60, DEMO.rate.marginBps), { providerCost: 7_333, margin: 2_200, total: 9_533 });
   assert.equal(minute, 9_533);
-  const perAlloc = await db.all<{ id: string; holder_id: string; amount: number }>(`SELECT id, holder_id, amount FROM allocations WHERE project_id = ? ORDER BY id`, [DEMO.projectId]);
+  const perAlloc = await db.all<{ id: string; holder_kind: string; holder_id: string; amount: number }>(`SELECT id, holder_kind, holder_id, amount FROM allocations WHERE project_id = ? ORDER BY id`, [DEMO.projectId]);
   assert.deepEqual(perAlloc.map((r) => ({ ...r })), [
-    { id: "alc_00000000000000000001", holder_id: DEMO.members.owner, amount: 0 }, { id: "alc_00000000000000000002", holder_id: DEMO.members.assistant, amount: 0 },
-    { id: DEMO.allocations.student1, holder_id: DEMO.members.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, holder_id: DEMO.members.student2, amount: 100_000_000 },
-    { id: DEMO.allocations.student3, holder_id: DEMO.members.student3, amount: 100_000_000 },
-    { id: DEMO.allocations.team, holder_id: DEMO.teamId, amount: 300_000_000 },
+    { id: "alc_00000000000000000001", holder_kind: "member", holder_id: DEMO.members.owner, amount: 0 }, { id: "alc_00000000000000000002", holder_kind: "member", holder_id: DEMO.members.assistant, amount: 0 },
+    { id: DEMO.allocations.student1, holder_kind: "member", holder_id: DEMO.members.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, holder_kind: "member", holder_id: DEMO.members.student2, amount: 100_000_000 },
+    { id: DEMO.allocations.student3, holder_kind: "member", holder_id: DEMO.members.student3, amount: 100_000_000 },
+    { id: DEMO.allocations.team, holder_kind: "team", holder_id: DEMO.teamId, amount: 300_000_000 },
   ]);
   // (who's where: the owner owns the org; two students in the team; the roles)
   assert.deepEqual((await db.all<{ user_id: string; role: string }>(`SELECT user_id, role FROM org_members WHERE org_id = ?`, [DEMO.orgId])).map((r) => ({ ...r })), [{ user_id: DEMO.users.owner.id, role: "owner" }]);
