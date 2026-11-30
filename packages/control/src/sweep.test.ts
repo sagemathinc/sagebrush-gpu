@@ -437,6 +437,39 @@ test("Y05 r3 F2: the back-off runs from the termination request, though the clai
   assert.equal(rp.callsById.get("pod-slow"), 2);
 });
 
+test("Y05 r3 (TESTS H1): a run paused between its claim and the restamp still holds the orphan from the claim's own time", async () => {
+  const T = w.clock.t;
+  rp.add("pod-claim-gap", name(newId("machine")));
+  rp.terminateFails.add("pod-claim-gap");
+  w.clock.t = T + 4_000;
+  let announce!: () => void;
+  const claimed = new Promise<void>((ok) => (announce = ok));
+  let release!: () => void;
+  const gate = new Promise<void>((ok) => (release = ok));
+  const run = w.db.run.bind(w.db);
+  let paused = false;
+  w.db.run = (async (sql: string, params?: unknown[]) => {
+    const r = await run(sql, params as never);
+    if (!paused && sql === SWEEP_CLAIM && r.changes === 1) {
+      paused = true;
+      announce();
+      await gate;
+    }
+    return r;
+  }) as typeof w.db.run;
+  const first = runContainerSweep({ ...env(), elapsedMs: () => w.clock.t - T }).catch(() => {});
+  try {
+    await claimed;
+    w.clock.t = T + 60_000;
+    await runContainerSweep(env()).catch(() => {});
+  } finally {
+    release();
+    await first;
+    w.db.run = run;
+  }
+  assert.equal(rp.callsById.get("pod-claim-gap"), 1, "the second run waited: only the first called the provider");
+});
+
 test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget another run's newer claim on it", async () => {
   const T = w.clock.t;
   rp.terminateFails.add("pod-late");
