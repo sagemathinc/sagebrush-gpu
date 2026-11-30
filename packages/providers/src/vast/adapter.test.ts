@@ -1108,3 +1108,45 @@ test("offers: the search uses Vast's canonical on-demand type", async () => {
   await a.listOffers({ gpuCount: 1 });
   assert.equal(JSON.parse(calls[0]!.init.body!).type, "on-demand");
 });
+
+test("Y05 F2: a price that rounds to no micro-dollar is no offer, and a launch on one is refused before any create", async () => {
+  const list = adapter([ok({ offers: [offer({ dph_total: 0.0000004 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 0.5 })] })]);
+  const got = await list.a.listOffers({ gpuCount: 1 });
+  assert.ok(got.every((o) => o.providerCostPerHour > 0));
+  assert.ok(!got.some((o) => o.providerCostPerHour === 0));
+  const { a, calls } = adapter([ok({ offers: [offer({ dph_total: 0.0000004 })] })]);
+  await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && /no price/.test(e.message));
+  assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+});
+
+test("Y05: one Vast price too large to hold is skipped, and the rest of the listing stands", async () => {
+  const { a } = adapter([ok({ offers: [offer({ dph_total: 1e13 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 0.5 })] })]);
+  const got = await a.listOffers({ gpuCount: 1 });
+  assert.deepEqual(got.map((o) => o.providerCostPerHour), [500_000]);
+});
+
+test("Y05 r2 F2, F3: at launch, a machine's ask with no holdable price is skipped and its cheapest priced ask is created", async () => {
+  for (const bad of [0.0000004, 1e13, 1001]) {
+    const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: bad }), offer({ id: 9102, dph_total: 0.55 }), offer({ id: 9101, dph_total: 0.5 })] }), ok({ success: true, new_contract: 31337 }), ok({ instances: inst() })]);
+    const r = await a.launch(SPEC);
+    assert.equal(r.providerMachineId, "31337", String(bad));
+    assert.deepEqual(calls.filter((c) => c.init.method === "PUT").map((c) => c.url), ["https://console.vast.ai/api/v0/asks/9101/"], String(bad));
+  }
+  // the cheapest priced ask above the cap: refused, nothing created
+  const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: 1e13 }), offer({ id: 9101, dph_total: 0.61 })] })]);
+  await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "unplaceable" && /above the price cap/.test(e.message));
+  assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+});
+
+test("a launch whose only ask for the machine has no price at all (negative, or not a number) finds no capacity, and creates nothing", async () => {
+  for (const dph of [-0.45, "0.45", null]) {
+    const { a, calls } = adapter([ok({ offers: [offer({ id: 9100, dph_total: dph })] })]);
+    await assert.rejects(a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "no_capacity", JSON.stringify(dph));
+    assert.ok(!calls.some((c) => c.init.method === "PUT"), "no create");
+  }
+});
+
+test("Y05 r2 F4: a Vast price past control's $1,000/h ceiling is no offer", async () => {
+  const { a } = adapter([ok({ offers: [offer({ dph_total: 1000.000001 }), offer({ id: 9003, machine_id: 5000, geolocation: "Oregon, US", dph_total: 1000 })] })]);
+  assert.deepEqual((await a.listOffers({ gpuCount: 1 })).map((o) => o.providerCostPerHour), [1_000_000_000]);
+});

@@ -17,6 +17,6 @@
     "@types/node": "^24.0.0",
     "esbuild": "0.25.12",
     "miniflare": "4.20260730.0",
-    "typescript": "^5.9.0"
+    "typescript": "^7.0.2"
   }
 }
