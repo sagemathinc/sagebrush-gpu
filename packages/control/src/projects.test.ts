@@ -240,7 +240,7 @@ test("G02-2 upgrade: 0034 refuses an operator reference that would take a reserv
   assert.deepEqual(db.raw.prepare(`SELECT reference FROM credit_events`).all().map((r) => r.reference), ["STRIPE :PI_7"]);
 });
 
-test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would change or refuse, a NUL included", () => {
+test("PROD-CHECKLIST: 0034's preflight is nonzero for each legacy set 0034 would change or refuse, a NUL included, and zero for a clean one", () => {
   const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0034_"));
   const sql = /`(SELECT count\(\*\) FROM credit_events[^`]*)`/.exec(row ?? "")?.[1];
   assert.ok(sql, "the 0034 row has its preflight");
@@ -280,6 +280,9 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
   const opening = "opening balance: project budgets before credit accounting";
   assert.equal(count(opening, opening), 2);
   assert.equal(count(" wire 7", "WIRE 7"), 2);
+  // a pair that differs in inner whitespace only: the tab row is counted by the character arm, so nonzero
+  assert.ok(count("WIRE\t7", "WIRE 7") >= 1);
+  assert.ok(count("WIRE  7", "WIRE 7") >= 1);
   assert.equal(count(opening), 0);
   // and a reserved prefix in another case, which only code writes, in its lower-case form
   for (const ref of ["STRIPE:PI_7", "MANUAL:OLD", "Stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
