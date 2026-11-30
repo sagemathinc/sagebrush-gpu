@@ -457,3 +457,28 @@ test("view: a machine's spent past the safe integer range is refused, not rounde
   )));
   assert.equal((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).res.status, 500);
 });
+
+test("a ledger sum past the safe range never fails visibility or a stop: another's is notFound; a stop and stop-all still mark it", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const b = await person(w, "b@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const alloc = await allocOf(a.memberId);
+  const unsafe = async (id: string) => w.db.batch([0, 1].map((i) => stmt(
+    `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, machine_id, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
+     VALUES (?, ?, ?, ?, 'adjustment', ?, ?, 0, 0, ?, ?, ?, ?)`,
+    newId("ledgerEntry"), w.orgId, w.projectId, alloc, id, T0 + i, 3_000_000_000_000_001, 2_000_000_000_000_000, 5_000_000_000_000_001, T0,
+  )));
+  const one = await machine(a.memberId);
+  const two = await machine(a.memberId);
+  await unsafe(one);
+  await unsafe(two);
+  assert.equal((await call(w, "GET", `/v1/machines/${one}`, { cookie: b.cookie })).res.status, 404, "hidden, whatever its ledger");
+  assert.equal((await stop(b.cookie, one, { save: false })).res.status, 404);
+  assert.equal((await call(w, "GET", `/v1/machines/${one}`, { cookie: a.cookie })).res.status, 500, "its own view still refuses the sum");
+  // (the stop is written before its answer's view, which refuses the sum as Get does)
+  await stop(a.cookie, one);
+  assert.equal((await stops(one)).length, 1);
+  const all = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  assert.deepEqual([all.res.status, all.json.stopping], [200, [two]]);
+  assert.equal((await stops(two)).length, 1);
+});

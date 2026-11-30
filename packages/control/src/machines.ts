@@ -38,7 +38,8 @@ export const STOP_ALL_BATCH = 100;
 
 const LIVE: readonly MachineState[] = ["starting", "running", "saving", "stopping"];
 
-export interface Row {
+/** A machine as a stop reads it: everything but its ledger sums. */
+export interface StopRow {
   id: string;
   project_id: string;
   member_id: string;
@@ -52,10 +53,6 @@ export interface Row {
   created_ms: number;
   rate: number | null;
   margin_bps: number | null;
-  // (the machine's ledger sums: exact, or refused by exactSum)
-  spent_provider: number;
-  spent_margin: number;
-  spent_total: number;
   launch_mode: "vm" | "container" | null;
   outcome: string | null;
   terminate_reason: string | null;
@@ -74,15 +71,23 @@ export interface Row {
   save_snapshot_id: string | null;
 }
 
+/** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
+export interface Row extends StopRow {
+  spent_provider: number;
+  spent_margin: number;
+  spent_total: number;
+}
+
 // the machine, its current incarnation's launch, heartbeat and stop request, its rate (admitted,
-// else its latest placement's) and its ledger total
-const SELECT = `SELECT m.id, m.project_id, m.member_id, m.allocation_id, m.gpu_type, m.gpu_count, m.provider, m.data_center, m.state,
+// else its latest placement's), and for a view its ledger total: visibility and a stop never read the
+// ledger, so no ledger sum can fail them
+const select = (spent: boolean) => `SELECT m.id, m.project_id, m.member_id, m.allocation_id, m.gpu_type, m.gpu_count, m.provider, m.data_center, m.state,
        m.incarnation, m.created_ms,
        COALESCE(m.admitted_cost_per_hour, (SELECT a.provider_cost_per_hour FROM machine_accruals a WHERE a.machine_id = m.id ORDER BY a.incarnation DESC LIMIT 1)) AS rate,
        COALESCE(m.admitted_margin_bps, (SELECT a.margin_bps FROM machine_accruals a WHERE a.machine_id = m.id ORDER BY a.incarnation DESC LIMIT 1)) AS margin_bps,
-       (SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,
+${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,
        (SELECT COALESCE(SUM(e.margin), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_margin,
-       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,
+       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
@@ -91,6 +96,8 @@ const SELECT = `SELECT m.id, m.project_id, m.member_id, m.allocation_id, m.gpu_t
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
      LEFT JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation
      LEFT JOIN machine_heartbeats h ON h.machine_id = m.id AND h.incarnation = m.incarnation`;
+const SELECT = select(true);
+const STOP_SELECT = select(false);
 
 const ZERO: PriceSplit = { providerCost: 0, margin: 0, total: 0 };
 
@@ -172,6 +179,10 @@ async function rowOf(db: Db, machineId: string): Promise<Row | null> {
   return (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
 }
 
+async function stopRowOf(db: Db, machineId: string): Promise<StopRow | null> {
+  return (await db.all<StopRow>(`${STOP_SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
+}
+
 /** The caller's active member id in the project, or null. */
 async function memberOf(db: Db, projectId: string, userId: string): Promise<string | null> {
   const r = await db.all<{ id: string }>(`SELECT id FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, userId]);
@@ -191,9 +202,9 @@ export function hourlySplit(rate: number, marginBps: number): PriceSplit {
 const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, "assistant");
 
 /** The machine, if the caller may see it: their own, or any in the project for staff (others: notFound, as if absent). */
-async function visible(ctx: Ctx): Promise<Row> {
+async function visible(ctx: Ctx): Promise<StopRow> {
   const { db } = ctx.deps;
-  const r = await rowOf(db, ctx.params.machineId as string);
+  const r = await stopRowOf(db, ctx.params.machineId as string);
   if (!r || r.state === "deleted") throw new HttpError("notFound", "no such machine");
   if (!isStaff(ctx) && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw new HttpError("notFound", "no such machine");
   return r;
@@ -211,7 +222,7 @@ function saveFlag(ctx: Ctx): boolean {
  * Stop one machine (its current incarnation). True if this call asked for the stop (a mark, or a
  * start that never launched failed); false if it was already ending or ended (nothing written).
  */
-export async function stopOne(db: Db, r: Row, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
   if (!LIVE.includes(r.state) || r.outcome === "terminate" || r.outcome === "terminated") return false;
   if (r.outcome === null) {
     // admitted, but no launch intent yet: it never launches (its liability is released), only while
@@ -223,8 +234,8 @@ export async function stopOne(db: Db, r: Row, nowMs: number, byStaff: boolean, s
       [r.id, r.incarnation, r.id, r.incarnation],
     );
     if (abandoned.changes === 1) return true;
-    const now = (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [r.id]))[0];
-    return now !== undefined && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
+    const now = await stopRowOf(db, r.id);
+    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
   }
   if (r.launch_mode !== "container") throw new HttpError("invalidState", "this machine can't be stopped here yet");
   try {
@@ -268,7 +279,10 @@ export const MACHINE_HANDLERS: Handlers = {
   },
 
   async getMachine(ctx: Ctx) {
-    return json(200, machineView(await visible(ctx)));
+    const r = await visible(ctx);
+    const full = await rowOf(ctx.deps.db, r.id);
+    if (!full) throw new HttpError("notFound", "no such machine");
+    return json(200, machineView(full));
   },
 
   async stopMachine(ctx: Ctx) {
@@ -287,8 +301,8 @@ export const MACHINE_HANDLERS: Handlers = {
     // (only the live machines a stop can mark, so the rest never fill a batch: a start with no launch yet,
     // or a container launch in a markable outcome; VMs, and a machine admitted before launches existed that
     // is past starting, are left out)
-    const rows = await db.all<Row>(
-      `${SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
+    const rows = await db.all<StopRow>(
+      `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
          AND ((l.outcome IS NULL AND m.state = 'starting') OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
       [projectId, STOP_ALL_BATCH],
     );
