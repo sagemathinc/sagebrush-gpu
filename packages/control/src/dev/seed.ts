@@ -52,17 +52,18 @@ export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
   const fresh = (await db.all(`SELECT 1 FROM orgs WHERE id = ?`, [d.orgId])).length === 0;
   if (fresh) await db.batch(rows(now));
   // (a run bills at most MAX_MINUTES_PER_RUN a machine, and may move a machine's billed-through mark
-  // across an idle stretch without billing anything: so it runs until a run neither bills nor moves a mark)
-  const marks = async () => JSON.stringify(await db.all(`SELECT id, billed_through_ms FROM machines WHERE project_id = ? ORDER BY id`, [d.projectId]));
-  for (let run = 0; ; run++) {
+  // across an idle stretch without billing anything: so it runs until a run neither bills nor moves any
+  // machine's mark, this project's or another's in the same database. The bound allows that many runs
+  // that still moved something, and then one more to see it settled)
+  const marks = async () => JSON.stringify(await db.all(`SELECT id, billed_through_ms FROM machines ORDER BY id`));
+  const settled = async () => {
     const before = await marks();
     const billed = await accrueAll(db, now);
     if (billed.failed.length > 0) throw new Error(`the demo's billing failed: ${billed.failed.join(", ")}`);
-    if (billed.entries === 0 && (await marks()) === before) break;
-    // (only a run that still moved something counts toward the bound, so a caught-up seed never throws)
-    if (run + 1 >= MAX_BILLING_RUNS) throw new Error("the demo's billing didn't catch up");
-  }
-  return fresh;
+    return billed.entries === 0 && (await marks()) === before;
+  };
+  for (let run = 0; run <= MAX_BILLING_RUNS; run++) if (await settled()) return fresh;
+  throw new Error("the demo's billing didn't catch up");
 }
 
 function rows(now: number): Stmt[] {

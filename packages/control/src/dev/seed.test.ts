@@ -27,11 +27,12 @@ async function complete(db: Db, at: number) {
   // (RunPod's L4 at $0.44 an hour, a minute at the org's 30%: 7,333 provider cost, 2,200 margin)
   assert.deepEqual(entrySplit(DEMO.rate.providerCostPerHour, 60, DEMO.rate.marginBps), { providerCost: 7_333, margin: 2_200, total: 9_533 });
   assert.equal(minute, 9_533);
-  const perAlloc = await db.all<{ id: string; amount: number }>(`SELECT id, amount FROM allocations WHERE project_id = ? ORDER BY id`, [DEMO.projectId]);
+  const perAlloc = await db.all<{ id: string; holder_id: string; amount: number }>(`SELECT id, holder_id, amount FROM allocations WHERE project_id = ? ORDER BY id`, [DEMO.projectId]);
   assert.deepEqual(perAlloc.map((r) => ({ ...r })), [
-    { id: "alc_00000000000000000001", amount: 0 }, { id: "alc_00000000000000000002", amount: 0 },
-    { id: DEMO.allocations.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, amount: 100_000_000 }, { id: DEMO.allocations.student3, amount: 100_000_000 },
-    { id: DEMO.allocations.team, amount: 300_000_000 },
+    { id: "alc_00000000000000000001", holder_id: DEMO.members.owner, amount: 0 }, { id: "alc_00000000000000000002", holder_id: DEMO.members.assistant, amount: 0 },
+    { id: DEMO.allocations.student1, holder_id: DEMO.members.student1, amount: 100_000_000 }, { id: DEMO.allocations.student2, holder_id: DEMO.members.student2, amount: 100_000_000 },
+    { id: DEMO.allocations.student3, holder_id: DEMO.members.student3, amount: 100_000_000 },
+    { id: DEMO.allocations.team, holder_id: DEMO.teamId, amount: 300_000_000 },
   ]);
   // (who's where: the owner owns the org; two students in the team; the roles)
   assert.deepEqual((await db.all<{ user_id: string; role: string }>(`SELECT user_id, role FROM org_members WHERE org_id = ?`, [DEMO.orgId])).map((r) => ({ ...r })), [{ user_id: DEMO.users.owner.id, role: "owner" }]);
@@ -130,6 +131,29 @@ test("the demo seed: a repeat after 400 idle days completes (crossing them takes
   assert.equal(await seedDemo(db, now + idle + MIN), false);
   const through = (await db.all<{ t: number }>(`SELECT billed_through_ms AS t FROM machines WHERE id = ?`, [DEMO.machines.running]))[0]!.t;
   assert.equal(through, now + idle + MIN);
+});
+
+test("the demo seed: an idle stretch crossed by another project's machine (same database) is billed through too", async () => {
+  const db = sqliteDb();
+  await seedDemo(db, NOW);
+  // (a second project and machine, stopped now and resumed a day later; the demo's own machine stops now)
+  const other = "prj_00000000000000000009";
+  const [mbr, alc, mch] = ["mbr_00000000000000000009", "alc_00000000000000000009", "mch_00000000000000000009"];
+  await db.batch([
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, DEMO.orgId, now - MIN, now + 3 * 1440 * MIN, now - MIN),
+    stmt(`INSERT INTO members (id, project_id, email, role, status, created_ms) VALUES (?, ?, 'o@demo.test', 'member', 'invited', ?)`, mbr, other, now - MIN),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, alc, other, mbr, now - MIN),
+    stmt(`INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms, member_area_key)
+          VALUES (?, ?, ?, ?, 'runpod', 'L4', 1, 'EU-SE-1', 'running', 1, ?, ?)`, mch, other, alc, mbr, now - MIN, `m:${other}:${mbr}`),
+    ...openAccrual(mch, { incarnation: 1, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now - MIN }),
+    ...closeAccrual(DEMO.machines.running, 1, now),
+  ]);
+  await seedDemo(db, now);
+  await db.batch([...closeAccrual(mch, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, mch),
+    ...openAccrual(mch, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + 1440 * MIN })]);
+  assert.equal(await seedDemo(db, now + 1441 * MIN), false);
+  const through = (await db.all<{ t: number }>(`SELECT billed_through_ms AS t FROM machines WHERE id = ?`, [mch]))[0]!.t;
+  assert.equal(through, now + 1441 * MIN);
 });
 
 test("the demo seed: a repeat a day and a minute later bills every minute since, in one call", async () => {
