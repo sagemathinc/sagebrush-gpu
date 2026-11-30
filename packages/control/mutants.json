@@ -9555,7 +9555,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return json(200, { items: page.map(machineView), next: rows.length > MACHINES_PAGE_SIZE ? page.at(-1)!.id : null });",
+  "old": "    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });",
   "new": "    return json(200, { items: page.map(machineView), next: null });",
   "note": "no next page"
  },
@@ -9666,5 +9666,23 @@
   "old": "`${STOP_SELECT} WHERE m.project_id = ? AND m.state IN",
   "new": "`${SELECT} WHERE m.project_id = ? AND m.state IN",
   "note": "stop-all reads the ledger sums"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (r.state === \"running\" || r.state === \"saving\") throw new HttpError(\"invalidState\", \"this machine can't be stopped here yet\");\n",
+  "new": "",
+  "note": "a running machine with no launch answered as stopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
+  "new": "const more = page.length === MACHINES_PAGE_SIZE;",
+  "note": "a full page always has a next"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`",
+  "new": "(await db.all(`${SELECT} WHERE ${where} LIMIT 1`",
+  "note": "the next-page probe reads the ledger sums"
  }
 ]

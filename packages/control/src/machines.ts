@@ -227,6 +227,8 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   if (r.outcome === null) {
     // admitted, but no launch intent yet: it never launches (its liability is released), only while
     // there's still no intent; one recorded meanwhile is stopped as a launch, re-read
+    // (a machine running or saving with no launch row predates launches: like a VM, it can't be stopped here)
+    if (r.state === "running" || r.state === "saving") throw new HttpError("invalidState", "this machine can't be stopped here yet");
     if (r.state !== "starting") return false;
     const abandoned = await db.run(
       `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'
@@ -270,12 +272,13 @@ export const MACHINE_HANDLERS: Handlers = {
     if (cursor !== null && !CURSOR.test(cursor)) throw new HttpError("badRequest", "bad cursor");
     const mine = all === "1" ? null : await memberOf(db, projectId, ctx.userId as string);
     if (all !== "1" && mine === null) return json(200, { items: [], next: null });
-    const rows = await db.all<Row>(
-      `${SELECT} WHERE m.project_id = ? AND m.state <> 'deleted'${mine === null ? "" : " AND m.member_id = ?"} AND m.id > ? ORDER BY m.id LIMIT ?`,
-      mine === null ? [projectId, cursor ?? "", MACHINES_PAGE_SIZE + 1] : [projectId, mine, cursor ?? "", MACHINES_PAGE_SIZE + 1],
-    );
-    const page = rows.slice(0, MACHINES_PAGE_SIZE);
-    return json(200, { items: page.map(machineView), next: rows.length > MACHINES_PAGE_SIZE ? page.at(-1)!.id : null });
+    // (the page's machines with their ledger sums; whether there's a next page by id alone, so a machine
+    // past the page never fails this one)
+    const where = `m.project_id = ? AND m.state <> 'deleted'${mine === null ? "" : " AND m.member_id = ?"} AND m.id > ?`;
+    const by = (after: string) => (mine === null ? [projectId, after] : [projectId, mine, after]);
+    const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? ""), MACHINES_PAGE_SIZE]);
+    const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;
+    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });
   },
 
   async getMachine(ctx: Ctx) {

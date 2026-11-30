@@ -147,6 +147,35 @@ test("reads: list pages of 100 by id, every machine once", async () => {
   assert.equal(pages, 2);
   assert.equal(((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie })).json.items as Machine[]).length, 100);
   assert.deepEqual(seen, [...ids].sort());
+  // (a machine past the page whose ledger sum is refused never fails the page before it)
+  const last = [...ids].sort().at(-1)!;
+  const alloc = await allocOf(a.memberId);
+  await w.db.batch([0, 1].map((i) => stmt(
+    `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, machine_id, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
+     VALUES (?, ?, ?, ?, 'adjustment', ?, ?, 0, 0, ?, ?, ?, ?)`,
+    newId("ledgerEntry"), w.orgId, w.projectId, alloc, last, T0 + i, 3_000_000_000_000_001, 2_000_000_000_000_000, 5_000_000_000_000_001, T0,
+  )));
+  const first = await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie });
+  assert.deepEqual([first.res.status, (first.json.items as Machine[]).length, first.json.next], [200, 100, [...ids].sort()[99]]);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines?cursor=${first.json.next}`, { cookie: a.cookie })).res.status, 500);
+});
+
+test("reads: a page of exactly 100 has no next", async () => {
+  const a = await person(w, "a@example.com", "member");
+  for (let i = 0; i < MACHINES_PAGE_SIZE; i++) await machine(a.memberId, "none");
+  const r = await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie });
+  assert.deepEqual([(r.json.items as Machine[]).length, r.json.next], [100, null]);
+});
+
+test("stop: a running machine with no launch row (it predates launches) is invalidState, as a VM is; nothing recorded", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const boss = await person(w, "m@example.com", "manager");
+  const id = await machine(a.memberId, "none", { legacy: true });
+  await w.db.batch([stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, id)]);
+  const r = await stop(boss.cookie, id, { save: false });
+  assert.deepEqual([r.res.status, (r.json as { error?: { code: string } }).error?.code], [409, "invalidState"]);
+  assert.equal(await stateOf(id), "running");
+  assert.equal((await stops(id)).length, 0);
 });
 
 // ---------------------------------------------------------------- stop
