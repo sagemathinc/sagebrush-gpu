@@ -147,16 +147,19 @@ test("reads: list pages of 100 by id, every machine once", async () => {
   assert.equal(pages, 2);
   assert.equal(((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie })).json.items as Machine[]).length, 100);
   assert.deepEqual(seen, [...ids].sort());
-  // (a machine past the page whose ledger sum is refused never fails the page before it)
-  const last = [...ids].sort().at(-1)!;
+  // (the machine just past the page, at sorted index 100, with a ledger sum that overflows SQLite's 64-bit integers
+  // while summed: reading it at all fails the read, so the page must never select it with its sums)
+  const sorted = [...ids].sort();
+  const past = sorted[100]!;
   const alloc = await allocOf(a.memberId);
-  await w.db.batch([0, 1].map((i) => stmt(
+  const M = 5_000_000_000_000_000;
+  for (let b = 0; b < 2; b++) await w.db.batch(Array.from({ length: 1000 }, (_, i) => stmt(
     `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, machine_id, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms)
-     VALUES (?, ?, ?, ?, 'adjustment', ?, ?, 0, 0, ?, ?, ?, ?)`,
-    newId("ledgerEntry"), w.orgId, w.projectId, alloc, last, T0 + i, 3_000_000_000_000_001, 2_000_000_000_000_000, 5_000_000_000_000_001, T0,
+     VALUES (?, ?, ?, ?, 'adjustment', ?, ?, 0, 0, ?, 0, ?, ?)`,
+    newId("ledgerEntry"), w.orgId, w.projectId, alloc, past, T0 + b * 1000 + i, M, M, T0,
   )));
   const first = await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie });
-  assert.deepEqual([first.res.status, (first.json.items as Machine[]).length, first.json.next], [200, 100, [...ids].sort()[99]]);
+  assert.deepEqual([first.res.status, (first.json.items as Machine[]).length, first.json.next], [200, 100, sorted[99]]);
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines?cursor=${first.json.next}`, { cookie: a.cookie })).res.status, 500);
 });
 

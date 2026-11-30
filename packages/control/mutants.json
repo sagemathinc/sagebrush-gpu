@@ -9846,5 +9846,11 @@
   "old": "const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
   "new": "const more = page.length === MACHINES_PAGE_SIZE;",
   "note": "a full page always has a next"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE]);\n    const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
+  "new": "    const rows = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE + 1]);\n    const page = rows.slice(0, MACHINES_PAGE_SIZE);\n    const more = rows.length > MACHINES_PAGE_SIZE;",
+  "note": "the former page query (one row past the page, with its sums)"
  }
 ]
