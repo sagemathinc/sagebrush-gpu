@@ -38,6 +38,7 @@ import { HEARTBEAT_HANDLERS, HEARTBEAT_MAX_BODY_BYTES } from "./heartbeat.ts";
 import { MEMBER_HANDLERS } from "./members.ts";
 import { TEAM_HANDLERS } from "./teams.ts";
 import { PROJECT_HANDLERS } from "./projects.ts";
+import { STORAGE_HANDLERS, type StorageDeps } from "./storage.ts";
 import { SNAPSHOT_HANDLERS } from "./snapshots.ts";
 import { normalizeEmail } from "./validate.ts";
 import { CREDENTIAL_HANDLERS, PUT_MAX_BODY_BYTES, type CredentialCheck } from "./credential-routes.ts";
@@ -161,6 +162,8 @@ export interface AppDeps {
   alert(line: string): void;
   /** Row 3's provider check of an organization's key (and the providers keys are accepted for); null where none is wired (no provider is then accepted). */
   credentialCheck: CredentialCheck | null;
+  /** The storage data plane's credential mint (storage.ts); null where none is wired (the storage credentials route then answers unavailable). */
+  storage: StorageDeps | null;
 }
 
 // ---------------------------------------------------------------- http helpers
@@ -362,7 +365,7 @@ const AUTH_HANDLERS: Handlers = {
   },
 };
 
-export const HANDLERS: Handlers = { ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
+export const HANDLERS: Handlers = { ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
 
 // ---------------------------------------------------------------- dispatch
 

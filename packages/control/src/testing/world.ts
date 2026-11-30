@@ -11,6 +11,7 @@ import type { Fetch } from "../workos.ts";
 import type { VmProvider } from "../vm.ts";
 import type { ContainerDeps } from "../container.ts";
 import type { CredentialCheck } from "../credential-routes.ts";
+import type { StorageDeps } from "../storage.ts";
 import type { AgentKeysSource, AgentSignerSource } from "../signer.ts";
 import { normalizeEmail } from "../validate.ts";
 import { stmt } from "../db.ts";
@@ -33,7 +34,7 @@ export interface World {
 }
 
 export async function world(
-  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; credentialSecrets?: { keks?: string; fingerprintKey?: string } } = {},
+  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; storage?: StorageDeps; credentialSecrets?: { keks?: string; fingerprintKey?: string } } = {},
 ): Promise<World> {
   const db = sqliteDb({ ...(o.upgrade ? { upgrade: o.upgrade } : {}), ...(o.before !== undefined ? { before: o.before } : {}), ...(o.longPatterns ? { longPatterns: o.longPatterns } : {}) });
   const pending: Promise<unknown>[] = [];
@@ -55,6 +56,7 @@ export async function world(
       ...(o.credentialSecrets?.fingerprintKey !== undefined ? { credentialFingerprintKey: o.credentialSecrets.fingerprintKey } : {}),
     },
     credentialCheck: o.credentialCheck ?? null,
+    storage: o.storage ?? null,
     vm: o.vm ?? null,
     container: o.container ?? null,
     fetch:

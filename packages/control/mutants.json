@@ -9116,12 +9116,6 @@
   "note": "a list that isn't empty"
  },
  {
-  "file": "src/app.ts",
-  "old": "...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...VM_HANDLERS",
-  "new": "...PROJECT_HANDLERS, ...VM_HANDLERS",
-  "note": "the snapshot handlers not wired"
- },
- {
   "file": "src/snapshots.ts",
   "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
   "new": "WHERE m.project_id = ? AND ? IS NOT NULL AND m.status = 'active'",
@@ -9390,5 +9384,179 @@
   "old": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active') AS team_members",
   "new": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status <> 'invited') AS team_members",
   "note": "the pre-check's default team cap counts removed teammates"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS",
+  "new": "...PROJECT_HANDLERS, ...STORAGE_HANDLERS",
+  "note": "the snapshot handlers not wired"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!isAgentStorageCredentialsRequest(ctx.body)) throw",
+  "new": "    if (false) throw",
+  "note": "any body accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (purpose === \"final\") throw",
+  "new": "    if (false) throw",
+  "note": "a final save minted while saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!storage) throw new HttpError(\"unavailable\"",
+  "new": "    if (false) throw new HttpError(\"unavailable\"",
+  "note": "no storage wired: no clear refusal"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw",
+  "new": "    if (!m) throw",
+  "note": "any state minted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;",
+  "new": "    const expiresMs = mintedMs + 2 * STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "the answered expiry past the credential's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "note": "every credential minted with a save's actions"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (recorded[0]?.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "an unrecorded mint answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's state guard dropped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores a stop's mark"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      actions,\n      expiresAt: toIso(expiresMs),",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      expiresAt: toIso(expiresMs),",
+  "note": "the answered actions not the purpose's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://127.0.0.1:9000\",",
+  "new": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://0.0.0.0:9000\",",
+  "note": "local mode's endpoint not loopback"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...VM_HANDLERS",
+  "new": "...SNAPSHOT_HANDLERS, ...VM_HANDLERS",
+  "note": "the storage handlers not wired"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const cred",
+  "new": "    const cred",
+  "note": "a repeat mints before it's refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           AND NOT EXISTS (${LIVE_MINT})`,",
+  "new": "           AND (? IS NOT NULL OR ? OR ? OR ? OR 1)`,",
+  "note": "two racing mints both recorded"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "no renewal window (a mint whenever asked)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();\n",
+  "new": "",
+  "note": "a lost race answered invalidState"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const mintedMs = Math.max(now, deps.now());",
+  "new": "    const mintedMs = now;",
+  "note": "a slow mint recorded as of before it ran"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      purpose: purpose as StoragePurpose,",
+  "new": "      purpose: \"restore\",",
+  "note": "the answered purpose not the asked one"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (still.length === 1 && (await tooSoon(",
+  "new": "      if ((await tooSoon(",
+  "note": "a stop during the mint answered rateLimited"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS;",
+  "note": "a shorter renewal window"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs",
+  "new": "m.state, m.project_id, m.project_id, c.mch, incarnation, purpose, mintedMs",
+  "note": "the record's guard ignores a member move"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND ? IS NOT NULL)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores the project and member"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      secretAccessKey: cred.secretAccessKey,\n      sessionToken: cred.sessionToken,",
+  "new": "      secretAccessKey: cred.sessionToken,\n      sessionToken: cred.secretAccessKey,",
+  "note": "the credential's fields swapped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;",
+  "new": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND ? IS NOT NULL AND purpose = ? AND expires_ms > ?`;",
+  "note": "the renewal bound across incarnations"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "        storage: null,",
+  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
+  "note": "storage wired in the Worker before its proof rows"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "new": "      ...cred,\n      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "note": "the minter's other fields passed through"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores a project move"
+ },
+ {
+  "file": "migrations/0036_storage_mints.sql",
+  "old": "CHECK (length(access_key_id) BETWEEN 1 AND 128)",
+  "new": "CHECK (length(access_key_id) BETWEEN 0 AND 128)",
+  "note": "an empty access key id recorded"
  }
 ]
