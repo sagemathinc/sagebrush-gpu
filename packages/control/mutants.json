@@ -7579,13 +7579,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9558,5 +9558,203 @@
   "old": "CHECK (length(access_key_id) BETWEEN 1 AND 128)",
   "new": "CHECK (length(access_key_id) BETWEEN 0 AND 128)",
   "note": "an empty access key id recorded"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
+  "note": "no check period"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
+  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
+  "note": "a longer safety period"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",
+  "note": "closed commands delivered"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms DESC, id",
+  "note": "newest first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL ORDER BY created_ms, id",
+  "note": "another incarnation's commands delivered"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET delivered_ms = MAX(created_ms, ?) WHERE",
+  "new": "SET delivered_ms = ? WHERE",
+  "note": "a delivery marked before its command was created"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (!exactKeys(b, \"commandId,incarnation,save\") || b.incarnation !== inc) throw BAD();",
+  "new": "if (!exactKeys(b, \"commandId,incarnation,save\")) throw BAD();",
+  "note": "another incarnation's report taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (b.commandId !== null && !isId(\"command\", b.commandId)) throw BAD();",
+  "new": "",
+  "note": "a malformed command id looked up"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "new": "",
+  "note": "a malformed snapshot id stored"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.error !== null && !(SAVE_FAILURES as readonly unknown[]).includes(s.error)) throw BAD();",
+  "new": "",
+  "note": "a failure outside the fixed words"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"idle\" && (s.error !== null || (b.commandId !== null && s.snapshotId === null))) throw BAD();",
+  "new": "if (s.state === \"idle\" && s.error !== null) throw BAD();",
+  "note": "done without its snapshot"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"failed\" && (s.error === null || s.snapshotId !== null)) throw BAD();",
+  "new": "if (s.state === \"failed\" && s.snapshotId !== null) throw BAD();",
+  "note": "failed without its word"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"saving\" && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "",
+  "note": "saving with a snapshot"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "!int(p.bytesDone, 0, p.bytesTotal as number)",
+  "new": "!int(p.bytesDone, 0, SAFE)",
+  "note": "progress past its total"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "note": "another machine's command taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") {}",
+  "note": "a progress report closes the command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "now, r.state === \"idle\" ? \"done\" : \"failed\",",
+  "new": "now, r.state === \"idle\" ? \"failed\" : \"done\",",
+  "note": "done and failed swapped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL`,",
+  "new": "WHERE id = ? AND machine_id = ? AND incarnation = ?`,",
+  "note": "a closed command closed again"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      if (future) throw BAD();\n      throw new HttpError(\"invalidState\", \"no command\");",
+  "note": "a periodic report refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "{ commands: await deliverCommands(deps.db, c.mch, c.inc, now) }",
+  "new": "{ commands: [] }",
+  "note": "no command delivered"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS",
+  "new": "...HEARTBEAT_HANDLERS, ...ASSURANCE_HANDLERS",
+  "note": "save-status not wired"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET done_ms = MAX(created_ms, ?), outcome",
+  "new": "SET done_ms = ?, outcome",
+  "note": "a close stamped before its command was created"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
+  "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
+  "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "note": "another incarnation's command taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();",
+  "new": "  if (s.lastSavedAt !== null && typeof s.lastSavedAt !== \"string\") throw BAD();",
+  "note": "lastSavedAt in any format"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const future = r.lastSavedMs !== null && r.lastSavedMs > now + SKEW_MS;",
+  "new": "const future = false;",
+  "note": "no slack bound on lastSavedAt"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      return json(200, OK);",
+  "note": "no slack bound without a command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future) throw BAD();\n    if (cmd.done_ms !== null) return json(200, OK);",
+  "note": "the slack checked before a closed command's replay"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (future) throw BAD();\n    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") return json(200, OK);",
+  "note": "no slack bound on an open command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "\"conflict\", \"too-large\", \"deadline\"",
+  "new": "\"conflict\", \"deadline\"",
+  "note": "a failure word dropped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
+  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "note": "delivered in id order, not by creation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)",
+  "new": "WHERE id = ? AND done_ms IS NULL`, nowMs, c.id)",
+  "note": "a racing mark fails the other's"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future && cmd.done_ms === null) throw BAD();",
+  "note": "a closed command's replay reaches the guarded write"
  }
 ]

@@ -50,6 +50,7 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0032_d1_patterns.sql | The area-key and snapshot-id CHECKs on machines and area_restores in patterns D1 can evaluate (D1 refuses a pattern over 50 bytes, so before it no machine could be stored with its area keys). Accepts the same values; goes with 0031 in the same OK. Rebuilds both tables as 0031 does, so the same note applies: a row whose parent is missing fails the whole file and changes nothing. |
 | 0033_rowid_kept.sql | Kept rows can't be replaced through SQLite's row identity: every kept table refuses an insert naming a kept row's rowid (or, for credential_events, its id), and keeps rowids positive. Only triggers are added; no row is touched. |
 | 0036_storage_mints.sql | Every storage credential control mints: machine, incarnation, purpose, access key id and expiry (never a secret), written before the credential is answered. Append-only and kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
+| 0037_machine_commands.sql | The commands control sends a machine's agent (a save, a stop after a save), delivered in heartbeats and closed once by the agent's answer. At most one open per op per incarnation; kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
 ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025. 0027
