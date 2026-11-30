@@ -9357,12 +9357,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "* 2n + unit) / (2n * unit)",
-  "new": "* 2n + unit + 1n) / (2n * unit)",
-  "note": "the margin's half-up off by one"
- },
- {
-  "file": "src/machines.ts",
   "old": "total: checkedAdd(rate, margin) };",
   "new": "total: rate + margin };",
   "note": "an unsafe total unchecked"
