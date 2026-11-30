@@ -1636,8 +1636,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  if (Object.keys(x).sort().join(\",\") !== \"incarnation,purpose\" || Reflect.ownKeys(x).length !== 2) return false;",
-  "new": "  if (Object.keys(x).length !== 2) return false;",
+  "old": "  if (own.length !== 2) return false;",
+  "new": "  if (own.length > 3) return false;",
   "note": "extra request fields accepted"
  },
  {
@@ -1786,8 +1786,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "Reflect.ownKeys(x).length !== 2) return false;",
-  "new": "false) return false;",
+  "old": "const own = Reflect.ownKeys(x);",
+  "new": "const own = Object.keys(x);",
   "note": "a hidden extra key accepted"
  },
  {
@@ -1816,14 +1816,14 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "Reflect.ownKeys(x).length !== 2) return false;",
-  "new": "Object.getOwnPropertyNames(x).length !== 2) return false;",
+  "old": "const own = Reflect.ownKeys(x);",
+  "new": "const own = Object.getOwnPropertyNames(x);",
   "note": "a symbol key accepted"
  },
  {
   "file": "src/storage.ts",
-  "old": "  if (![\"incarnation\", \"purpose\"].every((k) => \"value\" in Object.getOwnPropertyDescriptor(x, k)!)) return false;",
-  "new": "",
+  "old": "return d !== undefined && d.enumerable === true && \"value\" in d;",
+  "new": "return d !== undefined && d.enumerable === true;",
   "note": "an accessor's value taken"
  },
  {
@@ -1831,5 +1831,35 @@
   "old": "const PREFIX = /^p\\/prj_",
   "new": "const PREFIX = /p\\/prj_",
   "note": "a prefix unanchored at its start"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "d.enumerable === true && ",
+  "new": "",
+  "note": "a hidden expected field taken"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return d !== undefined && d.enumerable",
+  "new": "return d!.enumerable",
+  "note": "a missing field's descriptor read (throws)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/",
+  "new": "const PREFIX = /^p\\/prj_[0-9]{20}\\/",
+  "note": "a project id with letters refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "\\/m\\/mbr_[0-9a-z]{20}\\/$/",
+  "new": "\\/m\\/mbr_[0-9]{20}\\/$/",
+  "note": "a member id with letters refused"
+ },
+ {
+  "file": "src/index.ts",
+  "old": "export * from \"./storage.ts\";\n",
+  "new": "",
+  "note": "the storage contract not exported"
  }
 ]
