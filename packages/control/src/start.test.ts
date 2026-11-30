@@ -888,6 +888,31 @@ for (const point of POINTS) test(`membership: a member removed between the read 
   assert.equal((await machines()).length, 0);
 });
 
+// (with the default team cap, a removed teammate adds no place: before the start, or between its read and its write)
+for (const point of [null, ...POINTS]) test(`caps: a removed teammate adds no place to the default team cap (${point === null ? "before the start" : `after ${point}`})`, async () => {
+  const [a, b] = [await member(FOR(4)), await member(FOR(4))];
+  await team(FOR(4), a.memberId, b.memberId);
+  await policy({ ...ROOMY, maxGpusPerTeam: null });
+  const remove = () => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, b.memberId)]);
+  if (point === null) await remove();
+  const real = w.db;
+  let done = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (point !== null && !done && sql.includes(point)) {
+        done = true;
+        await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, b.memberId)]);
+      }
+      return out;
+    },
+  };
+  const r = await admitStart(mid, w.clock.t, req(a.userId, { payer: "team", ...gpus(2) }));
+  capped(r, "teamCap", "2 > 1");
+  assert.equal((await machines()).length, 0);
+});
+
 // (with the default team cap, the team's active member count: their leaving empties it, and the refusal
 // is still notMember, not teamCap)
 for (const point of POINTS) test(`membership: the sole member leaving their team mid-start is notMember, not the emptied team cap (after ${point})`, async () => {

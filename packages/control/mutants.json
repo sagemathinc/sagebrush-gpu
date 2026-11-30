@@ -9258,5 +9258,17 @@
   "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n  if (r.project_live >= caps.project) return \"projectCap\";\n",
   "new": "  if (r.project_live >= caps.project) return \"projectCap\";\n  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n",
   "note": "the project cap answered before the team's"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`;",
+  "new": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status <> 'invited')))`;",
+  "note": "the insert's default team cap counts removed teammates"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active') AS team_members",
+  "new": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status <> 'invited') AS team_members",
+  "note": "the pre-check's default team cap counts removed teammates"
  }
 ]
