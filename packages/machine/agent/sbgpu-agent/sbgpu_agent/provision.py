@@ -75,6 +75,50 @@ class ReplaceMachine(Exception):
     """MAX_TOKENS handoffs failed: control should replace the machine."""
 
 
+def retryable(e):
+    """Whether a failed enrolled ack may be retried (SEC #155 S6): only a transport failure (a ControlError with no
+    status) or the control plane's own 5xx or 429.  Any other answer (400 badRequest, 401/403, 409 invalidState) is
+    final, and so is an error that isn't a control-plane call's."""
+    status = getattr(e, "status", False)
+    return status is None or (type(status) is int and (status >= 500 or status == 429))
+
+
+class MemberGate:
+    """The life cycle's lock between provisioning and the member's sessions (SEC #155 S5).  Provisioning holds it
+    (handoff()) while no session may exist; anything that starts a process of the member's uid (a terminal, Jupyter,
+    status, drain) calls admit() first, which refuses until provisioning has succeeded.  The two phases never
+    overlap: once provisioned, handoff() refuses, so no handoff can run beside a member process the agent made."""
+
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._in_handoff = False
+        self._provisioned = False
+
+    def handoff(self):
+        gate = self
+
+        class _Held:
+            def __enter__(self):
+                with gate._lock:
+                    if gate._in_handoff or gate._provisioned:
+                        raise ProvisionError("member-gate")
+                    gate._in_handoff = True
+
+            def __exit__(self, kind, value, tb):
+                with gate._lock:
+                    gate._in_handoff = False
+                    if kind is None:
+                        gate._provisioned = True
+                return False
+        return _Held()
+
+    def admit(self):
+        with self._lock:
+            if self._in_handoff or not self._provisioned:
+                raise ProvisionError("member-gate")
+
+
 class Member:
     def __init__(self, name, uid, gid, home):
         self.name, self.uid, self.gid, self.home = name, uid, gid, home
@@ -190,25 +234,69 @@ def exit_code(proc, deadline, clock=time.monotonic):
         raise ProvisionError("enroll-timeout")
 
 
-def stop(proc, grace=STOP_GRACE_S):
-    """SIGTERM to the daemon's session, then SIGKILL after `grace` seconds; reaped, its stdout closed.  Returns its
-    exit code."""
+def _killpg(pgid, sig):
     try:
-        if proc.poll() is not None:
-            return proc.returncode
-        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
-                pass
-            try:
-                return proc.wait(wait)
-            except subprocess.TimeoutExpired:
-                continue
-        return proc.poll()
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _exited(pid, timeout, clock=time.monotonic):
+    """Whether `pid` (our child) has exited within `timeout`, WITHOUT reaping it: while it is a zombie its pid, and so
+    its process group's id, can't be reused, so a signal to the group reaches only what is left of the daemon's."""
+    deadline = clock() + timeout
+    while True:
+        try:
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return True
+        except ChildProcessError:
+            return True  # (already reaped)
+        if clock() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
+def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
+    """Ends the daemon and everything it started (SEC #155 S4: the leader exiting proves nothing about its children).
+      1. SIGTERM to its process group; the leader gets `grace` seconds.
+      2. SIGKILL to the whole group whatever the leader did, while the leader, exited or not, is still unreaped, so
+         the group's id is still the daemon's (a child ignoring SIGTERM outlives the leader without this).
+      3. Given the member's uid, every process of that uid still in the daemon's session (one that left the group
+         with setpgid) is killed, until none is left or `grace` runs out.
+    Then the leader is reaped and its stdout closed.  Returns its exit code (None if it couldn't be reaped)."""
+    try:
+        if proc.returncode is None:
+            _killpg(proc.pid, signal.SIGTERM)
+            _exited(proc.pid, grace)
+            _killpg(proc.pid, signal.SIGKILL)
+            _exited(proc.pid, grace)
+        if uid is not None:
+            sweep_session(proc.pid, uid, processes or member_processes, grace)
+        try:
+            return proc.wait(grace)
+        except subprocess.TimeoutExpired:
+            return None
     finally:
         if proc.stdout is not None and proc.returncode is not None:
             proc.stdout.close()
+
+
+def sweep_session(sid, uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
+    """SIGKILL to every process of `uid` in session `sid` until none is left; returns whether none is."""
+    processes = processes or member_processes
+    deadline = clock() + grace
+    while True:
+        left = [pid for pid, s in processes(uid) if s == sid]
+        if not left:
+            return True
+        if clock() >= deadline:
+            return False
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.02)
 
 
 def member_processes(uid, proc_root="/proc"):
@@ -248,28 +336,40 @@ def _discard(proc):
 
 
 def provision(member, fetch_token, report_remote, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH,
-              timeout=ENROLL_TIMEOUT_S, processes=member_processes):
+              timeout=ENROLL_TIMEOUT_S, processes=member_processes, gate=None):
     """Steps 2-4: a token, the daemon, its remote id reported.  Returns (process, remote id).
 
     fetch_token(failed) returns (the token as a bytearray, its handoff number): `failed` is None for the first, else
     (the handoff that failed, its outcome), which control records and answers with the next handoff.  A refused,
     unknown or spent token gets a fresh one, at most MAX_TOKENS handoffs in all; the last failure is reported the
     same way (control refuses a mint past them) and then ReplaceMachine.  Any other failure is a ProvisionError with
-    its outcome.  report_remote(handoff, remote id) acks the enrolled daemon; it is retried, and if it never
-    succeeds the daemon is stopped before the error propagates.  The daemon is always stopped and reaped on any
-    failure, so no untracked daemon is left behind."""
+    its outcome.  report_remote(handoff, remote id) acks the enrolled daemon; a transport failure or a 5xx is retried
+    (retryable), anything else is final, and if it never succeeds the daemon is stopped before the error propagates.
+    The daemon and its session are always stopped on any failure, so nothing untracked is left behind.
+
+    The whole call runs inside `gate`'s handoff (the life cycle's MemberGate; a fresh one if none is given), and
+    before every handoff, after its token is fetched, no process of the member's uid may exist (S1, S5): if one does,
+    the token is zeroed unused and the handoff refused."""
+    with (gate or MemberGate()).handoff():
+        return _provision(member, fetch_token, report_remote, popen, switch, sagebrush, timeout, processes)
+
+
+def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, timeout, processes):
     if processes(member.uid):
         raise ProvisionError("member-process")  # (S1: nothing of the member's may run during the handoff)
     failed = None
     for _ in range(MAX_TOKENS):
         token, handoff = fetch_token(failed)
+        if processes(member.uid):  # (S5: again, every handoff, right before the token is handed over)
+            token[:] = bytes(len(token))
+            raise ProvisionError("member-process")
         proc = start_daemon(member, token, popen=popen, switch=switch, sagebrush=sagebrush)
         try:
             try:
                 rid = wait_enrolled(proc, timeout)
             except ProvisionError as e:
                 if e.outcome in FRESH_TOKEN:
-                    stop(proc)
+                    stop(proc, uid=member.uid, processes=processes)
                     failed = (handoff, e.outcome)
                     continue
                 raise
@@ -279,11 +379,11 @@ def provision(member, fetch_token, report_remote, popen=subprocess.Popen, switch
                 try:
                     report_remote(handoff, rid)
                     break
-                except Exception:
-                    if attempt == REPORT_TRIES - 1:
+                except Exception as e:
+                    if attempt == REPORT_TRIES - 1 or not retryable(e):
                         raise
         except BaseException:
-            stop(proc)
+            stop(proc, uid=member.uid, processes=processes)
             raise
         _discard(proc)
         return proc, rid
@@ -395,4 +495,4 @@ def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRAC
         left = json.loads(out.decode("utf-8")) if out is not None else None
     except ValueError:
         left = None
-    return (left if isinstance(left, dict) else None), stop(proc, grace)
+    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid)

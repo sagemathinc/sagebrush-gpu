@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sbgpu_agent import provision as P  # noqa: E402
+from sbgpu_agent.control import ControlError  # noqa: E402
 
 TOKEN = b"spt_" + b"Q" * 40 + b"_-" + b"9" * 20
 
@@ -64,6 +65,16 @@ for line in step.get("before", []):
     sys.stdout.flush()
 if "exit" in step:
     sys.exit(step["exit"])
+if "child" in step:
+    child = os.fork()
+    if child == 0:
+        if step["child"] == "own_group":
+            os.setpgid(0, 0)  # (still in the daemon's session, out of its process group)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        while True:
+            time.sleep(1)
+    with open(os.path.join(home, "children"), "a") as f:
+        f.write(str(child) + "\n")
 if "raw" in step:
     sys.stdout.write(step["raw"])
     sys.stdout.flush()
@@ -333,7 +344,7 @@ class TestOutcomes(Base):
         def flaky(handoff, rid):
             calls.append((handoff, rid))
             if len(calls) < P.REPORT_TRIES:
-                raise RuntimeError("network")
+                raise ControlError(None, "network: OSError") if len(calls) == 1 else ControlError(503, "HTTP 503")
         proc, rid = self.provision(report_remote=flaky)
         self.assertEqual(calls, [(1, "r1")] * P.REPORT_TRIES)
         self.assertEqual(len(self.runs()), 1)
@@ -341,11 +352,41 @@ class TestOutcomes(Base):
 
     def test_an_ack_that_never_lands_stops_the_daemon(self):
         def down(handoff, rid):
-            raise RuntimeError("network")
-        with self.assertRaises(RuntimeError):
+            raise ControlError(None, "network: OSError")
+        with self.assertRaises(ControlError):
             self.provision(report_remote=down)
         self.assertEqual(len(self.runs()), 1)
         self.assertGone()
+
+    def test_a_refused_ack_is_final_after_one_call(self):
+        """SEC #155 S6: 400, 401, 403 and 409 are the contract's or the token's refusals, not a lost answer."""
+        for status in (400, 401, 403, 409):
+            self.setUp()
+            calls = []
+
+            def refuse(handoff, rid):
+                calls.append(rid)
+                raise ControlError(status, "HTTP %d" % status)
+            with self.assertRaises(ControlError):
+                self.provision(report_remote=refuse)
+            self.assertEqual(calls, ["r1"], status)
+            self.assertGone()
+        self.setUp()
+        calls = []
+
+        def broken(handoff, rid):
+            calls.append(rid)
+            raise ValueError("not a control-plane failure")
+        with self.assertRaises(ValueError):
+            self.provision(report_remote=broken)
+        self.assertEqual(calls, ["r1"])
+
+    def test_what_is_retryable(self):
+        for e, want in ((ControlError(None, "network"), True), (ControlError(500, ""), True),
+                        (ControlError(503, ""), True), (ControlError(429, ""), True), (ControlError(400, ""), False),
+                        (ControlError(401, ""), False), (ControlError(403, ""), False), (ControlError(409, ""), False),
+                        (ControlError(404, ""), False), (RuntimeError("x"), False), (OSError("x"), False)):
+            self.assertEqual(P.retryable(e), want, (type(e).__name__, getattr(e, "status", "-")))
 
     def test_any_error_after_the_start_stops_the_daemon(self):
         def boom(proc, timeout):
@@ -360,6 +401,81 @@ class TestOutcomes(Base):
 
 
 
+class TestStopEverything(Base):
+    """SEC #155 S4: the leader exiting proves nothing about what it started."""
+
+    def children(self):
+        with open(os.path.join(self.home, "children")) as f:
+            return [int(x) for x in f.read().split()]
+
+    def alive(self, pid, settle=3.0):
+        """Whether pid still runs (not a zombie) once `settle` seconds have passed (a SIGKILL lands asynchronously)."""
+        deadline = time.monotonic() + settle
+        while True:
+            try:
+                with open("/proc/%d/stat" % pid) as f:
+                    running = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                running = False
+            if not running or time.monotonic() >= deadline:
+                return running
+            time.sleep(0.05)
+
+    def test_a_child_ignoring_sigterm_dies_with_the_leader(self):
+        self.script([{"enroll": "r1", "child": "same_group"}])
+        proc, _ = self.provision()
+        time.sleep(0.3)
+        child, = self.children()
+        self.assertTrue(self.alive(child, settle=0))
+        self.assertEqual(P.stop(proc, grace=1), 0)  # (the leader left on SIGTERM; its child ignored it)
+        self.assertFalse(self.alive(child))
+
+    def test_a_child_in_its_own_group_is_swept_from_the_session(self):
+        self.script([{"enroll": "r1", "child": "own_group"}])
+        proc, _ = self.provision()
+        time.sleep(0.3)
+        child, = self.children()
+        P.stop(proc, grace=1, uid=os.getuid())  # (the real /proc scan, by the daemon's session only)
+        self.assertFalse(self.alive(child))
+
+    def test_a_failed_handoffs_children_die_before_the_next(self):
+        self.script([{"enroll": "bad id", "child": "same_group"}])  # (a failed handoff whose daemon had a child)
+        with self.assertRaises(P.ProvisionError):
+            self.provision()
+        child, = self.children()
+        self.assertFalse(self.alive(child))
+
+
+class TestGate(unittest.TestCase):
+    """SEC #155 S5: provisioning and the member's sessions never overlap."""
+
+    def test_admit_only_after_a_successful_handoff(self):
+        g = P.MemberGate()
+        with self.assertRaises(P.ProvisionError):
+            g.admit()  # (before provisioning)
+        with g.handoff():
+            with self.assertRaises(P.ProvisionError):
+                g.admit()  # (during it)
+            with self.assertRaises(P.ProvisionError):
+                with g.handoff():  # (no second handoff beside it)
+                    pass
+        g.admit()
+        with self.assertRaises(P.ProvisionError):
+            with g.handoff():  # (none after provisioning)
+                pass
+
+    def test_a_failed_handoff_admits_nothing(self):
+        g = P.MemberGate()
+        with self.assertRaises(KeyError):
+            with g.handoff():
+                raise KeyError("x")
+        with self.assertRaises(P.ProvisionError):
+            g.admit()
+        with g.handoff():  # (and may be tried again)
+            pass
+        g.admit()
+
+
 class TestNoOtherMemberProcess(Base):
     """SEC #155 S1: another process of the member's uid could read the token through /proc/<daemon>/fd/<N>."""
 
@@ -370,16 +486,43 @@ class TestNoOtherMemberProcess(Base):
         self.assertEqual(self.fetched, [])  # (no token asked for, no daemon started)
         self.assertEqual(self.runs(), [])
 
+    def test_a_member_process_before_a_later_handoff_refuses_it_and_zeroes_its_token(self):
+        self.script([{"exit": 10}, {"enroll": "r2"}])
+        seen = []
+
+        def processes(uid):
+            seen.append(uid)
+            # (one appears while the second token is fetched: seen right after it, before any daemon gets it)
+            return [(4242, 4242)] if len(self.fetched) == 2 and len(seen) == 4 else []
+        with self.assertRaises(P.ProvisionError) as e:
+            self.provision(processes=processes)
+        self.assertEqual(e.exception.outcome, "member-process")
+        self.assertEqual(len(self.runs()), 1)  # (the second token never reached a daemon)
+        self.assertEqual(bytes(self.issued[1]), bytes(len(self.issued[1])))
+        self.assertEqual(self.reported, [])
+
+    def test_provision_runs_in_the_gate_and_opens_it(self):
+        g = P.MemberGate()
+        self.provision(gate=g)
+        g.admit()
+        with self.assertRaises(P.ProvisionError) as e:
+            self.provision(gate=g)  # (no second provisioning beside the member's sessions)
+        self.assertEqual(e.exception.outcome, "member-gate")
+
     def test_one_outside_the_daemons_session_after_enrollment_fails_it(self):
         seen = []
 
         def processes(uid):
             seen.append(uid)
-            return [] if len(seen) == 1 else [(self.runs()[-1]["pid"], self.runs()[-1]["pid"]), (4242, 4242)]
+            if len(seen) != 3:  # (before the loop, before the handoff, then the stop's sweep: nothing)
+                return []
+            pid = self.runs()[-1]["pid"]
+            return [(pid, pid), (4242, 4242)]  # (after enrollment: one outside the daemon's session)
         with self.assertRaises(P.ProvisionError) as e:
             self.provision(processes=processes)
         self.assertEqual(e.exception.outcome, "member-process")
-        self.assertEqual(seen, [os.getuid(), os.getuid()])
+        self.assertGreaterEqual(len(seen), 3)
+        self.assertEqual(set(seen), {os.getuid()})
         self.assertEqual(self.reported, [])
         self.assertGone()
 

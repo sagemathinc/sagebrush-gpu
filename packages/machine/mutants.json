@@ -3391,8 +3391,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "            token[:] = bytes(len(token))\n",
-  "new": "",
+  "old": "        finally:\n            token[:] = bytes(len(token))\n",
+  "new": "        finally:\n            pass\n",
   "note": "provisioning: the agent's copy of the token not zeroed"
  },
  {
@@ -3499,7 +3499,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "                    stop(proc)\n                    failed = (handoff, e.outcome)\n",
+  "old": "                    stop(proc, uid=member.uid, processes=processes)\n                    failed = (handoff, e.outcome)\n",
   "new": "                    failed = (handoff, e.outcome)\n",
   "note": "provisioning: a failed daemon left running"
  },
@@ -3541,9 +3541,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):",
-  "new": "    for sig, wait in ((signal.SIGTERM, grace),):",
-  "note": "provisioning: no SIGKILL after the grace"
+  "old": "            _killpg(proc.pid, signal.SIGKILL)\n            _exited(proc.pid, grace)\n",
+  "new": "            _exited(proc.pid, grace)\n",
+  "note": "provisioning: no SIGKILL to the group after the grace"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
@@ -3649,13 +3649,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "                    if attempt == REPORT_TRIES - 1:\n                        raise\n",
+  "old": "                    if attempt == REPORT_TRIES - 1 or not retryable(e):\n                        raise\n",
   "new": "                    raise\n",
   "note": "provisioning: a lost ack not retried"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        except BaseException:\n            stop(proc)\n            raise\n",
+  "old": "        except BaseException:\n            stop(proc, uid=member.uid, processes=processes)\n            raise\n",
   "new": "        except BaseException:\n            raise\n",
   "note": "provisioning: a daemon left running after an error"
  },
@@ -3676,5 +3676,83 @@
   "old": "        if not ok:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
   "new": "        if False:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
   "note": "provisioning: a bounded read leaves its child running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if attempt == REPORT_TRIES - 1 or not retryable(e):\n",
+  "new": "                    if attempt == REPORT_TRIES - 1:\n",
+  "note": "provisioning: a refused ack retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return status is None or (type(status) is int and (status >= 500 or status == 429))",
+  "new": "    return status is None or (type(status) is int and status >= 400)",
+  "note": "provisioning: 4xx treated as retryable"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    status = getattr(e, \"status\", False)",
+  "new": "    status = getattr(e, \"status\", None)",
+  "note": "provisioning: any exception retryable"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if processes(member.uid):  # (S5: again, every handoff, right before the token is handed over)\n            token[:] = bytes(len(token))\n            raise ProvisionError(\"member-process\")\n",
+  "new": "",
+  "note": "provisioning: no check at each handoff"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if processes(member.uid):  # (S5: again, every handoff, right before the token is handed over)\n            token[:] = bytes(len(token))\n",
+  "new": "        if processes(member.uid):  # (S5: again, every handoff, right before the token is handed over)\n",
+  "note": "provisioning: a refused handoff's token not zeroed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if uid is not None:\n            sweep_session(proc.pid, uid, processes or member_processes, grace)\n",
+  "new": "",
+  "note": "provisioning: the session not swept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        left = [pid for pid, s in processes(uid) if s == sid]\n",
+  "new": "        left = [pid for pid, s in processes(uid) if pid == sid]\n",
+  "note": "provisioning: the sweep matches the leader only"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:\n",
+  "new": "            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG) is not None:\n",
+  "note": "provisioning: the leader reaped before the group's SIGKILL"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if gate._in_handoff or gate._provisioned:\n",
+  "new": "                    if gate._in_handoff:\n",
+  "note": "provisioning: a handoff after provisioning admitted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if self._in_handoff or not self._provisioned:\n",
+  "new": "            if self._in_handoff:\n",
+  "note": "provisioning: a member session before provisioning admitted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if kind is None:\n                        gate._provisioned = True\n",
+  "new": "                    gate._provisioned = True\n",
+  "note": "provisioning: a failed handoff opens the gate"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    with (gate or MemberGate()).handoff():\n        return _provision(",
+  "new": "    if True:\n        return _provision(",
+  "note": "provisioning: provision outside the gate"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid)",
+  "new": "    return (left if isinstance(left, dict) else None), stop(proc, grace)",
+  "note": "provisioning: drain's stop not swept"
  }
 ]
