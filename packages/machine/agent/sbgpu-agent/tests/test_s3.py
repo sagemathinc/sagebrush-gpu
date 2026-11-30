@@ -96,9 +96,8 @@ class CredentialChecks(unittest.TestCase):
         c = s3.credentials(answer(), "save", now=NOW)
         self.assertEqual((c.bucket, c.prefix, c.purpose, c.expires_at), ("sbgpu-dev", PREFIX, "save", EXPIRES))
         self.assertEqual((c.scheme, c.netloc), ("https", "r2.example.com"))
-        self.assertNotIn(SECRET, repr(c))
-        self.assertNotIn(SESSION, repr(c))
-        self.assertIn(AKID, repr(c))
+        self.assertEqual(repr(c), "Credentials(%s)" % AKID)  # (the access key id at most: no secret, token,
+        self.assertEqual(str(c), repr(c))                     # prefix, purpose or expiry)
         self.assertFalse(hasattr(c, "__dict__"))
 
     def test_each_purpose_with_its_own_actions_only(self):
@@ -148,7 +147,10 @@ class CredentialChecks(unittest.TestCase):
         self.assertEqual(s3.credentials(answer("final", expiresAt="2027-01-15T09:00:00Z"), "final", now=NOW).expires_at,
                          NOW + 3600)
         self.refused(answer("final", expiresAt="2027-01-15T09:05:00Z"), "final")
-        for bad in ("2027-01-15 08:15:00Z", "2027-01-15T08:15:00+00:00", "2027-02-30T08:15:00Z", 1800000900, ""):
+        # (strict calendar fields: each of these would normalize to a time inside the window)
+        for bad in ("2027-01-15 08:15:00Z", "2027-01-15T08:15:00+00:00", "2027-02-30T08:15:00Z", 1800000900, "",
+                    "2027-01-14T32:15:00Z", "2027-01-15T07:75:00Z", "2027-01-15T08:09:60Z", "2027-01-15T24:00:00Z",
+                    "2027-01-00T08:10:00Z", "2027-13-01T08:10:00Z", "2027-01-32T08:10:00Z"):
             self.refused(answer(expiresAt=bad))
 
     def test_malformed_secrets_and_names(self):

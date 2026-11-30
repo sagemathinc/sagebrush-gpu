@@ -3586,5 +3586,17 @@
   "old": "            if (match is not None and (have is None or have[1] != match)) or (none_match == \"*\" and have is not None):\n",
   "new": "            if match is not None and have is not None and have[1] != match:\n",
   "note": "storage stub: weaker preconditions"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        return \"Credentials(%s)\" % self.access_key_id",
+  "new": "        return \"Credentials(%s, %s, %s)\" % (self.access_key_id, self.purpose, self.prefix)",
+  "note": "storage: the credential's repr shows more than its key id"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        t = datetime.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]),\n                              tzinfo=datetime.timezone.utc)\n    except (ValueError, OverflowError):\n        return None\n    return calendar.timegm(t.utctimetuple())",
+  "new": "        return calendar.timegm((int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]), 0, 0, 0))\n    except (ValueError, OverflowError):\n        return None",
+  "note": "storage: an expiry's fields normalized, not checked"
  }
 ]

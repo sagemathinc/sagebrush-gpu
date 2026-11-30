@@ -13,6 +13,7 @@ A failure is an S3Error carrying one of save-status's fixed words: credentials, 
 unreadable (an answer that isn't what S3 sends)."""
 
 import calendar
+import datetime
 import hashlib
 import hmac
 import ipaddress
@@ -67,25 +68,27 @@ def loopback(host):
 
 
 def _iso_seconds(s):
+    """Seconds since the epoch of an ISO time, or None.  Strict: every field must be in its calendar range (no hour
+    32 or minute 75 normalized into another time), so only what control could have written is taken."""
     m = ISO_RE.match(s) if isinstance(s, str) else None
     if not m:
         return None
     try:
-        t = time.struct_time((int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]), 0, 0, 0))
-        return calendar.timegm(t)
+        t = datetime.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]),
+                              tzinfo=datetime.timezone.utc)
     except (ValueError, OverflowError):
         return None
+    return calendar.timegm(t.utctimetuple())
 
 
 class Credentials:
-    """One checked credential.  Its repr shows the access key id only."""
+    """One checked credential.  Its repr shows the access key id only (the most a log may hold)."""
 
     __slots__ = ("access_key_id", "_secret", "_session", "scheme", "netloc", "bucket", "prefix", "purpose",
                  "actions", "expires_at")
 
     def __repr__(self):
-        return "Credentials(%s, %s, %s, expires %d)" % (self.access_key_id, self.purpose, self.prefix,
-                                                        self.expires_at)
+        return "Credentials(%s)" % self.access_key_id
 
 
 def credentials(answer, purpose, now=None, local=False):
