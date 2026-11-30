@@ -438,7 +438,8 @@ export type StopReason = (typeof STOP_REASONS)[number];
  * eradication-failed, provider-facts, and second-enroll before that incarnation ran. What ends a machine
  * that was already running is a stop, not a start failure: sign-failed (it comes after enrollment), a
  * second-enroll replay after it ran, and member-stop, abort, hard-stop, max-session and heartbeat-lost.
- * stopReason carries it.
+ * stopReason carries it. A stop that ends a machine still starting (a budget hard-stop before it enrolled)
+ * leaves it failed with no start failure, and stopReason says why.
  */
 export const START_FAILURES = ["createDeadline", "podExited", "providerRefused", "setupFailed"] as const;
 export type StartFailure = (typeof START_FAILURES)[number];
