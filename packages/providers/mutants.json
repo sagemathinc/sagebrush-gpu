@@ -5502,7 +5502,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec });\n",
+  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });\n",
   "new": "",
   "note": "onCreate is never called"
  },
@@ -5514,8 +5514,56 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "  try {\n    f?.(pod);\n  } catch {",
-  "new": "  {\n    f?.(pod);\n  } if (false) {",
+  "old": "    // (a hook's failure is the caller's; the provider's outcome stays as it was)\n",
+  "new": "    throw new Error(\"the hook's failure escapes\");\n",
   "note": "a throwing hook escapes"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && vastMachineId(spec.dataCenter) === null) throw new ProviderError(\"vast\", \"invalid_request\", \"Vast: not a Vast machine id\");\n",
+  "new": "",
+  "note": "a Vast launch at a data center that isn't a Vast machine is accepted"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    if (running && !pod.terminated && pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
+  "new": "    if (pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
+  "note": "pod_exits taken by a pod that isn't running yet"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "spec: copySpec(pod.spec) });\n        if (take",
+  "new": "spec: pod.spec });\n        if (take",
+  "note": "onCreate gets the pod's own spec"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "const pod: Pod = { spec: copySpec(spec),",
+  "new": "const pod: Pod = { spec: spec,",
+  "note": "the pod keeps the caller's spec"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "(r as Promise<unknown>).then(undefined, () => {});",
+  "new": "void r;",
+  "note": "a rejected async hook is left unhandled"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError(\"gpuCount must be a positive integer\");\n",
+  "new": "",
+  "note": "an invalid GPU count lists offers"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": ", command: [], envNames: [], providerCostPerHour: null };",
+  "new": ", command: [] };",
+  "note": "an unknown pod reports the boot env name and a zero price"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "[\"RTX-3090\", \"machine-4242\"",
+  "new": "[\"RTX-3090\", \"Quebec, CA\"",
+  "note": "a Vast offer outside the adapter's data-center form"
  }
 ]

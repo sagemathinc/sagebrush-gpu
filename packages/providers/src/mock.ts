@@ -12,6 +12,7 @@
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
 import { ProviderError } from "./errors.ts";
 import { nameFields, specNameMatches } from "./machine-name.ts";
+import { vastMachineId } from "./vast/catalog.ts";
 import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
 
 /** The providers the mock stands in for (container mode). */
@@ -45,9 +46,9 @@ export interface MockProvidersOptions {
    * Called after a pod is made (a lost reply's pod included), e.g. to spawn a local mock machine that
    * enrolls with the spec's boot token. Its errors are ignored: a hook can't change the create's outcome.
    */
-  onCreate?: (pod: MockPodEvent) => void;
+  onCreate?: (pod: MockPodEvent) => unknown;
   /** Called once, on a pod's first terminate (e.g. to kill its local mock machine). Its errors are ignored. */
-  onTerminate?: (pod: MockPodEvent) => void;
+  onTerminate?: (pod: MockPodEvent) => unknown;
 }
 
 /** A provider's container calls, the shape control's ContainerProvider takes. */
@@ -81,11 +82,12 @@ const OFFERS: Record<MockProviderId, ReadonlyArray<readonly [string, string, str
     ["A100-80GB-PCIE", "US-KS-2", "US", 1_640_000, "medium"],
     ["H100-80GB-SXM", "US-GA-1", "US", 2_990_000, "none"],
   ],
+  // (Vast's data-center id is its host machine, "machine-<id>", as the Vast adapter lists and launches it)
   vast: [
-    ["RTX-3090", "Quebec, CA", "CA", 220_000, "high"],
-    ["RTX-4090", "Texas, US", "US", 380_000, "medium"],
-    ["L4", "Norway, NO", "NO", 360_000, "low"],
-    ["A100-80GB-SXM", "Utah, US", "US", 1_200_000, "medium"],
+    ["RTX-3090", "machine-4242", "CA", 220_000, "high"],
+    ["RTX-4090", "machine-5150", "US", 380_000, "medium"],
+    ["L4", "machine-6011", "NO", 360_000, "low"],
+    ["A100-80GB-SXM", "machine-7337", "US", 1_200_000, "medium"],
   ],
 };
 
@@ -94,16 +96,24 @@ interface Pod {
   id: string;
   createdMs: number;
   terminated: boolean;
-  exits: boolean;
+  /** Whether it exits once running: decided the first time it is seen running (null until then). */
+  exits: boolean | null;
 }
 
 /** Calls a hook, ignoring what it throws. */
-function hook(f: ((pod: MockPodEvent) => void) | undefined, pod: MockPodEvent): void {
+function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent): void {
   try {
-    f?.(pod);
+    const r = f?.(pod);
+    // (an async hook's rejection is caught as well: it must never become an unhandled rejection)
+    if (r !== null && typeof r === "object" && typeof (r as Promise<unknown>).then === "function") (r as Promise<unknown>).then(undefined, () => {});
   } catch {
     // (a hook's failure is the caller's; the provider's outcome stays as it was)
   }
+}
+
+/** A copy of a launch spec (its launcher too), frozen: what the pod keeps, and what each hook gets. */
+function copySpec(spec: LaunchSpec): LaunchSpec {
+  return Object.freeze({ ...spec, launcher: Object.freeze([...spec.launcher]) });
 }
 
 export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
@@ -132,6 +142,8 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
   const statusOf = (provider: MockProviderId, pod: Pod): ProviderMachineStatus => {
     const now = clock();
     const running = now >= pod.createdMs + podDelayMs;
+    // ("pod_exits" is for the next pod to reach running, whichever it is)
+    if (running && !pod.terminated && pod.exits === null) pod.exits = take("pod_exits", provider);
     const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
     return {
       provider,
@@ -159,12 +171,13 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     return {
       async launch(spec) {
         if (!specNameMatches(spec)) throw new ProviderError(provider as ProviderId, "invalid_request", "the launch's name isn't this machine's");
+        if (provider === "vast" && vastMachineId(spec.dataCenter) === null) throw new ProviderError("vast", "invalid_request", "Vast: not a Vast machine id");
         if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
         const n = counters.get(provider)! + 1;
         counters.set(provider, n);
-        const pod: Pod = { spec, id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: clock(), terminated: false, exits: take("pod_exits", provider) };
+        const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: clock(), terminated: false, exits: null };
         mine().set(pod.id, pod);
-        hook(o.onCreate, { provider, providerMachineId: pod.id, spec });
+        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });
         if (take("lost_reply", provider)) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
         return { providerMachineId: pod.id };
       },
@@ -172,13 +185,13 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const pod = mine().get(id);
         if (pod) return statusOf(provider, pod);
         // (a pod the provider doesn't know reads terminated, as the real adapters report it)
-        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, terminated: true, exits: false }), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "" };
+        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, terminated: true, exits: false }), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
       },
       async terminate(id) {
         const pod = mine().get(id);
         if (pod && !pod.terminated) {
           pod.terminated = true;
-          hook(o.onTerminate, { provider, providerMachineId: pod.id, spec: pod.spec });
+          hook(o.onTerminate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });
         }
       },
       async listMachines() {
@@ -189,6 +202,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
 
   const listerFor = (provider: MockProviderId) => ({
     async listOffers(query: OfferQuery): Promise<Offer[]> {
+      if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
       const observedAt = new Date(clock()).toISOString();
       return OFFERS[provider].map(([gpuType, dataCenter, country, perGpu, stock]) => ({
         provider: provider as ProviderId,
