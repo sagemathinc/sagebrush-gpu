@@ -35,7 +35,7 @@ test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member'
   for (const [p, m] of [["prj_x", mbr], [prj, "mbr_x"], [mbr, prj], [prj, "team_00000000000000000001"], ["", ""]]) {
     assert.throws(() => storagePrefix(p as never, m as never), RangeError, `${p} ${m}`);
   }
-  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, `p/${prj}/m/mbr_0000000000000000000i/`, 7, null]) {
+  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `x${P}`, `xp/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, `p/${prj}/m/mbr_0000000000000000000i/`, 7, null]) {
     assert.equal(isStoragePrefix(bad), false, String(bad));
   }
 });
