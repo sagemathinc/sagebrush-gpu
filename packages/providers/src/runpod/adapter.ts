@@ -8,6 +8,7 @@ import { commandShape, driftMarkers, specDrift, expectedSpec } from "../drift.ts
 import { ProviderError, type ProviderErrorKind } from "../errors.ts";
 import { failureName, isSuccess, readBody, readPrefix, retryAfterSeconds, type Fetch } from "../http.ts";
 import { nameFields, sameMachineName, specNameMatches } from "../machine-name.ts";
+import { MAX_GPU_COUNT, MAX_QUOTED_COST_PER_HOUR } from "../availability.ts";
 import { parseProviderJson, usdToMicros } from "../money.ts";
 import { parseIsoUtc, type BillingQuery, type BillingSource, type ProviderBillingRecord } from "../reconcile.ts";
 import type {
@@ -382,7 +383,9 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
   }
 
   async listOffers(query: OfferQuery): Promise<Offer[]> {
-    if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
+    if (!Number.isSafeInteger(query.gpuCount) || query.gpuCount < 1 || query.gpuCount > MAX_GPU_COUNT) {
+      throw new RangeError(`gpuCount must be a whole number from 1 to ${MAX_GPU_COUNT}`);
+    }
     const qs = new URLSearchParams({ include: "AVAILABILITY", product: "POD", cloud: "SECURE", count: String(query.gpuCount) });
     const { json } = await this.#call("GET", `/v2/catalog/gpus?${qs}`);
     if (!isObject(json) || !Array.isArray(json["gpus"])) {
@@ -396,7 +399,16 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       const gpuType = gpuFromRunPod(g["id"]);
       const price = isObject(g["price"]) ? g["price"]["secure"] : undefined;
       if (gpuType === null || typeof price !== "number" || !(price > 0)) continue;
-      const perGpu = usdToMicros(price);
+      // Exact micro-USD, never free and never past control's $1,000/h ceiling (Codex audit Y05 F2, F3, F4):
+      // a price that rounds to nothing would be admitted as free, and one control refuses isn't an offer.
+      let perGpu: number;
+      try {
+        perGpu = usdToMicros(price);
+      } catch {
+        continue;
+      }
+      const total = perGpu * query.gpuCount;
+      if (perGpu <= 0 || !Number.isSafeInteger(total) || total > MAX_QUOTED_COST_PER_HOUR) continue;
       for (const dc of Array.isArray(g["dataCenters"]) ? g["dataCenters"] : []) {
         if (!isObject(dc) || typeof dc["id"] !== "string") continue;
         // A data center we can't place in a country is never offered: no locality can be checked.
@@ -408,7 +420,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
           gpuCount: query.gpuCount,
           dataCenter: dc["id"],
           country,
-          providerCostPerHour: perGpu * query.gpuCount,
+          providerCostPerHour: total,
           stock: (typeof dc["availability"] === "string" ? STOCK[dc["availability"]] : undefined) ?? "unknown",
           observedAt,
         });
