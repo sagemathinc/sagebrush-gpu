@@ -673,7 +673,7 @@ test("every claim failing while a renamed pod is held: its id handed over alone,
   const m = await machine();
   rp.mode = "renamed";
   rp.terminated = [];
-  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(2) }, req(m)), "abandoned");
+  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(2) }, req(m)), "unknown"); // (no claim won: not an end recorded)
   assert.deepEqual(await cleanupIds(m), ["pod1"], "the held id is durable though no claim was won");
   assert.deepEqual(rp.terminated, [], "not ended unrecorded while its id could be kept");
   assert.equal((await launch(m)).outcome, "creating");
@@ -694,7 +694,7 @@ test("every claim failing while a renamed pod is held: its id handed over alone,
   // and with nothing writable at all, the held pod is ended here and dropped once its own status reads terminated
   const m2 = await machine();
   rp.terminated = [];
-  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(Infinity) }, req(m2)), "abandoned");
+  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(Infinity) }, req(m2)), "unknown");
   assert.deepEqual(rp.terminated, ["pod2"]);
   assert.equal(rp.pods.size, 0);
   assert.deepEqual(await cleanupIds(m2), []);
@@ -996,4 +996,28 @@ test("next-offer only once the refused launch's end is durable: with every claim
   const m2 = await machine();
   assert.equal(await launchContainer({ ...env(), db: failingClaims(1) }, req(m2)), "next-offer", "the second claim try wins");
   assert.notEqual((await token(m2)).used_ms, null);
+});
+
+test("Codex HOLD 2/3 (r2): next-offer only once the refused launch reads terminated; abandoned only once its claim is written", async () => {
+  // a capacity refusal with the pod list unreadable: the claim is won (the token revoked) but the
+  // pods can't be confirmed gone, so the launch is still terminate and its machine still holds the allocation
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  rp.listFails = true;
+  const m = await machine();
+  assert.equal(await launchContainer(env(), req(m)), "unknown");
+  assert.equal((await launch(m)).outcome, "terminate");
+  assert.notEqual((await token(m)).used_ms, null, "the token is revoked all the same");
+  rp.listFails = false;
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with the list readable, absence is confirmed");
+  assert.equal((await launch(m2)).outcome, "terminated");
+  // a definitive refusal that isn't next-offer (a rate limit) with every claim failing: not abandoned
+  rp.refusal = "rate_limited";
+  const m3 = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(Infinity) }, req(m3)), "unknown");
+  assert.equal((await launch(m3)).outcome, "creating");
+  assert.equal((await token(m3)).used_ms, null);
+  const m4 = await machine();
+  assert.equal(await launchContainer(env(), req(m4)), "abandoned", "with the claim written, it is abandoned");
 });

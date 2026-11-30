@@ -58,6 +58,23 @@ const MINUTE_MS = 60_000;
 const DATA_CENTER = /^[A-Za-z0-9._-]{1,64}$/;
 const COST_MAX = 1_000_000_000;
 
+/**
+ * Whether an offer's own facts are ones admission accepts: a provider with a launch path (not Vast
+ * yet), a well-formed data center, a cost within admission's bounds, a GPU type and count. Placement
+ * lists only such offers, so it never ranks one that admission would refuse as offerMismatch.
+ */
+export function offerAdmissible(o: unknown): o is Offer {
+  if (typeof o !== "object" || o === null) return false;
+  const x = o as Record<string, unknown>;
+  return (
+    isProviderId(x.provider) && x.provider !== "vast" &&
+    typeof x.dataCenter === "string" && DATA_CENTER.test(x.dataCenter) &&
+    isCount(x.providerCostPerHour) && x.providerCostPerHour <= COST_MAX &&
+    isGpuTypeId(x.gpuType) && Number.isSafeInteger(x.gpuCount) && (x.gpuCount as number) >= 1 && (x.gpuCount as number) <= 64 &&
+    typeof x.country === "string" && typeof x.stock === "string" && typeof x.observedAt === "string"
+  );
+}
+
 /** An offer control's start path listed from the provider adapter, stamped with control's clock at the listing. */
 export interface ListedOffer {
   offer: Offer;
@@ -285,6 +302,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return refuse("staleOffer");
   if (!isProviderId(o.provider) || o.provider === "vast" || typeof o.dataCenter !== "string" || !DATA_CENTER.test(o.dataCenter)) return refuse("offerMismatch");
   if (!isCount(o.providerCostPerHour) || o.providerCostPerHour > COST_MAX) return refuse("offerMismatch");
+  // (the same facts placement filters with: offerAdmissible)
   if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return refuse("offerMismatch");
 
   // who, and where

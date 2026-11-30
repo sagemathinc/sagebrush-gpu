@@ -1,4 +1,4 @@
-import { isBasisPoints, type BasisPoints, type ProjectPolicy } from "@sbgpu/api";
+import { checkedMul, entrySplit, isBasisPoints, type BasisPoints, type ProjectPolicy } from "@sbgpu/api";
 import { ProviderError, launchErrorAction, type ProviderErrorKind } from "./errors.ts";
 import { countryAllowed, localityFor, type Locality } from "./locality.ts";
 import { GPU_TYPES } from "./gpus.ts";
@@ -23,42 +23,42 @@ export interface PlacementPolicy {
 }
 
 /**
- * The hourly price the ledger charges for a provider cost, in exact integer arithmetic: one full
- * minute's entry (the cost for 60 s, round-half-up, then priceSplit's margin, round-half-up),
- * times 60. It is admission's hourlyPrice (entrySplit(p, 60, bps).total * 60) for every cost
- * admission can price, so placement and admission agree on a cap at every micro.
+ * Admission's hourly price for a provider cost (control's hourlyPrice): one full minute's entry,
+ * entrySplit(p, 60, bps), times 60, in the same checked arithmetic; null when that arithmetic
+ * refuses the cost (it would leave the safe integers), so admission couldn't price it either.
  */
-function ledgerHourly(p: bigint, bps: bigint): bigint {
-  const minute = (p * 120n + 3600n) / 7200n;
-  return 60n * (minute + (2n * minute * bps + 10_000n) / 20_000n);
+function chargedHourly(p: number, bps: BasisPoints): number | null {
+  try {
+    return checkedMul(entrySplit(p, 60, bps).total, 60);
+  } catch {
+    return null;
+  }
 }
 
-/** The largest provider cost admission can price (costForSeconds multiplies it by 60 in safe integers). */
-const PRICEABLE_COST = BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 60));
-
 /**
- * The largest provider cost per hour whose price as the ledger charges it (ledgerHourly, which is
- * admission's hourlyPrice) is at most `maxTotal`, among the costs admission can price. Exact for
- * every safe integer `maxTotal` and every valid margin: a binary search in BigInt, using that the
- * price never decreases as the cost grows.
+ * The largest provider cost per hour that admission would price (chargedHourly) at most
+ * `maxTotal`. Exact for every safe integer `maxTotal` and every valid margin: "priced, and within
+ * the cap" holds on a prefix of costs (the price never decreases as the cost grows, and a cost
+ * the arithmetic refuses is followed only by larger ones it refuses), so a binary search finds
+ * its end. A minute's cost rounds by at most half a micro, so no cost above maxTotal + 30 fits.
  */
 export function providerCapForTotal(maxTotal: Micros, marginBps: BasisPoints): Micros {
   if (!Number.isSafeInteger(maxTotal) || maxTotal < 0) throw new RangeError(`not a price: ${maxTotal}`);
   if (!isBasisPoints(marginBps)) throw new RangeError(`not a margin in basis points: ${marginBps}`);
-  const max = BigInt(maxTotal);
-  const bps = BigInt(marginBps);
-  // (a minute's cost rounds by at most half a micro, so the price is at least the cost less 30:
-  // no cost above max + 30 fits)
-  const top = max + 30n < PRICEABLE_COST ? max + 30n : PRICEABLE_COST;
-  if (ledgerHourly(top, bps) <= max) return Number(top);
-  let lo = 0n; // ledgerHourly(lo) <= max always holds (it is 0 at 0)
-  let hi = top; // ledgerHourly(hi) > max always holds
-  while (hi - lo > 1n) {
-    const mid = (lo + hi) / 2n;
-    if (ledgerHourly(mid, bps) <= max) lo = mid;
+  const fits = (p: number) => {
+    const h = chargedHourly(p, marginBps);
+    return h !== null && h <= maxTotal;
+  };
+  const top = Math.min(maxTotal + 30, Number.MAX_SAFE_INTEGER);
+  if (fits(top)) return top;
+  let lo = 0; // fits(lo) always holds (a zero cost is charged zero)
+  let hi = top; // fits(hi) never holds
+  while (hi - lo > 1) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (fits(mid)) lo = mid;
     else hi = mid;
   }
-  return Number(lo);
+  return lo;
 }
 
 /** A project's policy as placement reads it, at the organization's or project's margin. */

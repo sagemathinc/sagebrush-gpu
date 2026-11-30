@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProviderError } from "./errors.ts";
 import { PRESET_COUNTRIES } from "./locality.ts";
-import { priceSplit, DEFAULT_POLICY } from "@sbgpu/api";
+import { checkedMul, entrySplit, priceSplit, DEFAULT_POLICY } from "@sbgpu/api";
 
 const EUROPE = PRESET_COUNTRIES.europe;
 import {
@@ -78,7 +78,6 @@ function oracleHourly(p: bigint, bps: bigint): bigint {
   const minute = half(p * 60n, 3600n);
   return 60n * (minute + half(minute * bps, 10_000n));
 }
-const PRICEABLE = BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 60));
 
 test("providerCapForTotal is the largest provider cost whose price as the ledger charges it fits", () => {
   for (const bps of [0, 1, 2500, 3000, 3333, 10_000]) {
@@ -98,19 +97,29 @@ test("providerCapForTotal is the largest provider cost whose price as the ledger
   for (const bps of [-1, 1.5, Number.NaN, 1_000_001]) assert.throws(() => providerCapForTotal(100, bps), RangeError, String(bps));
 });
 
-test("providerCapForTotal is exact at the safe-integer edges, within the costs admission can price", () => {
+/** Admission's own hourly price (control's hourlyPrice), or null where its checked arithmetic refuses the cost. */
+function admissionHourly(p: number, bps: number): number | null {
+  try {
+    return checkedMul(entrySplit(p, 60, bps as never).total, 60);
+  } catch {
+    return null;
+  }
+}
+
+test("providerCapForTotal is exact at the safe-integer edges: a cost admission can price, the next one not (or over)", () => {
   const max = Number.MAX_SAFE_INTEGER;
   for (const bps of [0, 1, 3000, 9999, 10_000, 1_000_000]) {
     for (const total of [max, max - 1, max - 3, 9007199254740988, 2 ** 52, 2 ** 52 + 1, 1e15 + 7, 1e12 + 3]) {
-      const p = BigInt(providerCapForTotal(total, bps));
-      const t = BigInt(total);
-      const b = BigInt(bps);
-      assert.ok(p <= PRICEABLE, `${bps} ${total} ${p} priceable`);
-      assert.ok(oracleHourly(p, b) <= t, `${bps} ${total} ${p}`);
-      assert.ok(p === PRICEABLE || oracleHourly(p + 1n, b) > t, `${bps} ${total} ${p}+1`);
+      const p = providerCapForTotal(total, bps);
+      const h = admissionHourly(p, bps);
+      assert.ok(h !== null && h <= total, `${bps} ${total} ${p}: priced ${h}`);
+      const h1 = admissionHourly(p + 1, bps);
+      assert.ok(h1 === null || h1 > total, `${bps} ${total} ${p}+1: priced ${h1}`);
+      assert.ok(oracleHourly(BigInt(p), BigInt(bps)) === BigInt(h!), `${bps} ${total}: the BigInt oracle agrees`);
     }
   }
-  assert.equal(providerCapForTotal(max, 0), Number(PRICEABLE));
+  // (Codex's HOLD 4: at the largest cap and a 10,000% margin, the largest cost admission can price)
+  assert.equal(providerCapForTotal(max, 1_000_000), 540_431_955_269);
 });
 
 test("placementPolicy reads the project policy", () => {

@@ -3860,8 +3860,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", e.machinesLeft);",
-  "new": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
+  "old": "abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", e.machinesLeft))",
+  "new": "abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))",
   "note": "a refused pod not ended by its id"
  },
  {
@@ -8319,8 +8319,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", e.machinesLeft);",
-  "new": "\"create-failed\", [e.providerMachineId]);",
+  "old": "\"create-failed\", e.machinesLeft))",
+  "new": "\"create-failed\", [e.providerMachineId]))",
   "note": "G03-1: the container path ends only the first pod"
  },
  {
@@ -9123,8 +9123,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return claimed ? \"next-offer\" : \"unknown\";",
-  "new": "    return claimed ? \"abandoned\" : \"unknown\";",
+  "old": "    return r?.outcome === \"terminated\" ? \"next-offer\" : \"unknown\";",
+  "new": "    return r?.outcome === \"terminated\" ? \"abandoned\" : \"unknown\";",
   "note": "never a next offer"
  },
  {
@@ -9153,8 +9153,8 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "typeof o === \"object\" && o !== null && o.provider === p) offers.push(o);",
-  "new": "typeof o === \"object\" && o !== null) offers.push(o);",
+  "old": "offerAdmissible(o) && o.provider === p) offers.push(o);",
+  "new": "offerAdmissible(o)) offers.push(o);",
   "note": "another provider's offers kept"
  },
  {
@@ -9183,20 +9183,32 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (typeof o === \"object\" && o !== null && o.provider === p)",
-  "new": "if (o.provider === p)",
-  "note": "an entry that isn't an object read as an offer"
+  "old": "if (offerAdmissible(o) && o.provider === p)",
+  "new": "if (typeof o === \"object\" && o !== null && o.provider === p)",
+  "note": "an entry admission wouldn't accept is ranked"
  },
  {
   "file": "src/placement.ts",
-  "old": "    else for (const o of list) if (typeof o === \"object\" && o !== null && o.provider === p) offers.push(o);",
+  "old": "    else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);",
   "new": "    else offers.push(...list.filter((o) => o.provider === p));",
   "note": "the whole list spread as arguments"
  },
  {
   "file": "src/container.ts",
-  "old": "    return claimed ? \"next-offer\" : \"unknown\";",
+  "old": "    return r?.outcome === \"terminated\" ? \"next-offer\" : \"unknown\";",
   "new": "    return \"next-offer\";",
-  "note": "HOLD 2: next-offer without the claim"
+  "note": "HOLD 2: next-offer before the launch reads terminated"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "typeof x.dataCenter === \"string\" && DATA_CENTER.test(x.dataCenter) &&",
+  "new": "typeof x.dataCenter === \"string\" &&",
+  "note": "HOLD 1: placement ranks a malformed data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!(await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))) return \"unknown\";",
+  "new": "    await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
+  "note": "HOLD 3: abandoned without the claim"
  }
 ]

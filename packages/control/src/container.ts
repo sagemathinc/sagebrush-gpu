@@ -494,8 +494,9 @@ const DEFINITIVE_REFUSALS: ReadonlySet<ProviderErrorKind> = new Set([...NEXT_OFF
  * creating; at its create deadline the watchdog finds any pod by its name). "next-offer": the
  * provider definitively refused this offer (NEXT_OFFER_KINDS) and named no pod; the launch is
  * ended as for "abandoned", and the caller may try another offer as a new admitted machine, but
- * only once the launch's termination claim (with its token's revocation) is written; if that
- * claim couldn't be won, it is "unknown" instead.
+ * only once the launch reads terminated (its pods confirmed gone, its machine failed, the
+ * allocation free); until then it is "unknown". Every "abandoned" means the termination claim
+ * (with the token's revocation) is written; when it couldn't be, the result is "unknown".
  * "abandoned": the create failed definitively otherwise, or its pod was refused; the launch is
  * ended (token revoked first), its pod once its accrual is open (the watchdog retries). Anything
  * the provider didn't answer definitively (a timeout, a lost or malformed reply, a 5xx, an error
@@ -527,10 +528,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     return "not-started";
   }
   const p = env.provider;
-  if (!p) {
-    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
-    return "abandoned";
-  }
+  if (!p) return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed")) ? "abandoned" : "unknown";
   type Created = { id: string } | { error: unknown } | "late";
   const created = await withDeadline<Created>(
     () => p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e })),
@@ -543,21 +541,22 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // a pod the adapter refused (it didn't match the spec), or several a lost create's recovery found:
     // ours, and billed, so each is ended by its id (Codex audit G03-1)
     if (e instanceof ProviderError && e.providerMachineId !== null) {
-      await abandonContainer(env, l.machineId, l.incarnation, "create-failed", e.machinesLeft);
-      return "abandoned";
+      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", e.machinesLeft)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
-    const claimed = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // "abandoned" only when the end is recorded (the claim won, the token revoked); otherwise the
+    // launch is still creating and its token pending until the create deadline: "unknown"
+    if (!(await abandonContainer(env, l.machineId, l.incarnation, "create-failed"))) return "unknown";
     if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
-    // another offer only once this launch's end is durable (its claim won, its token revoked):
-    // otherwise its token stays pending until the create deadline, and no second start may race it
-    return claimed ? "next-offer" : "unknown";
+    // another offer only once this launch is confirmed terminated: its pods confirmed gone and its
+    // machine failed in that batch, so the allocation it held is free for the next admission
+    const r = await containerRow(env.db, l.machineId, l.incarnation).catch(() => null);
+    return r?.outcome === "terminated" ? "next-offer" : "unknown";
   }
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
-  await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id]);
-  return "abandoned";
+  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) ? "abandoned" : "unknown";
 }
 
 /** Same strings in the same order. */

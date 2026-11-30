@@ -5,7 +5,7 @@
 // nothing: only what each call returned within its deadline is used.
 
 import { rankAllowed, rankOffers, type Offer, type OfferQuery, type PlacementPolicy, type ProviderId } from "@sbgpu/providers";
-import type { ListedOffer } from "./start.ts";
+import { offerAdmissible, type ListedOffer } from "./start.ts";
 import { withDeadline } from "./vm.ts";
 
 /** The one call placement makes on a provider. */
@@ -44,8 +44,9 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
   lists.forEach((list, i) => {
     const p = providers[i]!;
     if (list === "unavailable") unavailableProviders.push(p);
-    // (one entry at a time: a list of any length, and an entry that isn't an object, never throw)
-    else for (const o of list) if (typeof o === "object" && o !== null && o.provider === p) offers.push(o);
+    // (one entry at a time: a list of any length, and an entry admission wouldn't accept (not an
+    // object, a malformed data center, a cost out of bounds), never throw and never rank)
+    else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);
   });
   const ranked = gpuType === null ? rankAllowed(offers, policy, gpuCount) : rankOffers(offers, policy, { gpuType, gpuCount });
   return { offers: ranked.map((offer) => ({ offer, listedAtMs })), unavailableProviders };

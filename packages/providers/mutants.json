@@ -356,28 +356,33 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (p * bps) / 10_000n;"
+  "old": "    return checkedMul(entrySplit(p, 60, bps).total, 60);",
+  "new": "    return entrySplit(p, 60, bps).total * 60;",
+  "note": "the cap search prices a cost admission can't"
  },
  {
   "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (2n * p * bps + 9_999n) / 20_000n;"
+  "old": "    return h !== null && h <= maxTotal;",
+  "new": "    return h === null || h <= maxTotal;",
+  "note": "an unpriceable cost taken as fitting"
  },
  {
   "file": "src/placement.ts",
-  "old": "if (exactTotal(mid, bps) <= max) lo = mid;",
-  "new": "if (exactTotal(mid, bps) < max) lo = mid;"
+  "old": "    if (fits(mid)) lo = mid;",
+  "new": "    if (fits(mid + 1)) lo = mid;",
+  "note": "the search off by one"
  },
  {
   "file": "src/placement.ts",
-  "old": "let hi = max + 1n;",
-  "new": "let hi = max;"
+  "old": "  let hi = top; // fits(hi) never holds",
+  "new": "  let hi = top - 1; // fits(hi) never holds",
+  "note": "the search's upper end one short"
  },
  {
   "file": "src/placement.ts",
-  "old": "while (hi - lo > 1n) {",
-  "new": "while (hi - lo > 2n) {"
+  "old": "  while (hi - lo > 1) {",
+  "new": "  while (hi - lo > 2) {",
+  "note": "the search stops one early"
  },
  {
   "file": "src/placement.ts",
@@ -5442,20 +5447,20 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "  const top = max + 30n < PRICEABLE_COST ? max + 30n : PRICEABLE_COST;",
-  "new": "  const top = max < PRICEABLE_COST ? max : PRICEABLE_COST;",
+  "old": "  const top = Math.min(maxTotal + 30, Number.MAX_SAFE_INTEGER);",
+  "new": "  const top = Math.min(maxTotal, Number.MAX_SAFE_INTEGER);",
   "note": "HOLD 3: the search stops at max (a price below its cost is missed)"
  },
  {
   "file": "src/placement.ts",
-  "old": "  const minute = (p * 120n + 3600n) / 7200n;",
-  "new": "  const minute = (p * 120n) / 7200n;",
-  "note": "HOLD 3: the minute's cost rounded down, not half up"
+  "old": "    return checkedMul(entrySplit(p, 60, bps).total, 60);",
+  "new": "    return checkedMul(entrySplit(p, 3600, bps).total, 1);",
+  "note": "HOLD 3: priced as one hour's entry, not 60 minutes'"
  },
  {
   "file": "src/placement.ts",
-  "old": "  return 60n * (minute + (2n * minute * bps + 10_000n) / 20_000n);",
-  "new": "  return 60n * minute + (2n * 60n * minute * bps + 10_000n) / 20_000n;",
-  "note": "HOLD 3: the margin on the hour, not the minute"
+  "old": "  if (fits(top)) return top;",
+  "new": "  if (fits(top - 1)) return top;",
+  "note": "the top cost returned without fitting"
  }
 ]

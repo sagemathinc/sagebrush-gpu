@@ -151,3 +151,20 @@ test("placement's price cap and admission's agree at every micro (the ledger's h
   assert.equal(1_000_000 <= providerCapForTotal(1_300_000, 3000), false);
   assert.equal(1_000_019 <= providerCapForTotal(1_300_020, 3000), hourlyPrice(1_000_019, 3000) <= 1_300_020);
 });
+
+test("Codex HOLD 1 (r2): an offer admission wouldn't accept is never ranked, and never breaks the listing", async () => {
+  const bad = [
+    offer({ dataCenter: { toString: null } as unknown as string, providerCostPerHour: 1 }),
+    offer({ dataCenter: "EU SE 1", providerCostPerHour: 1 }),
+    offer({ providerCostPerHour: 1_000_000_001 }),
+    offer({ providerCostPerHour: -1 }),
+    offer({ gpuCount: 1.5 }),
+    { ...offer({}), country: undefined } as unknown as Offer,
+  ];
+  const good = [offer({ dataCenter: "EU-SE-1", providerCostPerHour: 500_000 }), offer({ provider: "hyperstack", dataCenter: "hs-1", providerCostPerHour: 500_000 })];
+  const deps = { listers: { runpod: lister([...bad, good[0]!]), hyperstack: lister([good[1]!]) }, clock: () => 0 };
+  for (const gpuType of [null, "L4"] as const) {
+    const p = await listPlacement(deps, policy, 1, gpuType);
+    assert.deepEqual(p.offers.map((x) => x.offer.dataCenter).sort(), ["EU-SE-1", "hs-1"], String(gpuType));
+  }
+});
