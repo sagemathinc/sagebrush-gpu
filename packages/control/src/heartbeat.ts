@@ -12,6 +12,7 @@
 // through the provider (a container's revokes its boot token first).
 
 import { finalSaveReserveSeconds, isId, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
+import { deliverCommands } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
 import type { Stmt } from "./db.ts";
@@ -155,7 +156,8 @@ export const HEARTBEAT_HANDLERS: Handlers = {
       },
     ];
     await deps.db.batch(stmts);
-    const out: AgentHeartbeatResponse = { commands: [] };
+    // (the incarnation's open commands, oldest first, until the agent closes them: commands.ts)
+    const out: AgentHeartbeatResponse = { commands: await deliverCommands(deps.db, c.mch, c.inc, now) };
     // the refresh: exactly when 15 minutes or less are left; never without a ready signer
     const nowS = Math.floor(now / 1000);
     if (c.exp - nowS <= REFRESH_WITHIN_S) {
