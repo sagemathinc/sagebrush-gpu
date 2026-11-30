@@ -1861,5 +1861,11 @@
   "old": "export * from \"./storage.ts\";\n",
   "new": "",
   "note": "the storage contract not exported"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isPlainObject(x)) return false;\n  // (two own keys",
+  "new": "  if (!isPlainObject(x)) return false;\n  void (x as Record<string, unknown>).purpose;\n  // (two own keys",
+  "note": "a field read before its descriptor is checked"
  }
 ]
