@@ -9081,7 +9081,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "  if (r.state !== \"failed\" || r.first_running_ms !== null || r.first_active_ms !== null) return null;",
+  "old": "  if (r.state !== \"failed\" || hadSession(r)) return null;",
   "new": "  if (r.state !== \"failed\") return null;",
   "note": "a start failure for one that ran"
  },
@@ -9099,8 +9099,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    finalSaveIncomplete: ended && started !== null && r.terminate_reason !== null,",
-  "new": "    finalSaveIncomplete: ended && r.terminate_reason !== null,",
+  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,",
+  "new": "finalSaveIncomplete: ended && r.terminate_reason !== null,",
   "note": "incomplete save for one that never ran"
  },
  {
@@ -9312,5 +9312,23 @@
   "old": "total: checkedAdd(rate, margin) };",
   "new": "total: rate + margin };",
   "note": "an unsafe total unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.max_end_ms !== null || r.first_active_ms !== null;",
+  "new": "r.first_active_ms !== null;",
+  "note": "a container's enrollment not counted as a session"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.max_end_ms !== null || r.first_active_ms !== null;",
+  "new": "r.max_end_ms !== null;",
+  "note": "a VM's run not counted as a session"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,",
+  "new": "finalSaveIncomplete: ended && started !== null && r.terminate_reason !== null,",
+  "note": "a pod that ran but never enrolled counted as unsaved"
  }
 ]

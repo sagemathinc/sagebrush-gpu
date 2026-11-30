@@ -115,9 +115,15 @@ export function stopReasonOf(r: Pick<Row, "terminate_reason" | "by_staff">): Sto
   }
 }
 
-/** Why it never started: only for a machine that failed before it enrolled. */
-export function startFailureOf(r: Pick<Row, "state" | "first_running_ms" | "first_active_ms" | "terminate_reason">): StartFailure | null {
-  if (r.state !== "failed" || r.first_running_ms !== null || r.first_active_ms !== null) return null;
+/** Whether its launch ever had a session: a container's hard lifetime is set at enroll, a VM's ACTIVE facts once it ran. */
+const hadSession = (r: Pick<Row, "max_end_ms" | "first_active_ms">) => r.max_end_ms !== null || r.first_active_ms !== null;
+
+/**
+ * Why it never started: only for a machine that failed before it enrolled (a pod the provider reported
+ * running, then exited before its agent enrolled, never started).
+ */
+export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason">): StartFailure | null {
+  if (r.state !== "failed" || hadSession(r)) return null;
   if (r.terminate_reason === "create-deadline") return "createDeadline";
   if (r.terminate_reason === "pod-exited") return "podExited";
   return null;
@@ -141,8 +147,8 @@ export function machineView(r: Row): Machine {
     state: r.state,
     incarnation: r.incarnation,
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
-    // (no save precedes a stop yet: one that ended once it had run, with no confirmed save after its stop request, is incomplete)
-    finalSaveIncomplete: ended && started !== null && r.terminate_reason !== null,
+    // (no save precedes a stop yet: one that ended once it had a session, with no confirmed save after its stop request, is incomplete)
+    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",

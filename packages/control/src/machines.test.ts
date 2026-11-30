@@ -356,20 +356,33 @@ test("schema (0035): a stop record is never changed, removed or replaced; a skip
   await assert.rejects(w.db.batch([stmt(`INSERT OR REPLACE INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 1, 1, ?)`, id, T0)]), /a kept row is never replaced/);
 });
 
-test("view: why it stopped, from the launch's reason and who asked; why it never started, only for a machine that failed before it ran", () => {
+test("view: why it stopped, from the launch's reason and who asked; why it never started, only for a machine that failed before it enrolled", () => {
   const reason = (terminate_reason: string | null, by_staff: number | null = null) => stopReasonOf({ terminate_reason, by_staff });
   assert.deepEqual(
     [reason(null), reason("member-stop"), reason("member-stop", 0), reason("member-stop", 1), reason("idle-stop"), reason("max-session"), reason("hard-stop"),
      reason("provider-facts"), reason("provider-unavailable"), reason("pod-exited"), reason("heartbeat-lost"), reason("create-deadline")],
     [null, "user", "user", "manager", "idle", "maxSession", "budget", "provider", "provider", "provider", "watchdog", "watchdog"],
   );
-  const failure = (state: string, terminate_reason: string | null, ran = false) =>
-    startFailureOf({ state: state as Machine["state"], terminate_reason, first_running_ms: ran ? T0 : null, first_active_ms: null });
+  const failure = (state: string, terminate_reason: string | null, enrolled = false) =>
+    startFailureOf({ state: state as Machine["state"], terminate_reason, max_end_ms: enrolled ? T0 : null, first_active_ms: null });
   assert.deepEqual(
     [failure("failed", "create-deadline"), failure("failed", "pod-exited"), failure("failed", "abort"), failure("failed", "pod-exited", true), failure("stopped", "pod-exited"),
-     startFailureOf({ state: "failed", terminate_reason: "pod-exited", first_running_ms: null, first_active_ms: T0 })],
+     startFailureOf({ state: "failed", terminate_reason: "pod-exited", max_end_ms: null, first_active_ms: T0 })],
     ["createDeadline", "podExited", null, null, null, null],
   );
+});
+
+test("view: a pod the provider reported running that exited before its agent enrolled never started (podExited), and had no session to save", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "creating");
+  await w.db.batch([
+    stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, outcome = 'issued' WHERE machine_id = ?`, `pod-${id.slice(4, 12)}`, T0 + 1000, id),
+    stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'pod-exited', next_ms = ? WHERE machine_id = ?`, T0 + 2000, id),
+    stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 3000, id),
+    stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, id),
+  ]);
+  const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+  assert.deepEqual([v.state, v.startFailure, v.finalSaveIncomplete], ["failed", "podExited", false]);
 });
 
 test("stop-all: a mark that loses a race to the watchdog's (after the selection, before the batch) isn't reported as stopping", async () => {
