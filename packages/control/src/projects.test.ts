@@ -275,6 +275,12 @@ test("PROD-CHECKLIST: 0034's preflight counts each legacy reference 0034 would c
   assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
   assert.equal(count("WIRE 7", "WIRE 7"), 2);
   assert.equal(count("WIRE 7", "WIRE 8"), 0);
+  // the opening balance's own text twice (0006's row and an operator's, before 0034), and one reference
+  // differing only in case or spacing: both refused by 0034's duplicate check
+  const opening = "opening balance: project budgets before credit accounting";
+  assert.equal(count(opening, opening), 2);
+  assert.equal(count(" wire 7", "WIRE 7"), 2);
+  assert.equal(count(opening), 0);
   // and a reserved prefix in another case, which only code writes, in its lower-case form
   for (const ref of ["STRIPE:PI_7", "MANUAL:OLD", "Stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
 });

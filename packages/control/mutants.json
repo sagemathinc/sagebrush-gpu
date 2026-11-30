@@ -9187,8 +9187,8 @@
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR instr(CAST(reference AS BLOB), x'00') > 0 OR lower(substr(ltrim",
-  "new": " OR lower(substr(ltrim",
+  "old": " OR instr(CAST(c.reference AS BLOB), x'00') > 0 OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:')",
+  "new": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:')",
   "note": "the preflight misses a NUL"
  },
  {
@@ -9205,13 +9205,13 @@
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING' OR EXISTS",
-  "new": " OR EXISTS",
+  "old": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
+  "new": "))",
   "note": "the preflight misses the opening balance's text"
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = credit_events.org_id AND d.id <> credit_events.id AND upper(trim(d.reference)) = upper(trim(credit_events.reference))))`",
+  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND CASE WHEN substr(d.reference, 1, 7) IN ('stripe:', 'manual:') OR d.reference = 'opening balance: project budgets before credit accounting' THEN d.reference ELSE upper(trim(d.reference)) END = CASE WHEN substr(c.reference, 1, 7) IN ('stripe:', 'manual:') OR c.reference = 'opening balance: project budgets before credit accounting' THEN c.reference ELSE upper(trim(c.reference)) END))`",
   "new": ")`",
   "note": "the preflight misses one organization's reference twice"
  },
@@ -9241,8 +9241,14 @@
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR lower(substr(ltrim(reference), 1, 7)) IN ('stripe:', 'manual:') OR reference = 'OPENING",
-  "new": " OR reference = 'OPENING",
+  "old": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:') OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
+  "new": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
   "note": "the preflight misses a reserved prefix in another case"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND CASE WHEN substr(d.reference, 1, 7) IN ('stripe:', 'manual:') OR d.reference = 'opening balance: project budgets before credit accounting' THEN d.reference ELSE upper(trim(d.reference)) END = CASE WHEN substr(c.reference, 1, 7) IN ('stripe:', 'manual:') OR c.reference = 'opening balance: project budgets before credit accounting' THEN c.reference ELSE upper(trim(c.reference)) END))`",
+  "new": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND d.reference = c.reference))`",
+  "note": "the preflight's duplicates keyed raw, not as 0034 keys them"
  }
 ]
