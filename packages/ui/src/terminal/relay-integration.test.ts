@@ -151,8 +151,8 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   const end = p.text.indexOf(mark);
   const from = p.text.indexOf(start);
   assert.ok(from >= 0 && from < end, "the start mark, before the end mark");
-  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
   await new Promise((r) => setTimeout(r, 200)); // (anything a relay repeated after the end mark arrives too)
+  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
   assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark");
   const payload = p.text.slice(from + start.length, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   const body = payload.replace(/\r?\n$/, "");
