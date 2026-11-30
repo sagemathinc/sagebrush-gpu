@@ -28,6 +28,12 @@ const SHA = "ab".repeat(32);
 
 test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member's is another's prefix", () => {
   assert.equal(storagePrefix(prj, mbr), P);
+  // (ids with letters, in either segment, as valid as digits)
+  const letters = `p/prj_a${"0".repeat(19)}/m/mbr_z${"9".repeat(19)}/`;
+  assert.equal(storagePrefix(`prj_a${"0".repeat(19)}` as never, `mbr_z${"9".repeat(19)}` as never), letters);
+  assert.equal(isStoragePrefix(letters), true);
+  const snap = `snp_${"k".repeat(20)}`;
+  assert.deepEqual([blobKey(letters, SHA), manifestKey(letters, snap as never), headKey(letters)], [`${letters}b/${SHA}`, `${letters}s/${snap}.json`, `${letters}HEAD`]);
   assert.equal(isStoragePrefix(P), true);
   // (S1's case: member ids of one length, and the trailing /, so m/<id1>/ never starts m/<id1>0/)
   const other = storagePrefix(prj, "mbr_00000000000000000010");
@@ -95,6 +101,11 @@ test("the request: exactly an incarnation (a whole number, at least 1) and a pur
     Object.defineProperty({ incarnation: 1, purpose: "save" }, Symbol("hidden"), { value: 1 }),
     Object.defineProperty({ incarnation: 1 }, "purpose", { get: () => "save", enumerable: true }),
     Object.defineProperty({ purpose: "save" }, "incarnation", { get: () => 1, enumerable: true }),
+    // (one key that reads as both, with a hidden one; and either expected field hidden)
+    Object.defineProperty({ "incarnation,purpose": true }, "hidden", { value: 1 }),
+    Object.defineProperty({ "incarnation,purpose": true }, Symbol("hidden"), { value: 1 }),
+    Object.defineProperty({ incarnation: 1 }, "purpose", { value: "save" }),
+    Object.defineProperty({ purpose: "save" }, "incarnation", { value: 1 }),
   ]) {
     assert.equal(isAgentStorageCredentialsRequest(bad), false, JSON.stringify(bad));
   }
@@ -104,4 +115,10 @@ test("the route: POST /v1/agent/storage-credentials, on the agent token", () => 
   assert.equal(ROUTES.agentStorageCredentials.method, "POST");
   assert.equal(ROUTES.agentStorageCredentials.path, "/v1/agent/storage-credentials");
   assert.deepEqual(ROUTES.agentStorageCredentials.access, { auth: "agent" });
+});
+
+test("the package's own exports: the storage contract is public", async () => {
+  const api = await import("./index.ts");
+  for (const name of ["storagePrefix", "isStoragePrefix", "blobKey", "manifestKey", "headKey", "isAgentStorageCredentialsRequest"]) assert.equal(typeof (api as Record<string, unknown>)[name], "function", name);
+  for (const name of ["STORAGE_PURPOSES", "STORAGE_ACTIONS", "STORAGE_PURPOSE_ACTIONS", "STORAGE_PURPOSE_STATES"]) assert.equal(typeof (api as Record<string, unknown>)[name], "object", name);
 });

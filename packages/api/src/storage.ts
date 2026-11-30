@@ -93,10 +93,11 @@ function isPlainObject(x: unknown): x is Record<string, unknown> {
 /** Exactly the request's shape: these two fields, an incarnation (a whole number, at least 1) and a purpose. */
 export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageCredentialsRequest {
   if (!isPlainObject(x)) return false;
-  // (exactly these two, as own enumerable keys: no hidden, inherited or symbol key besides)
-  if (Object.keys(x).sort().join(",") !== "incarnation,purpose" || Reflect.ownKeys(x).length !== 2) return false;
-  // (plain data properties only: an accessor could answer one value now and another later)
-  if (!["incarnation", "purpose"].every((k) => "value" in Object.getOwnPropertyDescriptor(x, k)!)) return false;
+  // (two own keys, no hidden, inherited or symbol key besides, and they're these two: each an enumerable plain
+  // data property, as an accessor could answer one value now and another later)
+  const own = Reflect.ownKeys(x);
+  if (own.length !== 2) return false;
+  if (!["incarnation", "purpose"].every((k) => { const d = Object.getOwnPropertyDescriptor(x, k); return d !== undefined && d.enumerable === true && "value" in d; })) return false;
   return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
     && (STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);
 }
