@@ -648,7 +648,7 @@
  },
  {
   "file": "src/members.ts",
-  "old": "if (msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
+  "old": "if ((msg.includes(\"UNIQUE\") && msg.includes(\"members.\")) || msg.includes(\"members_project_id_email:\")) throw new HttpError(\"conflict\", \"already a member of this project\");",
   "new": ""
  },
  {
@@ -5577,8 +5577,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    attempted++; // (before the call: whatever the outcome, it may have ended the pod)\n",
-  "new": "",
+  "old": "      continue;\n    }\n    attempted++;\n",
+  "new": "      continue;\n    }\n",
   "note": "attempts never counted"
  },
  {
@@ -5864,12 +5864,6 @@
   "old": "    if (mode[0]?.billing_mode !== \"byok\") throw credentialRefusal(\"notByok\");\n",
   "new": "",
   "note": "resold org verifies"
- },
- {
-  "file": "src/credential-assurance.ts",
-  "old": "DO UPDATE SET used = used + 1 WHERE used < ?`,",
-  "new": "DO UPDATE SET used = used + 1 WHERE used <= ?`,",
-  "note": "quota cap 11"
  },
  {
   "file": "src/credential-assurance.ts",
@@ -8349,14 +8343,14 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "new": "    if (false) {",
   "note": "back-off: a refused orphan asked again every run"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
-  "new": "    if (before === undefined || now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
+  "new": "    if (before === undefined || env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "note": "back-off: a new orphan's first attempt delayed"
  },
  {
@@ -8397,8 +8391,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  for (const id of gone) await env.db.run(",
-  "new": "  for (const id of [] as string[]) await env.db.run(",
+  "old": "  for (const id of gone) {\n    await env.db.run(",
+  "new": "  for (const id of [] as string[]) {\n    await env.db.run(",
   "note": "back-off: rows of machines no longer orphans kept"
  },
  {
@@ -8451,7 +8445,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "old": "${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
   "new": "",
   "note": "N2: an orphan at the cap not said"
  },
@@ -8662,6 +8656,48 @@
   "old": "  if (/[\\u0000-\\u001f\\u007f]/.test(reference)) throw new RangeError(\"reference: no control characters\");\n",
   "new": "",
   "note": "a control character accepted in a new reference"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "\n       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;",
+  "new": "`;",
+  "note": "Y05 F1: the claim without its back-off check"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (claim.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "Y05 F1: a lost claim still calls the provider"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "last_ms + min(?, ? * (1 << min(attempts - 1, 30)))",
+  "new": "last_ms + min(?, ? * 1)",
+  "note": "Y05 F1: the claim's back-off not doubling"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);\n",
+  "new": "",
+  "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "new": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "note": "Y05 H1: a claim stamped with the run's start time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND ? IS NOT NULL`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "an older sweep forgets a newer claim"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  const listedAt = env.clock();\n",
+  "new": "  const listedAt = Number.MAX_SAFE_INTEGER;\n",
+  "note": "the list time is no bound"
  },
  {
   "file": "migrations/0033_rowid_kept.sql",
@@ -9250,5 +9286,17 @@
   "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND CASE WHEN substr(d.reference, 1, 7) IN ('stripe:', 'manual:') OR d.reference = 'opening balance: project budgets before credit accounting' THEN d.reference ELSE upper(trim(d.reference)) END = CASE WHEN substr(c.reference, 1, 7) IN ('stripe:', 'manual:') OR c.reference = 'opening balance: project budgets before credit accounting' THEN c.reference ELSE upper(trim(c.reference)) END))`",
   "new": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND d.reference = c.reference))`",
   "note": "the preflight's duplicates keyed raw, not as 0034 keys them"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "a claim in the list's own millisecond is forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
+  "new": "    void ([",
+  "note": "the back-off runs from the claim, not the request"
  }
 ]
