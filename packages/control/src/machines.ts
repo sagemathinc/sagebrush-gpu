@@ -13,7 +13,8 @@
 // work not saved by then is lost.
 
 import {
-  priceSplit,
+  BPS_PER_UNIT,
+  checkedAdd,
   isProviderId,
   projectRoleAtLeast,
   toIso,
@@ -136,7 +137,7 @@ export function machineView(r: Row): Machine {
     provider: isProviderId(r.provider) ? r.provider : "runpod",
     dataCenter: r.data_center,
     // (a rate is already per hour: split it as it is, never through seconds, which could pass the safe range)
-    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : priceSplit(r.rate, r.margin_bps),
+    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : hourlySplit(r.rate, r.margin_bps),
     state: r.state,
     incarnation: r.incarnation,
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
@@ -169,6 +170,16 @@ async function rowOf(db: Db, machineId: string): Promise<Row | null> {
 async function memberOf(db: Db, projectId: string, userId: string): Promise<string | null> {
   const r = await db.all<{ id: string }>(`SELECT id FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, userId]);
   return r[0]?.id ?? null;
+}
+
+/**
+ * A rate's split: priceSplit's, rounded half-up the same way, but with the margin's product in BigInt, so
+ * any stored rate whose total is a safe integer splits exactly (priceSplit's product can pass the safe range first).
+ */
+export function hourlySplit(rate: number, marginBps: number): PriceSplit {
+  const unit = BigInt(BPS_PER_UNIT);
+  const margin = Number((BigInt(rate) * BigInt(marginBps) * 2n + unit) / (2n * unit));
+  return { providerCost: rate, margin, total: checkedAdd(rate, margin) };
 }
 
 const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, "assistant");
@@ -256,8 +267,9 @@ export const MACHINE_HANDLERS: Handlers = {
 
   async stopMachine(ctx: Ctx) {
     const { db, now } = ctx.deps;
-    const skip = !saveFlag(ctx);
+    // (visibility first: a machine the caller can't see is notFound, whatever the body asks)
     const r = await visible(ctx);
+    const skip = !saveFlag(ctx);
     await stopOne(db, r, now(), isStaff(ctx), skip);
     return json(200, machineView((await rowOf(db, r.id))!));
   },

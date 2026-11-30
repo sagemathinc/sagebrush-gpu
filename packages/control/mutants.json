@@ -9123,8 +9123,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "priceSplit(r.rate, r.margin_bps),",
-  "new": "priceSplit(r.rate, 0),",
+  "old": "hourlySplit(r.rate, r.margin_bps),",
+  "new": "hourlySplit(r.rate, 0),",
   "note": "price without margin"
  },
  {
@@ -9279,8 +9279,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "priceSplit(r.rate, r.margin_bps),",
-  "new": "priceSplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
+  "old": "hourlySplit(r.rate, r.margin_bps),",
+  "new": "hourlySplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
   "note": "the hourly price through seconds"
  },
  {
@@ -9288,5 +9288,29 @@
   "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
   "new": "",
   "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    const skip = !saveFlag(ctx);",
+  "new": "    const skip = !saveFlag(ctx);\n    const r = await visible(ctx);",
+  "note": "the save flag checked before visibility"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "* 2n + unit) / (2n * unit)",
+  "new": "* 2n) / (2n * unit)",
+  "note": "the margin rounded down"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "* 2n + unit) / (2n * unit)",
+  "new": "* 2n + unit + 1n) / (2n * unit)",
+  "note": "the margin's half-up off by one"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "total: checkedAdd(rate, margin) };",
+  "new": "total: rate + margin };",
+  "note": "an unsafe total unchecked"
  }
 ]

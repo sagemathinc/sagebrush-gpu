@@ -3,10 +3,10 @@
 // idempotence and races, stop-all, and 0035. Mock-only: nothing calls a provider.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { entrySplit, newId, type Machine } from "@sbgpu/api";
+import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
-import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, startFailureOf, stopReasonOf } from "./machines.ts";
+import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -177,6 +177,11 @@ test("stop: staff may stop any machine (the manager's stop); skipping the save n
   const boss = await person(w, "m@example.com", "manager");
   const id = await machine(a.memberId);
   assert.equal((await stop(b.cookie, id)).res.status, 404);
+  assert.equal((await stop(b.cookie, id, { save: false })).res.status, 404, "visibility before the save flag");
+  const gone = await machine(b.memberId);
+  await w.db.batch([stmt(`UPDATE machines SET state = 'deleted' WHERE id = ?`, gone)]);
+  assert.equal((await stop(b.cookie, gone, { save: false })).res.status, 404, "a deleted machine, whatever the save flag");
+  assert.equal((await stop(b.cookie, newId("machine"), { save: false })).res.status, 404, "no such machine");
   assert.equal((await stop(a.cookie, id, { save: false })).res.status, 403);
   assert.equal((await stop(staff.cookie, id, { save: false })).res.status, 403);
   for (const save of ["no", 0, null]) assert.equal((await stop(a.cookie, id, { save })).res.status, 400, String(save));
@@ -259,6 +264,24 @@ test("view: a legacy machine's hourly price from its accrual's rate, exact at a 
   const r = await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie });
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
   assert.deepEqual((r.json as unknown as Machine).pricePerHour, { providerCost: 3_000_000_000_000, margin: 900_000_000_000, total: 3_900_000_000_000 });
+  // (a rate whose margin product passes the safe range, though its split doesn't: list, get and stop split it exactly)
+  const big = await machine(a.memberId, "none", { legacy: true });
+  await w.db.batch(openAccrual(big, { incarnation: 1, provider: "runpod", providerCostPerHour: 4_000_000_000_000, marginBps: 3000, startMs: T0 + 1000 }));
+  const split = { providerCost: 4_000_000_000_000, margin: 1_200_000_000_000, total: 5_200_000_000_000 };
+  const got = await call(w, "GET", `/v1/machines/${big}`, { cookie: a.cookie });
+  assert.deepEqual([got.res.status, (got.json as unknown as Machine).pricePerHour], [200, split]);
+  const list = await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie });
+  assert.equal(list.res.status, 200, JSON.stringify(list.json));
+  assert.deepEqual((list.json.items as Machine[]).find((m) => m.id === big)?.pricePerHour, split);
+  const stopped = await stop(a.cookie, big);
+  assert.deepEqual([stopped.res.status, (stopped.json as unknown as Machine).pricePerHour], [200, split]);
+});
+
+test("hourlySplit: priceSplit's half-up rounding, exact past priceSplit's product range", () => {
+  for (const [rate, bps] of [[0, 3000], [1, 5000], [1, 4999], [3, 5000], [440_000, 3000], [123_457, 1], [999_999, 1_000_000]] as const) assert.deepEqual(hourlySplit(rate, bps), priceSplit(rate, bps), `${rate} ${bps}`);
+  assert.deepEqual(hourlySplit(9_007_199_254_740, 5), { providerCost: 9_007_199_254_740, margin: 4_503_599_627, total: 9_011_702_854_367 });
+  assert.deepEqual(hourlySplit(4_000_000_000_001, 5000), { providerCost: 4_000_000_000_001, margin: 2_000_000_000_001, total: 6_000_000_000_002 }, "half rounds up");
+  assert.throws(() => hourlySplit(9_007_199_254_740_991, 3000), RangeError);
 });
 
 test("stop: a launch another mark ended first is left as it is (no second mark, no record); a VM is refused; an ended machine answers as it is", async () => {
