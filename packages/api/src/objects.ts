@@ -428,15 +428,17 @@ export type StopReason = (typeof STOP_REASONS)[number];
 /**
  * Why a machine never started (it is then failed, with stoppedAt when charging ended):
  * createDeadline, the provider didn't have it running in time; podExited, its container exited
- * before it was ready; providerRefused, the provider refused to create it; setupFailed, its setup was never completed
- * (it didn't enroll in time, or control couldn't verify that it ran). Control maps them from its launch
- * record's terminate_reason: create-deadline, pod-exited; create-failed with nothing created
- * (providerRefused: the create itself was refused); and setupFailed for a create the provider took but
- * control couldn't finish with: create-failed with a machine left to clean up (its id couldn't be saved),
- * duplicate-name (a lost create found more than once), connect-deadline, eradication-failed,
- * provider-facts, and second-enroll before that incarnation ran. What ends a machine that was already
- * running is a stop, not a start failure: sign-failed (it comes after enrollment), a second-enroll replay
- * after it ran, and member-stop, abort, hard-stop, max-session and heartbeat-lost. stopReason carries it.
+ * before it was ready; providerRefused, the provider refused to create it; setupFailed, its setup was never
+ * completed (it didn't enroll in time, or control couldn't verify that it ran or finish recording it).
+ * Control maps them from its launch record's terminate_reason: create-deadline and pod-exited by name;
+ * providerRefused only from a record that says the provider itself refused the create (control has none
+ * yet: its create-failed is written both for a refusal and for a create the provider took whose id or
+ * accrual couldn't be saved, so it can't tell them apart and never blames the provider); and setupFailed
+ * for create-failed, duplicate-name (a lost create found more than once), connect-deadline,
+ * eradication-failed, provider-facts, and second-enroll before that incarnation ran. What ends a machine
+ * that was already running is a stop, not a start failure: sign-failed (it comes after enrollment), a
+ * second-enroll replay after it ran, and member-stop, abort, hard-stop, max-session and heartbeat-lost.
+ * stopReason carries it.
  */
 export const START_FAILURES = ["createDeadline", "podExited", "providerRefused", "setupFailed"] as const;
 export type StartFailure = (typeof START_FAILURES)[number];
