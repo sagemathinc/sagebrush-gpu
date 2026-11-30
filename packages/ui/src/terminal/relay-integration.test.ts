@@ -147,9 +147,13 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   // Between the marks: exactly n A's and the line end printf writes before the end mark (CR LF where the PTY
   // maps newlines), escape sequences removed (the shell emits none while the command runs, but a host's
   // could). A lost, extra or foreign byte anywhere in it fails.
+  // (each mark exactly once: a relay that sent part of the output twice could repeat one)
   const end = p.text.indexOf(mark);
-  const from = p.text.lastIndexOf(start, end);
-  assert.ok(from >= 0, "the start mark");
+  const from = p.text.indexOf(start);
+  assert.ok(from >= 0 && from < end, "the start mark, before the end mark");
+  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
+  await new Promise((r) => setTimeout(r, 200)); // (anything a relay repeated after the end mark arrives too)
+  assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark");
   const payload = p.text.slice(from + start.length, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   const body = payload.replace(/\r?\n$/, "");
   assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
