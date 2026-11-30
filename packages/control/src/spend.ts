@@ -6,13 +6,14 @@
 // machines' unbilled accrual):
 // - spent: the allocation's ledger entries (billed: written once a minute has closed);
 // - reserved: everything accrued but not yet billed, plus the final save of its running machines.
-//   A stopped machine's unbilled minutes count exactly (pendingCharge). A running machine counts
-//   from its billed-through mark: its unbilled minutes, the current minute and the final-save
-//   window (the project's reserve or the machine's own save estimate, whichever is longer, plus
-//   one minute), each minute in full at its pinned rate (runningBound). With no billing lag this
-//   is exactly the contract's reserveCharge, pinned-minute correction included; with a lag the
-//   unbilled minutes are held back too, so remaining is never overstated;
-// - remaining: amount - spent - reserved, never below zero;
+//   A stopped machine's unbilled minutes count exactly (pendingCharge). A running machine's
+//   unbilled time before the current minute counts exactly too (every placement clipped there,
+//   pendingCharge: a stopped gap costs nothing, a partial minute is partial); from the current
+//   minute on it holds the current minute and the final-save window (the project's reserve or the
+//   machine's own save estimate, whichever is longer, plus one minute) at the open placement's
+//   pinned rate (runningBound). So spent plus reserved is the same before and after billing, and
+//   with no lag reserved is exactly the contract's reserveCharge, pinned-minute correction included;
+// - remaining: amount - spent - reserved, never below zero (a net credit adds to it);
 // - currentRatePerHour: the sum of its running machines' hourly prices;
 // - asOf: the last ledger minute `spent` includes (the oldest billed-through mark among its
 //   machines with unbilled accrual, at most the current minute).

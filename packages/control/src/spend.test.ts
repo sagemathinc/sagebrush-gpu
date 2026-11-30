@@ -186,6 +186,24 @@ test("meter: a credit near the safe range's end, with a reserve larger than the 
   assert.equal(m.remaining, 100_000 - m.reserved + credit);
 });
 
+test("meter: an earlier, dearer placement and a restart not yet billed: the old minute exact at its rate, the forward hold at the open one's (the same before and after billing)", async () => {
+  const mbr = await addMember(w, "a@example.com", "member", { allocation: 50_000_000 });
+  const alloc = await allocOf(mbr);
+  const id = await running(mbr, alloc, T0, 6 * RATE);
+  await w.db.batch([
+    ...closeAccrual(id, 1, T0 + MIN),
+    stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id),
+    ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN }),
+  ]);
+  const at = T0 + 62 * MIN;
+  const before = await meterOf(alloc, at);
+  assert.equal(before.reserved, 468_000); // 156,000 old + 26,000 new + 286,000 forward
+  await accrueAll(w.db, at);
+  const after = await meterOf(alloc, at);
+  assert.deepEqual([after.spent.total, after.reserved], [182_000, 286_000]);
+  assert.equal(before.remaining, after.remaining);
+});
+
 test("meter: a net credit (spent below zero) adds to what remains", async () => {
   const alloc = await allocOf(await addMember(w, "a@example.com", "member", { allocation: 1_000_000 }));
   await w.db.batch([adjustment(alloc, -500_000)]);
