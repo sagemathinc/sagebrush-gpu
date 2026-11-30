@@ -9354,5 +9354,29 @@
   "old": "    if (future) throw BAD();\n    if (r.state === \"saving\") return json(200, OK);",
   "new": "    if (r.state === \"saving\") return json(200, OK);",
   "note": "no slack bound on an open command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "\"conflict\", \"too-large\", \"deadline\"",
+  "new": "\"conflict\", \"deadline\"",
+  "note": "a failure word dropped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
+  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "note": "delivered in id order, not by creation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)",
+  "new": "WHERE id = ? AND done_ms IS NULL`, nowMs, c.id)",
+  "note": "a racing mark fails the other's"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future && cmd.done_ms === null) throw BAD();",
+  "note": "a closed command's replay reaches the guarded write"
  }
 ]

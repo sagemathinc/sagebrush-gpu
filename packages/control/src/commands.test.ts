@@ -108,7 +108,10 @@ test("save-status: progress any number of times; done with its snapshot, or fail
   // (a replay, or a late failure, lands on a closed command: ok, nothing changes)
   assert.equal((await status(m.token, save, { state: "failed", error: "network" })).status, 200);
   assert.equal((await row(save)).outcome, "done");
-  for (const word of SAVE_FAILURES) {
+  // (the fixed words as literals: the list itself can't shrink unnoticed)
+  const words = ["quota", "credentials", "network", "conflict", "too-large", "deadline", "unreadable", "restoring"];
+  assert.deepEqual([...SAVE_FAILURES], words);
+  for (const word of words) {
     const c = await machine();
     const id = await command(c.id);
     assert.equal((await status(c.token, id, { state: "failed", error: word })).status, 200, word);
@@ -210,6 +213,60 @@ test("save-status: a command of another incarnation of the same machine is refus
   const reply = await status(m.token, id, { snapshotId: newId("snapshot") });
   assert.deepEqual([reply.status, reply.json.error?.code], [409, "invalidState"]);
   assert.equal((await row(id)).done_ms, null);
+});
+
+test("delivery: oldest first by creation, whatever the rows' order or ids", async () => {
+  const m = await machine();
+  // (the newer one written first and with the lower id, so neither row order nor id order is creation order)
+  const [save, stop] = ["cmd_00000000000000000001", "cmd_00000000000000000002"];
+  await w.db.batch([
+    stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'save', ?)`, save, m.id, T0 + 1),
+    stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'stop-after-save', ?)`, stop, m.id, T0),
+  ]);
+  assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id: stop, op: "stop-after-save" }, { id: save, op: "save" }]);
+});
+
+test("delivery: a command marked by another heartbeat between the read and the mark keeps its mark, and the other is still marked", async () => {
+  const m = await machine();
+  const a = await command(m.id, "save", T0);
+  const b = await command(m.id, "stop-after-save", T0);
+  const real = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    const out = await real.all<T>(sql, p);
+    if (!raced && sql.includes("FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL")) {
+      raced = true;
+      await real.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
+    }
+    return out;
+  } };
+  try {
+    assert.equal((await heartbeat(m.token)).status, 200);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.ok(raced);
+  assert.deepEqual([(await row(a)).delivered_ms, (await row(b)).delivered_ms], [T0 + 5, T0]);
+});
+
+test("save-status: a replay on a closed command after control's clock steps back writes nothing (a failing database is never asked)", async () => {
+  const m = await machine();
+  const id = await command(m.id);
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 200);
+  const real = w.deps.db;
+  let writes = 0;
+  w.deps.db = { ...real, async batch() {
+    writes++;
+    throw new Error("injected write failure");
+  } };
+  w.clock.t = T0 - 1;
+  try {
+    const replay = await status(m.token, id, { snapshotId: newId("snapshot") });
+    assert.deepEqual([replay.status, writes], [200, 0]);
+  } finally {
+    w.deps.db = real;
+    w.clock.t = T0;
+  }
 });
 
 test("delivery: a failed delivery mark never fails its heartbeat; a later heartbeat marks it", async () => {
