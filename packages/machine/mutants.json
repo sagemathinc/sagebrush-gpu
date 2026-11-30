@@ -3529,14 +3529,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    budget = max(1, final_save_reserve_seconds(dirty) - 2 * grace)",
+  "old": "    budget = max(1, final_save_reserve_seconds(dirty) - 3 * grace)",
   "new": "    budget = max(1, final_save_reserve_seconds(dirty))",
   "note": "provisioning: the drain given the whole reserve"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    out = _run_bounded([sagebrush, \"remote\", \"drain\", \"--timeout\", str(budget), \"--json\"], kw, STATUS_MAX,\n                       budget + grace)",
-  "new": "    out = _run_bounded([sagebrush, \"remote\", \"drain\", \"--timeout\", str(budget), \"--json\"], kw, STATUS_MAX,\n                       None)",
+  "old": "                       budget + grace, popen=popen)",
+  "new": "                       10 ** 6, popen=popen)",
   "note": "provisioning: the drain not killed at its budget"
  },
  {
@@ -3709,15 +3709,15 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if uid is not None:\n            sweep_session(proc.pid, uid, processes or member_processes, grace)\n",
+  "old": "        if uid is not None:\n            sweep_member(uid, processes, grace)\n",
   "new": "",
-  "note": "provisioning: the session not swept"
+  "note": "provisioning: the member's processes not swept"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        left = [pid for pid, s in processes(uid) if s == sid]\n",
-  "new": "        left = [pid for pid, s in processes(uid) if pid == sid]\n",
-  "note": "provisioning: the sweep matches the leader only"
+  "old": "        left = [pid for pid, _ in processes(uid) if pid != me]\n",
+  "new": "        left = [pid for pid, s in processes(uid) if pid != me and s == pid]\n",
+  "note": "provisioning: the sweep spares a child in its own session"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
@@ -3751,8 +3751,56 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid)",
-  "new": "    return (left if isinstance(left, dict) else None), stop(proc, grace)",
+  "old": "stop(proc, grace, uid=member.uid, processes=processes)",
+  "new": "stop(proc, grace, processes=processes)",
   "note": "provisioning: drain's stop not swept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n",
+  "new": "",
+  "note": "provisioning: the real sweep allowed on the agent's own uid"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    kw = as_member(member, switch)\n    kw.pop(\"start_new_session\")  # (_run_bounded starts its own)\n",
+  "new": "    kw = as_member(member, False)\n    kw.pop(\"start_new_session\")  # (_run_bounded starts its own)\n",
+  "note": "provisioning: status run as root"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    kw = as_member(member, switch)\n    kw.pop(\"start_new_session\")\n    out = _run_bounded([sagebrush, \"remote\", \"drain\"",
+  "new": "    kw = as_member(member, False)\n    kw.pop(\"start_new_session\")\n    out = _run_bounded([sagebrush, \"remote\", \"drain\"",
+  "note": "provisioning: drain run as root"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_-]{1,127}\")",
+  "new": "REMOTE_ID_RE = re.compile(r\"r[A-Za-z0-9_.-]{1,127}\")",
+  "note": "provisioning: a dot allowed in a remote id"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if len(buf) > LINE_MAX:\n",
+  "new": "        if len(buf) > LINE_MAX + 1:\n",
+  "note": "provisioning: a line one byte past its bound accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    budget = max(1, final_save_reserve_seconds(dirty) - 3 * grace)",
+  "new": "    budget = max(1, final_save_reserve_seconds(dirty) - 2 * grace)",
+  "note": "provisioning: drain plus stop past the reserve"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "or b\"\\n\" in token or b\"\\r\" in token:",
+  "new": "or b\"\\n\" in token.rstrip(b\"\\n\") or b\"\\r\" in token:",
+  "note": "provisioning: a token's trailing newline accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "or b\"\\n\" in token or b\"\\r\" in token:",
+  "new": "or b\"\\n\" in token:",
+  "note": "provisioning: a carriage return in a token accepted"
  }
 ]

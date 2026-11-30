@@ -169,7 +169,9 @@ def as_member(member, switch=True):
 def start_daemon(member, token, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH):
     """`sagebrush remote --provisioned --token-fd N` as the member, the token (a bytearray, zeroed here once written)
     in a pipe whose read end only the child inherits.  Returns the process, its stdout a pipe."""
-    if not isinstance(token, bytearray) or not 0 < len(token) <= TOKEN_MAX or b"\n" in token.rstrip(b"\n"):
+    # (the token is one opaque line's worth of bytes, written exactly: no newline or carriage return anywhere, a
+    # trailing one included, so the daemon reads to EOF exactly what control minted)
+    if not isinstance(token, bytearray) or not 0 < len(token) <= TOKEN_MAX or b"\n" in token or b"\r" in token:
         raise ProvisionError("token")
     r, w = os.pipe()
     try:
@@ -261,8 +263,10 @@ def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
       1. SIGTERM to its process group; the leader gets `grace` seconds.
       2. SIGKILL to the whole group whatever the leader did, while the leader, exited or not, is still unreaped, so
          the group's id is still the daemon's (a child ignoring SIGTERM outlives the leader without this).
-      3. Given the member's uid, every process of that uid still in the daemon's session (one that left the group
-         with setpgid) is killed, until none is left or `grace` runs out.
+      3. Given the member's uid, EVERY process of that uid is killed, until none is left or `grace` runs out: one
+         that left the group (setpgid) or the session (setsid) included.  This machine has one member, and nothing
+         else of theirs runs during a handoff (MemberGate), or after a planned stop's drain, so all of them are the
+         daemon's.
     Then the leader is reaped and its stdout closed.  Returns its exit code (None if it couldn't be reaped)."""
     try:
         if proc.returncode is None:
@@ -271,7 +275,7 @@ def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
             _killpg(proc.pid, signal.SIGKILL)
             _exited(proc.pid, grace)
         if uid is not None:
-            sweep_session(proc.pid, uid, processes or member_processes, grace)
+            sweep_member(uid, processes, grace)
         try:
             return proc.wait(grace)
         except subprocess.TimeoutExpired:
@@ -281,12 +285,17 @@ def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
             proc.stdout.close()
 
 
-def sweep_session(sid, uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
-    """SIGKILL to every process of `uid` in session `sid` until none is left; returns whether none is."""
-    processes = processes or member_processes
+def sweep_member(uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
+    """SIGKILL to every process of `uid` until none is left; returns whether none is.  The real /proc scan is refused
+    for the agent's own uid (the agent is root and the member never is, so only a misuse could ask that)."""
+    if processes is None:
+        if uid == os.getuid():
+            raise ProvisionError("sweep-own-uid")
+        processes = member_processes
     deadline = clock() + grace
+    me = os.getpid()
     while True:
-        left = [pid for pid, s in processes(uid) if s == sid]
+        left = [pid for pid, _ in processes(uid) if pid != me]
         if not left:
             return True
         if clock() >= deadline:
@@ -396,11 +405,11 @@ def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, tim
     raise ReplaceMachine()
 
 
-def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic):
+def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subprocess.Popen):
     """stdout of argv (at most `limit` bytes), or None: a failure, a timeout or too much output.  Read as it comes,
     never more than limit + 1 bytes held; on a timeout or too much, the child's session is killed and reaped."""
     try:
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, **kw)
+        proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, **kw)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     deadline = clock() + timeout
@@ -463,11 +472,11 @@ def dirty_bytes(status):
         return None
 
 
-def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S):
+def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, popen=subprocess.Popen):
     """`sagebrush remote status --json` as the member: the parsed object, or None."""
     kw = as_member(member, switch)
     kw.pop("start_new_session")  # (_run_bounded starts its own)
-    out = _run_bounded([sagebrush, "remote", "status", "--json"], kw, STATUS_MAX, timeout)
+    out = _run_bounded([sagebrush, "remote", "status", "--json"], kw, STATUS_MAX, timeout, popen=popen)
     try:
         obj = json.loads(out.decode("utf-8")) if out is not None else None
     except ValueError:
@@ -482,17 +491,19 @@ def final_save_reserve_seconds(dirty):
     return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // FINAL_SAVE_BYTES_PER_SECOND), FINAL_SAVE_MAX_SECONDS)
 
 
-def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRACE_S):
-    """Before a planned stop: `sagebrush remote drain --timeout S --json` as the member, S being the reserve for the
-    last reported `dirty` bytes less the stop's own grace; then the daemon is stopped.  Returns (what drain said was
-    left, or None, the daemon's exit code)."""
-    budget = max(1, final_save_reserve_seconds(dirty) - 2 * grace)
+def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRACE_S, processes=None,
+          popen=subprocess.Popen):
+    """Before a planned stop: `sagebrush remote drain --timeout S --json` as the member, then the daemon is stopped.
+    The whole of it fits the final-save reserve R for the last reported `dirty` bytes: S = R - 3 x grace, the drain
+    child is cut at S + grace, and the stop takes at most 2 x grace more (SIGTERM, then SIGKILL), so S + 3 x grace = R.
+    Returns (what drain said was left, or None, the daemon's exit code)."""
+    budget = max(1, final_save_reserve_seconds(dirty) - 3 * grace)
     kw = as_member(member, switch)
     kw.pop("start_new_session")
     out = _run_bounded([sagebrush, "remote", "drain", "--timeout", str(budget), "--json"], kw, STATUS_MAX,
-                       budget + grace)
+                       budget + grace, popen=popen)
     try:
         left = json.loads(out.decode("utf-8")) if out is not None else None
     except ValueError:
         left = None
-    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid)
+    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid, processes=processes)

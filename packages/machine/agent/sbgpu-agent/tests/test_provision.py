@@ -70,6 +70,8 @@ if "child" in step:
     if child == 0:
         if step["child"] == "own_group":
             os.setpgid(0, 0)  # (still in the daemon's session, out of its process group)
+        elif step["child"] == "own_session":
+            os.setsid()  # (out of the daemon's group and session both)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         while True:
             time.sleep(1)
@@ -146,6 +148,26 @@ class Base(unittest.TestCase):
                 raise RuntimeError("invalidState")
             return self.issued[len(self.fetched) - 1], len(self.fetched)
         return fetch
+
+    def ours(self, uid):
+        """The "member's" processes as /proc would list them on a real machine: every daemon the stub ran and every
+        child it started, while still running (the tests run as the member, so the real scan would list far more)."""
+        pids = [r["pid"] for r in self.runs()]
+        try:
+            with open(os.path.join(self.home, "children")) as f:
+                pids += [int(x) for x in f.read().split()]
+        except FileNotFoundError:
+            pass
+        out = []
+        for pid in pids:
+            try:
+                with open("/proc/%d/stat" % pid) as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+            except FileNotFoundError:
+                continue
+            if fields[0] != "Z":
+                out.append((pid, int(fields[3])))
+        return out
 
     def report(self, handoff, rid):
         self.reported.append((handoff, rid))
@@ -242,7 +264,7 @@ class TestHandoff(Base):
 
     def test_a_bad_token_never_starts_a_daemon(self):
         for bad in (bytearray(b""), bytearray(b"x" * (P.TOKEN_MAX + 1)), b"bytes-not-bytearray", "str",
-                    bytearray(b"two\nlines")):
+                    bytearray(b"two\nlines"), bytearray(TOKEN + b"\n"), bytearray(TOKEN + b"\r\n"), bytearray(b"a\rb")):
             with self.assertRaises(P.ProvisionError):
                 P.start_daemon(self.member, bad, switch=False, sagebrush=self.sagebrush)
         self.assertEqual(self.runs(), [])
@@ -306,7 +328,8 @@ class TestOutcomes(Base):
 
     def test_a_bad_enrolled_line(self):
         for step in ({"enroll": "x1"}, {"enroll": "r" + "a" * 128}, {"enroll": "r1 2"}, {"enroll": ""},
-                     {"raw": "x" * (P.LINE_MAX + 2)}):
+                     {"enroll": "r1.2"}, {"enroll": "r.."}, {"enroll": "r"}, {"enroll": "R1"},
+                     {"raw": "x" * (P.LINE_MAX + 2)}, {"raw": "x" * (P.LINE_MAX + 1)}):
             self.setUp()
             self.script([step])
             with self.assertRaises(P.ProvisionError) as e:
@@ -435,13 +458,45 @@ class TestStopEverything(Base):
         proc, _ = self.provision()
         time.sleep(0.3)
         child, = self.children()
-        P.stop(proc, grace=1, uid=os.getuid())  # (the real /proc scan, by the daemon's session only)
+        P.stop(proc, grace=1, uid=os.getuid(), processes=self.ours)
         self.assertFalse(self.alive(child))
+
+    def test_a_child_in_its_own_session_is_swept_on_a_failed_handoff(self):
+        """SEC #155 S4: setsid leaves the group and the session; the sweep is by the member's uid."""
+        self.script([{"enroll": "bad id", "child": "own_session"}])
+        with self.assertRaises(P.ProvisionError):
+            self.provision(processes=self.sweep_only())
+        child, = self.children()
+        self.assertFalse(self.alive(child))
+
+    def test_a_child_in_its_own_session_is_swept_on_a_planned_stop(self):
+        self.script([{"enroll": "r1", "child": "own_session"}])
+        proc, _ = self.provision()
+        time.sleep(0.3)
+        child, = self.children()
+        self.assertTrue(self.alive(child, settle=0))
+        P.drain(self.member, proc, 0, switch=False, sagebrush=self.sagebrush, grace=1, processes=self.ours)
+        self.assertFalse(self.alive(child))
+
+    def sweep_only(self):
+        """A lister that is empty for provision()'s own checks (before the handoffs, after enrollment) and real for
+        the stop's sweep: seen from the stop, every process of the member's."""
+        calls = []
+
+        def processes(uid):
+            calls.append(uid)
+            return self.ours(uid) if len(calls) > 2 else []
+        return processes
+
+    def test_the_real_scan_is_never_swept_for_the_agents_own_uid(self):
+        with self.assertRaises(P.ProvisionError) as e:
+            P.sweep_member(os.getuid())
+        self.assertEqual(e.exception.outcome, "sweep-own-uid")
 
     def test_a_failed_handoffs_children_die_before_the_next(self):
         self.script([{"enroll": "bad id", "child": "same_group"}])  # (a failed handoff whose daemon had a child)
         with self.assertRaises(P.ProvisionError):
-            self.provision()
+            self.provision(processes=self.sweep_only())
         child, = self.children()
         self.assertFalse(self.alive(child))
 
@@ -621,19 +676,21 @@ class TestStatusAndDrain(Base):
         proc, _ = self.provision()
         write_json(os.path.join(self.home, "drain.json"),
                    {"left": {"pending_saves": [], "pending_sync": {"files": 0, "bytes": 0}}})
-        left, code = P.drain(self.member, proc, 40_000_000, switch=False, sagebrush=self.sagebrush, grace=2)
+        left, code = P.drain(self.member, proc, 40_000_000, switch=False, sagebrush=self.sagebrush, grace=2,
+                             processes=self.ours)
         self.assertEqual(left["pending_sync"], {"files": 0, "bytes": 0})
         self.assertEqual(code, 0)
         with open(os.path.join(self.home, "drain.log")) as f:
             argv, = [json.loads(l) for l in f]
-        self.assertEqual(argv, ["remote", "drain", "--timeout", str(62 - 4), "--json"])
+        self.assertEqual(argv, ["remote", "drain", "--timeout", str(62 - 3 * 2), "--json"])  # (R - 3 x grace)
 
     def test_a_drain_that_overruns_is_cut_and_the_daemon_still_stopped(self):
         proc, _ = self.provision()
         write_json(os.path.join(self.home, "drain.json"), {"left": {}, "sleep": 30})
         with mock.patch.object(P, "final_save_reserve_seconds", lambda d: 3):
             started = time.monotonic()
-            left, code = P.drain(self.member, proc, 0, switch=False, sagebrush=self.sagebrush, grace=1)
+            left, code = P.drain(self.member, proc, 0, switch=False, sagebrush=self.sagebrush, grace=1,
+                                 processes=self.ours)
         self.assertIsNone(left)
         self.assertEqual(code, 0)
         self.assertLess(time.monotonic() - started, 10)
@@ -643,6 +700,37 @@ class TestStatusAndDrain(Base):
         proc, _ = self.provision()
         time.sleep(0.3)  # (its handler set)
         self.assertEqual(P.stop(proc, grace=0.5), -signal.SIGKILL)
+
+
+class TestAsTheMember(Base):
+    """TESTS #155 T1: status and drain run the member's own sagebrush with the member's HOME, so as the member."""
+
+    def capture(self):
+        seen = []
+
+        def popen(argv, **kw):
+            seen.append((argv, kw))
+            raise OSError("stop here")
+        return seen, popen
+
+    def check(self, seen):
+        (argv, kw), = seen
+        self.assertEqual((kw["user"], kw["group"], kw["extra_groups"]), (os.getuid(), os.getgid(), []))
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(kw["env"], P.member_env(self.member))
+        self.assertIs(kw["stdin"], subprocess.DEVNULL)
+        return argv
+
+    def test_status_runs_as_the_member(self):
+        seen, popen = self.capture()
+        self.assertIsNone(P.status(self.member, sagebrush=self.sagebrush, popen=popen))
+        self.assertEqual(self.check(seen), [self.sagebrush, "remote", "status", "--json"])
+
+    def test_drain_runs_as_the_member(self):
+        seen, popen = self.capture()
+        proc, _ = self.provision()
+        P.drain(self.member, proc, 0, sagebrush=self.sagebrush, grace=1, processes=self.ours, popen=popen)
+        self.assertEqual(self.check(seen)[:3], [self.sagebrush, "remote", "drain"])
 
 
 class TestMember(unittest.TestCase):

@@ -79,6 +79,18 @@ print(json.dumps([list(eradication.ENV_FIXED), list(eradication.ENV_COPY_ALLOWLI
   assert.deepEqual(got, [[...ENV_FIXED], [...ENV_COPY_ALLOWLIST]]);
 });
 
+test("the agent's provisioning bounds are the provision contract's", () => {
+  // (#113's AGENT_PROVISION_HANDOFFS, PROVISION_TOKEN_MAX_BYTES and REMOTE_ID_PATTERN, as its text has them; once
+  // #113 is on main these become imports from @sbgpu/api, as the reserve's constants below are)
+  const got = py(`
+import json
+from sbgpu_agent import provision as P
+print(json.dumps([P.MAX_TOKENS, P.TOKEN_MAX, P.REMOTE_ID_RE.pattern]))
+`) as [number, number, string];
+  assert.deepEqual(got, [3, 4096, "r[A-Za-z0-9_-]{1,127}"]);
+  assert.equal(new RegExp(`^${got[2]}$`).source, /^r[A-Za-z0-9_-]{1,127}$/.source);
+});
+
 test("the agent's drain budget is the ledger's final-save reserve", () => {
   const sizes = [0, 1, 19_999_999, 20_000_000, 20_000_001, 123_456_789_012, 1e15];
   const got = py(`
