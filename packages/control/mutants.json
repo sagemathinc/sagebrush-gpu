@@ -5577,8 +5577,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    attempted++; // (before the call: whatever the outcome, it may have ended the pod)\n",
-  "new": "",
+  "old": "      continue;\n    }\n    attempted++;\n",
+  "new": "      continue;\n    }\n",
   "note": "attempts never counted"
  },
  {
@@ -8343,14 +8343,14 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "new": "    if (false) {",
   "note": "back-off: a refused orphan asked again every run"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (before !== undefined && now < before.last_ms + backoffMs(before.attempts)) {",
-  "new": "    if (before === undefined || now < before.last_ms + backoffMs(before.attempts)) {",
+  "old": "    if (before !== undefined && env.clock() < before.last_ms + backoffMs(before.attempts)) {",
+  "new": "    if (before === undefined || env.clock() < before.last_ms + backoffMs(before.attempts)) {",
   "note": "back-off: a new orphan's first attempt delayed"
  },
  {
@@ -8391,8 +8391,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  for (const id of gone) await env.db.run(",
-  "new": "  for (const id of [] as string[]) await env.db.run(",
+  "old": "  for (const id of gone) {\n    await env.db.run(",
+  "new": "  for (const id of [] as string[]) {\n    await env.db.run(",
   "note": "back-off: rows of machines no longer orphans kept"
  },
  {
@@ -8445,7 +8445,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "${backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "old": "${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
   "new": "",
   "note": "N2: an orphan at the cap not said"
  },
@@ -8550,6 +8550,48 @@
   "old": "      live(team),\n      ...teamGuards(actor, team.project_id, team.id, [], []),\n      { sql: `UPDATE allocations SET amount = ?",
   "new": "      live(team),\n      { sql: `UPDATE allocations SET amount = ?",
   "note": "a team's allocation without its write-time guard"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "\n       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;",
+  "new": "`;",
+  "note": "Y05 F1: the claim without its back-off check"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (claim.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "Y05 F1: a lost claim still calls the provider"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "last_ms + min(?, ? * (1 << min(attempts - 1, 30)))",
+  "new": "last_ms + min(?, ? * 1)",
+  "note": "Y05 F1: the claim's back-off not doubling"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);\n",
+  "new": "",
+  "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "new": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "note": "Y05 H1: a claim stamped with the run's start time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND ? IS NOT NULL`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "an older sweep forgets a newer claim"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  const listedAt = env.clock();\n",
+  "new": "  const listedAt = Number.MAX_SAFE_INTEGER;\n",
+  "note": "the list time is no bound"
  },
  {
   "file": "migrations/0033_rowid_kept.sql",
@@ -9056,6 +9098,24 @@
   "note": "a longer safety period"
  },
  {
+  "file": "src/container.ts",
+  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
+  "new": "",
+  "note": "a launch ended before enroll leaves its machine starting"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "new": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
+  "note": "a claim in the list's own millisecond is forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
+  "new": "    void ([",
+  "note": "the back-off runs from the claim, not the request"
+ },
+ {
   "file": "src/machines.ts",
   "old": "      return r.by_staff === 1 ? \"manager\" : \"user\";",
   "new": "      return \"user\";",
@@ -9282,12 +9342,6 @@
   "old": "hourlySplit(r.rate, r.margin_bps),",
   "new": "hourlySplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
   "note": "the hourly price through seconds"
- },
- {
-  "file": "src/container.ts",
-  "old": "      ...failStartStmts(r.machine_id, r.incarnation),\n",
-  "new": "",
-  "note": "a launch ended before enroll leaves its machine starting"
  },
  {
   "file": "src/machines.ts",
