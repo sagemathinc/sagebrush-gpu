@@ -7,7 +7,9 @@ import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
-import { groupAlive, killGroup, launchPin, localMachines } from "./local-machine.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_GRACE_MS, groupAlive, killGroup, launchPin, localMachines } from "./local-machine.ts";
 
 const TOKEN = "A".repeat(20) + "b-_" + "9".repeat(20);
 const PIN = "c".repeat(64);
@@ -250,4 +252,12 @@ test("the defaults: the group only, never 0, 1 or this process; signal 0 to prob
   }
   assert.deepEqual(sent, [[-big, "SIGTERM"], [-big, 0], [-big, "SIGKILL"], [-big, 0], [-big, 0]]);
   assert.deepEqual(alive, [false, false, false, false, false, true, false, false]);
+});
+
+test("the mock's grace outlasts local.py's own grace and its bounded containment", () => {
+  // (SEC #161: the outer SIGKILL must never land on a supervisor still containing what the agent left)
+  const py = readFileSync(fileURLToPath(new URL("../../agent/sbgpu-agent/sbgpu_agent/local.py", import.meta.url)), "utf8");
+  const num = (name: string) => Number(new RegExp(`^${name} = (\\d+)`, "m").exec(py)![1]);
+  const inner = (num("SUPERVISOR_GRACE_S") + num("CONTAIN_S")) * 1000;
+  assert.ok(inner > 0 && DEFAULT_GRACE_MS >= inner + 5000, `${DEFAULT_GRACE_MS} vs ${inner}`);
 });

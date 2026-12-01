@@ -4336,5 +4336,29 @@
   "old": "    if not agent:\n        return supervise(argv, token)\n",
   "new": "",
   "note": "local machine: no supervisor: the agent runs alone"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        if clock() >= deadline:\n",
+  "new": "        if False:\n",
+  "note": "local machine: containment unbounded in time"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return main.EXIT_REFUSED\n    stop = []",
+  "new": "    stop = []",
+  "note": "local machine: started without a subreaper"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "export const DEFAULT_GRACE_MS = 30_000;",
+  "new": "export const DEFAULT_GRACE_MS = 10_000;",
+  "note": "local machine: the outer grace shorter than containment"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not set_subreaper():\n",
+  "new": "    if False:\n",
+  "note": "local machine: supervise never becomes a subreaper"
  }
 ]

@@ -6,7 +6,8 @@
 // has exited and its group is gone.  The member's terminals are not in that group (each runs in a session of its own,
 // for its PTY): local.py's supervisor, the group's leader, contains them.  It is their subreaper, lets the agent stop
 // them on SIGTERM, SIGKILLs an agent that doesn't exit within its own 4 s, and then kills and reaps whatever is left
-// under it before it exits; this module's grace (10 s) is past all of that.  Never deploy it.
+// under it (at most 20 s) before it exits; this module's grace (30 s) is past all of that, so the supervisor is never
+// killed mid-containment (a row pins the three numbers together).  Never deploy it.
 //
 //   const machines = localMachines({ controlUrl: process.env.MOCK_CONTROL_URL! });
 //   mockProviders({ ..., onCreate: machines.onCreate, onTerminate: machines.onTerminate });
@@ -26,8 +27,8 @@ export interface LocalMachineOptions {
   python?: string;
   /** The directory the member's terminals open in (default: this process's). */
   cwd?: string;
-  /** How long a stopped machine gets between SIGTERM and SIGKILL (default 10 s: past local.py's own 4 s and its
-   * containment of what the agent leaves). */
+  /** How long a stopped machine gets between SIGTERM and SIGKILL (default DEFAULT_GRACE_MS: past local.py's own
+   * grace and its bounded containment of what the agent leaves). */
   graceMs?: number;
   /** Where a machine's output and exit go (default: stderr lines, tagged with the pod id). */
   log?: (podId: string, line: string) => void;
@@ -68,6 +69,8 @@ export function groupAlive(pid: number): boolean {
 }
 
 const POLL_MS = 50;
+/** Past local.py's SUPERVISOR_GRACE_S + CONTAIN_S (4 + 20 s), with room to spare. */
+export const DEFAULT_GRACE_MS = 30_000;
 
 const PIN_RE = /\bSBGPU_AGENT_SHA256='([0-9a-f]{64})'/;
 
@@ -93,7 +96,7 @@ interface Machine {
 export function localMachines(opts: LocalMachineOptions) {
   const running = new Map<string, Machine>();
   const log = opts.log ?? ((id, line) => process.stderr.write(`[machine ${id}] ${line}\n`));
-  const graceMs = opts.graceMs ?? 10_000;
+  const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;
   const start = opts.spawn ?? spawn;
   const signal = opts.killGroup ?? killGroup;
   const alive = opts.groupAlive ?? groupAlive;

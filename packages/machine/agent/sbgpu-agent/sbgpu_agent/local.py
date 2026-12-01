@@ -15,7 +15,9 @@ a child subreaper (Linux), so a terminal session the agent started is re-parente
 session in a group and session of its own.  When the agent has exited, whatever is left under the supervisor is
 SIGKILLed and reaped until nothing is: contain().  It signals only its own children, which can't be reaped (and their
 pids can't be reused) by anyone but it.  On SIGTERM it lets the agent stop its terminals (the tree rule), and SIGKILLs
-the agent if it hasn't exited within SUPERVISOR_GRACE_S.
+the agent if it hasn't exited within SUPERVISOR_GRACE_S; containment is bounded by CONTAIN_S, and the mock's own
+grace is past both, so it never kills the supervisor mid-containment.  Where it can't be a subreaper (not Linux) it
+refuses to start.
 
     python3 -I -S packages/machine/agent/sbgpu-agent/sbgpu_agent/local.py CONTROL_URL PROVIDER_MACHINE_ID AGENT_SHA256
     (the boot token on stdin, one line)
@@ -43,7 +45,8 @@ from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError  # noqa: E40
 
 EXIT_USAGE = 2
 TOKEN_MAX = 512
-SUPERVISOR_GRACE_S = 4  # (the agent's terminal stop takes about 2 s; the mock's own grace is longer)
+SUPERVISOR_GRACE_S = 4  # (the agent's terminal stop takes about 2 s)
+CONTAIN_S = 20  # (containment's wall-clock bound; the mock's grace, local-machine.ts, is past both, pinned by a row)
 CONTAIN_ROUNDS_MAX = 10000  # (a process that forks faster than it is killed: give up, and say so)
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -121,8 +124,17 @@ def set_subreaper():
         return False
 
 
-def own_children():
-    """The pids whose parent is this process (zombies included), from /proc."""
+def own_children(task_dir="/proc/self/task"):
+    """The pids whose parent is this process (zombies included): its threads' children files where the kernel has
+    them (a few small reads a round), else a scan of /proc."""
+    try:
+        kids = set()
+        for tid in os.listdir(task_dir):
+            with open(os.path.join(task_dir, tid, "children"), "rb") as f:
+                kids.update(int(p) for p in f.read().split())
+        return kids
+    except (OSError, ValueError):
+        pass
     me = os.getpid()
     kids = set()
     try:
@@ -143,11 +155,16 @@ def own_children():
     return kids
 
 
-def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda line: None):
+def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda line: None, clock=time.monotonic):
     """SIGKILLs and reaps this process's children until it has none.  As a subreaper, a killed child's descendants
-    become its children and are ended in a later round.  Only its own unreaped children are ever signalled."""
+    become its children and are ended in a later round.  Only its own unreaped children are ever signalled.  Bounded
+    by CONTAIN_ROUNDS_MAX rounds and CONTAIN_S seconds, after which it gives up and says so."""
     me = os.getpid()
+    deadline = clock() + CONTAIN_S
     for _ in range(CONTAIN_ROUNDS_MAX):
+        if clock() >= deadline:
+            log("processes still appearing after %d s; left running" % CONTAIN_S)
+            return False
         kids = {k for k in children() if isinstance(k, int) and k > 1 and k != me}
         if not kids:
             return True
@@ -170,7 +187,8 @@ def supervise(argv, token, popen=subprocess.Popen, contain=contain, set_subreape
     """Runs the agent as this process's child and, once it has exited, ends whatever is left under this process."""
     say = lambda line: sys.stderr.write("local.py: %s\n" % line)
     if not set_subreaper():
-        say("not a subreaper here: a terminal of an agent that is killed may outlive it")
+        say("can't be a subreaper here (Linux only): not started, since a terminal could outlive its machine")
+        return main.EXIT_REFUSED
     stop = []
     install(signal.SIGTERM, lambda *_: stop.append(clock()))
     child = popen([sys.executable, "-I", "-S", os.path.abspath(__file__), "--agent"] + list(argv),

@@ -141,6 +141,24 @@ class Supervisor(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(len(logged), 1)
 
+    def test_contain_is_bounded_in_time(self):
+        # (SEC #161: a chain that keeps re-parenting stops containment at CONTAIN_S, not at the outer kill)
+        now, logged = [0.0], []
+
+        def kill(p, s):
+            now[0] += 1.0
+        ok = local.contain(children=lambda: {F + 7}, kill=kill, reap=lambda p, f: None, log=logged.append,
+                           clock=lambda: now[0])
+        self.assertFalse(ok)
+        self.assertEqual(now[0], local.CONTAIN_S)
+        self.assertIn("%d s" % local.CONTAIN_S, logged[0])
+
+    def test_without_a_subreaper_nothing_starts(self):
+        started = []
+        rc = local.supervise(["http://127.0.0.1:1", "pod-1", SHA], TOKEN, popen=lambda *a, **k: started.append(a),
+                             set_subreaper=lambda: False, install=lambda sig, h: None)
+        self.assertEqual((rc, started), (3, []))
+
     def test_contain_tolerates_a_child_already_gone(self):
         rounds = [{F + 10}, set()]
 
@@ -180,7 +198,8 @@ class Supervisor(unittest.TestCase):
             agent.get("tick", lambda t: None)(now[0])
 
         rc = local.supervise(["http://127.0.0.1:1", "pod-1", SHA], TOKEN, popen=Popen,
-                             contain=lambda log: events.append(("contain",)), set_subreaper=lambda: True,
+                             contain=lambda log: events.append(("contain",)),
+                             set_subreaper=lambda: events.append(("subreaper",)) or True,
                              clock=lambda: now[0], sleep=sleep, install=lambda sig, h: handler.append(h), grace_s=4)
         return rc, events, now[0]
 
@@ -188,9 +207,10 @@ class Supervisor(unittest.TestCase):
         # (SEC #161: the agent ignores SIGTERM, a terminal of its in a session of its own is left: the supervisor
         # SIGKILLs the agent after its grace and only then contains, and it returns only after containing)
         rc, events, t = self.run_supervisor({"rc": None, "ignores_term": True}, term_at=0.05)
-        self.assertEqual(events[0], ("start", ["--agent", "http://127.0.0.1:1", "pod-1", SHA]))
-        self.assertEqual(events[1], ("token", (TOKEN + "\n").encode()))
-        self.assertEqual(events[2:], [("signal", signal.SIGTERM), ("signal", signal.SIGKILL), ("contain",)])
+        self.assertEqual(events[0], ("subreaper",))  # (TESTS T3: before the agent starts, or an orphan goes to init)
+        self.assertEqual(events[1], ("start", ["--agent", "http://127.0.0.1:1", "pod-1", SHA]))
+        self.assertEqual(events[2], ("token", (TOKEN + "\n").encode()))
+        self.assertEqual(events[3:], [("signal", signal.SIGTERM), ("signal", signal.SIGKILL), ("contain",)])
         self.assertGreaterEqual(t, 4)
         self.assertEqual(rc, 128 + signal.SIGKILL)
 
@@ -198,7 +218,7 @@ class Supervisor(unittest.TestCase):
         agent = {"rc": None, "ignores_term": False}
         agent["tick"] = lambda t: agent.update(rc=3) if t > 0.2 else None
         rc, events, _ = self.run_supervisor(agent)
-        self.assertEqual([e for e in events if e[0] != "start" and e[0] != "token"], [("contain",)])
+        self.assertEqual([e[0] for e in events], ["subreaper", "start", "token", "contain"])
         self.assertEqual(rc, 3)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "a subreaper is Linux's")
@@ -223,6 +243,15 @@ class Supervisor(unittest.TestCase):
             p.wait()
         self.assertNotIn(p.pid, local.own_children())
         self.assertNotIn(os.getpid(), local.own_children())
+        q = subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"])  # (the /proc scan, where no children files)
+        try:
+            for _ in range(100):
+                if q.pid in local.own_children(task_dir="/nonexistent"):
+                    break
+                time.sleep(0.02)
+            self.assertIn(q.pid, local.own_children(task_dir="/nonexistent"))
+        finally:
+            q.wait()
 
 
 if __name__ == "__main__":
