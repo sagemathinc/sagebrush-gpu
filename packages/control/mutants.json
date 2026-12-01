@@ -10356,5 +10356,113 @@
   "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
   "new": "      remaining: Math.max(0, checkedAdd(checkedAdd(amount, -spent.total), -reserved)),",
   "note": "the credit added before the reserve is taken (an intermediate past the range)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('running', 'saving') AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "note": "save now while saving before a stop"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container'`;",
+  "note": "save now on a launch not enrolled (or marked to end)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.outcome = 'enrolled'`;",
+  "note": "save now on a VM"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE EXISTS (${eligible}) AND NOT EXISTS (${open})`,",
+  "new": "WHERE EXISTS (${eligible})`,",
+  "note": "a second open save (the unique index refuses it: 500)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (repeat.length > 0) return;\n",
+  "new": "",
+  "note": "a repeat while open refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "newId(\"command\"), machineId, incarnation, nowMs, name, machineId",
+  "new": "newId(\"command\"), machineId, incarnation, nowMs, null, machineId",
+  "note": "the name dropped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (r[0]?.changes === 1) return;\n",
+  "new": "  if (r[0]?.changes === 1) throw new HttpError(\"invalidState\", \"x\");\n",
+  "note": "a queued save answered as refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save'`;",
+  "note": "a closed save counts as open"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    const body = parseSaveMachineRequest(ctx.body);",
+  "new": "    const body = parseSaveMachineRequest(ctx.body);\n    if (!body) throw new HttpError(\"badRequest\", \"x\");\n    const r = await visible(ctx);",
+  "note": "save now judges the body before visibility"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (!body) throw new HttpError(\"badRequest\", \"the body is {} or { name }, a snapshot name\");\n",
+  "new": "",
+  "note": "save now takes any body"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);",
+  "new": "await queueSave(db, r.id, r.incarnation + 1, now(), body.name ?? null);",
+  "note": "save now for another incarnation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "new": "WHERE ? IS NOT NULL AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "note": "save now's guard ignores the machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "new": "WHERE m.id = ? AND ? IS NOT NULL AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "note": "save now's guard ignores the incarnation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT 1 WHERE EXISTS (${eligible}) AND EXISTS (",
+  "new": "`SELECT 1 WHERE EXISTS (",
+  "note": "a repeat answered ok after a stop"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (done_ms IS NULL OR done_ms >= ?))`,",
+  "new": "AND (done_ms IS NULL OR ? IS NULL))`,",
+  "note": "a repeat closed meanwhile refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE ? IS NOT NULL AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "note": "another machine's open save stops a save now"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND op = 'save' AND done_ms IS NULL`;",
+  "note": "an older incarnation's open save stops a save now"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "[machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],",
+  "new": "[machineId, incarnation, machineId, incarnation, nowMs],",
+  "note": "a repeat whose save the agent closed just before refused"
  }
 ]
