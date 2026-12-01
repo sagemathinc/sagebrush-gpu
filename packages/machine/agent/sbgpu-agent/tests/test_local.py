@@ -46,7 +46,7 @@ class LocalTest(unittest.TestCase):
             def do_POST(self):
                 hits.append(self.path)
                 self.rfile.read(int(self.headers.get("content-length", 0)))
-                self.send_response(307 if self.path == "/v1/agent/enroll" else 200)
+                self.send_response(int(self.path.rsplit("/", 1)[1]) if self.path.startswith("/v1/redirect/") else 200)
                 self.send_header("location", "/elsewhere")
                 self.send_header("content-length", "0")
                 self.end_headers()
@@ -64,9 +64,10 @@ class LocalTest(unittest.TestCase):
 
     def test_a_redirect_is_not_followed(self):
         hits = []
-        url = self.server(hits) + "/v1/agent/enroll"
-        self.assertEqual(local.loopback_transport("POST", url, {}, b"{}", 5)[0], 307)
-        self.assertEqual(hits, ["/v1/agent/enroll"])
+        base = self.server(hits)
+        for code in (301, 302, 303, 307, 308):  # (urllib itself would follow a POST's 301, 302 and 303, as a GET)
+            self.assertEqual(local.loopback_transport("POST", base + "/v1/redirect/%d" % code, {}, b"{}", 5)[0], code)
+        self.assertEqual(hits, ["/v1/redirect/%d" % c for c in (301, 302, 303, 307, 308)])  # (never "/elsewhere")
 
     def test_no_proxy_from_the_environment(self):
         hits, proxied = [], []
