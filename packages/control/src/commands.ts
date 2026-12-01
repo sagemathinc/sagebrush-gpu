@@ -11,7 +11,7 @@
 // - A report with no command (a periodic save, or the best effort on SIGTERM) is accepted and changes
 //   nothing here: the heartbeat's own save field is the machine's record of it.
 
-import { isId, isIsoTime, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
+import { isId, isIsoTime, newId, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -44,6 +44,29 @@ export async function deliverCommands(db: Db, machineId: string, incarnation: nu
     }
   }
   return open.map((c) => ({ id: c.id as AgentCommand["id"], op: c.op }));
+}
+
+/**
+ * "Save now" (design r1, B): queues a save for the machine's current incarnation, only while it's running
+ * on an enrolled container launch, in one guarded insert. An open save for that incarnation answers it
+ * again (idempotent: the first one's name stands), so a member repeating it queues nothing more. Anything
+ * else (starting, saving before a stop, stopping, ended, a VM) is invalidState.
+ */
+export async function queueSave(db: Db, machineId: string, incarnation: number, nowMs: number, name: string | null): Promise<void> {
+  const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;
+  const r = await db.batch([
+    stmt(
+      `INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, name)
+       SELECT ?, ?, ?, 'save', ?, ? WHERE EXISTS (
+         SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
+         WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled')
+         AND NOT EXISTS (${open})`,
+      newId("command"), machineId, incarnation, nowMs, name, machineId, incarnation, machineId, incarnation,
+    ),
+  ]);
+  if (r[0]?.changes === 1) return;
+  if ((await db.all(open, [machineId, incarnation])).length > 0) return;
+  throw new HttpError("invalidState", "only a running machine can be saved now");
 }
 
 const BAD = () => new HttpError("badRequest", "not a save status");

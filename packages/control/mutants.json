@@ -10368,5 +10368,71 @@
   "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
   "new": "      remaining: Math.max(0, checkedAdd(checkedAdd(amount, -spent.total), -reserved)),",
   "note": "the credit added before the reserve is taken (an intermediate past the range)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled')",
+  "new": "AND m.state IN ('running', 'saving') AND l.mode = 'container' AND l.outcome = 'enrolled')",
+  "note": "save now while saving before a stop"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled')",
+  "new": "AND m.state = 'running' AND l.mode = 'container')",
+  "note": "save now on a launch not enrolled (or marked to end)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled')",
+  "new": "AND m.state = 'running' AND l.outcome = 'enrolled')",
+  "note": "save now on a VM"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "         AND NOT EXISTS (${open})`,",
+  "new": "`,",
+  "note": "a second open save (the unique index refuses it: 500)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if ((await db.all(open, [machineId, incarnation])).length > 0) return;\n",
+  "new": "",
+  "note": "a repeat while open refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "newId(\"command\"), machineId, incarnation, nowMs, name, machineId",
+  "new": "newId(\"command\"), machineId, incarnation, nowMs, null, machineId",
+  "note": "the name dropped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (r[0]?.changes === 1) return;\n",
+  "new": "  if (r[0]?.changes === 1) throw new HttpError(\"invalidState\", \"x\");\n",
+  "note": "a queued save answered as refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save'`;",
+  "note": "a closed save counts as open"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    const body = parseSaveMachineRequest(ctx.body);",
+  "new": "    const body = parseSaveMachineRequest(ctx.body);\n    if (!body) throw new HttpError(\"badRequest\", \"x\");\n    const r = await visible(ctx);",
+  "note": "save now judges the body before visibility"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (!body) throw new HttpError(\"badRequest\", \"the body is {} or { name }, a snapshot name\");\n",
+  "new": "",
+  "note": "save now takes any body"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);",
+  "new": "await queueSave(db, r.id, r.incarnation + 1, now(), body.name ?? null);",
+  "note": "save now for another incarnation"
  }
 ]
