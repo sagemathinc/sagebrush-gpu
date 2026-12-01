@@ -8611,9 +8611,9 @@
  },
  {
   "file": "src/projects.ts",
-  "old": "  if (/[\\u0000-\\u001f\\u007f-\\u009f]/.test(reference)) throw new RangeError(\"reference: no control characters\");\n",
+  "old": "  if (!/^[ -~]+$/.test(reference)) throw new RangeError(\"reference: printable ASCII only\");\n",
   "new": "",
-  "note": "a control character accepted in a new reference"
+  "note": "a non-ASCII or control character accepted in a new reference"
  },
  {
   "file": "src/sweep.ts",
@@ -9148,12 +9148,6 @@
   "old": ", \"org_id, reference\": \"credit_events_reference_once\" },",
   "new": " },",
   "note": "0039's credit key left uncovered: the rule would demand a second guard (its own trigger already refuses it)"
- },
- {
-  "file": "src/projects.ts",
-  "old": "  if (/[\\uD800-\\uDFFF]/u.test(reference)) throw new RangeError(\"reference: not well-formed text\");\n",
-  "new": "",
-  "note": "lone surrogates accepted"
  },
  {
   "file": "src/projects.ts",
@@ -10675,8 +10669,8 @@
  },
  {
   "file": "src/projects.ts",
-  "old": "/[\\u0000-\\u001f\\u007f-\\u009f]/.test(reference)",
-  "new": "/[\\u0000-\\u001f\\u007f]/.test(reference)",
-  "note": "C1 controls (U+0085) accepted in a reference"
+  "old": "if (!/^[ -~]+$/.test(reference))",
+  "new": "if (!/^[ -\\u00ff]+$/.test(reference))",
+  "note": "Latin-1 accepted in a reference"
  }
 ]

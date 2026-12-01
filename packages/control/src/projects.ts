@@ -210,15 +210,14 @@ const OPENING_BALANCE_REFERENCE = normalizeCreditReference("opening balance: pro
 export async function addOrgCredit(db: Db, orgId: string, amount: number, reference: string, nowMs: number): Promise<Organization> {
   if (!Number.isSafeInteger(amount) || amount < 1) throw new RangeError("amount must be a positive safe integer");
   if (typeof reference !== "string") throw new RangeError("reference: 1 to 200 characters");
-  // (a lone surrogate is bound to the database as U+FFFD, so two different ones would be one key)
-  if (/[\uD800-\uDFFF]/u.test(reference)) throw new RangeError("reference: not well-formed text");
   // (the key and the stored form are the same normalized reference, checked after normalizing)
   reference = normalizeCreditReference(reference);
   if (reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
-  // (no control character: a NUL in particular, which SQLite's text functions stop at, so the
-  // database could not compare or check what follows it)
-  // (C1 controls too: U+0085 is whitespace to neither trim() nor \s, so "WIRE\u00857" would be a second key)
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(reference)) throw new RangeError("reference: no control characters");
+  // Printable ASCII only, once normalized: the same class 0039 demands of every legacy operator reference.
+  // Anything else could make "the same" reference a second key, so a second credit: a control character
+  // (a NUL, which SQLite's text functions stop at; U+0085, whitespace to neither trim() nor \s), a
+  // no-break or zero-width space, a homoglyph, or a lone surrogate (bound to the database as U+FFFD).
+  if (!/^[ -~]+$/.test(reference)) throw new RangeError("reference: printable ASCII only");
   // (references written by code: 0027's stripe: and manual: credits, 0006's opening balance; typed in
   // another case they'd be a second key for the same credit)
   if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw new RangeError("reference: reserved for credits written by code");

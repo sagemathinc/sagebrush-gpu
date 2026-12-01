@@ -224,14 +224,10 @@ test("G02-2: a replay or a conflict moves no balance even when its new event id 
   assert.deepEqual(ev.map((e) => e.amount), [5]);
 });
 
-test("G02-2: a reference with a lone surrogate is refused, so two different ones can't become one key", async () => {
+test("G02-2: a reference with a lone surrogate, or any non-ASCII character, is refused, so two different ones can't become one key", async () => {
   const w = await world({ budget: 0 });
-  for (const ref of ["PO-\uD800", "PO-\uD801", "\uDC00PO"]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /not well-formed/, JSON.stringify(ref));
+  for (const ref of ["PO-\uD800", "PO-\uD801", "\uDC00PO", "PO-\u{1F600}"]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /printable ASCII only/, JSON.stringify(ref));
   assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
-  // a pair is one character, and two different ones are two keys
-  await addOrgCredit(w.db, w.orgId, 1, "PO-\u{1F600}", T0);
-  await addOrgCredit(w.db, w.orgId, 1, "PO-\u{1F601}", T0);
-  assert.deepEqual(await orgRow(w), { u: 2, t: 2 });
 });
 
 test("G02-2 upgrade: 0039 refuses an operator reference that would take a reserved prefix once normalized, and changes nothing", () => {
@@ -671,12 +667,17 @@ test("0006 refuses budgets that add up past the safe range, before changing anyt
   assert.deepEqual(t.map((x) => x.t), [MAX, MAX]);
 });
 
-test("G02-2: a reference with a control character (a NUL above all) is refused on write, so no new reference can hide a tail from the database", async () => {
+test("G02-2: a reference is printable ASCII once normalized: a control character (a NUL above all), a no-break or zero-width space or a homoglyph is refused on write, so no reference can hide a tail or pose as another", async () => {
   const w = await world({ budget: 0 });
-  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB", "WIRE\u00857", "\u0085", "A\u0080B", "A\u009fB"]) {
-    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /no control characters/, JSON.stringify(ref));
+  // controls (C0, DEL, C1 with U+0085), a zero-width space, a Cyrillic homoglyph of WIRE 7, and a non-ASCII letter
+  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB", "WIRE\u00857", "\u0085", "A\u0080B", "A\u009fB", "WIRE\u200b7", "WIR\u0415 7", "café"]) {
+    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /printable ASCII only/, JSON.stringify(ref));
   }
   assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
   // tabs and newlines are whitespace, collapsed before the check: still a reference
   assert.equal((await addOrgCredit(w.db, w.orgId, 1, "A\tB\nC", T0)).totalCredit, 1);
+  // and the Unicode spaces \s knows (no-break, line separator, ideographic) are collapsed to one space too: the
+  // same key as WIRE 7, so a replay, not a second credit
+  await addOrgCredit(w.db, w.orgId, 5, "WIRE 7", T0);
+  for (const ref of ["WIRE\u00a07", "WIRE\u20287", "WIRE\u30007"]) assert.equal((await addOrgCredit(w.db, w.orgId, 5, ref, T0)).totalCredit, 6, JSON.stringify(ref));
 });
