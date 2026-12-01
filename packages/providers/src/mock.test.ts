@@ -314,3 +314,26 @@ test("Codex HOLD r3 (#152): a spec either adapter refuses before its create is r
   await assert.rejects(m.container.vast.launch({ ...vspec(), image: "Not An Image" }), (e) => e instanceof ProviderError && e.kind === "invalid_request");
   assert.deepEqual([m.pods("runpod").length, m.pods("vast").length], [0, 0]);
 });
+
+test("Codex HOLD r4 (#152): what an adapter refuses before its create leaves an armed capacity failure for the create", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  m.fail("no_capacity", { provider: "vast" });
+  await assert.rejects(m.container.vast.launch({ ...vspec(), maxProviderCostPerHour: 219_999 }), (e) => e instanceof ProviderError && e.kind === "unplaceable");
+  await assert.rejects(m.container.vast.launch({ ...vspec(), maxProviderCostPerHour: 220_000 }), (e) => e instanceof ProviderError && e.kind === "no_capacity", "the create's");
+  assert.equal((await m.container.vast.launch(vspec())).providerMachineId, "mock-vast-0001");
+  m.fail("no_capacity", { provider: "runpod" });
+  await assert.rejects(m.container.runpod.launch({ ...spec(), gpuCount: 17 }), (e) => e instanceof ProviderError && e.kind === "unplaceable");
+  await assert.rejects(m.container.runpod.launch(spec()), (e) => e instanceof ProviderError && e.kind === "no_capacity", "the create's");
+});
+
+test("Codex HOLD r4 (#152): RunPod refuses a GPU count its lister refuses, with no pod; no launch is priced at zero or less", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  for (const n of [17, 0, -1, 1.5, 1e308]) {
+    await assert.rejects(m.container.runpod.launch({ ...spec(), gpuCount: n, maxProviderCostPerHour: 10_000_000 }), (e) => e instanceof ProviderError && (e.kind === "unplaceable" || e.kind === "invalid_request") && e.providerMachineId === null, String(n));
+    // (Vast has no fixed maximum: only a count that isn't one, or one priced past what it would quote)
+    if (n !== 17) await assert.rejects(m.container.vast.launch({ ...vspec(), gpuCount: n, maxProviderCostPerHour: 10_000_000 }), (e) => e instanceof ProviderError && e.providerMachineId === null, `vast ${n}`);
+  }
+  assert.deepEqual([m.pods("runpod").length, m.pods("vast").length], [0, 0]);
+  const sixteen = (await m.container.runpod.launch({ ...spec(), gpuCount: 16, maxProviderCostPerHour: 10_000_000 })).providerMachineId;
+  assert.equal((await m.container.runpod.status(sixteen)).providerCostPerHour, 6_400_000);
+});

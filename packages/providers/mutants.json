@@ -5617,8 +5617,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour) throw",
-  "new": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour + 1) throw",
+  "old": "          if (cost > spec.maxProviderCostPerHour) throw new ProviderError(\"vast\", \"unplaceable\"",
+  "new": "          if (cost > spec.maxProviderCostPerHour + 1) throw new ProviderError(\"vast\", \"unplaceable\"",
   "note": "Vast takes an ask just above the cap"
  },
  {
@@ -5680,5 +5680,17 @@
   "old": "        if (aboveCap) {",
   "new": "        if (false) {",
   "note": "RunPod accepts a pod above the cap"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (take(\"no_capacity\", provider)) throw new ProviderError(provider as ProviderId, \"no_capacity\", \"no instances available (mock)\");\n        if (cost === null)",
+  "new": "        if (cost === null)",
+  "note": "an armed capacity failure never taken"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1 && spec.gpuCount <= MAX_GPU_COUNT)) {",
+  "new": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1)) {",
+  "note": "RunPod launches past 16 GPUs"
  }
 ]

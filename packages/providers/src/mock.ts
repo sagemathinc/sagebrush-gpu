@@ -120,7 +120,7 @@ function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent
 /** The table's price for a GPU type at a data center and a GPU count, as the adapters list it; null when there is no such offer or its price isn't one they would quote. */
 function offerPrice(provider: MockProviderId, gpuType: string, dataCenter: string, gpuCount: number): number | null {
   const row = OFFERS[provider].find(([g, d]) => g === gpuType && d === dataCenter);
-  if (!row) return null;
+  if (!row || !Number.isSafeInteger(gpuCount) || gpuCount < 1) return null;
   const total = row[3] * gpuCount;
   return Number.isSafeInteger(total) && total <= MAX_QUOTED_COST_PER_HOUR ? total : null;
 }
@@ -211,10 +211,20 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const now = clock();
         settle(now);
         REQUEST_CHECKS[provider](spec);
-        if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
+        // what each adapter refuses before any create, in its order: Vast reads the machine's asks
+        // first (none usable: no_capacity; above the cap: unplaceable); RunPod refuses a GPU count
+        // past its maximum (unplaceable, as its create's refusal names no pod)
         const cost = offerPrice(provider, spec.gpuType, spec.dataCenter, spec.gpuCount);
+        if (provider === "vast") {
+          if (cost === null) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
+          if (cost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
+        }
+        if (provider === "runpod" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1 && spec.gpuCount <= MAX_GPU_COUNT)) {
+          throw new ProviderError("runpod", "unplaceable", `RunPod: a pod has 1 to ${MAX_GPU_COUNT} GPUs`);
+        }
+        // the create itself: a capacity failure armed for it, or no such offer
+        if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
         if (cost === null) throw new ProviderError(provider as ProviderId, "no_capacity", "no such offer (mock)");
-        if (provider === "vast" && cost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
         const n = counters.get(provider)! + 1;
         counters.set(provider, n);
         // (from here on only the pod's own copy is read: neither the caller nor a hook can change the outcome)
