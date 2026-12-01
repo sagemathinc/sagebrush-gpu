@@ -10017,12 +10017,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,",
-  "new": "finalSaveIncomplete: ended && started !== null && r.terminate_reason !== null,",
-  "note": "a pod that ran but never enrolled counted as unsaved"
- },
- {
-  "file": "src/machines.ts",
   "old": "  const r = await stopRowOf(db, ctx.params.machineId as string);",
   "new": "  const r = await rowOf(db, ctx.params.machineId as string);",
   "note": "visibility reads the ledger sums"
