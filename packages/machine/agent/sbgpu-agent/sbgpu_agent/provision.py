@@ -476,11 +476,14 @@ def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subproces
                 pass
             if sweep is not None:
                 sweep(proc.pid)  # (its session: proc.pid, as start_new_session made it)
-        if not ok:
-            kill()
+        if ok and not _exited(proc.pid, max(0.1, deadline - clock())):
+            ok = False  # (EOF came, but the helper itself outlived the deadline)
+        # (on every path, success and a nonzero exit included, and while the helper is still unreaped so its group
+        # and session ids can't be reused: nothing it started outlives it)
+        kill()
         try:
-            code = proc.wait(max(0.1, deadline - clock()) if ok else STOP_GRACE_S)
-        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)
+            code = proc.wait(STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
             kill()
             code = proc.wait()
             ok = False

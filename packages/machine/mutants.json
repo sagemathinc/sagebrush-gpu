@@ -3673,8 +3673,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if not ok:\n            kill()\n",
-  "new": "        if False:\n            kill()\n",
+  "old": "        kill()\n        try:\n            code = proc.wait(STOP_GRACE_S)",
+  "new": "        try:\n            code = proc.wait(STOP_GRACE_S)",
   "note": "provisioning: a bounded read leaves its child running"
  },
  {
@@ -3853,8 +3853,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)\n            kill()\n",
-  "new": "        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)\n            os.killpg(proc.pid, signal.SIGKILL)\n",
+  "old": "        if ok and not _exited(proc.pid, max(0.1, deadline - clock())):\n            ok = False  # (EOF came, but the helper itself outlived the deadline)\n",
+  "new": "        if ok and not _exited(proc.pid, max(0.1, deadline - clock())):\n            return None\n",
   "note": "provisioning: a helper outliving its EOF not swept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        kill()\n        try:\n            code = proc.wait(STOP_GRACE_S)",
+  "new": "        if not ok:\n            kill()\n        try:\n            code = proc.wait(STOP_GRACE_S)",
+  "note": "provisioning: a helper that exits is reaped unswept"
  }
 ]

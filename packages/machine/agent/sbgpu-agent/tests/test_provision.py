@@ -663,6 +663,27 @@ class TestLifecycleEdges(Base):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(len(swept), 1)
 
+    def test_every_helper_exit_is_swept_while_unreaped(self):
+        """SEC #155 H1: a helper whose child left its group (stdout closed) and which then exits, nonzero or zero:
+        its session is still swept, by its own sid, before it is reaped."""
+        script = ("import os, sys, time\n"
+                  "if os.fork() == 0:\n"
+                  "    os.setpgid(0, 0); os.close(1); time.sleep(2); os._exit(0)\n"
+                  "print('{}', flush=True); os.close(1); sys.exit(%d)\n")
+        for code, want in ((3, None), (0, b"{}\n")):
+            pids, swept = [], []
+
+            def popen(argv, **kw):
+                p = subprocess.Popen(argv, **kw)
+                pids.append(p.pid)
+                return p
+
+            def sweep(sid):  # (a fake: records the sid, and checks the helper is still unreaped)
+                swept.append((sid, os.waitid(os.P_PID, sid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None))
+            out = P._run_bounded([sys.executable, "-c", script % code], {}, 1024, 10, popen=popen, sweep=sweep)
+            self.assertEqual(out, want, code)
+            self.assertEqual(swept, [(pids[0], True)], code)  # (exited, swept, then reaped)
+
     def test_a_helper_that_outlives_its_eof_is_swept(self):
         """Codex F3: stdout closed (EOF) but the helper itself still running past the deadline: the same cleanup."""
         swept = []
