@@ -1,0 +1,144 @@
+// The start route (start-route.ts): placement, admission and the container launch, through the app
+// with a fake RunPod (offers and creates) and no network. Each outcome's answer: a starting machine
+// (created, or a create whose outcome is unknown), noCapacity (no offer, or the provider refusing
+// that offer), an admission refusal with its code (nothing written), and the request's shape.
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { type Machine } from "@sbgpu/api";
+import { ProviderError, nameFields, type LaunchSpec, type Offer, type ProviderMachineStatus } from "@sbgpu/providers";
+import { stmt } from "./db.ts";
+import type { ContainerProvider } from "./container.ts";
+import { T0, call, person, world, type World } from "./testing/world.ts";
+
+const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
+const LAUNCHER = ["/opt/sbgpu/launcher", "--boot"];
+const COST = 440_000;
+
+class FakeRunPod implements ContainerProvider {
+  offers: Offer[] = [];
+  listFails = false;
+  mode: "ok" | "next-offer" | "unknown" | "refused" = "ok";
+  specs: LaunchSpec[] = [];
+  n = 0;
+  async listOffers(): Promise<Offer[]> {
+    if (this.listFails) throw new Error("down");
+    return this.offers;
+  }
+  async launch(spec: LaunchSpec): Promise<{ providerMachineId: string }> {
+    this.specs.push(spec);
+    if (this.mode === "next-offer") throw new ProviderError("runpod", "no_capacity", "no instances available");
+    if (this.mode === "refused") throw new ProviderError("runpod", "invalid_request", "refused");
+    if (this.mode === "unknown") throw new TypeError("a lost reply");
+    return { providerMachineId: `pod${++this.n}` };
+  }
+  async status(id: string): Promise<ProviderMachineStatus> {
+    return { provider: "runpod", providerMachineId: id, ...nameFields("x"), state: "terminated" } as unknown as ProviderMachineStatus;
+  }
+  async terminate(): Promise<void> {}
+  async listMachines(): Promise<ProviderMachineStatus[]> {
+    return [];
+  }
+}
+const offer = (o: Partial<Offer> = {}): Offer => ({
+  provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: COST, stock: "high", observedAt: new Date(T0).toISOString(), ...o,
+});
+
+let w: World;
+let rp: FakeRunPod;
+beforeEach(async () => {
+  rp = new FakeRunPod();
+  rp.offers = [offer()];
+  w = await world({
+    container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" } },
+    placement: { listers: { runpod: rp }, clock: () => w.clock.t },
+  });
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex") } };
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
+});
+
+async function student(allocation = 50_000_000) {
+  const s = await person(w, `${Math.random().toString(36).slice(2, 8)}@example.com`, "member");
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, allocation, s.memberId)]);
+  return s;
+}
+const start = (cookie: string, body: unknown) => call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body });
+const machines = async () => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machines`))[0]!.n;
+
+test("start: the best offer admitted and launched; the answer is the starting machine at the offer's rate", async () => {
+  rp.offers = [offer({ providerCostPerHour: COST + 1, dataCenter: "US-TX-3", country: "US" }), offer()];
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  const m = r.json as unknown as Machine;
+  assert.deepEqual([m.state, m.memberId, m.gpuType, m.gpuCount, m.provider], ["starting", s.memberId, "L4", 1, "runpod"]);
+  assert.equal(rp.specs.length, 1);
+  assert.deepEqual([rp.specs[0]!.dataCenter, rp.specs[0]!.maxProviderCostPerHour, rp.specs[0]!.image, rp.specs[0]!.diskGb], ["EU-SE-1", COST, IMAGE, 20], "the cheapest offer, its cost the launch's cap");
+  const launch = (await w.db.all<{ outcome: string; provider_machine_id: string }>(`SELECT outcome, provider_machine_id FROM launches WHERE machine_id = ?`, [m.id]))[0];
+  assert.deepEqual({ ...launch }, { outcome: "creating", provider_machine_id: "pod1" });
+});
+
+test("start: no offer (none listed, or the provider unreachable) is noCapacity, naming what couldn't be reached; nothing written", async () => {
+  const s = await student();
+  rp.offers = [];
+  const none = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([none.res.status, none.json.error?.code], [503, "noCapacity"]);
+  rp.listFails = true;
+  const down = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([down.res.status, down.json.error?.code], [503, "noCapacity"]);
+  assert.match((down.json.error as { message: string }).message, /runpod/);
+  assert.equal(await machines(), 0);
+});
+
+test("start: an admission refusal answers its code with nothing launched (the member's cap, the quote, no team)", async () => {
+  const s = await student();
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
+  const again = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([again.res.status, again.json.error?.code], [429, "concurrencyCap"]);
+  const t = await student();
+  const quote = await start(t.cookie, { gpuType: "L4", maxPricePerHour: 1 });
+  assert.deepEqual([quote.res.status, quote.json.error?.code], [422, "priceCap"]);
+  const team = await start(t.cookie, { gpuType: "L4", chargeTo: "team" });
+  assert.deepEqual([team.res.status, team.json.error?.code], [404, "notFound"], "no team to charge");
+  assert.equal(rp.specs.length, 1, "only the first start launched");
+});
+
+test("start: the provider refusing that offer (it made nothing) is noCapacity, retryable; a lost create answers the starting machine", async () => {
+  const s = await student();
+  rp.mode = "next-offer";
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"]);
+  const t = await student();
+  rp.mode = "unknown";
+  const u = await start(t.cookie, { gpuType: "L4" });
+  assert.equal(u.res.status, 200);
+  assert.equal((u.json as unknown as Machine).state, "starting", "the watchdog owns an unknown create");
+});
+
+test("start: the request's shape; and not configured here is unavailable", async () => {
+  const s = await student();
+  for (const body of [{}, { gpuType: "nope" }, { gpuType: "L4", gpuCount: 0 }, { gpuType: "L4", gpuCount: 9 }, { gpuType: "L4", gpuCount: 1.5 }, { gpuType: "L4", chargeTo: "org" }, { gpuType: "L4", maxPricePerHour: -1 }, { gpuType: "L4", extra: 1 }]) {
+    const r = await start(s.cookie, body);
+    assert.deepEqual([r.res.status, r.json.error?.code], [400, "badRequest"], JSON.stringify(body));
+  }
+  const placement = w.deps.placement;
+  w.deps.placement = null;
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "unavailable"]);
+  w.deps.placement = placement;
+  w.deps.config = { ...w.deps.config, installation: null };
+  const n = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([n.res.status, n.json.error?.code], [503, "unavailable"], "no installation");
+  assert.equal(await machines(), 0);
+});
+
+test("start: offers are listed at the project's own margin (its override, else the org's): one the override prices past the policy's ceiling isn't offered", async () => {
+  const s = await student();
+  // (440,000 at the org's 30% is 572,000, under a 600,000 ceiling; at a 50% override it's 660,000, over it)
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ?, margin_bps_override = 5000 WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 600_000 }), w.projectId)]);
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [r.res.status, "noCapacity"], JSON.stringify(r.json));
+  assert.equal(await machines(), 0);
+  await w.db.batch([stmt(`UPDATE projects SET margin_bps_override = NULL WHERE id = ?`, w.projectId)]);
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200, "at the org's margin it fits");
+});

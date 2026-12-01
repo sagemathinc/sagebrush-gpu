@@ -176,7 +176,7 @@ export function machineView(r: Row): Machine {
   };
 }
 
-async function rowOf(db: Db, machineId: string): Promise<Row | null> {
+export async function rowOf(db: Db, machineId: string): Promise<Row | null> {
   return (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
 }
 

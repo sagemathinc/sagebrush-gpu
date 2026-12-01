@@ -12,6 +12,7 @@
 import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
 import { RunPodAdapter } from "@sbgpu/providers";
+import type { PlacementDeps } from "./placement.ts";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig } from "./app.ts";
 import { runContainerWatchdog, type ContainerDeps } from "./container.ts";
 import { runContainerSweep } from "./sweep.ts";
@@ -62,6 +63,12 @@ export function cleanupDeps(config: AppConfig, apiKey: unknown, f: typeof fetch)
 
 /** A container launch the container watchdog still has to act on: due, so not final (the due index). */
 export const CONTAINER_PENDING_SELECT = `SELECT 1 AS one FROM launches WHERE next_ms IS NOT NULL AND mode = 'container' LIMIT 1`;
+
+/** Placement lists the providers with a launch path: RunPod, in container mode, only when that's on and usable. */
+export function placementDeps(config: AppConfig, apiKey: unknown, f: typeof fetch, clock: () => number): PlacementDeps | null {
+  const d = containerDeps(config, apiKey, f);
+  return "deps" in d && d.deps.provider instanceof RunPodAdapter ? { listers: { runpod: d.deps.provider }, clock } : null;
+}
 
 export function containerDeps(config: AppConfig, apiKey: unknown, f: typeof fetch): { deps: ContainerDeps } | { off: true } | { unusable: string } {
   const c = config.containerLaunch;
@@ -136,6 +143,8 @@ export function createWorker(o: WorkerOptions = {}) {
           const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);
           return "deps" in d ? d.deps : null;
         })(),
+        // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
+        placement: placementDeps(config, env.RUNPOD_API_KEY, fetch, now),
         // (row 3 wires the provider checks; until then no provider's keys are accepted)
         credentialCheck: null,
         // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)

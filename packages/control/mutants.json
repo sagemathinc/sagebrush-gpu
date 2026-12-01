@@ -10500,5 +10500,71 @@
   "old": "    if (!(await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))) return \"unknown\";",
   "new": "    await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
   "note": "HOLD 3: abandoned without the claim"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!Object.keys(o).every((k) => k === \"gpuType\" || k === \"gpuCount\" || k === \"chargeTo\" || k === \"maxPricePerHour\")) throw bad();",
+  "new": "",
+  "note": "extra body keys accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "(gpuCount as number) > MAX_GPUS",
+  "new": "(gpuCount as number) > MAX_GPUS + 1",
+  "note": "nine GPUs accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount ?? 1;",
+  "new": "const gpuCount = o.gpuCount ?? 2;",
+  "note": "the default GPU count"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo ?? \"member\";",
+  "new": "const chargeTo = o.chargeTo ?? \"team\";",
+  "note": "the default payer"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!container || !launch || deps.config.installation === null || !deps.placement) throw",
+  "new": "if (!container || !launch || !deps.placement) throw",
+  "note": "started without an installation"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const best = placement.offers[0];",
+  "new": "const best = placement.offers.at(-1);",
+  "note": "the worst offer admitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
+  "new": "\n    });",
+  "note": "the price ceiling ignored"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (outcome === \"next-offer\") throw new HttpError(\"noCapacity\",",
+  "new": "if (outcome === \"abandoned\") throw new HttpError(\"noCapacity\",",
+  "note": "a refused offer answered as the machine"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps)",
+  "new": "placementPolicy(policy, p.org_margin_bps)",
+  "note": "the project margin override ignored in listing"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "return \"deps\" in d && d.deps.provider instanceof RunPodAdapter ? { listers: { runpod: d.deps.provider }, clock } : null;",
+  "new": "return \"deps\" in d ? { listers: {}, clock } : null;",
+  "note": "placement wired with no lister"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "the start route not wired"
  }
 ]

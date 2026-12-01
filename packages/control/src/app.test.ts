@@ -73,6 +73,7 @@ async function world(handlers?: Handlers): Promise<World> {
     alert: () => {},
     credentialCheck: null,
     storage: null,
+    placement: null,
   };
   const orgId = newId("org");
   const projectId = newId("project");

@@ -10,7 +10,7 @@ import { RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv } from "./app.ts";
 import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
-import { CONTAINER_PENDING_SELECT, backgroundFailureLine, containerDeps, createWorker, guardedWaitUntil } from "./worker.ts";
+import { CONTAINER_PENDING_SELECT, backgroundFailureLine, containerDeps, createWorker, placementDeps, guardedWaitUntil } from "./worker.ts";
 import { PRUNE_BATCH } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
 
@@ -305,6 +305,16 @@ async function withRunPod<T>(f: (urls: string[]) => Promise<T>, fails = false): 
     globalThis.fetch = real;
   }
 }
+
+test("placementDeps: RunPod's lister only when container launch is on and usable; none when off or unusable", () => {
+  const clock = () => 5;
+  const on = configFromEnv({ ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod" });
+  const p = placementDeps(on, "k", fetch, clock);
+  assert.ok(p !== null && p.listers.runpod instanceof RunPodAdapter && Object.keys(p.listers).length === 1 && p.clock === clock);
+  assert.equal(placementDeps(configFromEnv(BASE_VARS), "k", fetch, clock), null, "off");
+  assert.equal(placementDeps(on, undefined, fetch, clock), null, "on but no key");
+  assert.equal(placementDeps(configFromEnv({ ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on" }), "k", fetch, clock), null, "on but no installation");
+});
 
 test("scheduled: the orphan sweep reads RunPod's pod list whenever this deployment has an installation and a key, whatever the flag; a sweep that fails fails the run by name", async () => {
   const KEYED = { SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k" };
