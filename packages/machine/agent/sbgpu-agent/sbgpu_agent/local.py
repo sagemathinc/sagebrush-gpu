@@ -36,8 +36,11 @@ TOKEN_MAX = 512
 
 def loopback(url, schemes=("http", "https")):
     """Whether url is one of `schemes` (http(s), or ws(s) for the relay) to this computer only."""
-    u = urllib.parse.urlsplit(url)
-    if u.scheme not in schemes or not u.hostname or u.username or u.password:
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in schemes or not u.hostname or u.username or u.password:
+            return False
+    except (ValueError, TypeError):  # (a malformed bracketed host, a non-string)
         return False
     if u.hostname == "localhost":
         return True
@@ -58,7 +61,8 @@ def loopback_transport(method, url, headers, body, timeout):
         raise ControlError(None, "local mode talks to a loopback control plane only")
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as r:
+        # (no proxy from the environment: the request goes straight to this computer)
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open(req, timeout=timeout) as r:
             return r.status, r.read(RESPONSE_MAX + 1)
     except urllib.error.HTTPError as e:
         return e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""

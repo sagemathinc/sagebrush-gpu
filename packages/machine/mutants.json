@@ -3991,8 +3991,20 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "build_opener(_NoRedirect)",
-  "new": "build_opener()",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "new": "build_opener(urllib.request.ProxyHandler({}))",
   "note": "local machine: redirects followed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "new": "build_opener(_NoRedirect)",
+  "note": "local machine: the environment's proxy used"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    except (ValueError, TypeError):  # (a malformed bracketed host, a non-string)\n        return False\n",
+  "new": "    except ZeroDivisionError:\n        return False\n",
+  "note": "local machine: a malformed URL raises"
  }
 ]

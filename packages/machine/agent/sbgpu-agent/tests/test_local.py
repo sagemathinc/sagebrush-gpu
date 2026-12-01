@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sbgpu_agent import eradication, local  # noqa: E402
@@ -32,16 +33,15 @@ class LocalTest(unittest.TestCase):
         for ok in ("http://127.0.0.1:8787", "http://localhost:8787/x", "http://[::1]:9", "https://127.0.0.2"):
             self.assertTrue(local.loopback(ok), ok)
         for bad in ("http://10.0.0.1", "http://example.com", "https://api.sagebrush.space", "http://user@127.0.0.1",
-                    "ftp://127.0.0.1", "http://127.0.0.1.evil.com", "", "127.0.0.1"):
+                    "ftp://127.0.0.1", "http://127.0.0.1.evil.com", "", "127.0.0.1",
+                    "http://[::1", "http://[nope]/", None):
             self.assertFalse(local.loopback(bad), bad)
 
     def test_the_transport_refuses_before_connecting(self):
         with self.assertRaises(ControlError):
             local.loopback_transport("POST", "http://example.com/v1/agent/enroll", {}, b"{}", 1)
 
-    def test_a_redirect_is_not_followed(self):
-        hits = []
-
+    def server(self, hits):
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 hits.append(self.path)
@@ -54,13 +54,27 @@ class LocalTest(unittest.TestCase):
             def log_message(self, *a):
                 pass
 
+            do_GET = do_POST  # (a proxy is sent the whole URL)
+
         server = http.server.HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        url = "http://127.0.0.1:%d/v1/agent/enroll" % server.server_address[1]
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
+    def test_a_redirect_is_not_followed(self):
+        hits = []
+        url = self.server(hits) + "/v1/agent/enroll"
         self.assertEqual(local.loopback_transport("POST", url, {}, b"{}", 5)[0], 307)
         self.assertEqual(hits, ["/v1/agent/enroll"])
+
+    def test_no_proxy_from_the_environment(self):
+        hits, proxied = [], []
+        url = self.server(hits) + "/v1/agent/heartbeat"
+        proxy = self.server(proxied)
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": proxy, "HTTP_PROXY": proxy, "no_proxy": "", "NO_PROXY": ""}):
+            self.assertEqual(local.loopback_transport("POST", url, {}, b"{}", 5)[0], 200)
+        self.assertEqual((hits, proxied), (["/v1/agent/heartbeat"], []))
 
     def test_a_non_loopback_control_is_a_usage_error(self):
         rec = Recorder({})
