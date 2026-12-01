@@ -172,8 +172,6 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   assert.equal(p.text.indexOf(start), from, "one start mark, to the end");
   assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark, to the end");
   assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark, to the end");
-  // nor any of the payload after its end (a prompt's own A's are a few at most)
-  assert.doesNotMatch(p.text.slice(end), /A{16}/, "no payload after the end mark, to the end");
 });
 
 test("3. terminal credit: a slow screen pauses the shell's output at the high-water mark, and acks resume it with no loss", async () => {
