@@ -337,3 +337,49 @@ test("Codex HOLD r4 (#152): RunPod refuses a GPU count its lister refuses, with 
   const sixteen = (await m.container.runpod.launch({ ...spec(), gpuCount: 16, maxProviderCostPerHour: 10_000_000 })).providerMachineId;
   assert.equal((await m.container.runpod.status(sixteen)).providerCostPerHour, 6_400_000);
 });
+
+test("Codex HOLD r5 (#152): a clock that steps back never makes a pod that ran read provisioning again", async () => {
+  const t = { now: 0 };
+  const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+  m.fail("pod_exits");
+  const a = (await m.container.runpod.launch(spec())).providerMachineId;
+  const b = (await m.container.runpod.launch(spec())).providerMachineId;
+  const states: string[] = [];
+  for (const at of [9, 10, 9, 0]) {
+    t.now = at;
+    states.push(`${(await m.container.runpod.status(a)).state}/${(await m.container.runpod.status(b)).state}`);
+  }
+  assert.deepEqual(states, ["provisioning/provisioning", "failed/running", "failed/running", "failed/running"]);
+});
+
+test("Codex HOLD r5 (#152): Vast reports a launcher past its limits as unreadable, and refuses that instance by its id", async () => {
+  const m = mockProviders({ clock: () => 0, podDelayMs: 0 });
+  const at = (chars: number) => ({ ...vspec(), launcher: ["/opt/sbgpu/launcher", "x".repeat(chars - "/opt/sbgpu/launcher".length)] });
+  const ok = (await m.container.vast.launch(at(8192))).providerMachineId;
+  assert.equal((await m.container.vast.status(ok)).command.join("").length, 8192);
+  await assert.rejects(m.container.vast.launch(at(8193)), (e) => e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === "mock-vast-0002");
+  assert.deepEqual((await m.container.vast.status("mock-vast-0002")).command, ["<unreadable>"]);
+  await assert.rejects(m.container.vast.launch({ ...vspec(), launcher: Array.from({ length: 65 }, () => "a") }), (e) => e instanceof ProviderError && e.kind === "spec_mismatch");
+  // (RunPod reports any launcher it was given)
+  const r = (await m.container.runpod.launch({ ...spec(), launcher: at(8193).launcher })).providerMachineId;
+  assert.equal((await m.container.runpod.status(r)).command.join("").length, 8193);
+});
+
+test("Codex HOLD r5 (#152): a Vast ask it can't price is unplaceable, not no capacity", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  // (RTX-3090 at 220,000 a GPU: 4,546 of them is $1,000.12/hour, past the $1,000 ceiling)
+  await assert.rejects(m.container.vast.launch({ ...vspec(), gpuCount: 4546, maxProviderCostPerHour: 1_000_000_000 }), (e) => e instanceof ProviderError && e.kind === "unplaceable");
+  await assert.rejects(m.container.vast.launch({ ...vspec(), gpuType: "L4" }), (e) => e instanceof ProviderError && e.kind === "no_capacity", "no such ask on that machine");
+  assert.deepEqual(await m.listers.vast.listOffers({ gpuCount: 4546 }), [], "and none is listed");
+});
+
+test("Codex HOLD r5 (#152): offers and pods carry the clock's time as observedAt", async () => {
+  const now = Date.parse("2026-12-01T00:00:01.234Z");
+  const m = mockProviders({ clock: () => now, podDelayMs: 0 });
+  for (const o of [...(await m.listers.runpod.listOffers({ gpuCount: 1 })), ...(await m.listers.vast.listOffers({ gpuCount: 1 }))]) assert.equal(o.observedAt, "2026-12-01T00:00:01.234Z");
+  const r = (await m.container.runpod.launch(spec())).providerMachineId;
+  const v = (await m.container.vast.launch(vspec())).providerMachineId;
+  for (const s of [await m.container.runpod.status(r), await m.container.vast.status(v), ...m.pods("runpod"), ...(await m.container.vast.listMachines()), await m.container.vast.status("mock-vast-9999")]) {
+    assert.equal(s.observedAt, "2026-12-01T00:00:01.234Z", s.providerMachineId);
+  }
+});

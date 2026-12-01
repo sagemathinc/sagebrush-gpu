@@ -5497,8 +5497,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "const running = now >= pod.createdMs + podDelayMs;",
-  "new": "const running = now > pod.createdMs + podDelayMs;",
+  "old": "pod.exits !== null || now >= pod.createdMs + podDelayMs;",
+  "new": "pod.exits !== null || now > pod.createdMs + podDelayMs;",
   "note": "a pod runs only after its delay, not at it"
  },
  {
@@ -5509,8 +5509,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "      command: [...pod.spec.launcher],\n",
-  "new": "      command: [],\n",
+  "old": " : [...pod.spec.launcher],\n",
+  "new": " : [],\n",
   "note": "a pod doesn't report its launcher"
  },
  {
@@ -5692,5 +5692,53 @@
   "old": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1 && spec.gpuCount <= MAX_GPU_COUNT)) {",
   "new": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1)) {",
   "note": "RunPod launches past 16 GPUs"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    const running = pod.exits !== null || now >= pod.createdMs + podDelayMs;",
+  "new": "    const running = now >= pod.createdMs + podDelayMs;",
+  "note": "a pod that ran reads provisioning when the clock steps back"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      command: provider === \"vast\" ? vastCommand(pod.spec.launcher) : [...pod.spec.launcher],",
+  "new": "      command: [...pod.spec.launcher],",
+  "note": "Vast reports any launcher whole"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {",
+  "new": "        if (false) {",
+  "note": "Vast accepts a launcher it can't report"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS)",
+  "new": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS + 1)",
+  "note": "Vast's command limit off by one"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  if (launcher.length > MAX_ARGS || ",
+  "new": "  if (",
+  "note": "Vast's argument count unlimited"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "          if (cost === null) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");",
+  "new": "          if (cost === null) throw new ProviderError(\"vast\", \"no_capacity\", \"Vast: the offer has no price now\");",
+  "note": "an unpriceable Vast ask reads no capacity"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      observedAt: new Date(now).toISOString(),",
+  "new": "      observedAt: new Date(0).toISOString(),",
+  "note": "pods observed at the epoch"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      const observedAt = new Date(clock()).toISOString();",
+  "new": "      const observedAt = new Date(0).toISOString();",
+  "note": "offers observed at the epoch"
  }
 ]

@@ -16,7 +16,7 @@ import { ProviderError } from "./errors.ts";
 import { nameFields } from "./machine-name.ts";
 import { MAX_GPU_COUNT, MAX_QUOTED_COST_PER_HOUR } from "./availability.ts";
 import { RunPodAdapter } from "./runpod/adapter.ts";
-import { VastAdapter } from "./vast/adapter.ts";
+import { MAX_ARGS, MAX_COMMAND_CHARS, UNREADABLE, VastAdapter } from "./vast/adapter.ts";
 import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
 
 /** The providers the mock stands in for (container mode). */
@@ -118,6 +118,17 @@ function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent
 }
 
 /** The table's price for a GPU type at a data center and a GPU count, as the adapters list it; null when there is no such offer or its price isn't one they would quote. */
+/** Whether the table has an offer for a GPU type at a data center (whatever its price for a count). */
+function hasOffer(provider: MockProviderId, gpuType: string, dataCenter: string): boolean {
+  return OFFERS[provider].some(([g, d]) => g === gpuType && d === dataCenter);
+}
+
+/** A launcher as Vast reports it back: copied only within MAX_ARGS and MAX_COMMAND_CHARS, otherwise unreadable. */
+function vastCommand(launcher: readonly string[]): string[] {
+  if (launcher.length > MAX_ARGS || launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS) return [UNREADABLE];
+  return [...launcher];
+}
+
 function offerPrice(provider: MockProviderId, gpuType: string, dataCenter: string, gpuCount: number): number | null {
   const row = OFFERS[provider].find(([g, d]) => g === gpuType && d === dataCenter);
   if (!row || !Number.isSafeInteger(gpuCount) || gpuCount < 1) return null;
@@ -181,7 +192,8 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
   };
 
   const statusOf = (provider: MockProviderId, pod: Pod, now: number): ProviderMachineStatus => {
-    const running = now >= pod.createdMs + podDelayMs;
+    // (once seen running, a pod never reads provisioning again, whatever the clock says)
+    const running = pod.exits !== null || now >= pod.createdMs + podDelayMs;
     const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
     return {
       provider,
@@ -196,7 +208,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       diskGb: pod.spec.diskGb,
       volumeGb: 0,
       exposedPorts: [],
-      command: [...pod.spec.launcher],
+      command: provider === "vast" ? vastCommand(pod.spec.launcher) : [...pod.spec.launcher],
       envNames: [BOOT_TOKEN_ENV],
       unexpectedSettings: [],
       providerCostPerHour: pod.costPerHour,
@@ -216,7 +228,9 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         // past its maximum (unplaceable, as its create's refusal names no pod)
         const cost = offerPrice(provider, spec.gpuType, spec.dataCenter, spec.gpuCount);
         if (provider === "vast") {
-          if (cost === null) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
+          if (!hasOffer("vast", spec.gpuType, spec.dataCenter)) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
+          // (an ask it can't price, past the safe range or control's ceiling, is skipped as unpriced)
+          if (cost === null) throw new ProviderError("vast", "unplaceable", "Vast: the offer has no price now");
           if (cost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
         }
         if (provider === "runpod" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1 && spec.gpuCount <= MAX_GPU_COUNT)) {
@@ -235,6 +249,10 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const aboveCap = cost > pod.spec.maxProviderCostPerHour;
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
+        // Vast reads the instance back after its create: a launcher it can't report whole doesn't match
+        if (provider === "vast" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {
+          throw new ProviderError("vast", "spec_mismatch", "launched instance does not match the spec in: command", null, null, pod.id, ["command"]);
+        }
         if (aboveCap) {
           throw new ProviderError(provider as ProviderId, "price_above_cap", "launched pod does not match the spec in: providerCostPerHour", null, null, pod.id, ["providerCostPerHour"]);
         }
