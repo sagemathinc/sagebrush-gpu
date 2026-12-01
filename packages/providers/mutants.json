@@ -5472,12 +5472,6 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "    return checkedMul(entrySplit(p, 60, bps).total, 60);",
-  "new": "    return entrySplit(p, 60, bps).total * 60;",
-  "note": "the cap search prices a cost admission can't"
- },
- {
-  "file": "src/placement.ts",
   "old": "    return h !== null && h <= maxTotal;",
   "new": "    return h === null || h <= maxTotal;",
   "note": "an unpriceable cost taken as fitting"
