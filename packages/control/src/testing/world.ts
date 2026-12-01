@@ -86,7 +86,7 @@ export async function world(
     ),
     ...(budget > 0
       ? [
-          stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'seed', ?)`, newId("creditEvent"), orgId, budget, T0),
+          stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'SEED', ?)`, newId("creditEvent"), orgId, budget, T0),
           stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), orgId, budget, projectId, T0),
         ]
       : []),

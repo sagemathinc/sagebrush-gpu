@@ -100,7 +100,7 @@ function rows(now: number): Stmt[] {
     ...Object.values(u).map((x) => stmt(`INSERT INTO users (id, email, name, created_ms) VALUES (?, ?, ?, ?)`, x.id, x.email, x.name, t0)),
     stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'owner')`, d.orgId, u.owner.id),
     stmt(`UPDATE orgs SET unassigned_credit = unassigned_credit + ?, total_credit = total_credit + ? WHERE id = ?`, d.money.orgCredit, d.money.orgCredit, d.orgId),
-    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'demo seed', ?)`, newId("creditEvent"), d.orgId, d.money.orgCredit, t0),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'DEMO SEED', ?)`, newId("creditEvent"), d.orgId, d.money.orgCredit, t0),
     // the project, its budget from the org's credit (createProject), its people (inviteMembers, already
     // signed in: active), the team and its allocation (createTeam, setTeamAllocation)
     stmt(`UPDATE orgs SET unassigned_credit = unassigned_credit - ? WHERE id = ?`, d.money.projectBudget, d.orgId),
