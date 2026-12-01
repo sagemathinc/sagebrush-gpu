@@ -51,6 +51,8 @@ class FakeRunPod implements ContainerProvider {
   terminateFaults: Array<"throw" | "hang" | "early"> = [];
   listFails = false;
   statusFails = false;
+  /** A hook run at the start of each create (e.g. a stop committed while the create is pending). */
+  duringLaunch: (() => Promise<unknown>) | null = null;
   /** A hook run during a status read (to move the clock while the read is in flight). */
   duringStatus: (() => void) | null = null;
   override: Partial<ProviderMachineStatus> = {};
@@ -80,6 +82,7 @@ class FakeRunPod implements ContainerProvider {
   }
   async launch(spec: LaunchSpec): Promise<{ providerMachineId: string }> {
     this.specs.push(spec);
+    await this.duringLaunch?.();
     switch (this.mode) {
       case "ok":
         return { providerMachineId: this.pod(spec.machineId, "provisioning", spec.name) };
@@ -1043,4 +1046,18 @@ test("Codex HOLD 1 (r3): a failed final write doesn't reject the launch: capacit
     assert.equal(await runContainerWatchdog(env()), 1, "still due: the watchdog retries it");
     assert.equal((await launch(m)).outcome, "terminated");
   }
+});
+
+test("Codex HOLD 1 (r4): a stop committed while the create is pending ends the start: a capacity refusal then is abandoned, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  rp.duringLaunch = () =>
+    w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [m]);
+  assert.equal(await launchContainer(env(), req(m)), "abandoned");
+  const r = (await w.db.all<{ outcome: string; terminate_reason: string }>(`SELECT outcome, terminate_reason FROM launches WHERE machine_id = ?`, [m]))[0]!;
+  assert.deepEqual([r.outcome, r.terminate_reason], ["terminated", "member-stop"]);
+  rp.duringLaunch = null;
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "without the stop, the refusal's own end is next-offer");
 });

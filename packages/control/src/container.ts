@@ -553,9 +553,19 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     if (!(await abandonContainer(env, l.machineId, l.incarnation, "create-failed"))) return "unknown";
     if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
     // another offer only once this launch is confirmed terminated: its pods confirmed gone and its
-    // machine failed in that batch, so the allocation it held is free for the next admission
-    const r = await containerRow(env.db, l.machineId, l.incarnation).catch(() => null);
-    return r?.outcome === "terminated" ? "next-offer" : "unknown";
+    // machine failed in that batch, so the allocation it held is free for the next admission; and
+    // only when this refusal ended it: a stop committed while the create was pending (its reason
+    // kept) ends the start, with no fallback
+    const r = (
+      await env.db
+        .all<{ outcome: string; terminate_reason: string | null }>(
+          `SELECT outcome, terminate_reason FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
+          [l.machineId, l.incarnation],
+        )
+        .catch(() => [])
+    )[0];
+    if (r?.outcome !== "terminated") return "unknown";
+    return r.terminate_reason === "create-failed" ? "next-offer" : "abandoned";
   }
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
   return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) ? "abandoned" : "unknown";

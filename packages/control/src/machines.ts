@@ -1,6 +1,6 @@
 // The machine reads and stops (the machine routes, design r2; SEC and LIMITS clear):
 // GET /v1/projects/:projectId/machines, GET /v1/machines/:machineId, POST .../stop and
-// POST /v1/projects/:projectId/stop-all.
+// POST /v1/projects/:projectId/stop-all, and "Save now" (POST .../save: commands.ts's queueSave).
 //
 // A member sees and stops only their own machines; assistants and above any in the project
 // (listMachines needs all=1 for that). save=false (skip the final save) needs manager.
@@ -14,6 +14,7 @@
 
 import {
   BPS_PER_UNIT,
+  parseSaveMachineRequest,
   checkedAdd,
   isProviderId,
   projectRoleAtLeast,
@@ -26,6 +27,7 @@ import {
   type StopReason,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
+import { queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -293,6 +295,16 @@ export const MACHINE_HANDLERS: Handlers = {
     const full = await rowOf(ctx.deps.db, r.id);
     if (!full) throw new HttpError("notFound", "no such machine");
     return json(200, machineView(full));
+  },
+
+  async saveMachine(ctx: Ctx) {
+    const { db, now } = ctx.deps;
+    // (visibility first, as for a stop: a machine the caller can't see is notFound, whatever the body)
+    const r = await visible(ctx);
+    const body = parseSaveMachineRequest(ctx.body);
+    if (!body) throw new HttpError("badRequest", "the body is {} or { name }, a snapshot name");
+    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
+    return json(200, machineView((await rowOf(db, r.id))!));
   },
 
   async stopMachine(ctx: Ctx) {
