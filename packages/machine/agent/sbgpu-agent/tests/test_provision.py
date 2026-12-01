@@ -645,17 +645,32 @@ class TestLifecycleEdges(Base):
 
     def test_a_read_error_is_none_and_the_helper_killed(self):
         """TESTS H12: a read that raises gives None, not the exception, and the helper's group is still killed."""
-        swept, real_read = [], os.read
+        swept, real_read, helper = [], os.read, []
+
+        def popen(argv, **kw):  # (records the helper's stdout fd, so only its reads fail)
+            p = subprocess.Popen(argv, **kw)
+            helper.append(p.stdout.fileno())
+            return p
 
         def failing_read(fd, n):
-            raise OSError("EIO")
+            if helper and fd == helper[0]:
+                raise OSError("EIO")
+            return real_read(fd, n)
         late = [sys.executable, "-c", "import time; print('x', flush=True); time.sleep(60)"]
         started = time.monotonic()
         with mock.patch.object(P.os, "read", failing_read):
-            self.assertIsNone(P._run_bounded(late, {}, 1024, 5, sweep=swept.append))
+            self.assertIsNone(P._run_bounded(late, {}, 1024, 5, popen=popen, sweep=swept.append))
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(len(swept), 1)
-        self.assertIs(os.read, real_read)
+
+    def test_a_helper_that_outlives_its_eof_is_swept(self):
+        """Codex F3: stdout closed (EOF) but the helper itself still running past the deadline: the same cleanup."""
+        swept = []
+        lingering = [sys.executable, "-c", "import os, time; os.close(1); time.sleep(60)"]
+        started = time.monotonic()
+        self.assertIsNone(P._run_bounded(lingering, {}, 1024, 0.5, sweep=swept.append))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(len(swept), 1)
 
     def test_a_reader_that_cannot_start_stops_the_daemon_and_acks_nothing(self):
         """4: the reader thread starts before the ack, inside the cleanup."""
@@ -858,7 +873,7 @@ class TestAsTheMember(Base):
 
     def test_status_runs_as_the_member(self):
         seen, popen = self.capture()
-        self.assertIsNone(P.status(self.member, sagebrush=self.sagebrush, popen=popen))
+        self.assertIsNone(P.status(self.member, sagebrush=self.sagebrush, popen=popen, processes=lambda uid: []))
         self.assertEqual(self.check(seen), [self.sagebrush, "remote", "status", "--json"])
 
     def test_drain_runs_as_the_member(self):

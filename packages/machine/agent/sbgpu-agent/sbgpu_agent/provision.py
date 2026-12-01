@@ -469,20 +469,19 @@ def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subproces
     except (OSError, ValueError):
         ok = False
     finally:
-        if not ok:
+        def kill():  # (every path that gives up on the helper: its group, then what of its session left the group)
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             if sweep is not None:
                 sweep(proc.pid)  # (its session: proc.pid, as start_new_session made it)
+        if not ok:
+            kill()
         try:
             code = proc.wait(max(0.1, deadline - clock()) if ok else STOP_GRACE_S)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)
+            kill()
             code = proc.wait()
             ok = False
         proc.stdout.close()

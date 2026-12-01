@@ -3673,8 +3673,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if not ok:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
-  "new": "        if False:\n            try:\n                os.killpg(proc.pid, signal.SIGKILL)",
+  "old": "        if not ok:\n            kill()\n",
+  "new": "        if False:\n            kill()\n",
   "note": "provisioning: a bounded read leaves its child running"
  },
  {
@@ -3850,5 +3850,11 @@
   "old": "    except (OSError, ValueError):\n        ok = False\n    finally:",
   "new": "    finally:",
   "note": "provisioning: a helper's read error escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)\n            kill()\n",
+  "new": "        except subprocess.TimeoutExpired:  # (EOF came, but the helper itself outlived the deadline)\n            os.killpg(proc.pid, signal.SIGKILL)\n",
+  "note": "provisioning: a helper outliving its EOF not swept"
  }
 ]
