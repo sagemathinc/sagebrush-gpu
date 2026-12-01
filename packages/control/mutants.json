@@ -10599,12 +10599,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
-  "new": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY s.at_ms, m.id LIMIT ?`,",
-  "note": "the deadline job takes the oldest stops, not the soonest due"
- },
- {
-  "file": "src/commands.ts",
   "old": "MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS})",
   "new": "MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000",
   "note": "the deadline job uncapped"

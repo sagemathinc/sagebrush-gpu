@@ -786,3 +786,12 @@ test("the deadline job takes machines already due, soonest first: one due behind
   assert.equal(await stateOf(due), "stopping");
   assert.equal(await stateOf(long[0]!), "saving");
 });
+
+test("the deadline job caps a long save estimate at an hour", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 7200 WHERE id = ?`, id)]);
+  await stop(a.cookie, id);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
+});
