@@ -3097,12 +3097,6 @@
  },
  {
   "file": "src/boot/vm-launcher.sh",
-  "old": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
-  "new": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || :",
-  "note": "PR C: gate.json refusal ignored"
- },
- {
-  "file": "src/boot/vm-launcher.sh",
   "old": "\"HOME=/root\" \"LANG=C.UTF-8\" \\\n  \"SBGPU_PREFIX=$SBGPU_PREFIX\" \"$py\" -I -S \"$agent\" vm",
   "new": "\"HOME=/root\" \"LANG=C.UTF-8\" \\\n  \"SBGPU_PREFIX=$SBGPU_PREFIX\" \"$py\" -I -S \"$agent\"",
   "note": "PR C: the agent not told vm"
@@ -3396,282 +3390,6 @@
   "note": "PR C: connect: socket creation outside the per-address handling"
  },
  {
-  "file": "src/boot/vm-launcher.sh",
-  "old": "out=$({ printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null; } 2>/dev/null)",
-  "new": "out=$(printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null)",
-  "note": "the announce timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
- },
- {
-  "file": "src/boot/vm-launcher.sh",
-  "old": "g2=$({ printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null; } 2>/dev/null) || late gate2 gate2",
-  "new": "g2=$(printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null) || late gate2 gate2",
-  "note": "the gate2 timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
- },
- {
-  "file": "src/boot/vm-launcher.sh",
-  "old": "{ printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
-  "new": "printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
-  "note": "the gatefile timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "k = _hmac((\"AWS4\" + secret).encode(\"utf-8\"), date)",
-  "new": "k = _hmac(secret.encode(\"utf-8\"), date)",
-  "note": "storage: the signing key not AWS4-prefixed"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "return \"&\".join(\"%s=%s\" % (_quote(k, False), _quote(v, False)) for k, v in sorted(params.items()))",
-  "new": "return \"&\".join(\"%s=%s\" % (_quote(k, False), _quote(v, False)) for k, v in params.items())",
-  "note": "storage: the query not sorted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "return urllib.parse.quote(s, safe=\"-_.~\" + (\"/\" if slash_ok else \"\"))",
-  "new": "return urllib.parse.quote(s, safe=\"-_.~/\")",
-  "note": "storage: a query value's slash not encoded"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "lowered = {h.lower(): \" \".join(str(v).strip().split()) for h, v in headers.items()}",
-  "new": "lowered = {h.lower(): str(v) for h, v in headers.items()}",
-  "note": "storage: header values not trimmed"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "\"x-amz-security-token\": c._session}",
-  "new": "}",
-  "note": "storage: no session token sent"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if not isinstance(answer, dict) or sorted(answer) != sorted(want):",
-  "new": "if not isinstance(answer, dict) or not set(want) <= set(answer):",
-  "note": "storage: extra credential fields accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if purpose not in PURPOSE_ACTIONS or answer[\"purpose\"] != purpose:",
-  "new": "if purpose not in PURPOSE_ACTIONS:",
-  "note": "storage: a credential for another purpose accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if not isinstance(answer[\"actions\"], list) or tuple(answer[\"actions\"]) != PURPOSE_ACTIONS[purpose]:",
-  "new": "if not isinstance(answer[\"actions\"], list):",
-  "note": "storage: the actions not checked"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/\\Z\" % (_ID, _ID))",
-  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/?\\Z\" % (_ID, _ID))",
-  "note": "storage: a prefix without its slash accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if not (u.scheme == \"https\" or (local and u.scheme == \"http\" and loopback(u.hostname))):",
-  "new": "if not (u.scheme == \"https\" or (u.scheme == \"http\" and loopback(u.hostname))):",
-  "note": "storage: http accepted outside local mode"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if not (u.scheme == \"https\" or (local and u.scheme == \"http\" and loopback(u.hostname))):",
-  "new": "if u.scheme not in (\"https\", \"http\"):",
-  "note": "storage: http to any host"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "if expires is None or expires <= now or expires > now + TTL_MAX_S[purpose] + CLOCK_SLACK_S:",
-  "new": "if expires is None or expires <= now:",
-  "note": "storage: an expiry past the purpose's lifetime accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "KEY_RE = re.compile(r\"\\A(?:HEAD|b/[0-9a-f]{64}|s/snp_%s\\.json)\\Z\" % _ID)",
-  "new": "KEY_RE = re.compile(r\"\\A(?:HEAD|b/[0-9a-f]{64}|s/snp_%s\\.json)\" % _ID)",
-  "note": "storage: a key with a tail accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if action not in c.actions:\n            raise S3Error(\"credentials\", None, \"this credential can't %s\" % action)\n",
-  "new": "",
-  "note": "storage: actions not enforced by the client"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if now >= c.expires_at:\n",
-  "new": "        if now > c.expires_at:\n",
-  "note": "storage: a credential used at its expiry"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if len(data) > limit:\n",
-  "new": "        if len(data) > limit + 1:\n",
-  "note": "storage: an answer one byte past its bound accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if status in (401, 403):\n",
-  "new": "        if status == 401:\n",
-  "note": "storage: 403 not a credentials failure"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if status == 412:\n",
-  "new": "        if status == 409:\n",
-  "note": "storage: a failed precondition not a conflict"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "            extra[\"if-none-match\"] = \"*\"\n",
-  "new": "            pass\n",
-  "note": "storage: If-None-Match not sent"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "            if not isinstance(if_match, str) or not ETAG_RE.match(if_match):\n",
-  "new": "            if not isinstance(if_match, str):\n",
-  "note": "storage: an unquoted or injected etag accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "            if rel is None or not KEY_RE.match(rel):\n",
-  "new": "            if rel is None:\n",
-  "note": "storage: a listed key not checked"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "rel = full[len(self.creds.prefix):] if isinstance(full, str) and full.startswith(want) else None",
-  "new": "rel = full[len(self.creds.prefix):] if isinstance(full, str) else None",
-  "note": "storage: a listed key outside the listing's prefix"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if truncated == \"false\" and token is None:\n",
-  "new": "        if truncated != \"true\":\n",
-  "note": "storage: a malformed IsTruncated accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "LENGTH_RE = re.compile(r\"\\A[0-9]{1,15}\\Z\")",
-  "new": "LENGTH_RE = re.compile(r\"\\A\\d{1,15}\")",
-  "note": "storage: a non-numeric size accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if not ETAG_RE.match(etag):\n",
-  "new": "        if not etag:\n",
-  "note": "storage: a malformed etag accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
-  "old": "        if want != sig:\n            return False\n",
-  "new": "",
-  "note": "storage stub: signatures not checked"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
-  "old": "        if payload != hashlib.sha256(body).hexdigest():\n            return False\n",
-  "new": "",
-  "note": "storage stub: the payload hash not checked"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
-  "old": "            if action not in actions or not named.startswith(prefix):\n",
-  "new": "            if action not in actions:\n",
-  "note": "storage stub: scope's prefix not enforced"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
-  "old": "            if (match is not None and (have is None or have[1] != match)) or (none_match == \"*\" and have is not None):\n",
-  "new": "            if match is not None and have is not None and have[1] != match:\n",
-  "note": "storage stub: weaker preconditions"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        return \"Credentials(%s)\" % self.access_key_id",
-  "new": "        return \"Credentials(%s, %s, %s)\" % (self.access_key_id, self.purpose, self.prefix)",
-  "note": "storage: the credential's repr shows more than its key id"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        t = datetime.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]),\n                              tzinfo=datetime.timezone.utc)\n    except (ValueError, OverflowError):\n        return None\n    return calendar.timegm(t.utctimetuple())",
-  "new": "        return calendar.timegm((int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]), 0, 0, 0))\n    except (ValueError, OverflowError):\n        return None",
-  "note": "storage: an expiry's fields normalized, not checked"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        r = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)",
-  "new": "        r = urllib.request.build_opener().open(req, timeout=timeout)",
-  "note": "storage: redirects followed (the credential re-sent elsewhere)"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "            if not isinstance(token, str) or not token or len(token) > 1024:",
-  "new": "            if not isinstance(token, str) or not token:",
-  "note": "storage: a continuation token past its cap accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if type(limit) is not int or not 0 <= limit <= CHUNK_MAX:\n",
-  "new": "        if False:\n",
-  "note": "storage: a GET's limit past the ceiling accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if 500 <= status <= 599 or status == 429:",
-  "new": "        if status in (500, 502, 503, 504) or status == 429:",
-  "note": "storage: a 501 not a network failure"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "    except (ET.ParseError, LookupError, ValueError):  # (an unknown encoding is a LookupError)\n",
-  "new": "    except ET.ParseError:\n",
-  "note": "storage: an error body's unknown encoding escapes"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "            root = ET.fromstring(data)\n        except (ET.ParseError, LookupError, ValueError):",
-  "new": "            root = ET.fromstring(data)\n        except ET.ParseError:",
-  "note": "storage: a listing's unknown encoding escapes"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:",
-  "new": "    except (urllib.error.URLError, OSError, ValueError) as e:",
-  "note": "storage: a garbled status line escapes"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "    except ValueError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
-  "new": "    except KeyError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
-  "note": "storage: a malformed endpoint authority escapes"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if method != \"HEAD\" and declared is not None and len(data) <= limit and \\\n                (not LENGTH_RE.match(declared) or int(declared) != len(data)):",
-  "new": "        if False:",
-  "note": "storage: a body cut short accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if status == 404 and _error_code(data) == \"NoSuchKey\":",
-  "new": "        if status == 404:",
-  "note": "storage: a missing bucket read as a missing object"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if truncated == \"false\" and token is None:\n",
-  "new": "        if truncated == \"false\":\n",
-  "note": "storage: a token beside IsTruncated false ignored"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
-  "old": " or service != s3.SERVICE or \\\n                region != s3.REGION:",
-  "new": ":",
-  "note": "storage: the stub takes any service and region"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
   "old": "        finally:\n            token[:] = bytes(len(token))\n",
   "new": "        finally:\n            pass\n",
@@ -3844,6 +3562,30 @@
   "old": "FINAL_SAVE_BYTES_PER_SECOND = 20_000_000",
   "new": "FINAL_SAVE_BYTES_PER_SECOND = 25_000_000",
   "note": "provisioning: the reserve's rate not the ledger's"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
+  "new": "  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || :",
+  "note": "PR C: gate.json refusal ignored"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "out=$({ printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null; } 2>/dev/null)",
+  "new": "out=$(printf '%s\\n' \"$SBGPU_NONCE\" | timeout -s KILL 45 \"$py\" -I -S -c \"$load\" \"$agent\" vmboot announce \\\n  \"$SBGPU_PREFIX\" \"$SBGPU_CONTROL_URL\" \"$SBGPU_MACHINE_ID\" \"$selfsha\" \"$SBGPU_AGENT_SHA256\" 2>/dev/null)",
+  "note": "the announce timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "g2=$({ printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null; } 2>/dev/null) || late gate2 gate2",
+  "new": "g2=$(printf '{\"known\":[{\"sha256\":\"%s\",\"bytes\":22},{\"sha256\":\"%s\",\"bytes\":43}]}' \"$noncesha\" \"$tokensha\" |\n  timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmgate \"$allow\" 2>/dev/null) || late gate2 gate2",
+  "note": "the gate2 timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
+ },
+ {
+  "file": "src/boot/vm-launcher.sh",
+  "old": "{ printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1; } 2>/dev/null || late gate2 gate2",
+  "new": "printf '%s\\n' \"$g2\" | timeout -s KILL \"$secs\" \"$py\" -I -S -c \"$load\" \"$agent\" vmboot gatefile \"$SBGPU_PREFIX\" \\\n  \"$deadline\" $dirid >/dev/null 2>&1 || late gate2 gate2",
+  "note": "the gatefile timeout's job report reaches stderr (an older GNU timeout's 'Killed')"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
@@ -4144,5 +3886,263 @@
   "old": "        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n            raise ProvisionError(\"enroll-line\")\n        if chunk == b\"\\n\":\n            return buf",
   "new": "        if chunk == b\"\\n\":\n            return buf\n        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n            raise ProvisionError(\"enroll-line\")",
   "note": "provisioning: a newline-ended line one byte past its bound accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "k = _hmac((\"AWS4\" + secret).encode(\"utf-8\"), date)",
+  "new": "k = _hmac(secret.encode(\"utf-8\"), date)",
+  "note": "storage: the signing key not AWS4-prefixed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "return \"&\".join(\"%s=%s\" % (_quote(k, False), _quote(v, False)) for k, v in sorted(params.items()))",
+  "new": "return \"&\".join(\"%s=%s\" % (_quote(k, False), _quote(v, False)) for k, v in params.items())",
+  "note": "storage: the query not sorted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "return urllib.parse.quote(s, safe=\"-_.~\" + (\"/\" if slash_ok else \"\"))",
+  "new": "return urllib.parse.quote(s, safe=\"-_.~/\")",
+  "note": "storage: a query value's slash not encoded"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "lowered = {h.lower(): \" \".join(str(v).strip().split()) for h, v in headers.items()}",
+  "new": "lowered = {h.lower(): str(v) for h, v in headers.items()}",
+  "note": "storage: header values not trimmed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "\"x-amz-security-token\": c._session}",
+  "new": "}",
+  "note": "storage: no session token sent"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if not isinstance(answer, dict) or sorted(answer) != sorted(want):",
+  "new": "if not isinstance(answer, dict) or not set(want) <= set(answer):",
+  "note": "storage: extra credential fields accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if purpose not in PURPOSE_ACTIONS or answer[\"purpose\"] != purpose:",
+  "new": "if purpose not in PURPOSE_ACTIONS:",
+  "note": "storage: a credential for another purpose accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if not isinstance(answer[\"actions\"], list) or tuple(answer[\"actions\"]) != PURPOSE_ACTIONS[purpose]:",
+  "new": "if not isinstance(answer[\"actions\"], list):",
+  "note": "storage: the actions not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/\\Z\" % (_ID, _ID))",
+  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/?\\Z\" % (_ID, _ID))",
+  "note": "storage: a prefix without its slash accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if not (u.scheme == \"https\" or (local and u.scheme == \"http\" and loopback(u.hostname))):",
+  "new": "if not (u.scheme == \"https\" or (u.scheme == \"http\" and loopback(u.hostname))):",
+  "note": "storage: http accepted outside local mode"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if not (u.scheme == \"https\" or (local and u.scheme == \"http\" and loopback(u.hostname))):",
+  "new": "if u.scheme not in (\"https\", \"http\"):",
+  "note": "storage: http to any host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "if expires is None or expires <= now or expires > now + TTL_MAX_S[purpose] + CLOCK_SLACK_S:",
+  "new": "if expires is None or expires <= now:",
+  "note": "storage: an expiry past the purpose's lifetime accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "KEY_RE = re.compile(r\"\\A(?:HEAD|b/[0-9a-f]{64}|s/snp_%s\\.json)\\Z\" % _ID)",
+  "new": "KEY_RE = re.compile(r\"\\A(?:HEAD|b/[0-9a-f]{64}|s/snp_%s\\.json)\" % _ID)",
+  "note": "storage: a key with a tail accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if action not in c.actions:\n            raise S3Error(\"credentials\", None, \"this credential can't %s\" % action)\n",
+  "new": "",
+  "note": "storage: actions not enforced by the client"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if now >= c.expires_at:\n",
+  "new": "        if now > c.expires_at:\n",
+  "note": "storage: a credential used at its expiry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if len(data) > limit:\n",
+  "new": "        if len(data) > limit + 1:\n",
+  "note": "storage: an answer one byte past its bound accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if status in (401, 403):\n",
+  "new": "        if status == 401:\n",
+  "note": "storage: 403 not a credentials failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if status == 412:\n",
+  "new": "        if status == 409:\n",
+  "note": "storage: a failed precondition not a conflict"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            extra[\"if-none-match\"] = \"*\"\n",
+  "new": "            pass\n",
+  "note": "storage: If-None-Match not sent"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            if not isinstance(if_match, str) or not ETAG_RE.match(if_match):\n",
+  "new": "            if not isinstance(if_match, str):\n",
+  "note": "storage: an unquoted or injected etag accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            if rel is None or not KEY_RE.match(rel):\n",
+  "new": "            if rel is None:\n",
+  "note": "storage: a listed key not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "rel = full[len(self.creds.prefix):] if isinstance(full, str) and full.startswith(want) else None",
+  "new": "rel = full[len(self.creds.prefix):] if isinstance(full, str) else None",
+  "note": "storage: a listed key outside the listing's prefix"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if truncated == \"false\" and token is None:\n",
+  "new": "        if truncated != \"true\":\n",
+  "note": "storage: a malformed IsTruncated accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "LENGTH_RE = re.compile(r\"\\A[0-9]{1,15}\\Z\")",
+  "new": "LENGTH_RE = re.compile(r\"\\A\\d{1,15}\")",
+  "note": "storage: a non-numeric size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if not ETAG_RE.match(etag):\n",
+  "new": "        if not etag:\n",
+  "note": "storage: a malformed etag accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": "        if want != sig:\n            return False\n",
+  "new": "",
+  "note": "storage stub: signatures not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": "        if payload != hashlib.sha256(body).hexdigest():\n            return False\n",
+  "new": "",
+  "note": "storage stub: the payload hash not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": "            if action not in actions or not named.startswith(prefix):\n",
+  "new": "            if action not in actions:\n",
+  "note": "storage stub: scope's prefix not enforced"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": "            if (match is not None and (have is None or have[1] != match)) or (none_match == \"*\" and have is not None):\n",
+  "new": "            if match is not None and have is not None and have[1] != match:\n",
+  "note": "storage stub: weaker preconditions"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        return \"Credentials(%s)\" % self.access_key_id",
+  "new": "        return \"Credentials(%s, %s, %s)\" % (self.access_key_id, self.purpose, self.prefix)",
+  "note": "storage: the credential's repr shows more than its key id"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        t = datetime.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]),\n                              tzinfo=datetime.timezone.utc)\n    except (ValueError, OverflowError):\n        return None\n    return calendar.timegm(t.utctimetuple())",
+  "new": "        return calendar.timegm((int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]), 0, 0, 0))\n    except (ValueError, OverflowError):\n        return None",
+  "note": "storage: an expiry's fields normalized, not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        r = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)",
+  "new": "        r = urllib.request.build_opener().open(req, timeout=timeout)",
+  "note": "storage: redirects followed (the credential re-sent elsewhere)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            if not isinstance(token, str) or not token or len(token) > 1024:",
+  "new": "            if not isinstance(token, str) or not token:",
+  "note": "storage: a continuation token past its cap accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if type(limit) is not int or not 0 <= limit <= CHUNK_MAX:\n",
+  "new": "        if False:\n",
+  "note": "storage: a GET's limit past the ceiling accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if 500 <= status <= 599 or status == 429:",
+  "new": "        if status in (500, 502, 503, 504) or status == 429:",
+  "note": "storage: a 501 not a network failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except (ET.ParseError, LookupError, ValueError):  # (an unknown encoding is a LookupError)\n",
+  "new": "    except ET.ParseError:\n",
+  "note": "storage: an error body's unknown encoding escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "            root = ET.fromstring(data)\n        except (ET.ParseError, LookupError, ValueError):",
+  "new": "            root = ET.fromstring(data)\n        except ET.ParseError:",
+  "note": "storage: a listing's unknown encoding escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:",
+  "new": "    except (urllib.error.URLError, OSError, ValueError) as e:",
+  "note": "storage: a garbled status line escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "    except ValueError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
+  "new": "    except KeyError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
+  "note": "storage: a malformed endpoint authority escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if method != \"HEAD\" and declared is not None and len(data) <= limit and \\\n                (not LENGTH_RE.match(declared) or int(declared) != len(data)):",
+  "new": "        if False:",
+  "note": "storage: a body cut short accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if status == 404 and _error_code(data) == \"NoSuchKey\":",
+  "new": "        if status == 404:",
+  "note": "storage: a missing bucket read as a missing object"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if truncated == \"false\" and token is None:\n",
+  "new": "        if truncated == \"false\":\n",
+  "note": "storage: a token beside IsTruncated false ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": " or service != s3.SERVICE or \\\n                region != s3.REGION:",
+  "new": ":",
+  "note": "storage: the stub takes any service and region"
  }
 ]
