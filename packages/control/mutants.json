@@ -10515,14 +10515,14 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "const gpuCount = o.gpuCount ?? 1;",
-  "new": "const gpuCount = o.gpuCount ?? 2;",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount === undefined ? 2 : o.gpuCount;",
   "note": "the default GPU count"
  },
  {
   "file": "src/start-route.ts",
-  "old": "const chargeTo = o.chargeTo ?? \"member\";",
-  "new": "const chargeTo = o.chargeTo ?? \"team\";",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo === undefined ? \"team\" : o.chargeTo;",
   "note": "the default payer"
  },
  {
@@ -10566,5 +10566,17 @@
   "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
   "new": "...SPEND_HANDLERS,",
   "note": "the start route not wired"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount ?? 1;",
+  "note": "a null GPU count taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo ?? \"member\";",
+  "note": "a null payer taken as omitted"
  }
 ]

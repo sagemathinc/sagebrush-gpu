@@ -117,7 +117,7 @@ test("start: the provider refusing that offer (it made nothing) is noCapacity, r
 
 test("start: the request's shape; and not configured here is unavailable", async () => {
   const s = await student();
-  for (const body of [{}, { gpuType: "nope" }, { gpuType: "L4", gpuCount: 0 }, { gpuType: "L4", gpuCount: 9 }, { gpuType: "L4", gpuCount: 1.5 }, { gpuType: "L4", chargeTo: "org" }, { gpuType: "L4", maxPricePerHour: -1 }, { gpuType: "L4", extra: 1 }]) {
+  for (const body of [{}, { gpuType: "nope" }, { gpuType: "L4", gpuCount: 0 }, { gpuType: "L4", gpuCount: 9 }, { gpuType: "L4", gpuCount: 1.5 }, { gpuType: "L4", chargeTo: "org" }, { gpuType: "L4", gpuCount: null }, { gpuType: "L4", chargeTo: null }, { gpuType: "L4", maxPricePerHour: null }, { gpuType: "L4", maxPricePerHour: -1 }, { gpuType: "L4", extra: 1 }]) {
     const r = await start(s.cookie, body);
     assert.deepEqual([r.res.status, r.json.error?.code], [400, "badRequest"], JSON.stringify(body));
   }

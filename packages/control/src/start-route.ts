@@ -33,16 +33,16 @@ interface StartBody {
   quoteMaxPerHour?: number;
 }
 
-/** StartMachineRequest in its exact shape (only its own keys, each in its range), else a 400. */
+/** StartMachineRequest in its exact shape (only its own keys, each in its range; an omitted one defaults, a null is refused), else a 400. */
 function parse(b: unknown): StartBody {
   const bad = () => new HttpError("badRequest", "the body is { gpuType, gpuCount?, chargeTo?, maxPricePerHour? }");
   if (typeof b !== "object" || b === null || Array.isArray(b) || Object.getPrototypeOf(b) !== Object.prototype) throw bad();
   const o = b as Record<string, unknown>;
   if (!Object.keys(o).every((k) => k === "gpuType" || k === "gpuCount" || k === "chargeTo" || k === "maxPricePerHour")) throw bad();
   if (!isGpuTypeId(o.gpuType)) throw bad();
-  const gpuCount = o.gpuCount ?? 1;
+  const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;
   if (!Number.isSafeInteger(gpuCount) || (gpuCount as number) < 1 || (gpuCount as number) > MAX_GPUS) throw bad();
-  const chargeTo = o.chargeTo ?? "member";
+  const chargeTo = o.chargeTo === undefined ? "member" : o.chargeTo;
   if (chargeTo !== "member" && chargeTo !== "team") throw bad();
   if (o.maxPricePerHour !== undefined && (!Number.isSafeInteger(o.maxPricePerHour) || (o.maxPricePerHour as number) < 0 || (o.maxPricePerHour as number) > SAFE)) throw bad();
   return { gpuType: o.gpuType, gpuCount: gpuCount as number, payer: chargeTo, ...(o.maxPricePerHour !== undefined ? { quoteMaxPerHour: o.maxPricePerHour as number } : {}) };
