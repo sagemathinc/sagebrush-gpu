@@ -184,24 +184,73 @@ function storedPolicy(p: ProjectPolicy): string {
   return JSON.stringify(out);
 }
 
+/** The same reference already credited this organization a different amount (G02-2): nothing is written. */
+export class CreditReferenceConflict extends Error {}
+
 /**
- * Operators add credit to an organization (an invoice or purchase order): never over
- * HTTP. One batch: both balances and the credit event.
+ * A credit reference as typed by an operator, in the one form that is both its key and what is stored: trimmed,
+ * inner whitespace collapsed to single spaces, upper-cased. So "WIRE 7", " wire 7" and "Wire\t 7" are one
+ * reference. Empty after that is no reference.
+ */
+export function normalizeCreditReference(reference: string): string {
+  return reference.trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+/** 0006's opening balance, normalized: written only by that migration, so never an operator's reference. */
+const OPENING_BALANCE_REFERENCE = normalizeCreditReference("opening balance: project budgets before credit accounting");
+
+/**
+ * Operators add credit to an organization (an invoice, a purchase order, a wire): never over HTTP. One batch:
+ * the credit event, then both balances, moved only for this call's own new event. The reference is the
+ * credit's key, once per organization (0039; Codex audit G02-2): the same reference and amount again is a
+ * replay, which credits nothing and returns the organization as it is; the same reference with another amount
+ * throws CreditReferenceConflict. The reference is normalized first (normalizeCreditReference), so case and
+ * spacing typed by hand don't make a second credit.
  */
 export async function addOrgCredit(db: Db, orgId: string, amount: number, reference: string, nowMs: number): Promise<Organization> {
   if (!Number.isSafeInteger(amount) || amount < 1) throw new RangeError("amount must be a positive safe integer");
-  if (typeof reference !== "string" || reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
+  if (typeof reference !== "string") throw new RangeError("reference: 1 to 200 characters");
+  // (the key and the stored form are the same normalized reference, checked after normalizing)
+  reference = normalizeCreditReference(reference);
+  if (reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
+  // Printable ASCII only, once normalized: the same class 0039 demands of every legacy operator reference.
+  // Anything else could make "the same" reference a second key, so a second credit: a control character
+  // (a NUL, which SQLite's text functions stop at; U+0085, whitespace to neither trim() nor \s), a
+  // no-break or zero-width space, a homoglyph, or a lone surrogate (bound to the database as U+FFFD).
+  if (!/^[ -~]+$/.test(reference)) throw new RangeError("reference: printable ASCII only");
+  // (references written by code: 0027's stripe: and manual: credits, 0006's opening balance; typed in
+  // another case they'd be a second key for the same credit)
+  if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw new RangeError("reference: reserved for credits written by code");
   const exists = await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM orgs WHERE id = ?`, [orgId]);
   if (exists[0]?.n !== 1) throw new RangeError("no such organization");
-  await db.batch([
-    { sql: `UPDATE orgs SET unassigned_credit = unassigned_credit + ?, total_credit = total_credit + ? WHERE id = ?`, params: [amount, amount, orgId] },
+  const r = await db.batch(creditStatements(newId("creditEvent"), orgId, amount, reference, nowMs));
+  if (r[0]!.changes !== 1) {
+    const kept = await db.all<{ amount: number }>(`SELECT amount FROM credit_events WHERE kind = 'credit' AND org_id = ? AND reference = ?`, [orgId, reference]);
+    if (kept[0]?.amount !== amount) throw new CreditReferenceConflict("that reference already credited this organization a different amount");
+  }
+  const o = await db.all<OrgRow>(`SELECT ${ORG_COLUMNS} FROM orgs WHERE id = ?`, [orgId]);
+  return toOrg(o[0]!);
+}
+
+/**
+ * addOrgCredit's one batch: the credit event, only if the reference is new for this organization (a racing
+ * replay writes nothing), then both balances, moved only when that insert itself added the event. changes()
+ * is the insert's own count, so an id that happened to name an older event can't move a balance (Codex
+ * review of 3ff5799f, 1). Exported for that test.
+ */
+export function creditStatements(id: string, orgId: string, amount: number, reference: string, nowMs: number): Stmt[] {
+  return [
     {
-      sql: `INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, ?, ?)`,
-      params: [newId("creditEvent"), orgId, amount, reference, nowMs],
+      sql: `INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms)
+            SELECT ?, ?, 'credit', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND org_id = ? AND reference = ?)`,
+      params: [id, orgId, amount, reference, nowMs, orgId, reference],
     },
-  ]);
-  const r = await db.all<OrgRow>(`SELECT ${ORG_COLUMNS} FROM orgs WHERE id = ?`, [orgId]);
-  return toOrg(r[0]!);
+    {
+      sql: `UPDATE orgs SET unassigned_credit = unassigned_credit + ?, total_credit = total_credit + ?
+            WHERE id = ? AND changes() = 1 AND EXISTS (SELECT 1 FROM credit_events WHERE id = ? AND org_id = ? AND reference = ? AND amount = ?)`,
+      params: [amount, amount, orgId, id, orgId, reference, amount],
+    },
+  ];
 }
 
 const creditEventId = () => newId("creditEvent");

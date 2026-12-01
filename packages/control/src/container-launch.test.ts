@@ -1090,7 +1090,7 @@ test("Codex HOLD 1 (r6): a refused create whose error names a malformed id is un
     let made = "";
     rp.launch = async (spec) => {
       made = rp.pod(spec.machineId, "running", spec.name); // (the pod exists, by its name)
-      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, bad, null, null, [made]);
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, bad); // (the only id it names is malformed)
     };
     assert.equal(await launchContainer(env(), req(m)), "unknown", JSON.stringify(bad));
     assert.equal((await launch(m)).outcome, "creating");
@@ -1099,5 +1099,23 @@ test("Codex HOLD 1 (r6): a refused create whose error names a malformed id is un
     assert.equal(await runContainerWatchdog(env()), 1);
     assert.equal((await launch(m)).outcome, "terminated");
     assert.ok(rp.terminated.includes(made) && !rp.pods.has(made), "the pod found by its name is ended");
+  }
+});
+
+test("Codex HOLD 1 (r7): a refusal naming a malformed id beside a valid one ends the valid one by its id (in either order), never leaving it running", async () => {
+  for (const order of ["blank-first", "valid-first"] as const) {
+    const m = await machine();
+    let made = "";
+    rp.launch = async () => {
+      made = rp.pod("renamed"); // (renamed: no list finds it by the launch's name; only its id ends it)
+      const ids = order === "blank-first" ? [" ", made] : [made, " "];
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, ids[0]!, null, null, ids.slice(1));
+    };
+    assert.equal(await launchContainer(env(), req(m)), "abandoned", order);
+    assert.ok(rp.terminated.includes(made), `${order}: the valid id is ended`);
+    // the launch never reads terminated while that pod runs
+    w.clock.t += CREATE_DEADLINE_MS;
+    await runContainerWatchdog(env());
+    if ((await launch(m)).outcome === "terminated") assert.ok(!rp.pods.has(made), `${order}: terminated only with the pod gone`);
   }
 });
