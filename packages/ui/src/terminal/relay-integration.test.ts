@@ -142,7 +142,7 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   const nonce = Math.random().toString(16).slice(2, 10).toUpperCase();
   const start = `STR${nonce}T`;
   const mark = `END${nonce}D`;
-  p.type(`printf 'S%sT' TR${nonce}; head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND${nonce}\r`);
+  p.type(`{ set +x; } 2>/dev/null; printf 'S%sT' TR${nonce}; head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND${nonce}\r`);
   await p.until("the end of the large output", () => p.text.includes(mark), 60_000);
   // Between the marks: exactly n A's and the line end printf writes before the end mark (CR LF where the PTY
   // maps newlines), escape sequences removed (the shell emits none while the command runs, but a host's
@@ -154,7 +154,7 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   await new Promise((r) => setTimeout(r, 200)); // (anything a relay repeated after the end mark arrives too)
   assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
   assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark");
-  const payload = p.text.slice(from + start.length, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const payload = p.text.slice(from + start.length, end).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[0-~]/g, "");
   const body = payload.replace(/\r?\n$/, "");
   assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
   assert.equal(body.length, n, "the payload's length");
