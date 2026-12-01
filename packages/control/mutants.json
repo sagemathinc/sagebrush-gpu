@@ -8474,6 +8474,106 @@
   "note": "a team's allocation without its write-time guard"
  },
  {
+  "file": "src/projects.ts",
+  "old": "            SELECT ?, ?, 'credit', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND org_id = ? AND reference = ?)`,\n      params: [id, orgId, amount, reference, nowMs, orgId, reference],",
+  "new": "            SELECT ?, ?, 'credit', ?, ?, ? WHERE ? IS NOT NULL AND ? IS NOT NULL`,\n      params: [id, orgId, amount, reference, nowMs, orgId, reference],"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "    if (kept[0]?.amount !== amount) throw new CreditReferenceConflict(",
+  "new": "    if (false) throw new CreditReferenceConflict("
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "BEGIN SELECT RAISE(ABORT, 'a credit reference is used once per organization'); END;",
+  "new": "BEGIN SELECT 1; END;"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": "| 0039_credit_reference_once.sql |",
+  "new": "| 0039 |"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "  reference = normalizeCreditReference(reference);\n",
+  "new": ""
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "return reference.trim().replace(/\\s+/g, \" \").toUpperCase();",
+  "new": "return reference.trim().replace(/\\s+/g, \" \");"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "return reference.trim().replace(/\\s+/g, \" \").toUpperCase();",
+  "new": "return reference.replace(/\\s+/g, \" \").toUpperCase();"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "return reference.trim().replace(/\\s+/g, \" \").toUpperCase();",
+  "new": "return reference.trim().toUpperCase();"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "  THEN json('refused: an organization would have two credits with one reference')",
+  "new": "  THEN NULL",
+  "note": "no collision guard"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "  THEN json('refused: a credit reference has a character outside printable ASCII')",
+  "new": "  THEN NULL",
+  "note": "no non-ASCII guard"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "  THEN json('refused: a credit reference is empty once normalized')",
+  "new": "  THEN NULL",
+  "note": "no empty guard"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "new": "",
+  "note": "stored references not normalized (the TESTS H1 repro)"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "new": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "note": "reserved stripe:/manual: references normalized too"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "new": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "note": "0006's opening balance normalized too"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "new": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), char(11)), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "note": "vertical tab not treated as whitespace"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "UPDATE credit_events SET reference = upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "new": "UPDATE credit_events SET reference = (trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')))\n  WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting' AND reference <> upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')));\n",
+  "note": "no upper-casing in SQL"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "CREATE TRIGGER credit_events_immutable BEFORE UPDATE ON credit_events\nBEGIN\n  SELECT RAISE(ABORT, 'credit events are never updated');\nEND;\n",
+  "new": "",
+  "note": "the immutability trigger not put back"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "  if (!/^[ -~]+$/.test(reference)) throw new RangeError(\"reference: printable ASCII only\");\n",
+  "new": "",
+  "note": "a non-ASCII or control character accepted in a new reference"
+ },
+ {
   "file": "src/sweep.ts",
   "old": "\n       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;",
   "new": "`;",
@@ -9002,6 +9102,60 @@
   "note": "the rule never demands the positive-key guard"
  },
  {
+  "file": "src/testing/kept-rows.ts",
+  "old": ", \"org_id, reference\": \"credit_events_reference_once\" },",
+  "new": " },",
+  "note": "0039's credit key left uncovered: the rule would demand a second guard (its own trigger already refuses it)"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw",
+  "new": "if (/^(STRIPE|MANUAL):/.test(reference)) throw",
+  "note": "the opening balance's reference typed by an operator"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw",
+  "new": "if (reference === OPENING_BALANCE_REFERENCE) throw",
+  "note": "a reserved prefix typed by an operator"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "  THEN json('refused: a credit reference would take a reserved prefix, or the opening balance''s text, once normalized')",
+  "new": "  THEN NULL",
+  "note": "0039 normalizes into a reserved prefix"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "lower(substr(ltrim(reference, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), 1, 7))",
+  "new": "lower(substr(ltrim(reference, ' '), 1, 7))",
+  "note": "0039's reserved check misses a tab-led one"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "      OR upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
+  "new": "      OR 0))",
+  "note": "0039 keeps a legacy operator credit under the opening balance's text"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "WHERE id = ? AND changes() = 1 AND EXISTS",
+  "new": "WHERE id = ? AND EXISTS",
+  "note": "a replay whose id names an existing event moves the balances"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
+  "new": "))",
+  "note": "the preflight misses the opening balance's text"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND CASE WHEN substr(d.reference, 1, 7) IN ('stripe:', 'manual:') OR d.reference = 'opening balance: project budgets before credit accounting' THEN d.reference ELSE upper(trim(d.reference)) END = CASE WHEN substr(c.reference, 1, 7) IN ('stripe:', 'manual:') OR c.reference = 'opening balance: project budgets before credit accounting' THEN c.reference ELSE upper(trim(c.reference)) END))`",
+  "new": ")`",
+  "note": "the preflight misses one organization's reference twice"
+ },
+ {
   "file": "src/testing/sqlite.ts",
   "old": "  const raw = new DatabaseSync(\":memory:\", { limits: { variableNumber: D1_MAX_VARIABLES, ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
   "new": "  const raw = new DatabaseSync(\":memory:\", { limits: { ...(o.longPatterns ? {} : { likePatternLength: D1_MAX_PATTERN_BYTES }) } });",
@@ -9026,6 +9180,18 @@
   "note": "a launch ended before enroll leaves its machine starting"
  },
  {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:') OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
+  "new": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
+  "note": "the preflight misses a reserved prefix in another case"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND CASE WHEN substr(d.reference, 1, 7) IN ('stripe:', 'manual:') OR d.reference = 'opening balance: project budgets before credit accounting' THEN d.reference ELSE upper(trim(d.reference)) END = CASE WHEN substr(c.reference, 1, 7) IN ('stripe:', 'manual:') OR c.reference = 'opening balance: project budgets before credit accounting' THEN c.reference ELSE upper(trim(c.reference)) END))`",
+  "new": " OR EXISTS (SELECT 1 FROM credit_events d WHERE d.kind = 'credit' AND d.org_id = c.org_id AND d.id <> c.id AND d.reference = c.reference))`",
+  "note": "the preflight's duplicates keyed raw, not as 0039 keys them"
+ },
+ {
   "file": "src/sweep.ts",
   "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
   "new": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
@@ -9036,6 +9202,30 @@
   "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
   "new": "    void ([",
   "note": "the back-off runs from the claim, not the request"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "  WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND instr(CAST(reference AS BLOB), x'00') > 0)\n  THEN json('refused: a credit reference has a NUL')\n",
+  "new": "",
+  "note": "0039 lets a NUL through behind a reserved prefix"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": "AND (instr(CAST(c.reference AS BLOB), x'00') > 0 OR (substr(c.reference, 1, 7) NOT IN",
+  "new": "AND ((substr(c.reference, 1, 7) NOT IN",
+  "note": "the preflight misses a NUL behind a reserved prefix"
+ },
+ {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "CREATE UNIQUE INDEX credit_events_by_org_reference ON credit_events (org_id, reference) WHERE kind = 'credit';\n",
+  "new": "",
+  "note": "the key's unique index not created (the trigger alone would still refuse)"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "'credit', ?, 'DEMO SEED', ?)",
+  "new": "'credit', ?, 'demo seed', ?)",
+  "note": "the seed's credit reference not in normalized form, so an operator's credit with it is a second credit"
  },
  {
   "file": "src/snapshots.ts",
@@ -10428,6 +10618,12 @@
   "old": "[machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],",
   "new": "[machineId, incarnation, machineId, incarnation, nowMs],",
   "note": "a repeat whose save the agent closed just before refused"
+ },
+ {
+  "file": "src/projects.ts",
+  "old": "if (!/^[ -~]+$/.test(reference))",
+  "new": "if (!/^[ -\\u00ff]+$/.test(reference))",
+  "note": "Latin-1 accepted in a reference"
  },
  {
   "file": "src/container.ts",

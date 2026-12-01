@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DEFAULT_POLICY, isId, newId, type Organization, type Project } from "@sbgpu/api";
 import type { DatabaseSync } from "node:sqlite";
 import { sqliteDb } from "./testing/sqlite.ts";
-import { PROJECTS_PAGE_SIZE, addOrgCredit } from "./projects.ts";
+import { CreditReferenceConflict, PROJECTS_PAGE_SIZE, addOrgCredit, creditStatements, normalizeCreditReference } from "./projects.ts";
 import { stmt } from "./db.ts";
 import { T0, addMember, call, code, person, signIn, world, type World } from "./testing/world.ts";
 
@@ -49,6 +50,244 @@ async function audit(db: World["db"]) {
 
 const create = (w: World, cookie: string, body: Record<string, unknown>) =>
   call(w, "POST", `/v1/orgs/${w.orgId}/projects`, { cookie, body: { name: "P", startsAt: START, endsAt: END, budget: 0, ...body } });
+
+test("G02-2: an operator credit is keyed by its reference, once per organization; a replay credits nothing", async () => {
+  const w = await world({ budget: 0 });
+  const events = async () => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM credit_events WHERE kind = 'credit'`))[0]!.n;
+  // the audit's repro: the same $5,000 for the same wire, twice
+  const first = await addOrgCredit(w.db, w.orgId, 5_000_000_000, "WIRE-2026-001", T0);
+  const again = await addOrgCredit(w.db, w.orgId, 5_000_000_000, "WIRE-2026-001", T0 + 1);
+  assert.deepEqual([again.unassignedCredit, again.totalCredit], [first.unassignedCredit, first.totalCredit]);
+  assert.deepEqual(await orgRow(w), { u: 5_000_000_000, t: 5_000_000_000 }, "not $10,000");
+  assert.equal(await events(), 1);
+  // the same reference with another amount: refused, nothing written
+  await assert.rejects(addOrgCredit(w.db, w.orgId, 4_000_000_000, "WIRE-2026-001", T0 + 2), CreditReferenceConflict);
+  assert.deepEqual(await orgRow(w), { u: 5_000_000_000, t: 5_000_000_000 });
+  assert.equal(await events(), 1);
+  // typed by hand: case and spacing make no second credit (one reference, stored normalized)
+  for (const typed of ["wire-2026-001", " WIRE-2026-001 ", "Wire-2026-001\t"]) {
+    const o = await addOrgCredit(w.db, w.orgId, 5_000_000_000, typed, T0 + 3);
+    assert.equal(o.unassignedCredit, 5_000_000_000, JSON.stringify(typed));
+  }
+  await assert.rejects(addOrgCredit(w.db, w.orgId, 1, "  wire-2026-001", T0 + 3), CreditReferenceConflict, "another amount, typed differently");
+  assert.equal(await events(), 1);
+  await addOrgCredit(w.db, w.orgId, 1, "WIRE-2026-002", T0 + 3);
+  assert.equal(await events(), 2);
+  // two racing calls with one new reference: one credit
+  await Promise.all([addOrgCredit(w.db, w.orgId, 7, "PO 9", T0 + 4), addOrgCredit(w.db, w.orgId, 7, "PO 9", T0 + 4)]);
+  assert.deepEqual(await orgRow(w), { u: 5_000_000_008, t: 5_000_000_008 });
+  assert.equal(await events(), 3);
+});
+
+test("credit references are normalized: trimmed, inner whitespace collapsed, upper-cased; empty after that is refused", async () => {
+  const w = await world({ budget: 0 });
+  await addOrgCredit(w.db, w.orgId, 3, "  po   77\n  extra ", T0);
+  const stored = await w.db.all<{ reference: string }>(`SELECT reference FROM credit_events WHERE kind = 'credit'`);
+  assert.deepEqual(stored.map((r) => r.reference), ["PO 77 EXTRA"], "the stored form is the key");
+  await addOrgCredit(w.db, w.orgId, 3, "PO 77 extra", T0 + 1);
+  assert.deepEqual(await orgRow(w), { u: 3, t: 3 }, "the same reference: a replay");
+  for (const blank of [" ", "\t\n", "   "]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, blank, T0), RangeError, JSON.stringify(blank));
+  // the length is checked after normalizing: 200 characters plus padding is allowed, 201 is not
+  await addOrgCredit(w.db, w.orgId, 1, `  ${"a".repeat(200)}  `, T0 + 2);
+  await assert.rejects(addOrgCredit(w.db, w.orgId, 1, "b".repeat(201), T0), RangeError);
+});
+
+test("G02-2: the database refuses a second credit with one reference, a REPLACE of the kept one included", async () => {
+  const w = await world({ budget: 0 });
+  await addOrgCredit(w.db, w.orgId, 100, "INV-7", T0);
+  const raw = (sql: string) => w.db.run(sql, [newId("creditEvent"), w.orgId, T0]);
+  await assert.rejects(raw(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 100, 'INV-7', ?)`), /once per organization/);
+  await assert.rejects(raw(`INSERT OR REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 999, 'INV-7', ?)`), /once per organization/);
+  const kept = await w.db.all<{ amount: number }>(`SELECT amount FROM credit_events WHERE reference = 'INV-7'`);
+  assert.deepEqual(kept.map((k) => k.amount), [100], "the kept credit is still there, unchanged");
+});
+
+test("G02-2: the migration refuses a database where one organization already has two credits with one reference", () => {
+  assert.throws(
+    () =>
+      sqliteDb({
+        upgrade: {
+          at: "0039",
+          seed(raw) {
+            raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES ('org_aaaaaaaaaaaaaaaaaaaa', 'Old', 'resold', 0, 0)`).run();
+            for (const id of ["cre_1", "cre_2"]) raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, 'org_aaaaaaaaaaaaaaaaaaaa', 'credit', 5, 'WIRE-1', 0)`).run(id);
+          },
+        },
+      }),
+    /malformed JSON/,
+  );
+});
+
+/** A database at 0039 over credits stored before it: each [org, amount, reference], the org's balances their sum. */
+function creditsBefore0039(credits: readonly (readonly [string, number, string])[]) {
+  return sqliteDb({
+    upgrade: {
+      at: "0039",
+      seed(raw) {
+        for (const org of new Set(credits.map(([o]) => o))) {
+          const sum = credits.filter(([o]) => o === org).reduce((a, [, n]) => a + n, 0);
+          raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, unassigned_credit, total_credit, created_ms) VALUES (?, 'Old', 'resold', 0, ?, ?, 0)`).run(org, sum, sum);
+        }
+        for (const [i, [org, amount, reference]] of credits.entries()) {
+          // (a stripe: credit is written with its org payment, as 0027 requires: its transaction and its payment first)
+          if (reference.startsWith("stripe:")) {
+            const key = reference.slice(7);
+            raw.prepare(`INSERT INTO org_payment_txns (txn_id, org_id, stripe_key, amount, fee, created_ms) VALUES (?, ?, ?, ?, 0, 0)`).run(`txn_old${i}`, org, key, amount);
+            raw.prepare(`INSERT INTO org_payments (org_id, kind, stripe_key, gross, fee, credit, via, created_ms) VALUES (?, ?, ?, ?, 0, ?, 'event', 0)`).run(org, key.startsWith("pi_") ? "card_credit" : "invoice_credit", key, amount, amount);
+          }
+          raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, ?, 0)`).run(`cre_old${i}`, org, amount, reference);
+        }
+      },
+    },
+  });
+}
+const ORG_A = "org_aaaaaaaaaaaaaaaaaaaa";
+const ORG_B = "org_bbbbbbbbbbbbbbbbbbbb";
+
+test("G02-2 upgrade: 0039 normalizes the credit references already stored, so typing one again is a replay, not a second credit", async () => {
+  const db = creditsBefore0039([
+    [ORG_A, 5_000_000_000, " wire\t 7 "],
+    [ORG_A, 3, "stripe:in_lower"],
+    [ORG_B, 5_000_000_000, "wire 7"],
+  ]);
+  const refs = await db.all<{ id: string; reference: string }>(`SELECT id, reference FROM credit_events ORDER BY id`);
+  assert.deepEqual(refs.map((r) => r.reference), ["WIRE 7", "stripe:in_lower", "WIRE 7"], "operators' normalized; a reserved one kept exactly; another org may share one");
+  const o = await addOrgCredit(db, ORG_A, 5_000_000_000, "WIRE 7", T0);
+  assert.equal(o.totalCredit, 5_000_000_003, "a replay: $5,000 once, not $10,000");
+  assert.equal(o.unassignedCredit, 5_000_000_003);
+  await assert.rejects(addOrgCredit(db, ORG_A, 1, "wire 7", T0), CreditReferenceConflict);
+  assert.equal((await db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 3);
+  // and the events are append-only again afterwards
+  assert.throws(() => db.raw.prepare(`UPDATE credit_events SET reference = 'X' WHERE id = 'cre_old0'`).run(), /never updated/);
+});
+
+test("G02-2 upgrade: 0039's SQL normalization is normalizeCreditReference's, over ASCII references", () => {
+  const typed = ["inv-1", " PO\t77 \n", "a\u000bb\fc\rd", "  Wire   2026 - 001  ", "x", "Mixed Case\t\t\tTabs", " ".repeat(98) + "z" + "\t".repeat(98) + "y", "~!@#$%^&*()_+{}|:\"<>?`-=[]\;',./"];
+  const db = creditsBefore0039(typed.map((t, i) => [`org_${String(i).padStart(20, "c")}`, 1, t] as const));
+  const stored = db.raw.prepare(`SELECT reference FROM credit_events ORDER BY id`).all().map((r) => r.reference);
+  assert.deepEqual(stored, typed.map(normalizeCreditReference));
+});
+
+test("G02-2 upgrade: 0039 refuses, for a human, references that would collide once normalized, or that it can't normalize exactly", () => {
+  const refused = (credits: readonly (readonly [string, number, string])[]) => assert.throws(() => creditsBefore0039(credits), /malformed JSON/, JSON.stringify(credits));
+  refused([[ORG_A, 5, "WIRE 7"], [ORG_A, 5, " wire  7"]]);
+  refused([[ORG_A, 5, "wire\t7"], [ORG_A, 9, "Wire 7 "]]);
+  refused([[ORG_A, 5, "WIRE 7"]]);
+  refused([[ORG_A, 5, "café"]]);
+  refused([[ORG_A, 5, "inv\u00011"]]);
+  refused([[ORG_A, 5, " \t\n "]]);
+  // a NUL: GLOB and SQLite's text functions stop at it, so the tail (here a non-ASCII é) is checked on the bytes
+  refused([[ORG_A, 5_000_000_000, "ab\u0000\u00e9"]]);
+  refused([[ORG_A, 5, "WIRE\u0000"]]);
+  // a NUL behind a code-written prefix too (a payment credits stripe:pi_7; a legacy operator credit adds
+  // stripe:pi_7, a NUL and more): no writer puts one there, and the prefix checks can't see past it
+  refused([[ORG_A, 5, "stripe:pi_7"], [ORG_A, 5, "stripe:pi_7\u0000x"]]);
+  // the same two in different organizations are fine
+  creditsBefore0039([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
+});
+
+test("G02-2: a reference written only by code (stripe:, manual:, 0006's opening balance) is refused when an operator types it, in any case", async () => {
+  const w = await world({ budget: 0 });
+  for (const ref of ["stripe:pi_1", " Manual:PO 1", "STRIPE:IN_1", "opening balance: project budgets before credit accounting", " Opening  Balance: project budgets before credit accounting"]) {
+    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /reserved for credits written by code/, JSON.stringify(ref));
+  }
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+  // a reference that only mentions one is an operator's
+  assert.equal((await addOrgCredit(w.db, w.orgId, 1, "PO stripe:1", T0)).totalCredit, 1);
+});
+
+test("G02-2 upgrade: an operator credit stored before 0039 under the opening balance's reference can't be credited again", async () => {
+  const OPENING = "opening balance: project budgets before credit accounting";
+  // (in another case or spacing, 0039 refuses it: once normalized it would be a second opening-balance key)
+  for (const typed of [OPENING.toUpperCase(), " Opening  balance: project budgets before credit accounting\t"]) {
+    assert.throws(() => creditsBefore0039([[ORG_A, 5, typed]]), /malformed JSON/, JSON.stringify(typed));
+  }
+  const db = creditsBefore0039([[ORG_A, 5_000_000_000, OPENING]]);
+  await assert.rejects(addOrgCredit(db, ORG_A, 5_000_000_000, OPENING, T0), /reserved/);
+  const o = await db.all<{ t: number }>(`SELECT total_credit AS t FROM orgs WHERE id = ?`, [ORG_A]);
+  assert.deepEqual(o.map((r) => r.t), [5_000_000_000], "$5,000 once, not $10,000");
+  assert.equal((await db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 1);
+});
+
+test("G02-2: a replay or a conflict moves no balance even when its new event id names an existing event", async () => {
+  const w = await world({ budget: 0 });
+  const id = newId("creditEvent");
+  await w.db.batch(creditStatements(id, w.orgId, 5, "WIRE 7", T0));
+  assert.deepEqual(await orgRow(w), { u: 5, t: 5 });
+  // the same id again: a replay, then another amount
+  for (const amount of [5, 9]) {
+    const r = await w.db.batch(creditStatements(id, w.orgId, amount, "WIRE 7", T0 + 1));
+    assert.deepEqual(r.map((x) => x.changes), [0, 0], String(amount));
+  }
+  assert.deepEqual(await orgRow(w), { u: 5, t: 5 }, "still $5, not $10 or $19");
+  const ev = await w.db.all<{ amount: number }>(`SELECT amount FROM credit_events WHERE kind = 'credit'`);
+  assert.deepEqual(ev.map((e) => e.amount), [5]);
+});
+
+test("G02-2: a reference with a lone surrogate, or any non-ASCII character, is refused, so two different ones can't become one key", async () => {
+  const w = await world({ budget: 0 });
+  for (const ref of ["PO-\uD800", "PO-\uD801", "\uDC00PO", "PO-\u{1F600}"]) await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /printable ASCII only/, JSON.stringify(ref));
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+});
+
+test("G02-2 upgrade: 0039 refuses an operator reference that would take a reserved prefix once normalized, and changes nothing", () => {
+  for (const ref of [" stripe:pi_7", "\tmanual:PO 1 ", "\n Stripe:in_1"]) {
+    assert.throws(() => creditsBefore0039([[ORG_A, 5, ref]]), /malformed JSON/, JSON.stringify(ref));
+  }
+  // one whose prefix only looks close stays an operator's, normalized
+  const db = creditsBefore0039([[ORG_A, 5, " stripe :pi_7"]]);
+  assert.deepEqual(db.raw.prepare(`SELECT reference FROM credit_events`).all().map((r) => r.reference), ["STRIPE :PI_7"]);
+});
+
+test("PROD-CHECKLIST: 0039's preflight is nonzero for each legacy set 0039 would change or refuse, a NUL included, and zero for a clean one", () => {
+  const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0039_"));
+  const sql = /`(SELECT count\(\*\) FROM credit_events[^`]*)`/.exec(row ?? "")?.[1];
+  assert.ok(sql, "the 0039 row has its preflight");
+  const count = (...references: string[]) => {
+    let n = -1;
+    try {
+      sqliteDb({
+        upgrade: {
+          at: "0039",
+          seed(raw) {
+            raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Old', 'resold', 0, 0)`).run(ORG_A);
+            // (a reserved prefix in another case can't be inserted since 0027: such a row would predate its
+            // trigger, so the trigger is lifted for the seed and put back as it was)
+            const trigger = (raw.prepare(`SELECT sql FROM sqlite_master WHERE name = 'credit_events_reserved_reference'`).get() as { sql: string }).sql;
+            raw.exec(`DROP TRIGGER credit_events_reserved_reference`);
+            for (const [i, reference] of references.entries()) {
+              raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', 5, ?, 0)`).run(`cre_old${i}`, ORG_A, reference);
+            }
+            raw.exec(trigger);
+            n = Number((raw.prepare(sql!).get() as Record<string, unknown>)["count(*)"]);
+          },
+        },
+      });
+    } catch {
+      // (0039 refusing it afterwards is the migration's business; the count is the preflight's)
+    }
+    return n;
+  };
+  for (const ref of ["WIRE\u0000", "ab\u0000\u00e9", " wire 7", "café", "a  b", " stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
+  for (const ref of ["WIRE 7", "PO-1"]) assert.equal(count(ref), 0, JSON.stringify(ref));
+  // in normalized form, but refused by 0039 all the same: the opening balance's text, and one reference twice
+  assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
+  assert.equal(count("WIRE 7", "WIRE 7"), 2);
+  assert.equal(count("WIRE 7", "WIRE 8"), 0);
+  // a NUL behind a reserved prefix
+  assert.equal(count("stripe:pi_7\u0000x"), 1);
+  // the opening balance's own text twice (0006's row and an operator's, before 0039), and one reference
+  // differing only in case or spacing: both refused by 0039's duplicate check
+  const opening = "opening balance: project budgets before credit accounting";
+  assert.equal(count(opening, opening), 2);
+  assert.equal(count(" wire 7", "WIRE 7"), 2);
+  // a pair that differs in inner whitespace only: the tab row is counted by the character arm, so nonzero
+  assert.ok(count("WIRE\t7", "WIRE 7") >= 1);
+  assert.ok(count("WIRE  7", "WIRE 7") >= 1);
+  assert.equal(count(opening), 0);
+  // and a reserved prefix in another case, which only code writes, in its lower-case form
+  for (const ref of ["STRIPE:PI_7", "MANUAL:OLD", "Stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
+});
 
 test("addOrgCredit: operators add credit, recorded; refused without a valid amount, reference or org", async () => {
   const w = await world({ budget: 0 });
@@ -426,4 +665,19 @@ test("0006 refuses budgets that add up past the safe range, before changing anyt
   } } });
   const t = db.raw.prepare(`SELECT id, total_credit AS t FROM orgs ORDER BY t`).all().map((x) => ({ ...x }));
   assert.deepEqual(t.map((x) => x.t), [MAX, MAX]);
+});
+
+test("G02-2: a reference is printable ASCII once normalized: a control character (a NUL above all), a no-break or zero-width space or a homoglyph is refused on write, so no reference can hide a tail or pose as another", async () => {
+  const w = await world({ budget: 0 });
+  // controls (C0, DEL, C1 with U+0085), a zero-width space, a Cyrillic homoglyph of WIRE 7, and a non-ASCII letter
+  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB", "WIRE\u00857", "\u0085", "A\u0080B", "A\u009fB", "WIRE\u200b7", "WIR\u0415 7", "café"]) {
+    await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /printable ASCII only/, JSON.stringify(ref));
+  }
+  assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
+  // tabs and newlines are whitespace, collapsed before the check: still a reference
+  assert.equal((await addOrgCredit(w.db, w.orgId, 1, "A\tB\nC", T0)).totalCredit, 1);
+  // and the Unicode spaces \s knows (no-break, line separator, ideographic) are collapsed to one space too: the
+  // same key as WIRE 7, so a replay, not a second credit
+  await addOrgCredit(w.db, w.orgId, 5, "WIRE 7", T0);
+  for (const ref of ["WIRE\u00a07", "WIRE\u20287", "WIRE\u30007"]) assert.equal((await addOrgCredit(w.db, w.orgId, 5, ref, T0)).totalCredit, 6, JSON.stringify(ref));
 });

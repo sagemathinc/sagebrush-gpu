@@ -9,6 +9,7 @@ import { entrySplit, idKind, minuteCharge, minuteStart, type Offer } from "@sbgp
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, type D1Like, type Db } from "../db.ts";
 import { admitStart } from "../start.ts";
+import { addOrgCredit } from "../projects.ts";
 import { sqliteDb } from "../testing/sqlite.ts";
 import { stmt } from "../db.ts";
 import { closeAccrual, openAccrual } from "../ledger.ts";
@@ -86,6 +87,10 @@ async function check(db: Db) {
   assert.equal(start.ok, true, JSON.stringify(start));
   // (a new start's rate is the org's 30%, as the ledger will bill it)
   assert.deepEqual(start.ok && start.rate, { providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: 3000 });
+  // (the seed's credit reference is stored normalized, so an operator's credit with it is a replay)
+  await addOrgCredit(db, DEMO.orgId, 5_000_000_000, " demo  seed", now);
+  assert.deepEqual({ ...(await db.all<{ total_credit: number; unassigned_credit: number }>(`SELECT total_credit, unassigned_credit FROM orgs WHERE id = ?`, [DEMO.orgId]))[0]! }, { total_credit: 5_000_000_000, unassigned_credit: 3_000_000_000 });
+  assert.deepEqual((await db.all<{ reference: string }>(`SELECT reference FROM credit_events WHERE org_id = ? AND kind = 'credit'`, [DEMO.orgId])).map((r) => r.reference), ["DEMO SEED"]);
   // Codex HOLD 2 (r7): a demo seeded before its policy existed (the default '{}') gets DEMO_POLICY on
   // the next run; a policy changed since is left as it is
   const policyNow = async () => (await db.all<{ policy_json: string }>(`SELECT policy_json FROM projects WHERE id = ?`, [DEMO.projectId]))[0]!.policy_json;
