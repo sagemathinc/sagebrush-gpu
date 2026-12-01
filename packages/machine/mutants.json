@@ -3481,7 +3481,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if len(buf) > LINE_MAX:\n            raise ProvisionError(\"enroll-line\")\n",
+  "old": "        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n            raise ProvisionError(\"enroll-line\")\n",
   "new": "",
   "note": "provisioning: a line read without bound"
  },
@@ -3781,8 +3781,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if len(buf) > LINE_MAX:\n",
-  "new": "        if len(buf) > LINE_MAX + 1:\n",
+  "old": "        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n",
+  "new": "        if len(buf) > LINE_MAX + 1:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n",
   "note": "provisioning: a line one byte past its bound accepted"
  },
  {
@@ -3874,5 +3874,17 @@
   "old": "            if fields[0] == b\"Z\":\n                continue\n",
   "new": "",
   "note": "provisioning: zombies counted as member processes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    except BaseException:\n        stream.close()  # (no reader will own it: the pipe is closed here, and the caller stops the daemon)\n        raise",
+  "new": "    except BaseException:\n        raise",
+  "note": "provisioning: a reader that cannot start leaves the pipe open"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n            raise ProvisionError(\"enroll-line\")\n        if chunk == b\"\\n\":\n            return buf",
+  "new": "        if chunk == b\"\\n\":\n            return buf\n        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)\n            raise ProvisionError(\"enroll-line\")",
+  "note": "provisioning: a newline-ended line one byte past its bound accepted"
  }
 ]

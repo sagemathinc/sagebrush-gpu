@@ -563,6 +563,26 @@ class TestGate(unittest.TestCase):
         g.admit()
 
 
+class TestLineBound(Base):
+    """SEC #155 H4: LINE_MAX bytes in all, the newline included."""
+
+    def enrolled_line(self, size):
+        head = '{"event":"enrolled","remote_id":"r1","pad":"'
+        line = head + "x" * (size - len(head) - 3) + '"}\n'
+        self.assertEqual(len(line.encode()), size)
+        return line
+
+    def test_a_line_of_exactly_line_max_is_taken(self):
+        self.script([{"raw": self.enrolled_line(P.LINE_MAX)}])
+        self.assertEqual(self.provision()[1], "r1")
+
+    def test_a_line_one_past_line_max_is_refused(self):
+        self.script([{"raw": self.enrolled_line(P.LINE_MAX + 1)}])
+        with self.assertRaises(P.ProvisionError) as e:
+            self.provision()
+        self.assertEqual(e.exception.outcome, "enroll-line")
+
+
 class TestLifecycleEdges(Base):
     """Codex #155 (at 9e78a94f) findings 1-4.  Every sweep here is a fake scan and, where it would kill, a fake kill."""
 
@@ -707,6 +727,24 @@ class TestLifecycleEdges(Base):
         self.assertIsNone(P._run_bounded(lingering, {}, 1024, 0.5, sweep=swept.append))
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(len(swept), 1)
+
+    def test_a_real_reader_that_cannot_start_closes_the_pipe(self):
+        """SEC #155 H3: the real _discard, its thread unable to start: the daemon's stdout is closed (no reader owns
+        it), the daemon is stopped, nothing is acked."""
+        import threading
+        procs = []
+
+        def popen(argv, **kw):
+            p = subprocess.Popen(argv, **kw)
+            procs.append(p)
+            return p
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                self.provision(popen=popen)
+        p, = procs
+        self.assertTrue(p.stdout is None or p.stdout.closed)
+        self.assertIsNotNone(p.returncode)
+        self.assertEqual(self.reported, [])
 
     def test_a_reader_that_cannot_start_stops_the_daemon_and_acks_nothing(self):
         """4: the reader thread starts before the ack, inside the cleanup."""

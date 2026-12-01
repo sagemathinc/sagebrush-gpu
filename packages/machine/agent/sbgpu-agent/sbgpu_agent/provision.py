@@ -217,10 +217,10 @@ def read_line(stream, deadline, clock=time.monotonic, exited=None):
         if not chunk:
             return None if not buf else buf
         buf += chunk
+        if len(buf) > LINE_MAX:  # (before the newline's return: LINE_MAX bytes in all, the newline included)
+            raise ProvisionError("enroll-line")
         if chunk == b"\n":
             return buf
-        if len(buf) > LINE_MAX:
-            raise ProvisionError("enroll-line")
 
 
 def wait_enrolled(proc, timeout=ENROLL_TIMEOUT_S, clock=time.monotonic):
@@ -372,7 +372,7 @@ def _discard(proc):
     """Reads and drops the daemon's later output, so a full pipe never blocks it.  The reading thread owns the pipe
     from here on (proc.stdout becomes None) and closes it at EOF, so its fd number is never read after reuse."""
     import threading
-    stream, proc.stdout = proc.stdout, None
+    stream = proc.stdout
 
     def run():
         try:
@@ -382,7 +382,12 @@ def _discard(proc):
             pass
         finally:
             stream.close()
-    threading.Thread(target=run, daemon=True).start()
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except BaseException:
+        stream.close()  # (no reader will own it: the pipe is closed here, and the caller stops the daemon)
+        raise
+    proc.stdout = None
 
 
 def provision(member, fetch_token, report_remote, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH,
