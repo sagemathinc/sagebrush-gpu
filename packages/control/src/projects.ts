@@ -217,7 +217,8 @@ export async function addOrgCredit(db: Db, orgId: string, amount: number, refere
   if (reference.length < 1 || reference.length > MAX_CREDIT_REFERENCE_LENGTH) throw new RangeError("reference: 1 to 200 characters");
   // (no control character: a NUL in particular, which SQLite's text functions stop at, so the
   // database could not compare or check what follows it)
-  if (/[\u0000-\u001f\u007f]/.test(reference)) throw new RangeError("reference: no control characters");
+  // (C1 controls too: U+0085 is whitespace to neither trim() nor \s, so "WIRE\u00857" would be a second key)
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(reference)) throw new RangeError("reference: no control characters");
   // (references written by code: 0027's stripe: and manual: credits, 0006's opening balance; typed in
   // another case they'd be a second key for the same credit)
   if (/^(STRIPE|MANUAL):/.test(reference) || reference === OPENING_BALANCE_REFERENCE) throw new RangeError("reference: reserved for credits written by code");

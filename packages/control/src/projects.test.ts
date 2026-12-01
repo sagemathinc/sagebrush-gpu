@@ -673,7 +673,7 @@ test("0006 refuses budgets that add up past the safe range, before changing anyt
 
 test("G02-2: a reference with a control character (a NUL above all) is refused on write, so no new reference can hide a tail from the database", async () => {
   const w = await world({ budget: 0 });
-  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB"]) {
+  for (const ref of ["AB\u0000É", "WIRE\u0000", "A\u0001B", "A\u007fB", "WIRE\u00857", "\u0085", "A\u0080B", "A\u009fB"]) {
     await assert.rejects(addOrgCredit(w.db, w.orgId, 1, ref, T0), /no control characters/, JSON.stringify(ref));
   }
   assert.equal((await w.db.all(`SELECT 1 FROM credit_events WHERE kind = 'credit'`)).length, 0);
