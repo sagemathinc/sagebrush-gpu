@@ -63,6 +63,14 @@ step = script[min(n, len(script) - 1)]
 for line in step.get("before", []):
     sys.stdout.write(line + "\n")
     sys.stdout.flush()
+if step.get("holder"):
+    holder = os.fork()  # (a child that keeps the daemon's stdout open after the daemon itself exits)
+    if holder == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(600)
+        os._exit(0)
+    with open(os.path.join(home, "children"), "a") as f:
+        f.write(str(holder) + "\n")
 if "exit" in step:
     sys.exit(step["exit"])
 if "child" in step:
@@ -115,6 +123,20 @@ class Base(unittest.TestCase):
         self.reported = []
 
     def tearDown(self):
+        # (the stub's own children, by pid, only while still the stub's: their cmdline names the stub)
+        try:
+            with open(os.path.join(self.home, "children")) as f:
+                kids = [int(x) for x in f.read().split()]
+        except FileNotFoundError:
+            kids = []
+        for pid in kids:
+            try:
+                with open("/proc/%d/cmdline" % pid, "rb") as f:
+                    mine = self.sagebrush.encode() in f.read()
+            except OSError:
+                mine = False
+            if mine:
+                os.kill(pid, signal.SIGKILL)
         for p in self.procs:
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
@@ -541,6 +563,84 @@ class TestGate(unittest.TestCase):
         g.admit()
 
 
+class TestLifecycleEdges(Base):
+    """Codex #155 (at 9e78a94f) findings 1-4.  Every sweep here is a fake scan and, where it would kill, a fake kill."""
+
+    def test_an_exit_is_seen_though_a_child_keeps_stdout_open(self):
+        """1: the daemon exits 10 while a child it forked still holds its stdout; that is still `refused`."""
+        self.script([{"exit": 10, "holder": True}, {"enroll": "r2"}])
+        started = time.monotonic()
+        proc, rid = self.provision(timeout=20)
+        self.assertEqual(rid, "r2")
+        self.assertEqual(self.fetched, [None, (1, "refused")])
+        self.assertLess(time.monotonic() - started, 10)  # (not the enroll timeout)
+
+    def high_fd_popen(self, target=1500):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft <= target:
+            if hard != resource.RLIM_INFINITY and hard <= target:
+                self.skipTest("no descriptor past 1500 here")
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target + 64, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+
+        def popen(argv, **kw):
+            p = subprocess.Popen(argv, **kw)
+            os.dup2(p.stdout.fileno(), target)
+            p.stdout.close()
+            p.stdout = os.fdopen(target, "rb")
+            return p
+        return popen
+
+    def test_output_on_a_descriptor_past_1023_is_read(self):
+        """2: select() fails past fd 1023; poll() doesn't."""
+        popen = self.high_fd_popen()
+        self.assertEqual(P._run_bounded([sys.executable, "-c", "print('ok')"], {}, 1024, 5, popen=popen), b"ok\n")
+
+    def test_drain_stops_the_daemon_whatever_its_helper_does(self):
+        """2: an error in drain's helper never skips the daemon's stop."""
+        proc, _ = self.provision()
+        with mock.patch.object(P, "_run_bounded", side_effect=RuntimeError("helper broke")):
+            with self.assertRaises(RuntimeError):
+                P.drain(self.member, proc, 0, switch=False, sagebrush=self.sagebrush, grace=1,
+                        processes=lambda uid: [])
+        self.assertIsNotNone(proc.returncode)
+
+    def test_a_late_helpers_session_is_swept(self):
+        """3: on a timeout the helper's session is swept (a descendant that left its group), by its sid."""
+        swept = []
+        late = [sys.executable, "-c", "import time; time.sleep(60)"]
+        self.assertIsNone(P._run_bounded(late, {}, 1024, 0.5, sweep=swept.append))
+        self.assertEqual(len(swept), 1)
+        seen = []
+        fake = lambda uid: []  # noqa: E731
+        with mock.patch.object(P, "_run_bounded", lambda *a, **kw: kw["sweep"](4242)), \
+                mock.patch.object(P, "sweep_session", lambda sid, uid, processes: seen.append((sid, uid, processes))):
+            P.status(self.member, switch=False, sagebrush=self.sagebrush, processes=fake)
+            P.drain(self.member, self.provision()[0], 0, switch=False, sagebrush=self.sagebrush, grace=1, processes=fake)
+        self.assertEqual(seen, [(4242, os.getuid(), fake)] * 2)  # (status's and drain's helpers, the member's scan)
+
+    def test_the_session_sweep_kills_only_that_session(self):
+        scans, kills = [], []
+
+        def fake_scan(uid):
+            scans.append(uid)
+            return [(1001, 77), (1002, 88), (1003, 77)] if len(scans) == 1 else [(1002, 88)]
+        with mock.patch.object(P.os, "kill", lambda pid, sig: kills.append((pid, sig))):
+            self.assertTrue(P.sweep_session(77, 4321, fake_scan, grace=1))
+        self.assertEqual(kills, [(1001, signal.SIGKILL), (1003, signal.SIGKILL)])
+        with self.assertRaises(P.ProvisionError):
+            P.sweep_session(77, os.getuid())  # (the real scan, never for the agent's own uid)
+
+    def test_a_reader_that_cannot_start_stops_the_daemon_and_acks_nothing(self):
+        """4: the reader thread starts before the ack, inside the cleanup."""
+        with mock.patch.object(P, "_discard", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                self.provision()
+        self.assertEqual(self.reported, [])
+        self.assertGone()
+
+
 class TestNoOtherMemberProcess(Base):
     """SEC #155 S1: another process of the member's uid could read the token through /proc/<daemon>/fd/<N>."""
 
@@ -626,7 +726,7 @@ class TestStatusAndDrain(Base):
 
     def test_status_and_dirty_bytes(self):
         write_json(os.path.join(self.home, "status.json"), self.STATUS)
-        st = P.status(self.member, switch=False, sagebrush=self.sagebrush)
+        st = P.status(self.member, switch=False, sagebrush=self.sagebrush, processes=lambda uid: [])
         self.assertEqual(st["remote_id"], "r1")
         self.assertEqual(P.dirty_bytes(st), 1300)
 
@@ -640,11 +740,11 @@ class TestStatusAndDrain(Base):
     def test_status_unreadable_is_none(self):
         with open(os.path.join(self.home, "status.json"), "w") as f:
             f.write("[]")
-        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.sagebrush))
+        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.sagebrush, processes=lambda uid: []))
         with open(os.path.join(self.home, "status.json"), "w") as f:
             f.write(json.dumps({"x": "y" * P.STATUS_MAX}))
-        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.sagebrush))
-        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.home + "/missing"))
+        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.sagebrush, processes=lambda uid: []))
+        self.assertIsNone(P.status(self.member, switch=False, sagebrush=self.home + "/missing", processes=lambda uid: []))
 
     def test_output_is_read_bounded_and_the_child_killed(self):
         """SEC #155 S2: never more than limit + 1 bytes held, however much the child writes."""

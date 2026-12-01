@@ -188,16 +188,30 @@ def start_daemon(member, token, popen=subprocess.Popen, switch=True, sagebrush=S
         os.close(r)
 
 
-def read_line(stream, deadline, clock=time.monotonic):
-    """One line of at most LINE_MAX bytes, by `deadline`; None at EOF.  Longer, or late, raises ProvisionError."""
+POLL_SLICE_S = 0.2  # (how often a wait for output also checks whether the daemon itself has exited)
+
+
+def readable(fd, timeout):
+    """Whether fd has data (or EOF) within `timeout` seconds.  poll, not select: any fd number works (select fails
+    past 1023, as a long-lived agent's descriptors can be)."""
+    p = select.poll()
+    p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    return bool(p.poll(max(0, int(timeout * 1000))))
+
+
+def read_line(stream, deadline, clock=time.monotonic, exited=None):
+    """One line of at most LINE_MAX bytes, by `deadline`; None at EOF.  Longer, or late, raises ProvisionError.
+    `exited()` true counts as EOF once nothing more is waiting: a child the daemon left holding its stdout must not
+    hide the daemon's own exit code."""
     fd = stream.fileno()
     buf = b""
     while True:
         left = deadline - clock()
         if left <= 0:
             raise ProvisionError("enroll-timeout")
-        ready, _, _ = select.select([fd], [], [], left)
-        if not ready:
+        if not readable(fd, min(left, POLL_SLICE_S)):
+            if exited is not None and exited() and not readable(fd, 0):
+                return None if not buf else buf
             continue
         chunk = os.read(fd, 1)
         if not chunk:
@@ -214,7 +228,7 @@ def wait_enrolled(proc, timeout=ENROLL_TIMEOUT_S, clock=time.monotonic):
     (ProvisionError), and any other line is skipped (at most ENROLL_LINES_MAX of them)."""
     deadline = clock() + timeout
     for _ in range(ENROLL_LINES_MAX):
-        line = read_line(proc.stdout, deadline, clock)
+        line = read_line(proc.stdout, deadline, clock, exited=lambda: proc.poll() is not None)
         if line is None:
             raise ProvisionError(OUTCOMES.get(exit_code(proc, deadline, clock), "unexpected-exit"))  # (final: not exit 11)
         try:
@@ -283,6 +297,29 @@ def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
     finally:
         if proc.stdout is not None and proc.returncode is not None:
             proc.stdout.close()
+
+
+def sweep_session(sid, uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
+    """SIGKILL to every process of `uid` in session `sid` until none is left (a helper's descendants that left its
+    process group); returns whether none is.  The real scan is refused for the agent's own uid, as sweep_member's."""
+    if processes is None:
+        if uid == os.getuid():
+            raise ProvisionError("sweep-own-uid")
+        processes = member_processes
+    deadline = clock() + grace
+    me = os.getpid()
+    while True:
+        left = [pid for pid, s in processes(uid) if s == sid and pid != me]
+        if not left:
+            return True
+        if clock() >= deadline:
+            return False
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.02)
 
 
 def sweep_member(uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
@@ -384,6 +421,7 @@ def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, tim
                 raise
             if any(sid != proc.pid for _, sid in processes(member.uid)):
                 raise ProvisionError("member-process")
+            _discard(proc)  # (before the ack: if the reader can't start, the daemon is stopped and nothing is acked)
             for attempt in range(REPORT_TRIES):
                 try:
                     report_remote(handoff, rid)
@@ -394,7 +432,6 @@ def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, tim
         except BaseException:
             stop(proc, uid=member.uid, processes=processes)
             raise
-        _discard(proc)
         return proc, rid
     try:
         extra = fetch_token(failed)  # (the last failure reported: control answers invalidState)
@@ -405,9 +442,10 @@ def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, tim
     raise ReplaceMachine()
 
 
-def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subprocess.Popen):
+def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subprocess.Popen, sweep=None):
     """stdout of argv (at most `limit` bytes), or None: a failure, a timeout or too much output.  Read as it comes,
-    never more than limit + 1 bytes held; on a timeout or too much, the child's session is killed and reaped."""
+    never more than limit + 1 bytes held; on a timeout, too much or any error, the child's process group is killed,
+    `sweep(sid)` kills what of its session left the group, and the child is reaped."""
     try:
         proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, **kw)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -421,20 +459,23 @@ def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subproces
             left = deadline - clock()
             if left <= 0:
                 break
-            ready, _, _ = select.select([fd], [], [], left)
-            if not ready:
+            if not readable(fd, left):
                 continue
             chunk = os.read(fd, min(65536, limit + 1 - len(buf)))
             if not chunk:
                 ok = True
                 break
             buf += chunk
+    except (OSError, ValueError):
+        ok = False
     finally:
         if not ok:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if sweep is not None:
+                sweep(proc.pid)  # (its session: proc.pid, as start_new_session made it)
         try:
             code = proc.wait(max(0.1, deadline - clock()) if ok else STOP_GRACE_S)
         except subprocess.TimeoutExpired:
@@ -472,11 +513,13 @@ def dirty_bytes(status):
         return None
 
 
-def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, popen=subprocess.Popen):
+def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, popen=subprocess.Popen,
+           processes=None):
     """`sagebrush remote status --json` as the member: the parsed object, or None."""
     kw = as_member(member, switch)
     kw.pop("start_new_session")  # (_run_bounded starts its own)
-    out = _run_bounded([sagebrush, "remote", "status", "--json"], kw, STATUS_MAX, timeout, popen=popen)
+    out = _run_bounded([sagebrush, "remote", "status", "--json"], kw, STATUS_MAX, timeout, popen=popen,
+                       sweep=lambda sid: sweep_session(sid, member.uid, processes))
     try:
         obj = json.loads(out.decode("utf-8")) if out is not None else None
     except ValueError:
@@ -498,12 +541,15 @@ def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRAC
     child is cut at S + grace, and the stop takes at most 2 x grace more (SIGTERM, then SIGKILL), so S + 3 x grace = R.
     Returns (what drain said was left, or None, the daemon's exit code)."""
     budget = max(1, final_save_reserve_seconds(dirty) - 3 * grace)
-    kw = as_member(member, switch)
-    kw.pop("start_new_session")
-    out = _run_bounded([sagebrush, "remote", "drain", "--timeout", str(budget), "--json"], kw, STATUS_MAX,
-                       budget + grace, popen=popen)
+    left = None
     try:
+        kw = as_member(member, switch)
+        kw.pop("start_new_session")
+        out = _run_bounded([sagebrush, "remote", "drain", "--timeout", str(budget), "--json"], kw, STATUS_MAX,
+                           budget + grace, popen=popen, sweep=lambda sid: sweep_session(sid, member.uid, processes))
         left = json.loads(out.decode("utf-8")) if out is not None else None
     except ValueError:
         left = None
-    return (left if isinstance(left, dict) else None), stop(proc, grace, uid=member.uid, processes=processes)
+    finally:
+        code = stop(proc, grace, uid=member.uid, processes=processes)  # (whatever the drain did)
+    return (left if isinstance(left, dict) else None), code

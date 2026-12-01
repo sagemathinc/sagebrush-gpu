@@ -3535,8 +3535,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "                       budget + grace, popen=popen)",
-  "new": "                       10 ** 6, popen=popen)",
+  "old": "                           budget + grace, popen=popen,",
+  "new": "                           10 ** 6, popen=popen,",
   "note": "provisioning: the drain not killed at its budget"
  },
  {
@@ -3661,7 +3661,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        _discard(proc)\n",
+  "old": "            _discard(proc)  # (before the ack: if the reader can't start, the daemon is stopped and nothing is acked)\n",
   "new": "",
   "note": "provisioning: the daemon's later output not drained"
  },
@@ -3757,8 +3757,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n",
-  "new": "",
+  "old": "def sweep_member(uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):\n    \"\"\"SIGKILL to every process of `uid` until none is left; returns whether none is.  The real /proc scan is refused\n    for the agent's own uid (the agent is root and the member never is, so only a misuse could ask that).\"\"\"\n    if processes is None:\n        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n",
+  "new": "def sweep_member(uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):\n    \"\"\"SIGKILL to every process of `uid` until none is left; returns whether none is.  The real /proc scan is refused\n    for the agent's own uid (the agent is root and the member never is, so only a misuse could ask that).\"\"\"\n    if processes is None:\n",
   "note": "provisioning: the real sweep allowed on the agent's own uid"
  },
  {
@@ -3769,8 +3769,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    kw = as_member(member, switch)\n    kw.pop(\"start_new_session\")\n    out = _run_bounded([sagebrush, \"remote\", \"drain\"",
-  "new": "    kw = as_member(member, False)\n    kw.pop(\"start_new_session\")\n    out = _run_bounded([sagebrush, \"remote\", \"drain\"",
+  "old": "        kw = as_member(member, switch)\n        kw.pop(\"start_new_session\")\n        out = _run_bounded([sagebrush, \"remote\", \"drain\"",
+  "new": "        kw = as_member(member, False)\n        kw.pop(\"start_new_session\")\n        out = _run_bounded([sagebrush, \"remote\", \"drain\"",
   "note": "provisioning: drain run as root"
  },
  {
@@ -3802,5 +3802,41 @@
   "old": "or b\"\\n\" in token or b\"\\r\" in token:",
   "new": "or b\"\\n\" in token:",
   "note": "provisioning: a carriage return in a token accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if exited is not None and exited() and not readable(fd, 0):\n",
+  "new": "            if False:\n",
+  "note": "provisioning: an exit hidden behind a child holding stdout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        line = read_line(proc.stdout, deadline, clock, exited=lambda: proc.poll() is not None)",
+  "new": "        line = read_line(proc.stdout, deadline, clock)",
+  "note": "provisioning: wait_enrolled ignores the daemon's exit"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    p = select.poll()\n    p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)\n    return bool(p.poll(max(0, int(timeout * 1000))))",
+  "new": "    return bool(select.select([fd], [], [], max(0, timeout))[0])",
+  "note": "provisioning: select() again (fails past fd 1023)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    finally:\n        code = stop(proc, grace, uid=member.uid, processes=processes)  # (whatever the drain did)",
+  "new": "    except RuntimeError:\n        raise\n    finally:\n        code = None",
+  "note": "provisioning: drain's stop skipped on a helper error"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if sweep is not None:\n                sweep(proc.pid)  # (its session: proc.pid, as start_new_session made it)\n",
+  "new": "",
+  "note": "provisioning: a late helper's session not swept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        left = [pid for pid, s in processes(uid) if s == sid and pid != me]\n",
+  "new": "        left = [pid for pid, s in processes(uid) if pid != me]\n",
+  "note": "provisioning: the session sweep kills outside its session"
  }
 ]
