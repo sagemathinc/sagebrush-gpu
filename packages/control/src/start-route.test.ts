@@ -72,6 +72,8 @@ test("start: the best offer admitted and launched; the answer is the starting ma
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
   const m = r.json as unknown as Machine;
   assert.deepEqual([m.state, m.memberId, m.gpuType, m.gpuCount, m.provider], ["starting", s.memberId, "L4", 1, "runpod"]);
+  // (at the offer's rate and the org's 30% margin: 440,000 + 132,000)
+  assert.deepEqual(m.pricePerHour, { providerCost: COST, margin: 132_000, total: 572_000 });
   assert.equal(rp.specs.length, 1);
   assert.deepEqual([rp.specs[0]!.dataCenter, rp.specs[0]!.maxProviderCostPerHour, rp.specs[0]!.image, rp.specs[0]!.diskGb], ["EU-SE-1", COST, IMAGE, 20], "the cheapest offer, its cost the launch's cap");
   const launch = (await w.db.all<{ outcome: string; provider_machine_id: string }>(`SELECT outcome, provider_machine_id FROM launches WHERE machine_id = ?`, [m.id]))[0];
@@ -137,7 +139,7 @@ test("start: offers are listed at the project's own margin (its override, else t
   // (440,000 at the org's 30% is 572,000, under a 600,000 ceiling; at a 50% override it's 660,000, over it)
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ?, margin_bps_override = 5000 WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 600_000 }), w.projectId)]);
   const r = await start(s.cookie, { gpuType: "L4" });
-  assert.deepEqual([r.res.status, r.json.error?.code], [r.res.status, "noCapacity"], JSON.stringify(r.json));
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"], JSON.stringify(r.json));
   assert.equal(await machines(), 0);
   await w.db.batch([stmt(`UPDATE projects SET margin_bps_override = NULL WHERE id = ?`, w.projectId)]);
   assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200, "at the org's margin it fits");

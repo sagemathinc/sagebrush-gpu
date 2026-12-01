@@ -8,8 +8,8 @@
 // - An admission refusal is the answer, with its code: nothing was written.
 // - The launch: "created" and "unknown" answer the starting machine (the watchdog owns an unknown
 //   create, and finds any pod by its name). "next-offer" (the provider refused that offer and made
-//   nothing) answers noCapacity, retryable: the abandoned machine still holds its member's place until
-//   the watchdog confirms it ended, so a second admission now would be refused by the caps anyway.
+//   nothing) answers noCapacity, retryable: launchContainer answers it only once the refused launch reads
+//   terminated (its machine failed, its place freed), so a retry is admitted afresh on the next offer.
 //   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
 //   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
 
