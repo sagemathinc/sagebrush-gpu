@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
-import { endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
+import { SAVE_DEADLINE_BATCH, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
 import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
@@ -196,12 +196,9 @@ test("stop: the member's own running machine saves first: it moves to saving, it
   assert.equal(await stateOf(id), "saving");
   assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 0, skip_save: 0 }]);
   assert.deepEqual(await finalSaves(id), [{ op: "stop-after-save", incarnation: 1, created_ms: T0, done_ms: null }]);
-  // again, or a manager's skip of a save already under way: answered as it is, nothing more written
-  const boss = await person(w, "m@example.com", "manager");
-  for (const [cookie, body] of [[a.cookie, {}], [boss.cookie, { save: false }]] as const) {
-    const again = await stop(cookie, id, body);
-    assert.deepEqual([again.res.status, (again.json as unknown as Machine).state], [200, "saving"]);
-  }
+  // again: answered as it is, nothing more written
+  const again = await stop(a.cookie, id);
+  assert.deepEqual([again.res.status, (again.json as unknown as Machine).state], [200, "saving"]);
   assert.equal((await stops(id)).length, 1);
   assert.equal((await finalSaves(id)).length, 1);
   // the deadline (the stop's time plus the 10-minute reserve): the launch marked, the machine stopping, the save failed (deadline)
@@ -756,4 +753,36 @@ test("the deadline job ends only machines still saving (a running machine with a
   await w.db.batch([stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0)]);
   assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0);
   assert.deepEqual([await stateOf(id), (await launchOf(id)).outcome], ["running", "enrolled"]);
+});
+
+test("stop: a manager's stop skipping the save cuts a save under way short: the launch marked at once, the machine stopping, the stop-after-save left open (incomplete)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const boss = await person(w, "m@example.com", "manager");
+  const staff = await person(w, "s@example.com", "assistant");
+  const id = await machine(a.memberId);
+  await stop(a.cookie, id);
+  assert.equal((await stop(staff.cookie, id, { save: false })).res.status, 403, "skipping needs manager");
+  const r = await stop(boss.cookie, id, { save: false });
+  assert.deepEqual([r.res.status, (r.json as unknown as Machine).state], [200, "stopping"]);
+  assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "member-stop" });
+  assert.deepEqual(await finalSaves(id), [{ op: "stop-after-save", incarnation: 1, created_ms: T0, done_ms: null }]);
+  assert.equal((await stops(id)).length, 1, "the member's stop record stands");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0, "no longer saving");
+});
+
+test("the deadline job takes machines already due, soonest first: one due behind a full batch of long saves still ends", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const long: string[] = [];
+  for (let i = 0; i < SAVE_DEADLINE_BATCH; i++) {
+    const id = await machine(a.memberId);
+    long.push(id);
+    await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 3600 WHERE id = ?`, id)]);
+    await stop(a.cookie, id);
+  }
+  w.clock.t = T0 + 1000;
+  const due = await machine(a.memberId);
+  await stop(a.cookie, due);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 1000 + 600_000), 1);
+  assert.equal(await stateOf(due), "stopping");
+  assert.equal(await stateOf(long[0]!), "saving");
 });

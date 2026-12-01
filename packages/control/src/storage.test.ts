@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { STORAGE_CREDENTIAL_TTL_MS, newId, signToken, storagePrefix, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { endSavingStmts } from "./commands.ts";
 import { RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
@@ -342,4 +343,12 @@ test("final: the machine's save estimate when longer than the reserve, at most a
   const r = await ask(skipped.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
   assert.equal(minted, 2);
+});
+
+test("final: once the saving is cut short (a manager's skip, or the end of saving), no final credential is minted", async () => {
+  const m = await savingAfterStop();
+  await w.db.batch(endSavingStmts(m.id, 1, T0));
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.notEqual(r.status, 200);
+  assert.equal(minted, 0);
 });

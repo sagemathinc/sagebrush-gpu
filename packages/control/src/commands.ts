@@ -83,15 +83,16 @@ export const SAVE_DEADLINE_BATCH = 100;
  * open stop-after-save closed as failed (deadline), so the view says the final save is incomplete.
  */
 export async function runSaveDeadlines(db: Db, nowMs: number): Promise<number> {
-  const due = await db.all<{ id: string; incarnation: number; at_ms: number; final_save_reserve_minutes: number; save_estimate_seconds: number }>(
-    `SELECT m.id, m.incarnation, s.at_ms, p.final_save_reserve_minutes, m.save_estimate_seconds
+  // (the deadline computed in SQL as finalSaveDeadline does, so a batch is always machines already due, soonest first)
+  const deadline = `s.at_ms + MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS})`;
+  const due = await db.all<{ id: string; incarnation: number }>(
+    `SELECT m.id, m.incarnation
      FROM machines m JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation JOIN projects p ON p.id = m.project_id
-     WHERE m.state = 'saving' ORDER BY s.at_ms, m.id LIMIT ?`,
-    [SAVE_DEADLINE_BATCH],
+     WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,
+    [nowMs, SAVE_DEADLINE_BATCH],
   );
   let ended = 0;
   for (const r of due) {
-    if (finalSaveDeadline(r.at_ms, r.final_save_reserve_minutes, r.save_estimate_seconds) > nowMs) continue;
     await db.batch([
       stmt(
         `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'

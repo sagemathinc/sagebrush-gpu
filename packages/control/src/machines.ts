@@ -30,7 +30,7 @@ import {
   type StopReason,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { queueSave } from "./commands.ts";
+import { endSavingStmts, queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -277,8 +277,14 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       throw e;
     }
   }
-  // (already saving before its stop: the stop is in hand)
-  if (r.state === "saving") return false;
+  // (already saving before its stop: the stop is in hand, unless this one skips the save, which cuts it
+  // short at once: the launch marked, the machine stopping, its final credential refused from then on
+  // (it needs the machine saving). The stop-after-save stays open, so the view says the save is incomplete.)
+  if (r.state === "saving") {
+    if (!skipSave) return false;
+    await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));
+    return true;
+  }
   try {
     await db.batch([
       stmt(

@@ -10509,21 +10509,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "    if (finalSaveDeadline(r.at_ms, r.final_save_reserve_minutes, r.save_estimate_seconds) > nowMs) continue;",
-  "new": "    if (finalSaveDeadline(r.at_ms, r.final_save_reserve_minutes, r.save_estimate_seconds) >= nowMs) continue;",
-  "note": "the deadline one millisecond late"
- },
- {
-  "file": "src/commands.ts",
   "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'",
   "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'",
   "note": "the deadline reported as another failure"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' ORDER BY s.at_ms, m.id LIMIT ?`,",
-  "new": "WHERE m.state IN ('saving', 'running') ORDER BY s.at_ms, m.id LIMIT ?`,",
-  "note": "the deadline job ends a running machine"
  },
  {
   "file": "src/commands.ts",
@@ -10563,12 +10551,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "  if (r.state === \"saving\") return false;\n",
-  "new": "",
-  "note": "a stop of a saving machine marks it (or fails)"
- },
- {
-  "file": "src/machines.ts",
   "old": "r.terminate_reason !== null && r.final_save !== \"done\",",
   "new": "r.terminate_reason !== null,",
   "note": "a completed final save shown incomplete"
@@ -10596,5 +10578,53 @@
   "old": "staleStarts, saveDeadlines, heartbeatWatchdog",
   "new": "staleStarts, heartbeatWatchdog",
   "note": "the final-save deadline not scheduled"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "new": "WHERE m.state = 'saving' AND ${deadline} < ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "note": "the deadline one millisecond late"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "new": "WHERE m.state IN ('saving', 'running') AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "note": "the deadline job ends a running machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "new": "WHERE m.state = 'saving' AND ? IS NOT NULL ORDER BY s.at_ms, m.id LIMIT ?`,",
+  "note": "the deadline job ends a save before its deadline"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "new": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY s.at_ms, m.id LIMIT ?`,",
+  "note": "the deadline job takes the oldest stops, not the soonest due"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS})",
+  "new": "MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000",
+  "note": "the deadline job uncapped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS})",
+  "new": "MIN(p.final_save_reserve_minutes * 60 * 1000, ${STORAGE_FINAL_TTL_MAX_MS})",
+  "note": "the deadline job ignores the estimate"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (!skipSave) return false;\n    await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));\n    return true;",
+  "new": "    return false;",
+  "note": "a manager's skip can't cut a save short"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (!skipSave) return false;\n",
+  "new": "",
+  "note": "a repeat stop cuts a save short"
  }
 ]
