@@ -170,3 +170,17 @@ test("Codex HOLD 1 (r2): an offer admission wouldn't accept is never ranked, and
     assert.deepEqual(p.offers.map((x) => x.offer.dataCenter).sort(), ["EU-SE-1", "hs-1"], String(gpuType));
   }
 });
+
+test("Codex HOLD 2 (r4): one offer per provider, GPU type and data center (the best), so a refusal's next offer is elsewhere", async () => {
+  const a = offer({ dataCenter: "EU-SE-1", providerCostPerHour: 500_000 });
+  const listed = [a, { ...a }, { ...a, stock: "low" as const }, offer({ dataCenter: "EU-RO-1", providerCostPerHour: 600_000 }), offer({ dataCenter: "EU-SE-1", providerCostPerHour: 450_000, stock: "medium" })];
+  const deps = { listers: { runpod: lister(listed), hyperstack: lister([offer({ provider: "hyperstack", dataCenter: "EU-SE-1", providerCostPerHour: 500_000 })]) }, clock: () => 0 };
+  for (const gpuType of [null, "L4"] as const) {
+    const p = await listPlacement(deps, policy, 1, gpuType);
+    assert.deepEqual(
+      p.offers.map((x) => [x.offer.provider, x.offer.dataCenter, x.offer.providerCostPerHour]),
+      [["runpod", "EU-SE-1", 450_000], ["hyperstack", "EU-SE-1", 500_000], ["runpod", "EU-RO-1", 600_000]],
+      String(gpuType),
+    );
+  }
+});

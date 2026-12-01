@@ -10413,12 +10413,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return r?.outcome === \"terminated\" ? \"next-offer\" : \"unknown\";",
-  "new": "    return r?.outcome === \"terminated\" ? \"abandoned\" : \"unknown\";",
-  "note": "never a next offer"
- },
- {
-  "file": "src/container.ts",
   "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
   "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
   "note": "every definitive refusal a next offer"
@@ -10484,12 +10478,6 @@
   "note": "the whole list spread as arguments"
  },
  {
-  "file": "src/container.ts",
-  "old": "    return r?.outcome === \"terminated\" ? \"next-offer\" : \"unknown\";",
-  "new": "    return \"next-offer\";",
-  "note": "HOLD 2: next-offer before the launch reads terminated"
- },
- {
   "file": "src/start.ts",
   "old": "typeof x.dataCenter === \"string\" && DATA_CENTER.test(x.dataCenter) &&",
   "new": "typeof x.dataCenter === \"string\" &&",
@@ -10512,5 +10500,41 @@
   "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
   "new": "typeof x.stock === \"string\"",
   "note": "any stock label is admissible"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "new": "    return \"next-offer\";",
+  "note": "a stop committed during the create still falls back"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (r === undefined) return \"unknown\";",
+  "note": "next-offer before the launch reads terminated"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "new": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"unknown\";",
+  "note": "a stopped start reads unknown"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    if (seen.has(key)) return false;\n",
+  "new": "",
+  "note": "duplicate offers kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "JSON.stringify([o.provider, o.gpuType, o.gpuCount, o.dataCenter])",
+  "new": "JSON.stringify([o.provider, o.gpuType, o.gpuCount])",
+  "note": "one offer per GPU type, whatever the data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "new": "    return \"abandoned\";",
+  "note": "never a next offer"
  }
 ]

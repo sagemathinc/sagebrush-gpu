@@ -31,7 +31,9 @@ export interface Placement {
  * The offers for `gpuCount` GPUs (of `gpuType`, or of any allowed type when it's null): one list
  * call to each provider the policy allows and that has a launch path, at the same time and each
  * within its deadline. Offers a provider returns for another provider are dropped. They are
- * stamped with the clock after every call has answered or timed out, then ranked.
+ * stamped with the clock after every call has answered or timed out, then ranked, and only the
+ * best of several offers for the same GPU type and count at the same provider's data center is
+ * kept (a caller's next offer after a refusal is somewhere else).
  */
 export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy, gpuCount: number, gpuType: string | null): Promise<Placement> {
   const providers = [...new Set(policy.allowedProviders)].filter((p) => deps.listers[p] !== undefined).sort();
@@ -49,5 +51,12 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
     else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);
   });
   const ranked = gpuType === null ? rankAllowed(offers, policy, gpuCount) : rankOffers(offers, policy, { gpuType, gpuCount });
-  return { offers: ranked.map((offer) => ({ offer, listedAtMs })), unavailableProviders };
+  const seen = new Set<string>();
+  const best = ranked.filter((o) => {
+    const key = JSON.stringify([o.provider, o.gpuType, o.gpuCount, o.dataCenter]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders };
 }
