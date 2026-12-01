@@ -629,8 +629,33 @@ class TestLifecycleEdges(Base):
         with mock.patch.object(P.os, "kill", lambda pid, sig: kills.append((pid, sig))):
             self.assertTrue(P.sweep_session(77, 4321, fake_scan, grace=1))
         self.assertEqual(kills, [(1001, signal.SIGKILL), (1003, signal.SIGKILL)])
-        with self.assertRaises(P.ProvisionError):
-            P.sweep_session(77, os.getuid())  # (the real scan, never for the agent's own uid)
+        # (the own-uid guard, with the scan and the kill faked: a mutant that drops the guard must fail this row,
+        # never kill a real session of the test's uid)
+        scans, kills = [], []
+
+        def any_scan(uid, proc_root="/proc"):
+            scans.append(uid)
+            return [(2 ** 22 + 9, 77)] if len(scans) == 1 else []
+        with mock.patch.object(P, "member_processes", any_scan), \
+                mock.patch.object(P.os, "kill", lambda pid, sig: kills.append((pid, sig))):
+            with self.assertRaises(P.ProvisionError) as e:
+                P.sweep_session(77, os.getuid())
+        self.assertEqual(e.exception.outcome, "sweep-own-uid")
+        self.assertEqual((scans, kills), ([], []))
+
+    def test_a_read_error_is_none_and_the_helper_killed(self):
+        """TESTS H12: a read that raises gives None, not the exception, and the helper's group is still killed."""
+        swept, real_read = [], os.read
+
+        def failing_read(fd, n):
+            raise OSError("EIO")
+        late = [sys.executable, "-c", "import time; print('x', flush=True); time.sleep(60)"]
+        started = time.monotonic()
+        with mock.patch.object(P.os, "read", failing_read):
+            self.assertIsNone(P._run_bounded(late, {}, 1024, 5, sweep=swept.append))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(len(swept), 1)
+        self.assertIs(os.read, real_read)
 
     def test_a_reader_that_cannot_start_stops_the_daemon_and_acks_nothing(self):
         """4: the reader thread starts before the ack, inside the cleanup."""

@@ -3838,5 +3838,17 @@
   "old": "        left = [pid for pid, s in processes(uid) if s == sid and pid != me]\n",
   "new": "        left = [pid for pid, s in processes(uid) if pid != me]\n",
   "note": "provisioning: the session sweep kills outside its session"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if processes is None:\n        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != me]",
+  "new": "    if processes is None:\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != me]",
+  "note": "provisioning: the session sweep allowed on the agent's own uid"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    except (OSError, ValueError):\n        ok = False\n    finally:",
+  "new": "    finally:",
+  "note": "provisioning: a helper's read error escapes"
  }
 ]
