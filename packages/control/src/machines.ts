@@ -363,11 +363,12 @@ export const MACHINE_HANDLERS: Handlers = {
     const projectId = ctx.params.projectId as string;
     // (only the live machines a stop can mark, so the rest never fill a batch: a start with no launch yet,
     // or a container launch in a markable outcome; VMs, and a machine admitted before launches existed that
-    // is past starting, are left out)
+    // is past starting, are left out, and so is one already saving before its stop unless this skips the save)
     const rows = await db.all<StopRow>(
       `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
-      [projectId, STOP_ALL_BATCH],
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')))
+         AND (m.state <> 'saving' OR ? = 1) ORDER BY m.id LIMIT ?`,
+      [projectId, skip ? 1 : 0, STOP_ALL_BATCH],
     );
     const stopping: string[] = [];
     const t = now();

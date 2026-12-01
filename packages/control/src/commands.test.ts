@@ -6,7 +6,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
+import { finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { SAVE_FAILURES, runSaveDeadlines } from "./commands.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
@@ -329,7 +329,27 @@ test("save-status: the stop-after-save closed, done or failed, ends the machine'
     const r = await status(m.token, id, save);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" }, JSON.stringify(save));
+    const closed = await row(id);
+    assert.deepEqual([closed.done_ms, closed.outcome], [T0, "snapshotId" in save ? "done" : "failed"], "the command closed in the same batch");
   }
+});
+
+test("heartbeat: once saving before a stop, a new save estimate is ignored, so the final-save deadline stays where the stop fixed it", async () => {
+  const m = await machine();
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 0 WHERE id = ?`, m.id)]);
+  const id = await saving(m);
+  const dirtyBytes = 10 ** 12;
+  assert.ok(finalSaveReserveSeconds(dirtyBytes) > 600, "the estimate asked would stretch the 10-minute reserve");
+  w.clock.t = T0 + 9 * 60_000;
+  const r = await post(m.token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state: "saving", lastSavedAt: null, progress: { bytesDone: 0, bytesTotal: dirtyBytes }, error: null, snapshotId: null, dirtyBytes },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal((await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [m.id]))[0]!.s, 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
 });
 
 test("save-status: a save (Save now) closed while saving before a stop doesn't end it; progress on the stop-after-save doesn't either", async () => {

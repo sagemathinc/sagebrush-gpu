@@ -422,6 +422,23 @@ test("stop-all: staff only; marks every live machine of the project, skipping th
   assert.deepEqual((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} })).json.stopping, [], "again: nothing left to stop");
 });
 
+test("stop-all: machines already saving before their stop never fill a batch, so the next call reaches the rest; a manager's skip still takes them", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const boss = await person(w, "m@example.com", "manager");
+  const ids: string[] = [];
+  for (let i = 0; i < STOP_ALL_BATCH + 1; i++) ids.push(await machine(a.memberId));
+  const all = async (body = {}, cookie = staff.cookie) => (await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie, body })).json.stopping as string[];
+  const first = await all();
+  assert.equal(first.length, STOP_ALL_BATCH);
+  const second = await all();
+  assert.deepEqual([...first, ...second].sort(), [...ids].sort());
+  assert.deepEqual(await all(), [], "again: nothing left to stop");
+  const cut = await all({ save: false }, boss.cookie);
+  assert.equal(cut.length, STOP_ALL_BATCH, "a skip takes machines already saving");
+  assert.equal(await stateOf(cut[0]!), "stopping");
+});
+
 test("schema (0038): a stop record is never changed, removed or replaced; a skipped save needs staff", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);

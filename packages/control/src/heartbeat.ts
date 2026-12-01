@@ -147,7 +147,8 @@ export const HEARTBEAT_HANDLERS: Handlers = {
           r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes],
       },
       {
-        sql: `UPDATE machines SET save_estimate_seconds = ? WHERE id = ? AND incarnation = ? AND changes() = 1`,
+        // (only while running: once saving before a stop, the estimate, and so the final-save deadline, is fixed)
+        sql: `UPDATE machines SET save_estimate_seconds = ? WHERE id = ? AND incarnation = ? AND state = 'running' AND changes() = 1`,
         params: [finalSaveReserveSeconds(r.dirtyBytes), c.mch, c.inc],
       },
       {

@@ -70,6 +70,9 @@ const refused = (message: string) => new HttpError("invalidState", message);
 const TOO_SOON = () => new HttpError("rateLimited", "this machine already holds a live credential for that purpose");
 
 /** A new credential only once the latest one for that purpose has this little left: the refresh margin, plus slack for clocks. */
+/** How far past the final-save deadline a final credential may live, by its mint's own latency, at most. */
+export const FINAL_MINT_SLACK_MS = 5_000;
+
 export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;
 /** A mint of that machine incarnation and purpose still live past now + RENEW_WITHIN_MS (parameters: machine, incarnation, purpose, that time). */
 const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;
@@ -104,6 +107,7 @@ export const STORAGE_HANDLERS: Handlers = {
     // (a final save's credential lives at most until the stop's final-save deadline, fixed when the stop was
     // asked (SEC R1), and never for a stop that skips the save (R2): asking again never stretches it)
     let ttlMs = STORAGE_CREDENTIAL_TTL_MS;
+    let deadlineMs = Number.MAX_SAFE_INTEGER;
     if (purpose === "final") {
       const s = (
         await deps.db.all<{ at_ms: number; skip_save: number; final_save_reserve_minutes: number; save_estimate_seconds: number }>(
@@ -114,7 +118,8 @@ export const STORAGE_HANDLERS: Handlers = {
         )
       )[0];
       if (!s || s.skip_save !== 0) throw refused("this stop skips the final save");
-      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds) - now);
+      deadlineMs = finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds);
+      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);
       if (ttlMs <= 0) throw refused("the final save's window has passed");
     }
     // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
@@ -124,6 +129,9 @@ export const STORAGE_HANDLERS: Handlers = {
     // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
     const mintedMs = Math.max(now, deps.now());
     const expiresMs = mintedMs + ttlMs;
+    // (a final credential whose mint answered so late that it would outlive the deadline by more than the
+    // slack is never answered (nor recorded): the window is the deadline, however slow the minter)
+    if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused("the final save's window has passed");
     // (recorded before it's answered, and only while the machine is still as read, its project and member
     // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
     const recorded = await deps.db.batch([

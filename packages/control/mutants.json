@@ -3026,8 +3026,8 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "WHERE id = ? AND incarnation = ? AND changes() = 1`",
-  "new": "WHERE id = ? AND incarnation = ?`",
+  "old": "WHERE id = ? AND incarnation = ? AND state = 'running' AND changes() = 1`",
+  "new": "WHERE id = ? AND incarnation = ? AND state = 'running'`",
   "note": "estimate written for an unwritten report"
  },
  {
@@ -9674,6 +9674,12 @@
   "note": "no command delivered"
  },
  {
+  "file": "src/heartbeat.ts",
+  "old": " AND incarnation = ? AND state = 'running' AND changes() = 1`,",
+  "new": " AND incarnation = ? AND changes() = 1`,",
+  "note": "a heartbeat while saving stretches the final-save deadline"
+ },
+ {
   "file": "src/app.ts",
   "old": "...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS",
   "new": "...HEARTBEAT_HANDLERS, ...ASSURANCE_HANDLERS",
@@ -10557,7 +10563,7 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds) - now);",
+  "old": "      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);",
   "new": "      ttlMs = STORAGE_FINAL_TTL_MAX_MS;",
   "note": "the final credential past the deadline"
  },
@@ -10572,6 +10578,24 @@
   "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
   "new": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
   "note": "the minted life not the final window"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused(\"the final save's window has passed\");\n",
+  "new": "",
+  "note": "a slow final mint outlives the deadline"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS)",
+  "new": "if (expiresMs >= deadlineMs + FINAL_MINT_SLACK_MS)",
+  "note": "a final mint exactly at the slack refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      deadlineMs = finalSaveDeadline(",
+  "new": "      deadlineMs = FINAL_MINT_SLACK_MS + finalSaveDeadline(",
+  "note": "the slack counted twice"
  },
  {
   "file": "src/jobs.ts",
@@ -10610,6 +10634,12 @@
   "note": "the deadline job ignores the estimate"
  },
  {
+  "file": "src/commands.ts",
+  "old": "         WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL`,\n        now, r.state === \"idle\"",
+  "new": "         WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL AND 0`,\n        now, r.state === \"idle\"",
+  "note": "a report ends the saving but leaves its command open"
+ },
+ {
   "file": "src/machines.ts",
   "old": "    if (!skipSave) return false;\n    await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));\n    return true;",
   "new": "    return false;",
@@ -10638,5 +10668,17 @@
   "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave)\n      : false;",
   "new": "      ? false\n      : false;",
   "note": "a skip that lost the race to a member's stop leaves the save running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND (m.state <> 'saving' OR ? = 1)",
+  "new": "AND (1 = 1 OR ? = 1)",
+  "note": "stop-all's batch fills with machines already saving"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND (m.state <> 'saving' OR ? = 1)",
+  "new": "AND (m.state <> 'saving' OR ? = 2)",
+  "note": "a skipping stop-all leaves saving machines alone"
  }
 ]

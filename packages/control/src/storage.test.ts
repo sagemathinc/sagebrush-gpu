@@ -8,7 +8,7 @@ import { STORAGE_CREDENTIAL_TTL_MS, newId, signToken, storagePrefix, type AgentC
 import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { endSavingStmts } from "./commands.ts";
-import { RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
+import { FINAL_MINT_SLACK_MS, RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -332,6 +332,23 @@ test("final: minted only while saving after a stop, living until the stop's dead
   assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
   assert.equal(minted, 2);
   assert.deepEqual((await mints()).map((x) => [x.purpose, x.expires_ms]), [["final", T0 + 600_000], ["final", T0 + 600_000]]);
+});
+
+test("final: a mint answering past the deadline by more than the slack is refused and never recorded; within it, answered as it is", async () => {
+  let delay = FINAL_MINT_SLACK_MS;
+  await setup(storage({ during: async () => {
+    w.clock.t += delay;
+  } }));
+  const m = await savingAfterStop();
+  w.clock.t = T0 + 9 * 60_000;
+  const ok = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([ok.status, ok.json.expiresAt], [200, new Date(T0 + 600_000 + FINAL_MINT_SLACK_MS).toISOString()], JSON.stringify(ok.json));
+  const other = await savingAfterStop();
+  delay = FINAL_MINT_SLACK_MS + 1;
+  w.clock.t = T0 + 9 * 60_000;
+  const late = await ask(other.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
+  assert.deepEqual((await mints()).map((x) => [x.machine_id, x.expires_ms]), [[m.id, T0 + 600_000 + FINAL_MINT_SLACK_MS]]);
 });
 
 test("final: the machine's save estimate when longer than the reserve, at most an hour; a stop that skips the save is refused", async () => {
