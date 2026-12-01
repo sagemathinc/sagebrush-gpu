@@ -19,6 +19,10 @@
 -- one reference (as stored, or once normalized). (Nine passes collapse any whitespace run of up to 512; 0006's
 -- check keeps a reference to 200 characters.)
 SELECT CASE
+  -- (a NUL in any credit's reference, a code-written one included: no writer puts one there, and SQLite's
+  -- text functions stop at it, so the prefix checks below would see only what precedes it)
+  WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND instr(CAST(reference AS BLOB), x'00') > 0)
+  THEN json('refused: a credit reference has a NUL')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
     AND (instr(CAST(reference AS BLOB), x'00') > 0 OR reference GLOB '*[^' || char(9) || '-' || char(13) || ' -~]*'))
   THEN json('refused: a credit reference has a character outside printable ASCII')

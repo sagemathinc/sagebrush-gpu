@@ -9298,5 +9298,17 @@
   "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
   "new": "    void ([",
   "note": "the back-off runs from the claim, not the request"
+ },
+ {
+  "file": "migrations/0034_credit_reference_once.sql",
+  "old": "  WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND instr(CAST(reference AS BLOB), x'00') > 0)\n  THEN json('refused: a credit reference has a NUL')\n",
+  "new": "",
+  "note": "0034 lets a NUL through behind a reserved prefix"
+ },
+ {
+  "file": "migrations/PROD-CHECKLIST.md",
+  "old": "AND (instr(CAST(c.reference AS BLOB), x'00') > 0 OR (substr(c.reference, 1, 7) NOT IN",
+  "new": "AND ((substr(c.reference, 1, 7) NOT IN",
+  "note": "the preflight misses a NUL behind a reserved prefix"
  }
 ]

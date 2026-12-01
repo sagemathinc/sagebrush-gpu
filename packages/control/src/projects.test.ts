@@ -179,6 +179,9 @@ test("G02-2 upgrade: 0034 refuses, for a human, references that would collide on
   // a NUL: GLOB and SQLite's text functions stop at it, so the tail (here a non-ASCII é) is checked on the bytes
   refused([[ORG_A, 5_000_000_000, "ab\u0000\u00e9"]]);
   refused([[ORG_A, 5, "WIRE\u0000"]]);
+  // a NUL behind a code-written prefix too (a payment credits stripe:pi_7; a legacy operator credit adds
+  // stripe:pi_7, a NUL and more): no writer puts one there, and the prefix checks can't see past it
+  refused([[ORG_A, 5, "stripe:pi_7"], [ORG_A, 5, "stripe:pi_7\u0000x"]]);
   // the same two in different organizations are fine
   creditsBefore0034([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
 });
@@ -275,6 +278,8 @@ test("PROD-CHECKLIST: 0034's preflight is nonzero for each legacy set 0034 would
   assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
   assert.equal(count("WIRE 7", "WIRE 7"), 2);
   assert.equal(count("WIRE 7", "WIRE 8"), 0);
+  // a NUL behind a reserved prefix
+  assert.equal(count("stripe:pi_7\u0000x"), 1);
   // the opening balance's own text twice (0006's row and an operator's, before 0034), and one reference
   // differing only in case or spacing: both refused by 0034's duplicate check
   const opening = "opening balance: project budgets before credit accounting";
