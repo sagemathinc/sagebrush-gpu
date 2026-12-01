@@ -8604,12 +8604,6 @@
   "note": "the immutability trigger not put back"
  },
  {
-  "file": "migrations/0039_credit_reference_once.sql",
-  "old": "    AND (instr(CAST(reference AS BLOB), x'00') > 0 OR reference GLOB",
-  "new": "    AND (0 OR reference GLOB",
-  "note": "TESTS H2: a NUL in a legacy reference not refused"
- },
- {
   "file": "src/projects.ts",
   "old": "  if (!/^[ -~]+$/.test(reference)) throw new RangeError(\"reference: printable ASCII only\");\n",
   "new": "",
@@ -9174,12 +9168,6 @@
   "note": "0039's reserved check misses a tab-led one"
  },
  {
-  "file": "migrations/PROD-CHECKLIST.md",
-  "old": " OR instr(CAST(c.reference AS BLOB), x'00') > 0 OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:')",
-  "new": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:')",
-  "note": "the preflight misses a NUL"
- },
- {
   "file": "migrations/0039_credit_reference_once.sql",
   "old": "      OR upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'))",
   "new": "      OR 0))",
@@ -9262,6 +9250,12 @@
   "old": "AND (instr(CAST(c.reference AS BLOB), x'00') > 0 OR (substr(c.reference, 1, 7) NOT IN",
   "new": "AND ((substr(c.reference, 1, 7) NOT IN",
   "note": "the preflight misses a NUL behind a reserved prefix"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "'credit', ?, 'DEMO SEED', ?)",
+  "new": "'credit', ?, 'demo seed', ?)",
+  "note": "the seed's credit reference not in normalized form, so an operator's credit with it is a second credit"
  },
  {
   "file": "src/snapshots.ts",

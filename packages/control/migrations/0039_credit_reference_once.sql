@@ -24,7 +24,7 @@ SELECT CASE
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND instr(CAST(reference AS BLOB), x'00') > 0)
   THEN json('refused: a credit reference has a NUL')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
-    AND (instr(CAST(reference AS BLOB), x'00') > 0 OR reference GLOB '*[^' || char(9) || '-' || char(13) || ' -~]*'))
+    AND reference GLOB '*[^' || char(9) || '-' || char(13) || ' -~]*')
   THEN json('refused: a credit reference has a character outside printable ASCII')
   WHEN EXISTS (SELECT 1 FROM credit_events WHERE kind = 'credit' AND substr(reference, 1, 7) NOT IN ('stripe:', 'manual:') AND reference <> 'opening balance: project budgets before credit accounting'
     AND upper(trim(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(reference, char(9), ' '), char(10), ' '), char(11), ' '), char(12), ' '), char(13), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '))) = '')
