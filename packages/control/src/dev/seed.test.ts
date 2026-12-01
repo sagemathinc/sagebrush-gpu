@@ -12,7 +12,7 @@ import { admitStart } from "../start.ts";
 import { sqliteDb } from "../testing/sqlite.ts";
 import { stmt } from "../db.ts";
 import { closeAccrual, openAccrual } from "../ledger.ts";
-import { DEMO, seedDemo } from "./seed.ts";
+import { DEMO, DEMO_POLICY, seedDemo } from "./seed.ts";
 
 const NOW = Date.UTC(2027, 1, 1, 9, 30, 15);
 const now = minuteStart(NOW);
@@ -86,6 +86,16 @@ async function check(db: Db) {
   assert.equal(start.ok, true, JSON.stringify(start));
   // (a new start's rate is the org's 30%, as the ledger will bill it)
   assert.deepEqual(start.ok && start.rate, { providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: 3000 });
+  // Codex HOLD 2 (r7): a demo seeded before its policy existed (the default '{}') gets DEMO_POLICY on
+  // the next run; a policy changed since is left as it is
+  const policyNow = async () => (await db.all<{ policy_json: string }>(`SELECT policy_json FROM projects WHERE id = ?`, [DEMO.projectId]))[0]!.policy_json;
+  await db.batch([stmt(`UPDATE projects SET policy_json = '{}' WHERE id = ?`, DEMO.projectId)]);
+  assert.equal(await seedDemo(db, NOW), false);
+  assert.deepEqual(JSON.parse(await policyNow()), DEMO_POLICY);
+  const changed = JSON.stringify({ allowedGpuTypes: ["A40"], allowedProviders: ["runpod"] });
+  await db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, changed, DEMO.projectId)]);
+  assert.equal(await seedDemo(db, NOW), false);
+  assert.equal(await policyNow(), changed);
 }
 
 /** `db`, with its batch number `skip` (counting from 0) failing once. */

@@ -58,6 +58,9 @@ export async function seedDemo(db: Db, nowMs: number): Promise<boolean> {
   const now = minuteStart(nowMs);
   const fresh = (await db.all(`SELECT 1 FROM orgs WHERE id = ?`, [d.orgId])).length === 0;
   if (fresh) await db.batch(rows(now));
+  // (a demo seeded before its policy existed has the default policy, which allows nothing: give it
+  // DEMO_POLICY, unless its policy was changed since)
+  else await db.run(`UPDATE projects SET policy_json = ? WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY), d.projectId]);
   // (a run bills at most MAX_MINUTES_PER_RUN a machine, and may move a machine's billed-through mark
   // across an idle stretch without billing anything: so it runs until a run neither bills nor moves any
   // machine's mark, this project's or another's in the same database. The bound allows that many runs

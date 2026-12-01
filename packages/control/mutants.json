@@ -10431,14 +10431,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", e.machinesLeft))",
-  "new": "abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))",
+  "old": "\"create-failed\", valid)) ? \"abandoned\"",
+  "new": "\"create-failed\")) ? \"abandoned\"",
   "note": "a refused pod not ended by its id"
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", e.machinesLeft))",
-  "new": "\"create-failed\", [e.providerMachineId]))",
+  "old": "\"create-failed\", valid)) ? \"abandoned\"",
+  "new": "\"create-failed\", valid.slice(0, 1))) ? \"abandoned\"",
   "note": "G03-1: the container path ends only the first pod"
  },
  {
@@ -10677,8 +10677,20 @@
  },
  {
   "file": "src/container.ts",
-  "old": "      if (!e.machinesLeft.every((id) => PROVIDER_ID.test(id))) return \"unknown\";\n",
+  "old": "      if (valid.length === 0) return \"unknown\";\n",
   "new": "",
   "note": "a refusal naming a malformed id ends the launch"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ? AND 0`, [JSON.stringify(DEMO_POLICY)",
+  "note": "an old demo keeps the empty policy"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
+  "note": "a changed demo policy is overwritten"
  }
 ]
