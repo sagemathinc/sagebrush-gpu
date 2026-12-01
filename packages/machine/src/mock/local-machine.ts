@@ -3,8 +3,9 @@
 // heartbeats, answers commands and serves real terminals through the relay: the agent's own code, run by
 // sbgpu_agent/local.py, which talks only to a loopback control plane.  A terminated pod's process is stopped
 // (SIGTERM, then SIGKILL after the grace, each to the machine's own process group) and stays tracked until the agent
-// has exited and its group is gone.  The member's terminals are not in that group (each runs in a session of its own,
-// for its PTY): local.py's supervisor, the group's leader, contains them.  It is their subreaper, lets the agent stop
+// has exited.  It is signalled only while its leader, local.py's supervisor, hasn't exited: after that the group's id
+// is no longer this process's to use (it may be reused).  Nothing is left to signal then: the supervisor contains
+// everything under it, the member's terminals included (each in a session of its own, for its PTY), before it exits.  It is their subreaper, lets the agent stop
 // them on SIGTERM, SIGKILLs an agent that doesn't exit within its own 4 s, and then kills and reaps whatever is left
 // under it (at most 20 s) before it exits; this module's grace (30 s) is past all of that, so the supervisor is never
 // killed mid-containment (a row pins the three numbers together).  Never deploy it.
@@ -36,8 +37,6 @@ export interface LocalMachineOptions {
   spawn?: typeof spawn;
   /** Signals a machine's process group (tests pass a fake; default killGroup). */
   killGroup?: (pid: number, signal: NodeJS.Signals) => void;
-  /** Whether a machine's process group still has a member (tests pass a fake; default groupAlive). */
-  groupAlive?: (pid: number) => boolean;
 }
 
 const LOCAL_PY = fileURLToPath(new URL("../../agent/sbgpu-agent/sbgpu_agent/local.py", import.meta.url));
@@ -53,18 +52,6 @@ export function killGroup(pid: number, signal: NodeJS.Signals): void {
     process.kill(-pid, signal);
   } catch {
     // (ESRCH)
-  }
-}
-
-/** Whether the machine's process group still has a member (signal 0 sends nothing).  EPERM is "gone" too: the group
- * id is no longer ours. */
-export function groupAlive(pid: number): boolean {
-  if (!ownGroup(pid)) return false;
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -99,7 +86,6 @@ export function localMachines(opts: LocalMachineOptions) {
   const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;
   const start = opts.spawn ?? spawn;
   const signal = opts.killGroup ?? killGroup;
-  const alive = opts.groupAlive ?? groupAlive;
 
   function onCreate(pod: LocalPodEvent): void {
     const id = pod.providerMachineId;
@@ -142,33 +128,30 @@ export function localMachines(opts: LocalMachineOptions) {
     child.on("exit", (code, sig) => {
       m.leaderExited = true;
       log(id, `exited ${sig ?? code}`);
-      void stop(m); // (whatever is left of its group goes too)
+      m.finish(); // (the supervisor contained what was under it; its group id is no longer ours to signal)
     });
   }
 
-  /** SIGTERM to the machine's group, then SIGKILL to what is left of it after the grace; resolves when the agent has
-   * exited and its group is gone.  After the agent's exit the group is signalled only while it is seen alive, so a
-   * reused group id is never signalled. */
+  /** SIGTERM to the machine's group, then SIGKILL after the grace; resolves at the supervisor's exit.  Every signal
+   * is sent only while the supervisor hasn't exited (its pid, and so its group's id, still this process's child). */
   function stop(m: Machine): Promise<void> {
     if (m.stopping || m.finished) return m.done;
     m.stopping = true;
     const pid = m.child.pid;
     if (pid === undefined) return m.done; // (settled by its spawn error)
-    const gone = () => m.leaderExited && !alive(pid);
-    if (gone()) {
-      m.finish();
-      return m.done;
-    }
-    signal(pid, "SIGTERM");
+    const send = (sig: NodeJS.Signals) => {
+      if (!m.leaderExited) signal(pid, sig);
+    };
+    send("SIGTERM");
     const deadline = Date.now() + graceMs;
     let killed = false;
     const tick = () => {
-      if (gone()) return m.finish();
+      if (m.finished) return;
       if (!killed && Date.now() >= deadline) {
         killed = true;
-        signal(pid, "SIGKILL");
+        send("SIGKILL");
       } else if (killed && Date.now() >= deadline + graceMs) {
-        log(m.id, "its process group outlived SIGKILL; no longer waited for");
+        log(m.id, "its supervisor outlived SIGKILL; no longer waited for");
         return m.finish();
       }
       setTimeout(tick, POLL_MS);

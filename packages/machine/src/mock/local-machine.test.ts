@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_GRACE_MS, groupAlive, killGroup, launchPin, localMachines } from "./local-machine.ts";
+import { DEFAULT_GRACE_MS, killGroup, launchPin, localMachines } from "./local-machine.ts";
 
 const TOKEN = "A".repeat(20) + "b-_" + "9".repeat(20);
 const PIN = "c".repeat(64);
@@ -79,8 +79,7 @@ const fakeChildren = new Map<number, FakeChild>();
 const POD = { provider: "runpod", spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** A machine's process group: the agent (the leader), and optionally another member that ignores SIGTERM (a helper
- * the agent started in its own group; the member's terminals are in sessions of their own, out of the group's reach). */
+/** A machine's supervisor, the leader of its process group, as the fake group kill reaches it. */
 class FakeChild extends EventEmitter {
   pid: number | undefined = nextPid++;
   signals: string[] = [];
@@ -89,24 +88,22 @@ class FakeChild extends EventEmitter {
   stderr = new PassThrough();
   exited = false;
   readonly ignoresTerm: boolean;
-  member: boolean; // (another member of the group, alive until SIGKILL)
-  constructor(ignoresTerm = false, member = false) {
+  readonly ignoresKill: boolean;
+  constructor(ignoresTerm = false, ignoresKill = false) {
     super();
     this.ignoresTerm = ignoresTerm;
-    this.member = member;
+    this.ignoresKill = ignoresKill;
     fakeChildren.set(this.pid!, this);
   }
   kill(signal: string): boolean {
     this.signals.push(signal);
-    if (signal === "SIGKILL") this.member = false;
-    if (!this.exited && (signal === "SIGKILL" || !this.ignoresTerm)) {
-      this.exited = true;
-      setImmediate(() => this.emit("exit", null, signal));
-    }
+    const ends = signal === "SIGKILL" ? !this.ignoresKill : !this.ignoresTerm;
+    if (!this.exited && ends) this.exit(null, signal);
     return true;
   }
-  alive(): boolean {
-    return !this.exited || this.member;
+  exit(code: number | null, signal: string | null) {
+    this.exited = true;
+    setImmediate(() => this.emit("exit", code, signal));
   }
 }
 
@@ -120,13 +117,12 @@ function fakes(...children: FakeChild[]) {
   }) as never;
   const machines = localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 200, log: (id, l) => lines.push(`${id} ${l}`), spawn,
     killGroup: (pid, signal) => void fakeChildren.get(pid)?.kill(signal),
-    groupAlive: (pid) => fakeChildren.get(pid)?.alive() ?? false,
   });
   const create = (id: string) => machines.onCreate({ ...POD, providerMachineId: id });
   return { machines, lines, started, create };
 }
 
-test("terminate: SIGKILL after the grace for a child that ignores SIGTERM, tracked until it exits", async () => {
+test("terminate: SIGKILL after the grace for a supervisor that ignores SIGTERM, tracked until it exits", async () => {
   const child = new FakeChild(true);
   const { machines, create } = fakes(child);
   create("p1");
@@ -139,34 +135,44 @@ test("terminate: SIGKILL after the grace for a child that ignores SIGTERM, track
   assert.deepEqual(machines.running(), []);
 });
 
-test("terminate: the agent's quick exit doesn't end the stop while its group lives; SIGKILL reaches the rest", async () => {
-  const child = new FakeChild(false, true); // (SEC H1: the agent exits on SIGTERM, another member of its group doesn't)
+test("after the supervisor's exit its group id is never signalled, even when another group has taken it", async () => {
+  // (Codex #161 F2: once Node has reaped the leader, the id is no longer ours; nothing is sent to it again)
+  const child = new FakeChild(true);
   const { machines, create } = fakes(child);
   create("p1");
-  let settled = false;
-  const done = machines.onTerminate({ ...POD, providerMachineId: "p1" }).then(() => (settled = true));
-  await sleep(20);
-  assert.ok(child.exited && !settled);
-  assert.deepEqual(machines.running(), ["p1"]);
+  const done = machines.onTerminate({ ...POD, providerMachineId: "p1" });
+  await sleep(10);
+  child.exit(0, null); // (the supervisor finishes its containment and exits inside the grace)
   await done;
-  assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
-  assert.ok(!child.alive());
+  const replacement = new FakeChild();
+  fakeChildren.set(child.pid!, replacement); // (the same number, now someone else's group)
+  await sleep(450); // (past the grace and the give-up: no timer of the stop is left to fire)
+  await machines.stopAll();
+  await machines.onTerminate({ ...POD, providerMachineId: "p1" });
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  assert.deepEqual(replacement.signals, []);
   assert.deepEqual(machines.running(), []);
 });
 
-test("an agent that exits on its own takes its group's remnants with it, and nothing is signalled once it's gone", async () => {
-  const lone = new FakeChild();
-  const withTerminal = new FakeChild(false, true); // (a member left in its group)
-  const { machines, create } = fakes(lone, withTerminal);
+test("a supervisor that exits on its own is done at once, and nothing is signalled", async () => {
+  const child = new FakeChild();
+  const { machines, lines, create } = fakes(child);
   create("p1");
-  create("p2");
-  lone.exited = true;
-  lone.emit("exit", 3, null);
-  withTerminal.exited = true;
-  withTerminal.emit("exit", 0, null);
-  for (let i = 0; i < 100 && machines.running().length > 0; i++) await sleep(20); // (no stop asked for: the exit alone)
-  assert.deepEqual(lone.signals, []); // (its group was already gone: its id is never signalled again)
-  assert.deepEqual(withTerminal.signals, ["SIGTERM", "SIGKILL"]);
+  child.exit(3, null);
+  await sleep(10);
+  assert.deepEqual(machines.running(), []);
+  assert.ok(lines.includes("p1 exited 3"), lines.join("|"));
+  await machines.stopAll();
+  assert.deepEqual(child.signals, []);
+});
+
+test("a supervisor that outlives SIGKILL is given up on after another grace, and logged", async () => {
+  const child = new FakeChild(true, true);
+  const { machines, lines, create } = fakes(child);
+  create("p1");
+  await machines.onTerminate({ ...POD, providerMachineId: "p1" });
+  assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
+  assert.ok(lines.includes("p1 its supervisor outlived SIGKILL; no longer waited for"), lines.join("|"));
   assert.deepEqual(machines.running(), []);
 });
 
@@ -177,7 +183,7 @@ test("stopAll stops every machine the same way and resolves when all have exited
   create("p1");
   create("p2");
   const done = machines.stopAll();
-  await sleep(120); // (the quick one is seen gone at a 50 ms poll; the stubborn one waits for the 200 ms grace)
+  await sleep(120);
   assert.deepEqual(machines.running(), ["p2"]);
   assert.deepEqual(stubborn.signals, ["SIGTERM"]);
   await done;
@@ -224,34 +230,25 @@ test("a stop raced with a failed spawn settles at its error", async () => {
   assert.deepEqual(machines.running(), []);
 });
 
-test("the defaults: the group only, never 0, 1 or this process; signal 0 to probe it", () => {
+test("the default kill: the group only, never 0, 1 or this process", () => {
   const sent: [number, NodeJS.Signals | number | undefined][] = [];
   const real = process.kill;
-  let answer: "yes" | "ESRCH" | "EPERM" = "yes";
+  let answer: "yes" | "ESRCH" = "yes";
   process.kill = ((pid: number, sig?: NodeJS.Signals | number) => {
     sent.push([pid, sig]);
     if (answer !== "yes") throw Object.assign(new Error(answer), { code: answer });
     return true;
   }) as typeof process.kill;
   const big = 2 ** 30 + 999;
-  const alive: boolean[] = [];
   try {
-    for (const pid of [0, 1, process.pid, -5, 1.5]) {
-      killGroup(pid, "SIGKILL");
-      alive.push(groupAlive(pid));
-    }
+    for (const pid of [0, 1, process.pid, -5, 1.5]) killGroup(pid, "SIGKILL");
     killGroup(big, "SIGTERM");
-    alive.push(groupAlive(big));
     answer = "ESRCH";
     killGroup(big, "SIGKILL"); // (a gone group: no throw)
-    alive.push(groupAlive(big));
-    answer = "EPERM";
-    alive.push(groupAlive(big));
   } finally {
     process.kill = real;
   }
-  assert.deepEqual(sent, [[-big, "SIGTERM"], [-big, 0], [-big, "SIGKILL"], [-big, 0], [-big, 0]]);
-  assert.deepEqual(alive, [false, false, false, false, false, true, false, false]);
+  assert.deepEqual(sent, [[-big, "SIGTERM"], [-big, "SIGKILL"]]);
 });
 
 test("the mock's grace outlasts local.py's own grace and its bounded containment", () => {

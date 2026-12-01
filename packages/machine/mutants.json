@@ -4171,12 +4171,6 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "    signal(pid, \"SIGTERM\");\n",
-  "new": "",
-  "note": "local machine: terminate sends no SIGTERM"
- },
- {
-  "file": "src/mock/local-machine.ts",
   "old": "    if (!pin) {\n",
   "new": "    if (false) {\n",
   "note": "local machine: a pod without a pin started"
@@ -4186,12 +4180,6 @@
   "old": "  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()] };",
   "new": "  return { onCreate, onTerminate: (_p: LocalPodEvent) => Promise.resolve(), stopAll, running: () => [...running.keys()] };",
   "note": "local machine: terminate does nothing"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "        signal(pid, \"SIGKILL\");\n",
-  "new": "        void 0;\n",
-  "note": "local machine: no SIGKILL after the grace"
  },
  {
   "file": "src/mock/local-machine.ts",
@@ -4266,36 +4254,6 @@
   "note": "local machine: a malformed URL raises"
  },
  {
-  "file": "src/mock/local-machine.ts",
-  "old": "      if (gone()) return m.finish();",
-  "new": "      if (m.leaderExited) return m.finish();",
-  "note": "local machine: a stop ends at the agent's exit while its group lives"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "      void stop(m); // (whatever is left of its group goes too)",
-  "new": "      void 0;",
-  "note": "local machine: an agent's own exit leaves its group's remnants"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "    if (gone()) {\n      m.finish();\n      return m.done;\n    }\n",
-  "new": "",
-  "note": "local machine: a gone group signalled again"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "    process.kill(-pid, 0);\n    return true;",
-  "new": "    return true;",
-  "note": "local machine: the group probe always says alive"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "  } catch {\n    return false;\n  }\n}\n\nconst POLL_MS",
-  "new": "  } catch {\n    return true;\n  }\n}\n\nconst POLL_MS",
-  "note": "local machine: a gone group probed as alive"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
   "old": "        kids = {k for k in children() if isinstance(k, int) and k > 1 and k != me}",
   "new": "        kids = {k for k in children() if isinstance(k, int)}",
@@ -4360,5 +4318,35 @@
   "old": "    if not set_subreaper():\n",
   "new": "    if False:\n",
   "note": "local machine: supervise never becomes a subreaper"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      if (!m.leaderExited) signal(pid, sig);",
+  "new": "      signal(pid, sig);",
+  "note": "local machine: a signal after the supervisor's exit"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      m.finish(); // (the supervisor contained what was under it; its group id is no longer ours to signal)",
+  "new": "      void 0;",
+  "note": "local machine: the supervisor's exit doesn't finish the stop"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      } else if (killed && Date.now() >= deadline + graceMs) {",
+  "new": "      } else if (false) {",
+  "note": "local machine: a supervisor that outlives SIGKILL waited for forever"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    send(\"SIGTERM\");\n",
+  "new": "",
+  "note": "local machine: terminate sends no SIGTERM"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "        send(\"SIGKILL\");\n",
+  "new": "",
+  "note": "local machine: no SIGKILL after the grace"
  }
 ]
