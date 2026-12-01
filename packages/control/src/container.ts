@@ -543,6 +543,9 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // a pod the adapter refused (it didn't match the spec), or several a lost create's recovery found:
     // ours, and billed, so each is ended by its id (Codex audit G03-1)
     if (e instanceof ProviderError && e.providerMachineId !== null) {
+      // (an id that isn't a provider id ends nothing: what was created is unknown, and the watchdog
+      // finds any pod by its name at the create deadline)
+      if (!e.machinesLeft.every((id) => PROVIDER_ID.test(id))) return "unknown";
       return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", e.machinesLeft)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod

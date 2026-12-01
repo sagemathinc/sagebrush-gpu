@@ -10674,5 +10674,11 @@
   "old": "    return refuse(\"offerNotAllowed\");",
   "new": "    return refuse(\"overPolicyPrice\");",
   "note": "the wrong refusal"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      if (!e.machinesLeft.every((id) => PROVIDER_ID.test(id))) return \"unknown\";\n",
+  "new": "",
+  "note": "a refusal naming a malformed id ends the launch"
  }
 ]
