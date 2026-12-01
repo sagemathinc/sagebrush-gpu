@@ -10593,12 +10593,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    if (!(await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))) return \"unknown\";",
-  "new": "    await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
-  "note": "HOLD 3: abandoned without the claim"
- },
- {
-  "file": "src/container.ts",
   "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
   "new": "    ]);\n  }\n  return true;\n}",
   "note": "a failed final write rejects the launch"
@@ -10644,6 +10638,42 @@
   "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
   "new": "    return \"abandoned\";",
   "note": "never a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!won && r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (!won) return \"unknown\";",
+  "note": "a completed stop reads unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (typeof created.id !== \"string\" || !PROVIDER_ID.test(created.id)) return \"unknown\";\n",
+  "new": "",
+  "note": "a malformed id ends the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "if (!policy.allowedGpuTypes.includes(o.gpuType) || ",
+  "new": "if (",
+  "note": "a GPU type the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || !policy.allowedProviders.includes(o.provider) || ",
+  "new": " || ",
+  "note": "a provider the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || typeof o.country !== \"string\" || !countryAllowed(locality, o.country as CountryCode)) {",
+  "new": ") {",
+  "note": "a country the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    return refuse(\"offerNotAllowed\");",
+  "new": "    return refuse(\"overPolicyPrice\");",
+  "note": "the wrong refusal"
  },
  {
   "file": "src/start-route.ts",

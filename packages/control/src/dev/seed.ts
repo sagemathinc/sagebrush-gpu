@@ -16,6 +16,9 @@ import { memberAreaKey, teamAreaKey } from "../start.ts";
 
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(20, "0")}`;
 
+/** The demo project's policy: the mock RunPod's GPU types, on RunPod (the defaults otherwise). */
+export const DEMO_POLICY = Object.freeze({ allowedGpuTypes: ["L4", "RTX-A4000", "A40", "RTX-4090", "A100-80GB-PCIE", "H100-80GB-SXM"], allowedProviders: ["runpod"] });
+
 export const DEMO = {
   orgId: id("org", 1),
   projectId: id("prj", 1),
@@ -104,8 +107,10 @@ function rows(now: number): Stmt[] {
     // the project, its budget from the org's credit (createProject), its people (inviteMembers, already
     // signed in: active), the team and its allocation (createTeam, setTeamAllocation)
     stmt(`UPDATE orgs SET unassigned_credit = unassigned_credit - ? WHERE id = ?`, d.money.projectBudget, d.orgId),
-    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'GPU Course (demo)', ?, ?, ?, ?)`,
-      d.projectId, d.orgId, t0, now + 90 * DAY, d.money.projectBudget, t0),
+    // (its policy allows the GPU types the mock RunPod offers, on RunPod: an empty list allows nothing,
+    // so a project without one lists no offer and admits no start)
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms, policy_json) VALUES (?, ?, 'GPU Course (demo)', ?, ?, ?, ?, ?)`,
+      d.projectId, d.orgId, t0, now + 90 * DAY, d.money.projectBudget, t0, JSON.stringify(DEMO_POLICY)),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), d.orgId, d.money.projectBudget, d.projectId, t0),
     stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'Team Alpha', ?)`, d.teamId, d.projectId, t0),
     person("owner", "owner", null),

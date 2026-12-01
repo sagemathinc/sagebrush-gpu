@@ -37,11 +37,13 @@ import {
   newId,
   reserveSeconds,
   shouldHardStop,
+  type CountryCode,
   type MeteredMachine,
   type Offer,
   type ProjectPolicy,
   type ProviderId,
 } from "@sbgpu/api";
+import { countryAllowed, localityFor } from "@sbgpu/providers";
 import type { Db, SqlValue, Stmt } from "./db.ts";
 import { stmt } from "./db.ts";
 import { pendingCharge, type LedgerMachine } from "./ledger.ts";
@@ -110,6 +112,7 @@ export type StartRefusal =
   | "byokNotYetAvailable"
   | "overPolicyPrice"
   | "overQuote"
+  | "offerNotAllowed"
   | "hardStop"
   | "allocationTooLow"
   | "restoreInProgress"
@@ -130,6 +133,7 @@ const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | 
   byokNotYetAvailable: "policy",
   overPolicyPrice: "priceCap",
   overQuote: "priceCap",
+  offerNotAllowed: "policy",
   hardStop: "budgetExhausted",
   allocationTooLow: "allocationTooLow",
   restoreInProgress: "invalidState",
@@ -341,6 +345,12 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   }
   if (!(price <= policy.maxPricePerHour)) return refuse("overPolicyPrice");
   if (quoteMaxPerHour !== undefined && price > quoteMaxPerHour) return refuse("overQuote");
+  // the offer inside the policy as it is now (placement listed it under the policy it read then; a
+  // fallback admits an offer from that list after the first create, and the policy may have changed)
+  const locality = localityFor(policy.locality, policy.allowedCountries);
+  if (!policy.allowedGpuTypes.includes(o.gpuType) || !policy.allowedProviders.includes(o.provider) || typeof o.country !== "string" || !countryAllowed(locality, o.country as CountryCode)) {
+    return refuse("offerNotAllowed");
+  }
 
   // money: one snapshot of the payer allocation
   const holderId = payer === "member" ? ctx.member_id : ctx.team_id!;

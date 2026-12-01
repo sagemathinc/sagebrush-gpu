@@ -548,14 +548,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
-    // "abandoned" only when the end is recorded (the claim won, the token revoked); otherwise the
-    // launch is still creating and its token pending until the create deadline: "unknown"
-    if (!(await abandonContainer(env, l.machineId, l.incarnation, "create-failed"))) return "unknown";
-    if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
-    // another offer only once this launch is confirmed terminated: its pods confirmed gone and its
-    // machine failed in that batch, so the allocation it held is free for the next admission; and
-    // only when this refusal ended it: a stop committed while the create was pending (its reason
-    // kept) ends the start, with no fallback
+    const won = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
     const r = (
       await env.db
         .all<{ outcome: string; terminate_reason: string | null }>(
@@ -564,9 +557,21 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
         )
         .catch(() => [])
     )[0];
+    // "abandoned" only when the end is recorded: this call's claim won (the token revoked), or the
+    // launch already reads terminated (another caller ended it, a stop's cleanup complete); otherwise
+    // it is still creating, its token pending until the create deadline: "unknown"
+    if (!won && r?.outcome !== "terminated") return "unknown";
+    if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
+    // another offer only once this launch is confirmed terminated: its pods confirmed gone and its
+    // machine failed in that batch, so the allocation it held is free for the next admission; and
+    // only when this refusal ended it: a stop committed while the create was pending (its reason
+    // kept) ends the start, with no fallback
     if (r?.outcome !== "terminated") return "unknown";
     return r.terminate_reason === "create-failed" ? "next-offer" : "abandoned";
   }
+  // a reply whose id isn't a provider id is malformed: what was created is unknown (the watchdog
+  // finds any pod by its name at the create deadline), never a refusal that ends the launch
+  if (typeof created.id !== "string" || !PROVIDER_ID.test(created.id)) return "unknown";
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
   return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) ? "abandoned" : "unknown";
 }

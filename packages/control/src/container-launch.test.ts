@@ -1061,3 +1061,25 @@ test("Codex HOLD 1 (r4): a stop committed while the create is pending ends the s
   const m2 = await machine();
   assert.equal(await launchContainer(env(), req(m2)), "next-offer", "without the stop, the refusal's own end is next-offer");
 });
+
+test("Codex HOLD 3 (r5): a stop whose cleanup completed before the refusal returned: abandoned, never unknown, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  rp.duringLaunch = () =>
+    w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+  assert.equal(await launchContainer(env(), req(m)), "abandoned");
+  assert.equal((await launch(m)).outcome, "terminated");
+});
+
+test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
+  for (const id of [" ", "", "has space", "x".repeat(300)]) {
+    const m = await machine();
+    const ok = rp.launch.bind(rp);
+    rp.launch = async (spec) => (await ok(spec), { providerMachineId: id });
+    assert.equal(await launchContainer(env(), req(m)), "unknown", JSON.stringify(id));
+    rp.launch = ok;
+    assert.equal((await launch(m)).outcome, "creating");
+    assert.equal((await token(m)).used_ms, null);
+  }
+});
