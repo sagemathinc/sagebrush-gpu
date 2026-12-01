@@ -1,10 +1,12 @@
 """The local-development machine (sbgpu_agent/local.py): loopback control only, the passed report, the real enroll."""
 
+import http.server
 import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -37,6 +39,29 @@ class LocalTest(unittest.TestCase):
         with self.assertRaises(ControlError):
             local.loopback_transport("POST", "http://example.com/v1/agent/enroll", {}, b"{}", 1)
 
+    def test_a_redirect_is_not_followed(self):
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                hits.append(self.path)
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                self.send_response(307 if self.path == "/v1/agent/enroll" else 200)
+                self.send_header("location", "/elsewhere")
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d/v1/agent/enroll" % server.server_address[1]
+        self.assertEqual(local.loopback_transport("POST", url, {}, b"{}", 5)[0], 307)
+        self.assertEqual(hits, ["/v1/agent/enroll"])
+
     def test_a_non_loopback_control_is_a_usage_error(self):
         rec = Recorder({})
         self.assertEqual(local.run("https://api.example.com", "pod-1", SHA, TOKEN, transport=rec), local.EXIT_USAGE)
@@ -55,6 +80,10 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(body["eradication"], local.passed_report())
         rec = Recorder({"agent/enroll": (200, {"agentToken": "t", "incarnation": 1})})  # (no relayUrl)
         self.assertEqual(local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=rec), 3)
+        for relay in ("wss://relay.example.com/api/relay/v1/peer", "http://127.0.0.1:9/peer", "ws://user@127.0.0.1:9/"):
+            rec = Recorder({"agent/enroll": (200, {"agentToken": "t", "incarnation": 1, "relayUrl": relay})})
+            self.assertEqual(local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=rec), 3, relay)
+        self.assertTrue(local.loopback("ws://127.0.0.1:9/peer", ("ws", "wss")))
 
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)

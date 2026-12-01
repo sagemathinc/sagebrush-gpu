@@ -34,10 +34,10 @@ EXIT_USAGE = 2
 TOKEN_MAX = 512
 
 
-def loopback(url):
-    """Whether url is http(s) to this computer only."""
+def loopback(url, schemes=("http", "https")):
+    """Whether url is one of `schemes` (http(s), or ws(s) for the relay) to this computer only."""
     u = urllib.parse.urlsplit(url)
-    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+    if u.scheme not in schemes or not u.hostname or u.username or u.password:
         return False
     if u.hostname == "localhost":
         return True
@@ -84,6 +84,8 @@ def run(control_url, provider_machine_id, agent_sha256, token, transport=loopbac
         return main.EXIT_REFUSED
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):
         return main.EXIT_REFUSED
+    if not loopback(enrolled["relayUrl"], ("ws", "wss")):
+        return main.EXIT_REFUSED  # (the relay gets the machine token: it stays on this computer too)
     wake = threading.Event()
     agent = main.Agent(control, enrolled, sleep=sleep or (lambda s: wake.wait(s)))
     if max_beats is not None:
