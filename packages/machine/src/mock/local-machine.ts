@@ -133,15 +133,14 @@ export function localMachines(opts: LocalMachineOptions) {
   }
 
   /** SIGTERM to the machine's group, then SIGKILL after the grace; resolves at the supervisor's exit.  Every signal
-   * is sent only while the supervisor hasn't exited (its pid, and so its group's id, still this process's child). */
+   * is sent only while the supervisor hasn't exited (its pid, and so its group's id, still this process's child): its
+   * exit finishes the machine in the same step, and a finished machine's stop sends nothing more. */
   function stop(m: Machine): Promise<void> {
     if (m.stopping || m.finished) return m.done;
     m.stopping = true;
     const pid = m.child.pid;
     if (pid === undefined) return m.done; // (settled by its spawn error)
-    const send = (sig: NodeJS.Signals) => {
-      if (!m.leaderExited) signal(pid, sig);
-    };
+    const send = (sig: NodeJS.Signals) => signal(pid, sig);
     send("SIGTERM");
     const deadline = Date.now() + graceMs;
     let killed = false;

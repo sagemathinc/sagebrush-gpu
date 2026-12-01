@@ -4321,8 +4321,8 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "      if (!m.leaderExited) signal(pid, sig);",
-  "new": "      signal(pid, sig);",
+  "old": "    const tick = () => {\n      if (m.finished) return;\n",
+  "new": "    const tick = () => {\n",
   "note": "local machine: a signal after the supervisor's exit"
  },
  {
