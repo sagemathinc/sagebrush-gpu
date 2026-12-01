@@ -5521,12 +5521,6 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        if (!specNameMatches(spec)) throw",
-  "new": "        if (false) throw",
-  "note": "a mismatched name is accepted"
- },
- {
-  "file": "src/mock.ts",
   "old": "          pod.terminated = true;\n",
   "new": "",
   "note": "terminate does nothing"
@@ -5572,12 +5566,6 @@
   "old": "    // (a hook's failure is the caller's; the provider's outcome stays as it was)\n",
   "new": "    throw new Error(\"the hook's failure escapes\");\n",
   "note": "a throwing hook escapes"
- },
- {
-  "file": "src/mock.ts",
-  "old": "        if (provider === \"vast\" && vastMachineId(spec.dataCenter) === null) throw new ProviderError(\"vast\", \"invalid_request\", \"Vast: not a Vast machine id\");\n",
-  "new": "",
-  "note": "a Vast launch at a data center that isn't a Vast machine is accepted"
  },
  {
   "file": "src/mock.ts",
@@ -5629,21 +5617,9 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        const lost = take(\"lost_reply\", provider);\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        if (lost)",
-  "new": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        const lost = take(\"lost_reply\", provider);\n        if (lost)",
-  "note": "the hook's armed failure is this create's"
- },
- {
-  "file": "src/mock.ts",
   "old": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour) throw",
   "new": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour + 1) throw",
   "note": "Vast takes an ask just above the cap"
- },
- {
-  "file": "src/mock.ts",
-  "old": "        if (cost > spec.maxProviderCostPerHour) {",
-  "new": "        if (false) {",
-  "note": "RunPod accepts a pod above the cap"
  },
  {
   "file": "src/mock.ts",
@@ -5674,5 +5650,35 @@
   "old": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null",
   "new": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (pod.exits === null",
   "note": "a terminated pod takes pod_exits"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        REQUEST_CHECKS[provider](spec);\n",
+  "new": "",
+  "note": "the adapters' request checks skipped"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  runpod: (spec) => new RunPodAdapter",
+  "new": "  runpod: (spec) => new VastAdapter",
+  "note": "RunPod launches checked as Vast's"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        const lost = take(\"lost_reply\", provider);\n        const aboveCap = cost > pod.spec.maxProviderCostPerHour;\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        if (lost)",
+  "new": "        const aboveCap = cost > pod.spec.maxProviderCostPerHour;\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        const lost = take(\"lost_reply\", provider);\n        if (lost)",
+  "note": "the hook's armed failure is this create's"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (aboveCap) {",
+  "new": "        if (cost > spec.maxProviderCostPerHour) {",
+  "note": "the caller's spec read after the hook"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (aboveCap) {",
+  "new": "        if (false) {",
+  "note": "RunPod accepts a pod above the cap"
  }
 ]

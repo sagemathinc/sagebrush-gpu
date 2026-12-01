@@ -7,7 +7,7 @@ import { machineName } from "./machine-name.ts";
 import { MOCK_FAILURES, mockProviders } from "./mock.ts";
 import { runpodCountry } from "./runpod/catalog.ts";
 import { vastMachineId } from "./vast/catalog.ts";
-import type { LaunchSpec } from "./types.ts";
+import type { LaunchSpec, Offer } from "./types.ts";
 
 const spec = (machineId = newId("machine"), dataCenter = "EU-SE-1"): LaunchSpec => ({
   machineId,
@@ -262,15 +262,26 @@ test("Codex HOLD r2 (#152): a failure a create hook arms is the next create's, n
 
 test("Codex HOLD r2 (#152): the offer tables, exactly, and every offer launches at its own price", async () => {
   const m = mockProviders({ clock: () => 0 });
+  // (every field of every offer: a change to the tables is a change to these lines)
+  const fields = (o: Offer) => [o.provider, o.gpuType, o.gpuCount, o.dataCenter, o.country, o.providerCostPerHour, o.stock, o.observedAt];
+  const at = new Date(0).toISOString();
   const vast = await m.listers.vast.listOffers({ gpuCount: 1 });
-  assert.deepEqual(vast.map((o) => [o.gpuType, o.dataCenter, o.providerCostPerHour]), [
-    ["RTX-3090", "machine-4242", 220_000],
-    ["RTX-4090", "machine-5150", 380_000],
-    ["L4", "machine-6011", 360_000],
-    ["A100-80GB-SXM", "machine-7337", 1_200_000],
+  assert.deepEqual(vast.map(fields), [
+    ["vast", "RTX-3090", 1, "machine-4242", "CA", 220_000, "high", at],
+    ["vast", "RTX-4090", 1, "machine-5150", "US", 380_000, "medium", at],
+    ["vast", "L4", 1, "machine-6011", "NO", 360_000, "low", at],
+    ["vast", "A100-80GB-SXM", 1, "machine-7337", "US", 1_200_000, "medium", at],
   ]);
   const runpod = await m.listers.runpod.listOffers({ gpuCount: 1 });
-  assert.deepEqual(runpod.map((o) => o.dataCenter), ["EU-SE-1", "EU-RO-1", "EU-SE-1", "US-TX-3", "US-KS-2", "US-GA-1"]);
+  assert.deepEqual(runpod.map(fields), [
+    ["runpod", "L4", 1, "EU-SE-1", "SE", 430_000, "high", at],
+    ["runpod", "RTX-A4000", 1, "EU-RO-1", "RO", 250_000, "medium", at],
+    ["runpod", "A40", 1, "EU-SE-1", "SE", 400_000, "high", at],
+    ["runpod", "RTX-4090", 1, "US-TX-3", "US", 690_000, "low", at],
+    ["runpod", "A100-80GB-PCIE", 1, "US-KS-2", "US", 1_640_000, "medium", at],
+    ["runpod", "H100-80GB-SXM", 1, "US-GA-1", "US", 2_990_000, "none", at],
+  ]);
+  assert.deepEqual((await m.listers.runpod.listOffers({ gpuCount: 3 })).map((o) => o.providerCostPerHour), [1_290_000, 750_000, 1_200_000, 2_070_000, 4_920_000, 8_970_000]);
   for (const [p, offers] of [["vast", vast], ["runpod", runpod]] as const) {
     for (const o of offers) {
       const s = { ...spec(newId("machine"), o.dataCenter), gpuType: o.gpuType, maxProviderCostPerHour: o.providerCostPerHour };
@@ -278,4 +289,28 @@ test("Codex HOLD r2 (#152): the offer tables, exactly, and every offer launches 
       assert.equal((await m.container[p].status(id)).providerCostPerHour, o.providerCostPerHour, `${p} ${o.dataCenter}`);
     }
   }
+});
+
+test("Codex HOLD r3 (#152): a hook changing the caller's spec changes no outcome; the cap is the launch's own", async () => {
+  for (const [cap, hookCap, ok] of [[399_999, 500_000, false], [400_000, 1, true]] as const) {
+    const s: LaunchSpec = { ...spec(), maxProviderCostPerHour: cap };
+    const m = mockProviders({ clock: () => 0, onCreate: () => { (s as { maxProviderCostPerHour: number }).maxProviderCostPerHour = hookCap; throw new Error("and fails"); } });
+    if (ok) assert.equal((await m.container.runpod.launch(s)).providerMachineId, "mock-runpod-0001");
+    else await assert.rejects(m.container.runpod.launch(s), (e) => e instanceof ProviderError && e.kind === "price_above_cap" && e.providerMachineId === "mock-runpod-0001");
+  }
+});
+
+test("Codex HOLD r3 (#152): a spec either adapter refuses before its create is refused here the same way, with no pod made", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  const bad: Array<[string, (s: LaunchSpec) => LaunchSpec]> = [
+    ["empty launcher", (s) => ({ ...s, launcher: [] })],
+    ["empty boot token", (s) => ({ ...s, bootToken: "" })],
+    ["GPU type the provider doesn't have", (s) => ({ ...s, gpuType: "NOT-A-GPU" })],
+  ];
+  for (const [what, f] of bad) {
+    await assert.rejects(m.container.runpod.launch(f(spec())), (e) => e instanceof ProviderError && e.kind === "invalid_request", `runpod: ${what}`);
+    await assert.rejects(m.container.vast.launch(f(vspec())), (e) => e instanceof ProviderError && e.kind === "invalid_request", `vast: ${what}`);
+  }
+  await assert.rejects(m.container.vast.launch({ ...vspec(), image: "Not An Image" }), (e) => e instanceof ProviderError && e.kind === "invalid_request");
+  assert.deepEqual([m.pods("runpod").length, m.pods("vast").length], [0, 0]);
 });

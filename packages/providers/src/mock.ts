@@ -13,9 +13,10 @@
 
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
 import { ProviderError } from "./errors.ts";
-import { nameFields, specNameMatches } from "./machine-name.ts";
+import { nameFields } from "./machine-name.ts";
 import { MAX_GPU_COUNT, MAX_QUOTED_COST_PER_HOUR } from "./availability.ts";
-import { vastMachineId } from "./vast/catalog.ts";
+import { RunPodAdapter } from "./runpod/adapter.ts";
+import { VastAdapter } from "./vast/adapter.ts";
 import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
 
 /** The providers the mock stands in for (container mode). */
@@ -130,6 +131,16 @@ function checkCount(provider: MockProviderId, gpuCount: number): void {
   if (!Number.isInteger(gpuCount) || gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
 }
 
+/**
+ * Each adapter's own create-request checks (createBody, which makes no call): a spec the real adapter
+ * refuses before its create (invalid_request) is refused here the same way, with no pod made.
+ */
+const noFetch = () => Promise.reject(new Error("the mock never calls a provider"));
+const REQUEST_CHECKS: Record<MockProviderId, (spec: LaunchSpec) => unknown> = {
+  runpod: (spec) => new RunPodAdapter({ apiKey: "", fetch: noFetch }).createBody(spec),
+  vast: (spec) => new VastAdapter({ apiKey: "", fetch: noFetch }).createBody(spec),
+};
+
 /** A copy of a launch spec (its launcher too), frozen: what the pod keeps, and what each hook gets (no hook can change it). */
 function copySpec(spec: LaunchSpec): LaunchSpec {
   return Object.freeze({ ...spec, launcher: Object.freeze([...spec.launcher]) });
@@ -199,21 +210,22 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       async launch(spec) {
         const now = clock();
         settle(now);
-        if (!specNameMatches(spec)) throw new ProviderError(provider as ProviderId, "invalid_request", "the launch's name isn't this machine's");
-        if (provider === "vast" && vastMachineId(spec.dataCenter) === null) throw new ProviderError("vast", "invalid_request", "Vast: not a Vast machine id");
+        REQUEST_CHECKS[provider](spec);
         if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
         const cost = offerPrice(provider, spec.gpuType, spec.dataCenter, spec.gpuCount);
         if (cost === null) throw new ProviderError(provider as ProviderId, "no_capacity", "no such offer (mock)");
         if (provider === "vast" && cost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
         const n = counters.get(provider)! + 1;
         counters.set(provider, n);
+        // (from here on only the pod's own copy is read: neither the caller nor a hook can change the outcome)
         const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: now, costPerHour: cost, terminated: false, exits: null };
         mine().set(pod.id, pod);
         // (this create's own outcome is decided before the hook runs: a failure the hook arms is the next create's)
         const lost = take("lost_reply", provider);
+        const aboveCap = cost > pod.spec.maxProviderCostPerHour;
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
-        if (cost > spec.maxProviderCostPerHour) {
+        if (aboveCap) {
           throw new ProviderError(provider as ProviderId, "price_above_cap", "launched pod does not match the spec in: providerCostPerHour", null, null, pod.id, ["providerCostPerHour"]);
         }
         return { providerMachineId: pod.id };
