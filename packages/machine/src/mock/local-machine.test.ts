@@ -116,7 +116,7 @@ function fakes(...children: FakeChild[]) {
     started.push(c);
     return c as unknown as ChildProcess;
   }) as never;
-  const machines = localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 50, log: (id, l) => lines.push(`${id} ${l}`), spawn,
+  const machines = localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 200, log: (id, l) => lines.push(`${id} ${l}`), spawn,
     killGroup: (pid, signal) => void fakeChildren.get(pid)?.kill(signal),
     groupAlive: (pid) => fakeChildren.get(pid)?.alive() ?? false,
   });
@@ -175,8 +175,9 @@ test("stopAll stops every machine the same way and resolves when all have exited
   create("p1");
   create("p2");
   const done = machines.stopAll();
-  await sleep(20);
+  await sleep(120); // (the quick one is seen gone at a 50 ms poll; the stubborn one waits for the 200 ms grace)
   assert.deepEqual(machines.running(), ["p2"]);
+  assert.deepEqual(stubborn.signals, ["SIGTERM"]);
   await done;
   assert.deepEqual(quick.signals, ["SIGTERM"]);
   assert.deepEqual(stubborn.signals, ["SIGTERM", "SIGKILL"]);
