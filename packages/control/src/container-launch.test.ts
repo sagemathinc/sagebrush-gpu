@@ -1083,3 +1083,21 @@ test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown:
     assert.equal((await token(m)).used_ms, null);
   }
 });
+
+test("Codex HOLD 1 (r6): a refused create whose error names a malformed id is unknown; the watchdog finds the pod by its name at the create deadline", async () => {
+  for (const bad of [" ", "has space"]) {
+    const m = await machine();
+    let made = "";
+    rp.launch = async (spec) => {
+      made = rp.pod(spec.machineId, "running", spec.name); // (the pod exists, by its name)
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, bad, null, null, [made]);
+    };
+    assert.equal(await launchContainer(env(), req(m)), "unknown", JSON.stringify(bad));
+    assert.equal((await launch(m)).outcome, "creating");
+    assert.equal((await token(m)).used_ms, null);
+    w.clock.t += CREATE_DEADLINE_MS;
+    assert.equal(await runContainerWatchdog(env()), 1);
+    assert.equal((await launch(m)).outcome, "terminated");
+    assert.ok(rp.terminated.includes(made) && !rp.pods.has(made), "the pod found by its name is ended");
+  }
+});

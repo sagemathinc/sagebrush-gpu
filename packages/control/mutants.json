@@ -10676,6 +10676,12 @@
   "note": "the wrong refusal"
  },
  {
+  "file": "src/container.ts",
+  "old": "      if (!e.machinesLeft.every((id) => PROVIDER_ID.test(id))) return \"unknown\";\n",
+  "new": "",
+  "note": "a refusal naming a malformed id ends the launch"
+ },
+ {
   "file": "src/start-route.ts",
   "old": "if (!Object.keys(o).every((k) => k === \"gpuType\" || k === \"gpuCount\" || k === \"chargeTo\" || k === \"maxPricePerHour\")) throw bad();",
   "new": "",
