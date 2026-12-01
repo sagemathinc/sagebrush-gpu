@@ -10458,5 +10458,23 @@
   "old": "AND (done_ms IS NULL OR done_ms >= ?))`,",
   "new": "AND (done_ms IS NULL OR ? IS NULL))`,",
   "note": "a repeat closed meanwhile refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE ? IS NOT NULL AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "note": "another machine's open save stops a save now"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;",
+  "new": "const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND op = 'save' AND done_ms IS NULL`;",
+  "note": "an older incarnation's open save stops a save now"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "[machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],",
+  "new": "[machineId, incarnation, machineId, incarnation, nowMs],",
+  "note": "a repeat whose save the agent closed just before refused"
  }
 ]

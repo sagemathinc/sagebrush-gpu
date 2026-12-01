@@ -656,11 +656,13 @@ test("save now: a repeat whose open save the agent closes between the skipped in
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   assert.equal((await save(a.cookie, id)).res.status, 200);
+  w.clock.t = T0 + 60_000;
   const real = w.deps.db;
   w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
     const out = await real.batch(ss);
     if (ss.some((s) => s.sql.includes("INSERT INTO machine_commands"))) {
-      await real.batch([stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE machine_id = ? AND done_ms IS NULL`, T0, newId("snapshot"), id)]);
+      // (the agent's report began 1 ms before this request: its close is stamped then)
+      await real.batch([stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE machine_id = ? AND done_ms IS NULL`, T0 + 59_999, newId("snapshot"), id)]);
     }
     return out;
   } };
@@ -670,5 +672,27 @@ test("save now: a repeat whose open save the agent closes between the skipped in
   } finally {
     w.deps.db = real;
   }
-  assert.deepEqual((await saves(id)).map((x) => x.done_ms), [T0], "nothing more queued");
+  assert.deepEqual((await saves(id)).map((x) => x.done_ms), [T0 + 59_999], "nothing more queued");
+});
+
+test("save now: the open-save check is the target machine's at its incarnation: another machine's open save, or an older incarnation's, doesn't stop a new one", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const peer = await machine(a.memberId);
+  assert.equal((await save(a.cookie, peer)).res.status, 200);
+  const id = await machine(a.memberId);
+  assert.equal((await save(a.cookie, id)).res.status, 200, "a peer's open save");
+  assert.equal((await saves(id)).length, 1);
+  // (an older incarnation's open save stays open; the current incarnation gets its own)
+  const old = await machine(a.memberId);
+  await w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'save', ?)`, newId("command"), old, T0)]);
+  await w.db.batch([
+    stmt(`UPDATE machines SET incarnation = 2, state = 'starting' WHERE id = ?`, old),
+    stmt(`INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
+          VALUES (?, 2, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`, old, H, T0, T0),
+    stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 2, 1000000, 3000)`, old),
+    stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, max_end_ms = ?, heartbeat_due_ms = ?, outcome = 'enrolled', next_ms = NULL WHERE machine_id = ? AND incarnation = 2`, `pod2-${old.slice(4, 12)}`, T0 + 1000, T0 + 3_600_000, T0 + 200_000, old),
+    stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, old),
+  ]);
+  assert.equal((await save(a.cookie, old)).res.status, 200, "an older incarnation's open save");
+  assert.deepEqual((await saves(old)).map((x) => [x.incarnation, x.done_ms]).sort(), [[1, null], [2, null]]);
 });

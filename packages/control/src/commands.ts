@@ -53,6 +53,9 @@ export async function deliverCommands(db: Db, machineId: string, incarnation: nu
  * nothing more. Anything else (starting, saving before a stop, stopping, ended, a VM) is invalidState,
  * whatever save is open.
  */
+/** How recent a close still answers a "Save now" repeat whose insert found the save open (the requests' overlap). */
+export const RECENT_CLOSE_MS = 60_000;
+
 export async function queueSave(db: Db, machineId: string, incarnation: number, nowMs: number, name: string | null): Promise<void> {
   // (the machine at that incarnation, running on an enrolled container launch)
   const eligible = `SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
@@ -67,10 +70,11 @@ export async function queueSave(db: Db, machineId: string, incarnation: number, 
   ]);
   if (r[0]?.changes === 1) return;
   // (not queued: a repeat is answered only while the machine is still eligible and a save of that
-  // incarnation is open, or was closed since this call began, when the agent answered it meanwhile)
+  // incarnation is open, or was closed within the last RECENT_CLOSE_MS, when the agent answered it
+  // meanwhile: its close is stamped at its own request's start, which can be before this one's)
   const repeat = await db.all(
     `SELECT 1 WHERE EXISTS (${eligible}) AND EXISTS (SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND (done_ms IS NULL OR done_ms >= ?))`,
-    [machineId, incarnation, machineId, incarnation, nowMs],
+    [machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],
   );
   if (repeat.length > 0) return;
   throw new HttpError("invalidState", "only a running machine can be saved now");
