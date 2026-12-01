@@ -26,7 +26,8 @@ async function boot(root: HTMLElement): Promise<void> {
     // (?billing=byok: the demo organization uses its own provider keys, so the keys section shows)
     const byok = params.get("billing") === "byok";
     const demo = seedDemo(byok ? { billingMode: "byok" } : {});
-    fetchFn = mockFetch(demo.backend);
+    const { PilotBar, slowRestore } = await import("./pilot.ts");
+    fetchFn = mockFetch(demo.backend, slowRestore(demo.backend));
     now = () => demo.backend.now();
     const account = (label: string, email: string): DemoAccount => ({
       label,
@@ -51,7 +52,6 @@ async function boot(root: HTMLElement): Promise<void> {
       if (speed.value > 0) demo.backend.advance(1000 * speed.value);
       tick.value++;
     }, 1000);
-    const { PilotBar } = await import("./pilot.ts");
     const pilot = { backend: demo.backend, orgId: demo.orgId, byok, speed, tick };
     pilotBar = () => html`<${PilotBar} pilot=${pilot} store=${store} />`;
     search = `?mock=1${params.has("speed") ? `&speed=${speed.value}` : ""}${byok ? "&billing=byok" : ""}`;

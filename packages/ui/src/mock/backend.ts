@@ -521,6 +521,19 @@ export class MockBackend {
   }
 
   /**
+   * Demo hook: cut an allocation to what it has spent and reserved plus `minutes` at its current
+   * rate (a dollar when nothing accrues on it), so its meter runs low and the hard stop follows.
+   */
+  leaveOnAllocation(allocationId: string, minutes: number): Allocation {
+    const allocation = this.allocations.get(allocationId);
+    if (allocation == null) throw new Error(`no allocation ${allocationId}`);
+    const meter = this.#meter(allocation);
+    const rate = meter.currentRatePerHour.total;
+    const left = rate > 0 ? Math.round((rate * minutes) / 60) : 1_000_000;
+    return this.#setAllocation(allocationId, meter.spent.total + meter.reserved + left);
+  }
+
+  /**
    * Test hook: a start that never came up (control's launch ended create-deadline or pod-exited):
    * the machine fails with the reason, and stops accruing at once.
    */

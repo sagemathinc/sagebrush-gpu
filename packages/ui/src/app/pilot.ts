@@ -1,11 +1,12 @@
 // The pilot bar: in the demo build only (?mock=1), a strip at the bottom of every page that runs the
 // simulation. The clock's speed (paused, 1×, 10×, 60×) and scenarios that put the in-page mock backend
 // into the states worth showing: a start that fails each way, a machine that dies, a GPU type selling
-// out, a provider key rejected, a slow restore. Nothing here exists in the production build.
+// out, an allocation running low, a provider key rejected, a slow restore. Nothing here exists in the production build.
 
 import { signal } from "@preact/signals";
-import { START_FAILURES } from "@sbgpu/api";
+import { START_FAILURES, memberAreaKey, teamAreaKey } from "@sbgpu/api";
 import type { MockBackend } from "../mock/backend.ts";
+import type { BeforeRequest } from "../mock/fetch.ts";
 import type { Store } from "./store.ts";
 import { html } from "./components.ts";
 
@@ -31,6 +32,37 @@ const FAILURE_WORDS: Readonly<Record<string, string>> = {
   podExited: "container exited",
   setupFailed: "setup not completed",
 };
+
+/** Simulated time a restore takes while slow restores are on. */
+const SLOW_RESTORE_MS = 60_000;
+const slowRestores = signal(false);
+const RESTORE_PATH = /^\/v1\/projects\/([^/]+)\/snapshots\/[^/]+\/restore$/;
+
+/**
+ * The mock's restores finish at once. With slow restores on, a restore holds its area's claim
+ * for a simulated minute first (so starts are refused meanwhile), then goes through. A paused
+ * clock holds it until the clock runs again.
+ */
+export function slowRestore(b: MockBackend): BeforeRequest {
+  return async (method, path, body) => {
+    const m = RESTORE_PATH.exec(path);
+    if (!slowRestores.value || method !== "POST" || m == null) return;
+    const projectId = decodeURIComponent(m[1] as string);
+    const area = (body as { area?: unknown } | null)?.area;
+    const member = [...b.members.values()].find((x) => x.projectId === projectId && x.userId != null && x.userId === b.currentUserId);
+    if (member == null) return;
+    const key =
+      area === "team" ? (member.teamId == null ? null : teamAreaKey(projectId, member.teamId)) : memberAreaKey(projectId, member.id);
+    if (key == null || b.restoreClaims.has(key)) return;
+    const until = b.now() + SLOW_RESTORE_MS;
+    b.holdRestore(key);
+    try {
+      while (b.now() < until) await new Promise((r) => setTimeout(r, 250));
+    } finally {
+      b.releaseRestore(key);
+    }
+  };
+}
 
 /** The newest machine in a state, any member's. */
 function newest(b: MockBackend, state: string): string | null {
@@ -71,6 +103,28 @@ function scenarios(p: Pilot): ReadonlyArray<{ label: string; run: () => string }
         if (id === null) return "No machine is running.";
         b.markIdle(id);
         return "The running machine is marked idle.";
+      },
+    },
+    {
+      label: "Allocation runs low (10 minutes left)",
+      run: () => {
+        const running = newest(b, "running");
+        const me = [...b.members.values()].find((x) => x.userId != null && x.userId === b.currentUserId);
+        const allocationId = running != null ? b.machines.get(running)?.m.allocationId : me?.allocationId;
+        if (allocationId == null) return "Sign in, or start a machine first.";
+        b.leaveOnAllocation(allocationId, 10);
+        return running != null
+          ? "The running machine's allocation has about 10 minutes left; then it stops for budget."
+          : "Your allocation now has a dollar left.";
+      },
+    },
+    {
+      label: slowRestores.value ? "Restores finish at once" : "Restores take a minute",
+      run: () => {
+        slowRestores.value = !slowRestores.value;
+        return slowRestores.value
+          ? "A restore now takes a simulated minute; machines can't start meanwhile."
+          : "Restores finish at once again.";
       },
     },
     {
