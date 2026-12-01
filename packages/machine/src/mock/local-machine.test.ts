@@ -77,7 +77,8 @@ const fakeChildren = new Map<number, FakeChild>();
 const POD = { provider: "runpod", spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** A machine's process group: the agent (the leader), and optionally a terminal that ignores SIGTERM. */
+/** A machine's process group: the agent (the leader), and optionally another member that ignores SIGTERM (a helper
+ * the agent started in its own group; the member's terminals are in sessions of their own, out of the group's reach). */
 class FakeChild extends EventEmitter {
   pid: number | undefined = nextPid++;
   signals: string[] = [];
@@ -86,7 +87,7 @@ class FakeChild extends EventEmitter {
   stderr = new PassThrough();
   exited = false;
   readonly ignoresTerm: boolean;
-  member: boolean; // (a terminal of the group, alive until SIGKILL)
+  member: boolean; // (another member of the group, alive until SIGKILL)
   constructor(ignoresTerm = false, member = false) {
     super();
     this.ignoresTerm = ignoresTerm;
@@ -137,7 +138,7 @@ test("terminate: SIGKILL after the grace for a child that ignores SIGTERM, track
 });
 
 test("terminate: the agent's quick exit doesn't end the stop while its group lives; SIGKILL reaches the rest", async () => {
-  const child = new FakeChild(false, true); // (SEC H1: the agent exits on SIGTERM, a terminal of its group doesn't)
+  const child = new FakeChild(false, true); // (SEC H1: the agent exits on SIGTERM, another member of its group doesn't)
   const { machines, create } = fakes(child);
   create("p1");
   let settled = false;
@@ -153,7 +154,7 @@ test("terminate: the agent's quick exit doesn't end the stop while its group liv
 
 test("an agent that exits on its own takes its group's remnants with it, and nothing is signalled once it's gone", async () => {
   const lone = new FakeChild();
-  const withTerminal = new FakeChild(false, true);
+  const withTerminal = new FakeChild(false, true); // (a member left in its group)
   const { machines, create } = fakes(lone, withTerminal);
   create("p1");
   create("p2");

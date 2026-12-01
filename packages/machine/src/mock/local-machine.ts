@@ -2,8 +2,11 @@
 // and onTerminate), a created pod becomes a live process on this computer that enrolls with the launch's boot token,
 // heartbeats, answers commands and serves real terminals through the relay: the agent's own code, run by
 // sbgpu_agent/local.py, which talks only to a loopback control plane.  A terminated pod's process is stopped
-// (SIGTERM, then SIGKILL after the grace, each to the machine's own process group, so its terminals go with it) and
-// stays tracked until the agent has exited and its group is gone.  Never deploy it.
+// (SIGTERM, then SIGKILL after the grace, each to the machine's own process group) and stays tracked until the agent
+// has exited and its group is gone.  The member's terminals are not in that group: each runs in its own session (it
+// needs its PTY as controlling terminal), and the agent stops them itself on SIGTERM (terminal.py's tree rule, about
+// 2 s, inside the default 5 s grace).  An agent that only SIGKILL ends leaves its terminals running: this is a local
+// development mock, and that is its known limit.  Never deploy it.
 //
 //   const machines = localMachines({ controlUrl: process.env.MOCK_CONTROL_URL! });
 //   mockProviders({ ..., onCreate: machines.onCreate, onTerminate: machines.onTerminate });
@@ -108,7 +111,7 @@ export function localMachines(opts: LocalMachineOptions) {
     const child = start(opts.python ?? "python3", ["-I", "-S", LOCAL_PY, opts.controlUrl, id, pin], {
       cwd: opts.cwd ?? process.cwd(),
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true, // (its own process group: the agent and every terminal it starts)
+      detached: true, // (its own process group: the agent and whatever it starts without a session of its own)
     });
     let finish!: () => void;
     const m: Machine = { id, child, leaderExited: false, stopping: false, finished: false,
@@ -135,7 +138,7 @@ export function localMachines(opts: LocalMachineOptions) {
     child.on("exit", (code, sig) => {
       m.leaderExited = true;
       log(id, `exited ${sig ?? code}`);
-      void stop(m); // (whatever of its group is left goes too: its terminals don't outlive it)
+      void stop(m); // (whatever is left of its group goes too)
     });
   }
 

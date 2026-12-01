@@ -4015,7 +4015,7 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "      void stop(m); // (whatever of its group is left goes too: its terminals don't outlive it)",
+  "old": "      void stop(m); // (whatever is left of its group goes too)",
   "new": "      void 0;",
   "note": "local machine: an agent's own exit leaves its group's remnants"
  },
