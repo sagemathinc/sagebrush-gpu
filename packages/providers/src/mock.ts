@@ -111,7 +111,8 @@ function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent
   try {
     const r = f?.(pod);
     // (an async hook's rejection is caught as well: it must never become an unhandled rejection)
-    if (r !== null && typeof r === "object" && typeof (r as Promise<unknown>).then === "function") (r as Promise<unknown>).then(undefined, () => {});
+    // (as Promise.resolve adopts it: any thenable, an object or a function, its rejection handled)
+    if ((r !== null && typeof r === "object") || typeof r === "function") Promise.resolve(r).then(undefined, () => {});
   } catch {
     // (a hook's failure is the caller's; the provider's outcome stays as it was)
   }
@@ -125,8 +126,12 @@ function hasOffer(provider: MockProviderId, gpuType: string, dataCenter: string)
 
 /** A launcher as Vast reports it back: copied only within MAX_ARGS and MAX_COMMAND_CHARS, otherwise unreadable. */
 function vastCommand(launcher: readonly string[]): string[] {
-  if (launcher.length > MAX_ARGS || launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS) return [UNREADABLE];
-  return [...launcher];
+  return vastReadable(launcher) ? [...launcher] : [UNREADABLE];
+}
+
+/** Whether Vast reports a launcher back whole: within MAX_ARGS and MAX_COMMAND_CHARS. */
+function vastReadable(launcher: readonly string[]): boolean {
+  return !(launcher.length > MAX_ARGS || launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS);
 }
 
 function offerPrice(provider: MockProviderId, gpuType: string, dataCenter: string, gpuCount: number): number | null {
@@ -180,20 +185,31 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     return true;
   };
 
+  // The latest time any call has read (every call, offers too): a pod's state follows it, so a clock
+  // that steps back never makes a pod that reached running read provisioning again (observedAt is
+  // the call's own time)
+  let latest = -Infinity;
+  const tick = (): number => {
+    const t = clock();
+    latest = Math.max(latest, t);
+    return t;
+  };
+
   /**
    * Decides "pod_exits" for every pod that has reached running by `now`, in the order they reached it
    * (then provider, then id): run before every call, so which pod exits never depends on which is read first.
    */
   const settle = (now: number): void => {
+    const seen = Math.max(now, latest);
     const due: Array<[MockProviderId, Pod]> = [];
-    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null && now >= pod.createdMs + podDelayMs) due.push([p, pod]);
+    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push([p, pod]);
     due.sort(([pa, a], [pb, b]) => a.createdMs - b.createdMs || pa.localeCompare(pb) || a.id.localeCompare(b.id));
     for (const [p, pod] of due) pod.exits = take("pod_exits", p);
   };
 
   const statusOf = (provider: MockProviderId, pod: Pod, now: number): ProviderMachineStatus => {
     // (once seen running, a pod never reads provisioning again, whatever the clock says)
-    const running = pod.exits !== null || now >= pod.createdMs + podDelayMs;
+    const running = pod.exits !== null || Math.max(now, latest) >= pod.createdMs + podDelayMs;
     const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
     return {
       provider,
@@ -220,7 +236,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     const mine = () => pods.get(provider)!;
     return {
       async launch(spec) {
-        const now = clock();
+        const now = tick();
         settle(now);
         REQUEST_CHECKS[provider](spec);
         // what each adapter refuses before any create, in its order: Vast reads the machine's asks
@@ -250,7 +266,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
         // Vast reads the instance back after its create: a launcher it can't report whole doesn't match
-        if (provider === "vast" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {
+        if (provider === "vast" && !vastReadable(pod.spec.launcher)) {
           throw new ProviderError("vast", "spec_mismatch", "launched instance does not match the spec in: command", null, null, pod.id, ["command"]);
         }
         if (aboveCap) {
@@ -259,7 +275,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         return { providerMachineId: pod.id };
       },
       async status(id) {
-        const now = clock();
+        const now = tick();
         settle(now);
         const pod = mine().get(id);
         if (pod) return statusOf(provider, pod, now);
@@ -267,7 +283,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, costPerHour: 0, terminated: true, exits: false }, now), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
       },
       async terminate(id) {
-        settle(clock());
+        settle(tick());
         const pod = mine().get(id);
         if (pod && !pod.terminated) {
           pod.terminated = true;
@@ -275,7 +291,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         }
       },
       async listMachines() {
-        const now = clock();
+        const now = tick();
         settle(now);
         return [...mine().values()].map((p) => statusOf(provider, p, now));
       },
@@ -285,7 +301,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
   const listerFor = (provider: MockProviderId) => ({
     async listOffers(query: OfferQuery): Promise<Offer[]> {
       checkCount(provider, query.gpuCount);
-      const observedAt = new Date(clock()).toISOString();
+      const observedAt = new Date(tick()).toISOString();
       const offers: Offer[] = [];
       for (const [gpuType, dataCenter, country, , stock] of OFFERS[provider]) {
         // (a price the adapter wouldn't quote, past the safe range or control's ceiling, isn't an offer)
@@ -304,12 +320,12 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       const times = f.times ?? 1;
       if (!Number.isSafeInteger(times) || times < 1) throw new RangeError("times is a count of at least 1");
       // (pods that reached running before it was armed have had their turn)
-      settle(clock());
+      settle(tick());
       pending.push({ failure, provider: f.provider ?? null, left: times });
     },
     reset,
     pods: (provider) => {
-      const now = clock();
+      const now = tick();
       settle(now);
       return [...pods.get(provider)!.values()].map((p) => statusOf(provider, p, now));
     },

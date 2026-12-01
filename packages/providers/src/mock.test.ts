@@ -383,3 +383,44 @@ test("Codex HOLD r5 (#152): offers and pods carry the clock's time as observedAt
     assert.equal(s.observedAt, "2026-12-01T00:00:01.234Z", s.providerMachineId);
   }
 });
+
+test("Codex HOLD r6 (#152): a pod's state follows the latest time any call read, offers included, so a first poll after the clock steps back still sees it ran", async () => {
+  for (const armed of [true, false]) {
+    const t = { now: 0 };
+    const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+    if (armed) m.fail("pod_exits");
+    const id = (await m.container.runpod.launch(spec())).providerMachineId;
+    t.now = 10;
+    await m.listers.runpod.listOffers({ gpuCount: 1 }); // (the only read at 10)
+    t.now = 9;
+    const r = await m.container.runpod.status(id);
+    assert.equal(r.state, armed ? "failed" : "running", String(armed));
+    assert.equal(r.observedAt, new Date(9).toISOString(), "observedAt is the call's own time");
+  }
+});
+
+test("Codex HOLD r6 (#152): a Vast launcher whose first argument is literally <unreadable> is echoed and accepted", async () => {
+  const m = mockProviders({ clock: () => 0, podDelayMs: 0 });
+  const id = (await m.container.vast.launch({ ...vspec(), launcher: ["<unreadable>", "--boot"] })).providerMachineId;
+  assert.deepEqual((await m.container.vast.status(id)).command, ["<unreadable>", "--boot"]);
+});
+
+test("Codex HOLD r6 (#152): a hook returning a callable thenable that rejects never becomes an unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const thenable = () => {
+      const f = () => undefined;
+      const rejected = Promise.reject(new Error("forwarded"));
+      return Object.assign(f, { then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => rejected.then(ok, bad) });
+    };
+    const m = mockProviders({ clock: () => 0, onCreate: thenable, onTerminate: thenable });
+    const { providerMachineId: id } = await m.container.runpod.launch(spec());
+    await m.container.runpod.terminate(id);
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

@@ -5497,8 +5497,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "pod.exits === null && now >= pod.createdMs + podDelayMs) due.push",
-  "new": "pod.exits === null && now > pod.createdMs + podDelayMs) due.push",
+  "old": "pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null && seen > pod.createdMs + podDelayMs) due.push",
   "note": "a pod runs only after its delay, not at it"
  },
  {
@@ -5569,7 +5569,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "pod.exits === null && now >= pod.createdMs + podDelayMs) due.push",
+  "old": "pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push",
   "new": "pod.exits === null) due.push",
   "note": "pod_exits taken by a pod that isn't running yet"
  },
@@ -5581,8 +5581,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "(r as Promise<unknown>).then(undefined, () => {});",
-  "new": "void r;",
+  "old": "Promise.resolve(r).then(undefined, () => {});",
+  "new": "Promise.resolve(r);",
   "note": "a rejected async hook is left unhandled"
  },
  {
@@ -5611,7 +5611,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "      settle(clock());\n      pending.push",
+  "old": "      settle(tick());\n      pending.push",
   "new": "      pending.push",
   "note": "arming doesn't settle the pods already running"
  },
@@ -5695,7 +5695,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "    const running = pod.exits !== null || now >= pod.createdMs + podDelayMs;",
+  "old": "    const running = pod.exits !== null || Math.max(now, latest) >= pod.createdMs + podDelayMs;",
   "new": "    const running = now >= pod.createdMs + podDelayMs;",
   "note": "a pod that ran reads provisioning when the clock steps back"
  },
@@ -5707,20 +5707,20 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        if (provider === \"vast\" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {",
+  "old": "        if (provider === \"vast\" && !vastReadable(pod.spec.launcher)) {",
   "new": "        if (false) {",
   "note": "Vast accepts a launcher it can't report"
  },
  {
   "file": "src/mock.ts",
-  "old": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS)",
-  "new": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS + 1)",
+  "old": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS);",
+  "new": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS + 1);",
   "note": "Vast's command limit off by one"
  },
  {
   "file": "src/mock.ts",
-  "old": "  if (launcher.length > MAX_ARGS || ",
-  "new": "  if (",
+  "old": "  return !(launcher.length > MAX_ARGS || ",
+  "new": "  return !(",
   "note": "Vast's argument count unlimited"
  },
  {
@@ -5737,8 +5737,32 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "      const observedAt = new Date(clock()).toISOString();",
+  "old": "      const observedAt = new Date(tick()).toISOString();",
   "new": "      const observedAt = new Date(0).toISOString();",
   "note": "offers observed at the epoch"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    const seen = Math.max(now, latest);",
+  "new": "    const seen = now;",
+  "note": "settle ignores the latest time read"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      const observedAt = new Date(tick()).toISOString();",
+  "new": "      const observedAt = new Date(clock()).toISOString();",
+  "note": "listing offers doesn't move the latest time"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && !vastReadable(pod.spec.launcher)) {",
+  "new": "        if (provider === \"vast\" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {",
+  "note": "a literal <unreadable> argument read as unreadable"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    if ((r !== null && typeof r === \"object\") || typeof r === \"function\") Promise.resolve(r)",
+  "new": "    if (r !== null && typeof r === \"object\") Promise.resolve(r)",
+  "note": "a callable thenable's rejection unhandled"
  }
 ]
