@@ -10,7 +10,8 @@
 //   create, and finds any pod by its name). "next-offer" (the provider refused that offer and made
 //   nothing) answers noCapacity, retryable: the abandoned machine still holds its member's place until
 //   the watchdog confirms it ended, so a second admission now would be refused by the caps anyway.
-//   "abandoned" and "not-started" answer the machine, failed.
+//   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
+//   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
 
 import { isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
 import { placementPolicy } from "@sbgpu/providers";
