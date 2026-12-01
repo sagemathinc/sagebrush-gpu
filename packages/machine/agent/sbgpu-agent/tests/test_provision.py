@@ -489,9 +489,19 @@ class TestStopEverything(Base):
         return processes
 
     def test_the_real_scan_is_never_swept_for_the_agents_own_uid(self):
-        with self.assertRaises(P.ProvisionError) as e:
-            P.sweep_member(os.getuid())
+        # (never the real scan and the real kill here: with the guard gone, that would SIGKILL every process of the
+        # user running the tests.  The scan and the kill are fakes, so a missing guard fails this row and kills nothing.)
+        scans, kills = [], []
+
+        def fake_scan(uid, proc_root="/proc"):
+            scans.append(uid)
+            return [(2 ** 22 + 7, 2 ** 22 + 7)] if len(scans) == 1 else []
+        with mock.patch.object(P, "member_processes", fake_scan), \
+                mock.patch.object(P.os, "kill", lambda pid, sig: kills.append((pid, sig))):
+            with self.assertRaises(P.ProvisionError) as e:
+                P.sweep_member(os.getuid())
         self.assertEqual(e.exception.outcome, "sweep-own-uid")
+        self.assertEqual((scans, kills), ([], []))
 
     def test_a_failed_handoffs_children_die_before_the_next(self):
         self.script([{"enroll": "bad id", "child": "same_group"}])  # (a failed handoff whose daemon had a child)
