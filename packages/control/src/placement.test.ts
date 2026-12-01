@@ -160,6 +160,8 @@ test("Codex HOLD 1 (r2): an offer admission wouldn't accept is never ranked, and
     offer({ providerCostPerHour: -1 }),
     offer({ gpuCount: 1.5 }),
     { ...offer({}), country: undefined } as unknown as Offer,
+    // (Codex HOLD 2, r3: a stock label that isn't a stock level, at the good offers' price)
+    offer({ dataCenter: "EU-RO-1", providerCostPerHour: 500_000, stock: "unexpected" as Offer["stock"] }),
   ];
   const good = [offer({ dataCenter: "EU-SE-1", providerCostPerHour: 500_000 }), offer({ provider: "hyperstack", dataCenter: "hs-1", providerCostPerHour: 500_000 })];
   const deps = { listers: { runpod: lister([...bad, good[0]!]), hyperstack: lister([good[1]!]) }, clock: () => 0 };

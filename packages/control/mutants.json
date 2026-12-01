@@ -7549,13 +7549,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -10420,7 +10420,7 @@
  {
   "file": "src/container.ts",
   "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
-  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return claimed ? \"next-offer\" : \"unknown\";",
+  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
   "note": "every definitive refusal a next offer"
  },
  {
@@ -10500,6 +10500,18 @@
   "old": "    if (!(await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))) return \"unknown\";",
   "new": "    await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
   "note": "HOLD 3: abandoned without the claim"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
+  "new": "    ]);\n  }\n  return true;\n}",
+  "note": "a failed final write rejects the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
+  "new": "typeof x.stock === \"string\"",
+  "note": "any stock label is admissible"
  },
  {
   "file": "src/start-route.ts",
