@@ -49,6 +49,9 @@ test("on D1: a clean ASCII legacy reference is normalized by 0039, and typing it
     await apply0039();
     const stored = await db.all<{ r: string }>(`SELECT reference AS r FROM credit_events WHERE id = 'cre_old'`);
     assert.deepEqual(stored.map((x) => x.r), ["WIRE 7"]);
+    // (the key's unique index, as 0039 creates it: (org_id, reference), credits only)
+    const index = await db.all<{ sql: string }>(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'credit_events_by_org_reference'`);
+    assert.deepEqual(index.map((x) => x.sql), ["CREATE UNIQUE INDEX credit_events_by_org_reference ON credit_events (org_id, reference) WHERE kind = 'credit'"]);
     const o = await addOrgCredit(db, ORG, 5_000_000_000, "wire 7", 1_800_000_000_000);
     assert.equal(o.totalCredit, 5_000_000_000, "$5,000 once, not $10,000");
   } finally {

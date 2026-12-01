@@ -9252,6 +9252,12 @@
   "note": "the preflight misses a NUL behind a reserved prefix"
  },
  {
+  "file": "migrations/0039_credit_reference_once.sql",
+  "old": "CREATE UNIQUE INDEX credit_events_by_org_reference ON credit_events (org_id, reference) WHERE kind = 'credit';\n",
+  "new": "",
+  "note": "the key's unique index not created (the trigger alone would still refuse)"
+ },
+ {
   "file": "src/dev/seed.ts",
   "old": "'credit', ?, 'DEMO SEED', ?)",
   "new": "'credit', ?, 'demo seed', ?)",
