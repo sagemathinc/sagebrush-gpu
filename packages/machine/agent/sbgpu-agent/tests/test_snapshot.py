@@ -51,9 +51,18 @@ class Manifest(unittest.TestCase):
             self.refused(manifest(dirs=[{"path": bad, "mode": 0o755}]))
             self.refused(manifest(links=[{"path": bad, "target": "x"}]))
 
-    def test_nothing_under_a_link_and_no_duplicate(self):
+    def test_nothing_under_a_link_or_a_file_and_no_duplicate(self):
         f = [{"path": "latest/evil", "mode": 0o644, "size": 5, "mtime": NOW, "chunks": [H]}]
         self.refused(manifest(files=f))  # (a file written through the link "latest")
+        under = "work/a.txt/b"  # (SEC H2, TESTS F1: under the file "work/a.txt", each kind of entry)
+        e = {"path": under, "mode": 0o644, "size": 5, "mtime": NOW, "chunks": [H]}
+        self.refused(manifest(files=[*json.loads(manifest())["files"], e], totals={"files": 2, "bytes": 10}))
+        self.refused(manifest(dirs=[{"path": "work", "mode": 0o755}, {"path": under, "mode": 0o755}]))
+        self.refused(manifest(links=[{"path": under, "target": "x"}]))
+        self.refused(manifest(dirs=[{"path": "work", "mode": 0o755}, {"path": "latest/d", "mode": 0o755}]))
+        self.assertEqual(len(S.parse_manifest(manifest(dirs=[]), SID)["files"]), 1)  # (an unlisted parent is fine)
+        near = [*json.loads(manifest())["files"], {**e, "path": "work/a.txtb/c"}]  # (a prefix that isn't a parent)
+        self.assertEqual(len(S.parse_manifest(manifest(files=near, totals={"files": 2, "bytes": 10}), SID)["files"]), 2)
         self.refused(manifest(dirs=[{"path": "latest", "mode": 0o755}]))  # (the same path twice)
         self.refused(manifest(dirs=[{"path": "work", "mode": 0o755}, {"path": "work", "mode": 0o700}]))
 
@@ -88,6 +97,16 @@ class Manifest(unittest.TestCase):
         self.refused(b"[" * 100000)
         self.refused(manifest(links=[{"path": "l", "target": ""}]))
         self.refused(manifest(links=[{"path": "l", "target": "a\x00b"}]))
+        self.refused(manifest(createdAt="\u0662\u0660\u0662\u0667-01-15T08:00:00Z"))  # (SEC N1: ASCII digits only)
+        good = manifest().decode()
+        self.refused(good.replace('"path": "work"', '"path": "../x", "path": "work"', 1).encode())  # (a key twice)
+
+    def test_lone_surrogates_are_refused(self):
+        # (SEC H1: JSON's "\ud800" escape decodes to a str no filesystem call takes)
+        for field in ('"path": "work"', '"target": "work/a.txt"'):
+            data = manifest().decode().replace(field, field[:-1] + '\\ud800"', 1).encode()
+            self.assertIn(b"\\ud800", data)
+            self.refused(data)
 
     def test_entry_and_byte_caps(self):
         many = [{"path": "d%d" % i, "mode": 0o755} for i in range(S.FILES_MAX)]
@@ -157,6 +176,14 @@ class AgainstTheStub(unittest.TestCase):
         with self.assertRaises(s3.S3Error) as e:
             self.save("snp_" + "d" * 20, None)  # (a "first" save when HEAD exists)
         self.assertEqual(e.exception.word, "conflict")
+
+    def test_commit_writes_only_a_manifest_parse_takes(self):
+        with self.assertRaises(S.ManifestError):
+            S.commit(self.client, manifest(files=[{"path": "../x", "mode": 0o644, "size": 5, "mtime": NOW,
+                                                   "chunks": [H]}], links=[]), SID, None)
+        with self.assertRaises(S.ManifestError):
+            S.commit(self.client, manifest(), SID2, None)  # (bytes naming another snapshot)
+        self.assertEqual(self.stub.objects, {})
 
     def test_a_manifest_is_written_once(self):
         self.save(SID, None)

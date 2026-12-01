@@ -8,8 +8,8 @@ Under the member's prefix (s3.py keeps every key there):
                            so two writers can't interleave: the second gets "conflict" and nothing it wrote is live
 
 A manifest read back is untrusted input (SEC S2): parse_manifest() refuses anything not exactly the format below,
-every path relative and normalized (no "..", no absolute path, no NUL, no empty or "." component, no duplicate, no
-path under a link), every hash 64 lowercase hex, every count and size within the caps, before anything is fetched or
+every path relative, normalized and strict UTF-8 (no "..", no absolute path, no NUL, no empty or "." component, no
+duplicate, nothing under a file or a link), no key twice in an object, every hash 64 lowercase hex, every count and size within the caps, before anything is fetched or
 written.  A failure is ManifestError, which save-status reports as "unreadable".
 
     {"version": 1, "snapshotId": "snp_...", "parent": "snp_..." | null, "createdAt": "...Z",
@@ -38,7 +38,7 @@ HEAD_MAX = 64  # bytes of HEAD's content
 _ID = "[0-9abcdefghjkmnpqrstvwxyz]{20}"
 SNAPSHOT_RE = re.compile(r"\Asnp_%s\Z" % _ID)
 SHA_RE = re.compile(r"\A[0-9a-f]{64}\Z")
-ISO_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z\Z")
+ISO_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,3})?Z\Z")  # (ASCII digits)
 ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
@@ -70,11 +70,20 @@ def manifest_key(snapshot_id):
     return "s/%s.json" % snapshot_id
 
 
+def _utf8_len(s):
+    """Bytes of s in strict UTF-8; a lone surrogate (JSON lets "\\ud800" through) is ManifestError, since no
+    filesystem call could take it."""
+    try:
+        return len(s.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ManifestError("a path that isn't UTF-8")
+
+
 def check_path(path):
     """`path` if it is a relative, normalized path of the home, else ManifestError."""
     if not isinstance(path, str) or not path or "\x00" in path or "\\" in path:
         raise ManifestError("a malformed path")
-    if len(path.encode("utf-8", "surrogatepass")) > PATH_MAX:
+    if _utf8_len(path) > PATH_MAX:
         raise ManifestError("a path past its length")
     for part in path.split("/"):
         if part in ("", ".", ".."):  # ("" also refuses an absolute path, a trailing "/" and "//")
@@ -94,12 +103,19 @@ def _exact(obj, keys, what):
     return obj
 
 
+def _no_duplicate_keys(pairs):
+    d = dict(pairs)
+    if len(d) != len(pairs):
+        raise ValueError("a key twice")  # (json would keep the last: {"path": "../x", "path": "ok"})
+    return d
+
+
 def parse_manifest(data, snapshot_id):
     """The manifest in `data` (bytes), checked against every rule above and against the id it was fetched under."""
     if not isinstance(data, (bytes, bytearray)) or len(data) > MANIFEST_MAX:
         raise ManifestError("a manifest past its size")
     try:
-        m = json.loads(bytes(data).decode("utf-8"))
+        m = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ManifestError("a manifest that isn't JSON")
     _exact(m, ("version", "snapshotId", "parent", "createdAt", "dirs", "files", "links", "totals"), "manifest")
@@ -137,20 +153,19 @@ def parse_manifest(data, snapshot_id):
     for link in m["links"]:
         _exact(link, ("path", "target"), "link")
         target = link["target"]
-        if not isinstance(target, str) or not target or "\x00" in target or \
-                len(target.encode("utf-8", "surrogatepass")) > PATH_MAX:
+        if not isinstance(target, str) or not target or "\x00" in target or _utf8_len(target) > PATH_MAX:
             raise ManifestError("a malformed link target")
         links.append({"path": check_path(link["path"]), "target": target})
     for e in dirs + files + links:
         if e["path"] in seen:
             raise ManifestError("a path listed twice")
         seen.add(e["path"])
-    link_paths = {link["path"] for link in links}
+    leaves = {e["path"] for e in files + links}  # (only a directory, listed or not, has anything under it)
     for e in dirs + files + links:
         parts = e["path"].split("/")
         for i in range(1, len(parts)):
-            if "/".join(parts[:i]) in link_paths:
-                raise ManifestError("a path under a link")  # (nothing is ever written through a link)
+            if "/".join(parts[:i]) in leaves:
+                raise ManifestError("a path under a file or a link")  # (nothing is ever written through a link)
     if total > TOTAL_MAX:
         raise ManifestError("more bytes than the cap")
     t = _exact(m["totals"], ("files", "bytes"), "totals")
@@ -231,7 +246,9 @@ def read_manifest(client, snapshot_id):
 def commit(client, manifest_bytes, snapshot_id, head_etag):
     """Writes the manifest (once: If-None-Match) and then moves HEAD to it, conditional on the ETag HEAD had when the
     save began (`head_etag`, None for a first save: If-None-Match).  Every blob the manifest names must already be
-    up.  A conflict is S3Error("conflict"): another writer moved HEAD, and this snapshot is not live."""
+    up.  A conflict is S3Error("conflict"): another writer moved HEAD, and this snapshot is not live.  The bytes are
+    parsed first, so nothing a restore would refuse is ever written."""
+    parse_manifest(manifest_bytes, snapshot_id)
     client.put(manifest_key(snapshot_id), manifest_bytes, if_none_match=True)
     body = snapshot_id.encode("ascii")
     if head_etag is None:

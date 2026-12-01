@@ -3661,9 +3661,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
-  "old": "                raise ManifestError(\"a path under a link\")",
+  "old": "                raise ManifestError(\"a path under a file or a link\")",
   "new": "                pass",
-  "note": "snapshot: a path under a link accepted"
+  "note": "snapshot: a path under a file or a link accepted"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
@@ -3766,5 +3766,35 @@
   "old": "    if len(data) > HEAD_MAX:\n        raise ManifestError(\"a malformed HEAD\")\n",
   "new": "",
   "note": "snapshot: HEAD past its size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    leaves = {e[\"path\"] for e in files + links}",
+  "new": "    leaves = {e[\"path\"] for e in links}",
+  "note": "snapshot: a path under a file accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        return len(s.encode(\"utf-8\"))",
+  "new": "        return len(s.encode(\"utf-8\", \"surrogatepass\"))",
+  "note": "snapshot: a lone surrogate accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "ISO_RE = re.compile(r\"\\A[0-9]{4}-[0-9]{2}",
+  "new": "ISO_RE = re.compile(r\"\\A\\d{4}-[0-9]{2}",
+  "note": "snapshot: a non-ASCII digit in createdAt accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if len(d) != len(pairs):\n",
+  "new": "    if False:\n",
+  "note": "snapshot: a key twice accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    parse_manifest(manifest_bytes, snapshot_id)\n    client.put(",
+  "new": "    client.put(",
+  "note": "snapshot: commit writes unparsed bytes"
  }
 ]
