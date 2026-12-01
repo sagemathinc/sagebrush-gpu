@@ -20,6 +20,7 @@ import { driftMarkers, specDrift, expectedSpec } from "../drift.ts";
 import { ProviderError, type ProviderErrorKind } from "../errors.ts";
 import { failureName, isSuccess, readBody, retryAfterSeconds, type Fetch } from "../http.ts";
 import { nameFields, parseMachineName, sameMachineName, specNameMatches } from "../machine-name.ts";
+import { MAX_QUOTED_COST_PER_HOUR } from "../availability.ts";
 import { parseProviderJson, usdToMicros } from "../money.ts";
 import type {
   AdapterInfo,
@@ -393,6 +394,21 @@ export function allowedRequest(method: string, path: string, body: unknown): boo
 
 /** A Docker image name we pass on (the control plane's allowlist decides which). */
 const IMAGE_NAME = /^[a-z0-9][a-z0-9._/:@-]{0,255}$/;
+/**
+ * An ask's hourly price in micro-USD, or null when it's no price an offer can carry (Codex audit Y05 F2,
+ * F3, F4): one that rounds to no micro-dollar would be admitted as free, and one past control's $1,000/h
+ * ceiling (or too large to hold) is refused by control anyway.
+ */
+function askMicros(usdPerHour: number): number | null {
+  let cost: number;
+  try {
+    cost = usdToMicros(usdPerHour);
+  } catch {
+    return null;
+  }
+  return cost > 0 && cost <= MAX_QUOTED_COST_PER_HOUR ? cost : null;
+}
+
 /** The boot token is base64url: safe inside Vast's Docker-flag `env` string. */
 const BOOT_TOKEN = /^[A-Za-z0-9_-]{16,256}$/;
 
@@ -499,7 +515,8 @@ export class VastAdapter implements ProviderAdapter {
     const best = new Map<string, Offer>();
     for (const o of found) {
       const key = `${o.gpuType}\u0000${o.dataCenter}`;
-      const cost = usdToMicros(o.usdPerHour);
+      const cost = askMicros(o.usdPerHour);
+      if (cost === null) continue;
       const prev = best.get(key);
       if (prev !== undefined && prev.providerCostPerHour <= cost) continue;
       best.set(key, {
@@ -576,9 +593,18 @@ export class VastAdapter implements ProviderAdapter {
       if (e instanceof ProviderError && e.kind === "outcome_unknown") throw new ProviderError("vast", "unknown", e.message, e.httpStatus);
       throw e;
     }
-    const ask = offers.find((o) => o.gpuType === spec.gpuType && o.dataCenter === spec.dataCenter);
-    if (ask === undefined) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
-    if (usdToMicros(ask.usdPerHour) > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
+    // (of this machine's asks, the cheapest with a price we can hold: one that rounds to nothing or is too
+    // large is skipped, as listOffers skips it, not taken as the machine's only ask; Codex Y05 r2 F2, F3)
+    const matching = offers.filter((o) => o.gpuType === spec.gpuType && o.dataCenter === spec.dataCenter);
+    if (matching.length === 0) throw new ProviderError("vast", "no_capacity", "Vast: the machine has no usable offer now");
+    let ask: (typeof matching)[number] | undefined;
+    let askCost = 0;
+    for (const o of matching) {
+      const cost = askMicros(o.usdPerHour);
+      if (cost !== null && (ask === undefined || cost < askCost)) [ask, askCost] = [o, cost];
+    }
+    if (ask === undefined) throw new ProviderError("vast", "unplaceable", "Vast: the offer has no price now");
+    if (askCost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
     if (stop?.() === true) throw new ProviderError("vast", "unknown", "stopped at the caller's deadline before launching");
 
     let id: string;
