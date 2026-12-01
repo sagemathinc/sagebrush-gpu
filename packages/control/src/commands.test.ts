@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt } from "./db.ts";
-import { SAVE_FAILURES } from "./commands.ts";
+import { SAVE_FAILURES, runSaveDeadlines } from "./commands.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
@@ -127,7 +127,7 @@ test("save-status racing another answer (closed between the read and the update)
   let raced = false;
   w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
     const out = await real.all<T>(sql, p);
-    if (!raced && sql.includes("SELECT done_ms FROM machine_commands")) {
+    if (!raced && sql.includes("SELECT done_ms, op FROM machine_commands")) {
       raced = true;
       await real.batch([stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE id = ?`, T0, snap, save)]);
     }
@@ -309,4 +309,45 @@ test("schema (0037): one open command per op per incarnation; delivered once and
   await assert.rejects(run(`DELETE FROM machine_commands WHERE id = ?`, save), /never removed/);
   await assert.rejects(run(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES ('cmd_x', ?, 2, 'save', ?)`, m.id, T0), /CHECK/);
   await assert.rejects(run(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 2, 'revoke', ?)`, newId("command"), m.id, T0), /CHECK/);
+});
+
+// ---------------------------------------------------------------- stop after save (design r1 C)
+
+async function saving(m: { id: string }) {
+  await w.db.batch([
+    stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, m.id),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, m.id, T0),
+  ]);
+  return command(m.id, "stop-after-save");
+}
+const launch = async (id: string) => ({ ...(await w.db.all<Record<string, unknown>>(`SELECT l.outcome, l.terminate_reason, m.state FROM launches l JOIN machines m ON m.id = l.machine_id WHERE l.machine_id = ?`, [id]))[0] });
+
+test("save-status: the stop-after-save closed, done or failed, ends the machine's saving in the same batch: its launch marked (member-stop), the machine stopping", async () => {
+  for (const save of [{ snapshotId: newId("snapshot") }, { state: "failed", error: "network" }]) {
+    const m = await machine();
+    const id = await saving(m);
+    const r = await status(m.token, id, save);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" }, JSON.stringify(save));
+  }
+});
+
+test("save-status: a save (Save now) closed while saving before a stop doesn't end it; progress on the stop-after-save doesn't either", async () => {
+  const m = await machine();
+  const save = await command(m.id, "save");
+  const stopSave = await saving(m);
+  assert.equal((await status(m.token, save, { snapshotId: newId("snapshot") })).status, 200);
+  assert.equal((await status(m.token, stopSave, { state: "saving", progress: { bytesDone: 1, bytesTotal: 2 } })).status, 200);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
+  assert.equal((await row(stopSave)).done_ms, null);
+});
+
+test("save-status: once the deadline ended the saving, the agent's late report is refused (its token ended with the launch's mark) and nothing changes", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 401, "the launch is marked to end: its token no longer authenticates");
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
 });

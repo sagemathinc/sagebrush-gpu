@@ -6418,23 +6418,23 @@
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop]);",
   "note": "the VM watchdog left out of the cron"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
   "new": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, containerLifetime, containerHardStop, vmWatchdog])",
   "note": "heartbeat watchdog not scheduled"
  },
@@ -6734,7 +6734,7 @@
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "new": "Object.freeze([pruneSessions, pruneAuthStates, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "note": "stale starts not scheduled"
  },
@@ -9399,9 +9399,9 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    if (purpose === \"final\") throw",
-  "new": "    if (false) throw",
-  "note": "a final save minted while saving"
+  "old": "      if (!s || s.skip_save !== 0) throw refused(\"this stop skips the final save\");\n",
+  "new": "",
+  "note": "a final save minted for a stop with no record, or one skipping the save"
  },
  {
   "file": "src/storage.ts",
@@ -9417,14 +9417,14 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;",
-  "new": "    const expiresMs = mintedMs + 2 * STORAGE_CREDENTIAL_TTL_MS;",
+  "old": "    const expiresMs = mintedMs + ttlMs;",
+  "new": "    const expiresMs = mintedMs + ttlMs + 1;",
   "note": "the answered expiry past the credential's"
  },
  {
   "file": "src/storage.ts",
-  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
-  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
+  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs });",
   "note": "every credential minted with a save's actions"
  },
  {
@@ -9639,8 +9639,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
-  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "old": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
   "note": "another machine's command taken"
  },
  {
@@ -9681,8 +9681,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "SET done_ms = MAX(created_ms, ?), outcome",
-  "new": "SET done_ms = ?, outcome",
+  "old": "SET done_ms = MAX(created_ms, ?), outcome = ?, error",
+  "new": "SET done_ms = ?, outcome = ?, error",
   "note": "a close stamped before its command was created"
  },
  {
@@ -9693,8 +9693,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
-  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "old": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
   "note": "another incarnation's command taken"
  },
  {
@@ -9801,8 +9801,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,",
-  "new": "finalSaveIncomplete: ended && r.terminate_reason !== null,",
+  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== \"done\",",
+  "new": "finalSaveIncomplete: ended && r.terminate_reason !== null && r.final_save !== \"done\",",
   "note": "incomplete save for one that never ran"
  },
  {
@@ -10476,5 +10476,125 @@
   "old": "[machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],",
   "new": "[machineId, incarnation, machineId, incarnation, nowMs],",
   "note": "a repeat whose save the agent closed just before refused"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "return stopAtMs + Math.min(reserveSeconds(reserveMinutes, saveEstimateSeconds) * 1000, STORAGE_FINAL_TTL_MAX_MS);",
+  "new": "return stopAtMs + reserveSeconds(reserveMinutes, saveEstimateSeconds) * 1000;",
+  "note": "the final-save deadline uncapped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "return stopAtMs + Math.min(reserveSeconds(reserveMinutes, saveEstimateSeconds) * 1000, STORAGE_FINAL_TTL_MAX_MS);",
+  "new": "return stopAtMs + Math.min(reserveSeconds(reserveMinutes, 0) * 1000, STORAGE_FINAL_TTL_MAX_MS);",
+  "note": "the save estimate ignored"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,",
+  "new": "       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "note": "saving ended for a machine not saving"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
+  "new": "SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
+  "note": "the end of saving read as another reason"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    stopMachineStmt(machineId, incarnation),\n  ];",
+  "new": "  ];",
+  "note": "the machine left saving after its launch is marked"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (finalSaveDeadline(r.at_ms, r.final_save_reserve_minutes, r.save_estimate_seconds) > nowMs) continue;",
+  "new": "    if (finalSaveDeadline(r.at_ms, r.final_save_reserve_minutes, r.save_estimate_seconds) >= nowMs) continue;",
+  "note": "the deadline one millisecond late"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'",
+  "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'",
+  "note": "the deadline reported as another failure"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' ORDER BY s.at_ms, m.id LIMIT ?`,",
+  "new": "WHERE m.state IN ('saving', 'running') ORDER BY s.at_ms, m.id LIMIT ?`,",
+  "note": "the deadline job ends a running machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      ...(cmd.op === \"stop-after-save\" ? endSavingStmts(c.mch, c.inc, now) : []),",
+  "new": "      ...endSavingStmts(c.mch, c.inc, now),",
+  "note": "any closed command ends the saving"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      ...(cmd.op === \"stop-after-save\" ? endSavingStmts(c.mch, c.inc, now) : []),",
+  "new": "",
+  "note": "a closed stop-after-save leaves the machine saving"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!skipSave && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "new": "  if (r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "note": "a skipped save saved anyway"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!skipSave && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "new": "  if (false) {",
+  "note": "a stop never saves first"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, ?, 'stop-after-save', ?)`, newId(\"command\"), r.id, r.incarnation, nowMs),\n",
+  "new": "",
+  "note": "no stop-after-save for the agent"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, 0, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs),\n",
+  "new": "",
+  "note": "the saving stop unrecorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.state === \"saving\") return false;\n",
+  "new": "",
+  "note": "a stop of a saving machine marks it (or fails)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.terminate_reason !== null && r.final_save !== \"done\",",
+  "new": "r.terminate_reason !== null,",
+  "note": "a completed final save shown incomplete"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds) - now);",
+  "new": "      ttlMs = STORAGE_FINAL_TTL_MAX_MS;",
+  "note": "the final credential past the deadline"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");\n",
+  "new": "",
+  "note": "a final credential minted past the deadline"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
+  "new": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "note": "the minted life not the final window"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "staleStarts, saveDeadlines, heartbeatWatchdog",
+  "new": "staleStarts, heartbeatWatchdog",
+  "note": "the final-save deadline not scheduled"
  }
 ]

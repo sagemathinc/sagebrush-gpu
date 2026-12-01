@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
+import { endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
 import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
@@ -77,6 +78,8 @@ async function machine(memberId: string, stage: Stage = "enrolled", o: { rate?: 
 const launchOf = async (id: string) => ({ ...(await w.db.all<Record<string, SqlValue>>(`SELECT outcome, terminate_reason FROM launches WHERE machine_id = ?`, [id]))[0] });
 const stateOf = async (id: string) => (await w.db.all<{ state: string }>(`SELECT state FROM machines WHERE id = ?`, [id]))[0]!.state;
 const stops = async (id: string) => w.db.all<Record<string, SqlValue>>(`SELECT by_staff, skip_save FROM machine_stops WHERE machine_id = ?`, [id]);
+const finalSaves = async (id: string) =>
+  (await w.db.all<Record<string, SqlValue>>(`SELECT op, incarnation, created_ms, done_ms FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [id])).map((r) => ({ ...r }));
 const stop = (cookie: string, id: string, body: unknown = {}) => call(w, "POST", `/v1/machines/${id}/stop`, { cookie, body });
 
 // ---------------------------------------------------------------- reads
@@ -183,25 +186,55 @@ test("stop: a running machine with no launch row (it predates launches) is inval
 
 // ---------------------------------------------------------------- stop
 
-test("stop: the member's own running machine is marked to end, in one batch: the launch, the machine leaving running, who asked", async () => {
+test("stop: the member's own running machine saves first: it moves to saving, its agent gets a stop-after-save, the stop is recorded; the launch isn't marked yet", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   const r = await stop(a.cookie, id);
   assert.equal(r.res.status, 200);
-  assert.deepEqual([(r.json as unknown as Machine).state, (r.json as unknown as Machine).stopReason], ["stopping", "user"]);
+  assert.equal((r.json as unknown as Machine).state, "saving");
+  assert.deepEqual(await launchOf(id), { outcome: "enrolled", terminate_reason: null }, "the agent token still authenticates");
+  assert.equal(await stateOf(id), "saving");
+  assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 0, skip_save: 0 }]);
+  assert.deepEqual(await finalSaves(id), [{ op: "stop-after-save", incarnation: 1, created_ms: T0, done_ms: null }]);
+  // again, or a manager's skip of a save already under way: answered as it is, nothing more written
+  const boss = await person(w, "m@example.com", "manager");
+  for (const [cookie, body] of [[a.cookie, {}], [boss.cookie, { save: false }]] as const) {
+    const again = await stop(cookie, id, body);
+    assert.deepEqual([again.res.status, (again.json as unknown as Machine).state], [200, "saving"]);
+  }
+  assert.equal((await stops(id)).length, 1);
+  assert.equal((await finalSaves(id)).length, 1);
+  // the deadline (the stop's time plus the 10-minute reserve): the launch marked, the machine stopping, the save failed (deadline)
+  assert.equal(await runSaveDeadlines(w.db, T0 + 10 * 60_000 - 1), 0, "not yet");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 10 * 60_000), 1);
   assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "member-stop" });
   assert.equal(await stateOf(id), "stopping");
-  assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 0, skip_save: 0 }]);
-  // again: already ending, nothing more written
-  const again = await stop(a.cookie, id);
-  assert.equal(again.res.status, 200);
-  assert.equal((await stops(id)).length, 1);
-  // once ended, the view says why and when
-  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 90_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
+  assert.deepEqual((await w.db.all<Record<string, SqlValue>>(`SELECT outcome, error FROM machine_commands WHERE machine_id = ?`, [id])).map((x) => ({ ...x })), [{ outcome: "failed", error: "deadline" }]);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 20 * 60_000), 0, "ended once");
+  // once ended, the view says why and when, and that the final save is incomplete
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 11 * 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
   const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
-  assert.deepEqual([v.state, v.stopReason, v.stoppedAt, v.finalSaveIncomplete, v.maxSessionEndsAt, v.terminalAvailable], ["stopped", "user", new Date(T0 + 90_000).toISOString(), true, null, false]);
+  assert.deepEqual([v.state, v.stopReason, v.stoppedAt, v.finalSaveIncomplete, v.maxSessionEndsAt, v.terminalAvailable], ["stopped", "user", new Date(T0 + 11 * 60_000).toISOString(), true, null, false]);
 });
 
+test("stop: a final save done ends the machine with its save complete; the deadline uses the project's reserve or the machine's estimate if longer, at most an hour", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  await stop(a.cookie, id);
+  // (the agent's report, as save-status closes it: commands.ts)
+  await w.db.batch([
+    stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE machine_id = ?`, T0 + 60_000, newId("snapshot"), id),
+    ...endSavingStmts(id, 1, T0 + 60_000),
+  ]);
+  assert.deepEqual([await stateOf(id), (await launchOf(id)).outcome], ["stopping", "terminate"]);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0, "no longer saving");
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 90_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
+  assert.equal(((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine).finalSaveIncomplete, false);
+  assert.equal(finalSaveDeadline(T0, 10, 0), T0 + 600_000);
+  assert.equal(finalSaveDeadline(T0, 10, 900), T0 + 900_000, "the estimate, when longer");
+  assert.equal(finalSaveDeadline(T0, 1440, 0), T0 + 3_600_000, "at most an hour");
+  assert.equal(finalSaveDeadline(T0, 0, 0), T0, "no reserve: at once");
+});
 test("stop: staff may stop any machine (the manager's stop); skipping the save needs manager; another member's is notFound", async () => {
   const a = await person(w, "a@example.com", "member");
   const b = await person(w, "b@example.com", "member");
@@ -219,7 +252,7 @@ test("stop: staff may stop any machine (the manager's stop); skipping the save n
   for (const save of ["no", 0, null]) assert.equal((await stop(a.cookie, id, { save })).res.status, 400, String(save));
   assert.equal(await stateOf(id), "running", "nothing written by a refusal");
   const r = await stop(staff.cookie, id);
-  assert.equal((r.json as unknown as Machine).stopReason, "manager");
+  assert.equal((r.json as unknown as Machine).state, "saving", "staff's stop saves first too");
   assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 1, skip_save: 0 }]);
   const id2 = await machine(a.memberId);
   await stop(boss.cookie, id2, { save: false });
@@ -355,7 +388,7 @@ test("stop: a mark that loses a race to the watchdog's (between the read and the
   w.deps.db = {
     ...real,
     async batch(ss) {
-      if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+      if (ss.some((s) => s.sql.includes("INSERT INTO machine_stops"))) {
         w.deps.db = real;
         await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, T0, id)]);
       }
@@ -383,7 +416,7 @@ test("stop-all: staff only; marks every live machine of the project, skipping th
   const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
   assert.equal(r.res.status, 200);
   assert.deepEqual([...(r.json.stopping as string[])].sort(), [running, admitted].sort());
-  assert.deepEqual([await stateOf(running), await stateOf(admitted), await stateOf(vm)], ["stopping", "failed", "running"]);
+  assert.deepEqual([await stateOf(running), await stateOf(admitted), await stateOf(vm)], ["saving", "failed", "running"]);
   assert.equal(await stateOf(legacy), "running");
   assert.deepEqual((await stops(running)).map((x) => ({ ...x })), [{ by_staff: 1, skip_save: 0 }]);
   assert.equal((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: { save: false } })).res.status, 403);
@@ -441,7 +474,7 @@ test("stop-all: a mark that loses a race to the watchdog's (after the selection,
   w.deps.db = {
     ...real,
     async batch(ss) {
-      if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+      if (ss.some((s) => s.sql.includes("INSERT INTO machine_stops"))) {
         raced = true;
         w.deps.db = real;
         await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, T0, id)]);
@@ -474,7 +507,7 @@ test("stop-all: machines admitted before launches existed, past starting, never 
   const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
   assert.equal(r.res.status, 200);
   assert.deepEqual(r.json.stopping, [target]);
-  assert.equal(await stateOf(target), "stopping");
+  assert.equal(await stateOf(target), "saving");
   assert.equal(await stateOf(ids[0]!), "running", "a legacy machine is left as it is");
 });
 
@@ -534,7 +567,7 @@ test("a ledger sum past the safe range never fails visibility or a stop: another
 
 const save = (cookie: string, id: string, body: unknown = {}) => call(w, "POST", `/v1/machines/${id}/save`, { cookie, body });
 const saves = async (id: string) =>
-  (await w.db.all<Record<string, SqlValue>>(`SELECT incarnation, op, created_ms, name, done_ms FROM machine_commands WHERE machine_id = ? ORDER BY created_ms, id`, [id])).map((r) => ({ ...r }));
+  (await w.db.all<Record<string, SqlValue>>(`SELECT incarnation, op, created_ms, name, done_ms FROM machine_commands WHERE machine_id = ? AND op = 'save' ORDER BY created_ms, id`, [id])).map((r) => ({ ...r }));
 
 test("save now: the member's running machine queues one save for its incarnation (named or not), answered as the machine; a repeat while it's open queues nothing more", async () => {
   const a = await person(w, "a@example.com", "member");

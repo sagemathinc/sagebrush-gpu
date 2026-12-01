@@ -8,13 +8,14 @@
 // - Every mint is recorded in storage_mints (0036) in its own batch before it's answered (P4): machine,
 //   incarnation, purpose, access key id and expiry, never a secret (P3). With no per-credential
 //   revocation, that record is what bounds a leak's window.
-// - A final save's credential isn't minted yet: no stop moves a machine to saving before its launch is
-//   marked to end, so nothing can be in a state for it. It comes with the stop-after-save path, which
-//   records the stop request that fixes its absolute expiry (SEC's R1) and refuses a stop that skips the
-//   save (R2).
+// - A final save's credential (a machine saving before its stop, design r1 C) lives at most until the
+//   stop's final-save deadline (commands.ts's finalSaveDeadline: the stop request's time plus the reserve,
+//   at most an hour), fixed when the stop was asked, so asking again never stretches it (SEC's R1). A stop
+//   that skips the save never moves a machine to saving, and is refused here besides (R2).
 
 import {
   STORAGE_CREDENTIAL_TTL_MS,
+  STORAGE_FINAL_TTL_MAX_MS,
   STORAGE_PURPOSE_ACTIONS,
   STORAGE_PURPOSE_STATES,
   STORAGE_REFRESH_MARGIN_MS,
@@ -30,6 +31,7 @@ import {
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
+import { finalSaveDeadline } from "./commands.ts";
 
 /** One credential: scoped to `prefix`, for exactly `actions`, living `ttlMs`. */
 export interface MintRequest {
@@ -83,7 +85,6 @@ export const STORAGE_HANDLERS: Handlers = {
     if (!isAgentStorageCredentialsRequest(ctx.body)) throw new HttpError("badRequest", "the body is exactly { incarnation, purpose }");
     const { incarnation, purpose } = ctx.body;
     if (incarnation !== c.inc) throw refused("not this machine's current incarnation");
-    if (purpose === "final") throw refused("no final save before a stop yet");
     const storage = deps.storage;
     if (!storage) throw new HttpError("unavailable", "storage isn't configured");
     // (the machine as it is now, at this incarnation: the agent token's own check ran before the handler,
@@ -100,13 +101,29 @@ export const STORAGE_HANDLERS: Handlers = {
     const prefix = storagePrefix(m.project_id, m.member_id);
     const actions = STORAGE_PURPOSE_ACTIONS[purpose as StoragePurpose];
     const now = deps.now();
+    // (a final save's credential lives at most until the stop's final-save deadline, fixed when the stop was
+    // asked (SEC R1), and never for a stop that skips the save (R2): asking again never stretches it)
+    let ttlMs = STORAGE_CREDENTIAL_TTL_MS;
+    if (purpose === "final") {
+      const s = (
+        await deps.db.all<{ at_ms: number; skip_save: number; final_save_reserve_minutes: number; save_estimate_seconds: number }>(
+          `SELECT s.at_ms, s.skip_save, p.final_save_reserve_minutes, m.save_estimate_seconds
+           FROM machine_stops s JOIN machines m ON m.id = s.machine_id JOIN projects p ON p.id = m.project_id
+           WHERE s.machine_id = ? AND s.incarnation = ?`,
+          [c.mch, incarnation],
+        )
+      )[0];
+      if (!s || s.skip_save !== 0) throw refused("this stop skips the final save");
+      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds) - now);
+      if (ttlMs <= 0) throw refused("the final save's window has passed");
+    }
     // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
     // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
     if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
-    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });
+    const cred = await storage.mint({ prefix, actions, ttlMs });
     // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
     const mintedMs = Math.max(now, deps.now());
-    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;
+    const expiresMs = mintedMs + ttlMs;
     // (recorded before it's answered, and only while the machine is still as read, its project and member
     // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
     const recorded = await deps.db.batch([
