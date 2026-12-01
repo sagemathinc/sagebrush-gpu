@@ -4459,8 +4459,8 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "export const DEFAULT_GRACE_MS = 30_000;",
-  "new": "export const DEFAULT_GRACE_MS = 10_000;",
+  "old": "export const DEFAULT_GRACE_MS = 40_000;",
+  "new": "export const DEFAULT_GRACE_MS = 30_000;",
   "note": "local machine: the outer grace shorter than containment"
  },
  {
@@ -4498,5 +4498,17 @@
   "old": "        send(\"SIGKILL\");\n",
   "new": "",
   "note": "local machine: no SIGKILL after the grace"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "                reap(k, os.WNOHANG)",
+  "new": "                reap(k, 0)",
+  "note": "local machine: contain waits blocking for a child"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        if killed and clock() - stop[0] >= 2 * grace_s:",
+  "new": "        if False:",
+  "note": "local machine: the supervisor waits forever for an agent past SIGKILL"
  }
 ]

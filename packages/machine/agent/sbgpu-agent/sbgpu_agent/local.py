@@ -15,8 +15,9 @@ a child subreaper (Linux), so a terminal session the agent started is re-parente
 session in a group and session of its own.  When the agent has exited, whatever is left under the supervisor is
 SIGKILLed and reaped until nothing is: contain().  It signals only its own children, which can't be reaped (and their
 pids can't be reused) by anyone but it.  On SIGTERM it lets the agent stop its terminals (the tree rule), and SIGKILLs
-the agent if it hasn't exited within SUPERVISOR_GRACE_S; containment is bounded by CONTAIN_S, and the mock's own
-grace is past both, so it never kills the supervisor mid-containment.  Where it can't be a subreaper (not Linux) it
+the agent if it hasn't exited within SUPERVISOR_GRACE_S, and contains after another SUPERVISOR_GRACE_S even if the
+agent hasn't exited by then; containment is bounded by CONTAIN_S and never blocks.  The mock's own grace is past all
+three, so it never kills the supervisor mid-containment.  Where it can't be a subreaper (not Linux) it
 refuses to start.
 
     python3 -I -S packages/machine/agent/sbgpu-agent/sbgpu_agent/local.py CONTROL_URL PROVIDER_MACHINE_ID AGENT_SHA256
@@ -47,6 +48,7 @@ EXIT_USAGE = 2
 TOKEN_MAX = 512
 SUPERVISOR_GRACE_S = 4  # (the agent's terminal stop takes about 2 s)
 CONTAIN_S = 20  # (containment's wall-clock bound; the mock's grace, local-machine.ts, is past both, pinned by a row)
+CONTAIN_POLL_S = 0.01
 CONTAIN_ROUNDS_MAX = 10000  # (a process that forks faster than it is killed: give up, and say so)
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -155,10 +157,12 @@ def own_children(task_dir="/proc/self/task"):
     return kids
 
 
-def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda line: None, clock=time.monotonic):
+def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda line: None, clock=time.monotonic,
+            sleep=time.sleep):
     """SIGKILLs and reaps this process's children until it has none.  As a subreaper, a killed child's descendants
-    become its children and are ended in a later round.  Only its own unreaped children are ever signalled.  Bounded
-    by CONTAIN_ROUNDS_MAX rounds and CONTAIN_S seconds, after which it gives up and says so."""
+    become its children and are ended in a later round.  Only its own unreaped children are ever signalled.  Nothing
+    in a round blocks (WNOHANG: a child not yet reapable is met again in the next round), so it is bounded by
+    CONTAIN_ROUNDS_MAX rounds and CONTAIN_S seconds, after which it gives up and says so."""
     me = os.getpid()
     deadline = clock() + CONTAIN_S
     for _ in range(CONTAIN_ROUNDS_MAX):
@@ -175,9 +179,10 @@ def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda lin
                 pass
         for k in kids:
             try:
-                reap(k, 0)
+                reap(k, os.WNOHANG)
             except ChildProcessError:
                 pass
+        sleep(CONTAIN_POLL_S)
     log("processes still appearing after %d rounds; left running" % CONTAIN_ROUNDS_MAX)
     return False
 
@@ -209,6 +214,10 @@ def supervise(argv, token, popen=subprocess.Popen, contain=contain, set_subreape
         if stop and not killed and clock() - stop[0] >= grace_s:
             killed = True
             child.kill()
+        if killed and clock() - stop[0] >= 2 * grace_s:
+            say("the agent outlived SIGKILL; containing anyway")  # (it is still a child: contain() meets it again)
+            rc = -signal.SIGKILL
+            break
         sleep(0.05)
     contain(log=say)
     return rc if rc >= 0 else 128 - rc

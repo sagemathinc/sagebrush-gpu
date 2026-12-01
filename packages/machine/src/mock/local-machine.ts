@@ -7,7 +7,7 @@
 // is no longer this process's to use (it may be reused).  Nothing is left to signal then: the supervisor contains
 // everything under it, the member's terminals included (each in a session of its own, for its PTY), before it exits.  It is their subreaper, lets the agent stop
 // them on SIGTERM, SIGKILLs an agent that doesn't exit within its own 4 s, and then kills and reaps whatever is left
-// under it (at most 20 s) before it exits; this module's grace (30 s) is past all of that, so the supervisor is never
+// under it (at most 20 s, never blocking) before it exits; this module's grace (40 s) is past all of that, so the supervisor is never
 // killed mid-containment (a row pins the three numbers together).  Never deploy it.
 //
 //   const machines = localMachines({ controlUrl: process.env.MOCK_CONTROL_URL! });
@@ -56,8 +56,8 @@ export function killGroup(pid: number, signal: NodeJS.Signals): void {
 }
 
 const POLL_MS = 50;
-/** Past local.py's SUPERVISOR_GRACE_S + CONTAIN_S (4 + 20 s), with room to spare. */
-export const DEFAULT_GRACE_MS = 30_000;
+/** Past local.py's worst case, 2 * SUPERVISOR_GRACE_S + CONTAIN_S (4 + 4 + 20 s), with room to spare. */
+export const DEFAULT_GRACE_MS = 40_000;
 
 const PIN_RE = /\bSBGPU_AGENT_SHA256='([0-9a-f]{64})'/;
 

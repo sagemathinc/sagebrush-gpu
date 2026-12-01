@@ -255,6 +255,6 @@ test("the mock's grace outlasts local.py's own grace and its bounded containment
   // (SEC #161: the outer SIGKILL must never land on a supervisor still containing what the agent left)
   const py = readFileSync(fileURLToPath(new URL("../../agent/sbgpu-agent/sbgpu_agent/local.py", import.meta.url)), "utf8");
   const num = (name: string) => Number(new RegExp(`^${name} = (\\d+)`, "m").exec(py)![1]);
-  const inner = (num("SUPERVISOR_GRACE_S") + num("CONTAIN_S")) * 1000;
+  const inner = (2 * num("SUPERVISOR_GRACE_S") + num("CONTAIN_S")) * 1000; // (grace, the wait after SIGKILL, containment)
   assert.ok(inner > 0 && DEFAULT_GRACE_MS >= inner + 5000, `${DEFAULT_GRACE_MS} vs ${inner}`);
 });

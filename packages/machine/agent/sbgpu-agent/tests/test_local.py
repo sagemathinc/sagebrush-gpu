@@ -128,10 +128,10 @@ class Supervisor(unittest.TestCase):
         rounds = [{a, b, 1, os.getpid(), 0}, {c}, set()]
         kills, reaps = [], []
         ok = local.contain(children=lambda: rounds.pop(0), kill=lambda p, s: kills.append((p, s)),
-                           reap=lambda p, f: reaps.append(p))
+                           reap=lambda p, f: reaps.append((p, f)), sleep=lambda s: None)
         self.assertTrue(ok)
         self.assertEqual(sorted(kills), [(a, signal.SIGKILL), (b, signal.SIGKILL), (c, signal.SIGKILL)])
-        self.assertEqual(sorted(reaps), [a, b, c])
+        self.assertEqual(sorted(reaps), [(a, os.WNOHANG), (b, os.WNOHANG), (c, os.WNOHANG)])  # (never a blocking wait)
         self.assertEqual(rounds, [])
 
     def test_contain_gives_up_and_says_so(self):
@@ -158,6 +158,21 @@ class Supervisor(unittest.TestCase):
         rc = local.supervise(["http://127.0.0.1:1", "pod-1", SHA], TOKEN, popen=lambda *a, **k: started.append(a),
                              set_subreaper=lambda: False, install=lambda sig, h: None)
         self.assertEqual((rc, started), (3, []))
+
+    def test_a_child_that_never_becomes_reapable_doesnt_hold_containment(self):
+        # (SEC #161: a SIGKILLed child in uninterruptible sleep; every reap returns at once, and the deadline ends it)
+        now, logged, reaps = [0.0], [], []
+
+        def sleep(s):
+            now[0] += s
+        ok = local.contain(children=lambda: {F + 9}, kill=lambda p, s: None,
+                           reap=lambda p, f: reaps.append(f) or (0, 0), log=logged.append, clock=lambda: now[0],
+                           sleep=sleep)
+        self.assertFalse(ok)
+        self.assertGreaterEqual(now[0], local.CONTAIN_S)
+        self.assertLess(now[0], local.CONTAIN_S + 1)
+        self.assertEqual(set(reaps), {os.WNOHANG})
+        self.assertIn("%d s" % local.CONTAIN_S, logged[0])
 
     def test_contain_tolerates_a_child_already_gone(self):
         rounds = [{F + 10}, set()]
@@ -189,7 +204,8 @@ class Supervisor(unittest.TestCase):
 
             def kill(self):
                 events.append(("signal", signal.SIGKILL))
-                agent["rc"] = -signal.SIGKILL
+                if not agent.get("ignores_kill"):
+                    agent["rc"] = -signal.SIGKILL
 
         def sleep(s):
             now[0] += s
@@ -213,6 +229,14 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(events[3:], [("signal", signal.SIGTERM), ("signal", signal.SIGKILL), ("contain",)])
         self.assertGreaterEqual(t, 4)
         self.assertEqual(rc, 128 + signal.SIGKILL)
+
+    def test_an_agent_that_outlives_sigkill_is_contained_anyway(self):
+        agent = {"rc": None, "ignores_term": True, "ignores_kill": True}  # (SEC #161: stuck past SIGKILL)
+        rc, events, t = self.run_supervisor(agent, term_at=0.05)
+        self.assertEqual(events[3:], [("signal", signal.SIGTERM), ("signal", signal.SIGKILL), ("contain",)])
+        self.assertEqual(rc, 128 + signal.SIGKILL)
+        self.assertGreaterEqual(t, 8)
+        self.assertLess(t, 9)
 
     def test_an_agent_that_exits_on_its_own_is_contained_too(self):
         agent = {"rc": None, "ignores_term": False}
