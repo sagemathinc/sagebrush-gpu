@@ -746,6 +746,22 @@ class TestLifecycleEdges(Base):
         self.assertIsNotNone(p.returncode)
         self.assertEqual(self.reported, [])
 
+    def test_discard_closes_its_stream_itself_when_its_thread_cannot_start(self):
+        """H3, directly (TESTS P3, Codex's note): _discard closes the stream before the error goes up, whatever its
+        caller then does."""
+        import threading
+        r, w = os.pipe()
+        os.close(w)
+
+        class Proc:
+            stdout = os.fdopen(r, "rb")
+        proc = Proc()
+        stream = proc.stdout
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                P._discard(proc)
+        self.assertTrue(stream.closed)
+
     def test_a_reader_that_cannot_start_stops_the_daemon_and_acks_nothing(self):
         """4: the reader thread starts before the ack, inside the cleanup."""
         with mock.patch.object(P, "_discard", side_effect=RuntimeError("can't start new thread")):
