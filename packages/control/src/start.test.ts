@@ -37,7 +37,8 @@ const COST = 1_000_000; // $1 an hour, the provider's
 const MARGIN = 3000; // the seed org's
 let w: World;
 // (the admission rows start several machines per member: the caps get their own rows, below, so here they're roomy)
-const ROOMY = { maxMachinesPerMember: 16, maxConcurrentMachines: 1000 };
+// (and the offers they start are allowed: an empty list allows nothing)
+const ROOMY = { maxMachinesPerMember: 16, maxConcurrentMachines: 1000, allowedGpuTypes: ["L4"], allowedProviders: ["runpod"] };
 beforeEach(async () => {
   w = await world();
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(ROOMY), w.projectId)]);
@@ -446,7 +447,8 @@ test("race: 12 admissions over two database handles commit no more than the mone
 
 // ---------------------------------------------------------------- the caps
 
-const policy = (p: object) => w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(p), w.projectId)]);
+/** Sets the project's policy; the offers these tests start stay allowed unless `p` says otherwise. */
+const policy = (p: object) => w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], ...p }), w.projectId)]);
 const setState = (machineId: string, st: string) => w.db.batch([stmt(`UPDATE machines SET state = ? WHERE id = ?`, st, machineId)]);
 /** Money for `n` machines at a time. */
 const FOR = (n: number) => need(Array.from({ length: n - 1 }, () => ({ providerCostPerHour: COST, marginBps: MARGIN })));
@@ -783,9 +785,11 @@ test("H1: any decision input changed between the read and the write: busy, nothi
     ["the project's end moved to the next millisecond", async () => w.db.batch([stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, w.clock.t + 1, w.projectId)]), "projectEnded", 1],
     ["the final-save reserve raised", async () => w.db.batch([stmt(`UPDATE projects SET final_save_reserve_minutes = 60 WHERE id = ?`, w.projectId)]), "allocationTooLow"],
     ["the project's start moved later", async () => w.db.batch([stmt(`UPDATE projects SET starts_ms = ? WHERE id = ?`, w.clock.t + 1, w.projectId)]), "projectNotStarted"],
+    ["the policy no longer allows the offer's GPU type", async () => w.db.batch([stmt(`UPDATE projects SET policy_json = json_patch(policy_json, ?) WHERE id = ?`, JSON.stringify({ allowedGpuTypes: ["A40"] }), w.projectId)]), "offerNotAllowed"],
   ];
   for (const [why, change, retry, later = 0] of cases) {
     w = await world();
+    await policy({});
     const m = await member(ONE());
     const alloc = await allocOf(m.memberId);
     refused(await admitStart(midway(() => change(m)), w.clock.t, req(m.userId)), "busy", why);
@@ -798,6 +802,7 @@ test("H1: any decision input changed between the read and the write: busy, nothi
   }
   // a team's allocation changed under a team-paid start
   w = await world();
+  await policy({});
   const m = await member(0);
   const team = newId("team");
   await w.db.batch([
@@ -1113,4 +1118,22 @@ test("HOLD 1: a refused create's machine fails, so the next offer is admitted at
   assert.equal((await machines()).find((r) => r.id === a.machineId)?.state, "failed", "the refused offer's machine no longer holds the allocation");
   const b = await admitStart(w.db, w.clock.t, req(m.userId, { listed: { offer: offer({ dataCenter: "EU-RO-1" }), listedAtMs: w.clock.t } }));
   assert.ok(b.ok, `the next offer is admitted: ${JSON.stringify(b)}`);
+});
+
+test("Codex HOLD 1 (r5): admission checks the offer against the policy as it is now: a GPU type, provider or country it no longer allows is refused", async () => {
+  const m = await member(10 * need());
+  for (const [what, patch] of [
+    ["GPU type", { allowedGpuTypes: ["A40"] }],
+    ["provider", { allowedProviders: ["hyperstack"] }],
+    ["country", { locality: "us" }],
+    ["country list", { locality: "any", allowedCountries: ["NO"] }],
+    ["nothing allowed", { allowedGpuTypes: [], allowedProviders: [] }],
+  ] as const) {
+    await policy({ ...ROOMY, ...patch });
+    const a = await admitStart(w.db, w.clock.t, req(m.userId));
+    assert.deepEqual(a.ok ? null : [a.code, a.why], ["policy", "offerNotAllowed"], what);
+    assert.equal((await machines()).length, 0, what);
+  }
+  await policy(ROOMY);
+  assert.equal((await admitStart(w.db, w.clock.t, req(m.userId))).ok, true);
 });

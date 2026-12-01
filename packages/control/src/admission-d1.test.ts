@@ -17,6 +17,7 @@ import { d1Db, stmt, type D1Like, type Db } from "./db.ts";
 import { admitStart, memberAreaKey, teamAreaKey, type StartRequest } from "./start.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
 
+const ALLOW = JSON.stringify({ allowedGpuTypes: ["L4"], allowedProviders: ["runpod"] });
 let mf: StartedWorker;
 let db: Db;
 let w: World;
@@ -31,7 +32,8 @@ before(async () => {
   const budget = 1_000_000_000;
   await db.batch([
     stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Org', 'resold', 3000, ?, ?)`, w.orgId, T0, budget),
-    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Proj', ?, ?, ?, ?)`, w.projectId, w.orgId, T0, T0 + 86_400_000, budget, T0),
+    // (a policy that allows the offers these tests start: an empty list allows nothing)
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms, policy_json) VALUES (?, ?, 'Proj', ?, ?, ?, ?, ?)`, w.projectId, w.orgId, T0, T0 + 86_400_000, budget, T0, ALLOW),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'seed', ?)`, newId("creditEvent"), w.orgId, budget, T0),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), w.orgId, budget, w.projectId, T0),
   ]);
@@ -89,7 +91,7 @@ test("on D1: the insert's cap condition refuses a place taken between the cap re
     stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T2', ?)`, team, w.projectId, T0),
     stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 50000000, ?)`, newId("allocation"), w.projectId, team, T0),
     stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, e.memberId),
-    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ maxGpusPerTeam: 1000 }), w.projectId),
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ maxGpusPerTeam: 1000, allowedGpuTypes: ["L4"], allowedProviders: ["runpod"] }), w.projectId),
   ]);
   // (the rival pays from the team's allocation, and the team has GPUs to spare: only the member's cap
   // stands between the two)
@@ -109,7 +111,7 @@ test("on D1: the insert's cap condition refuses a place taken between the cap re
   assert.ok(raced);
   assert.deepEqual(a.ok ? null : [a.code, a.why], ["concurrencyCap", "memberCap"]);
   assert.equal((await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machines WHERE member_id = ?`, [e.memberId]))[0]!.n, 1);
-  await db.batch([stmt(`UPDATE projects SET policy_json = '{}' WHERE id = ?`, w.projectId)]);
+  await db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, ALLOW, w.projectId)]);
 });
 
 test("on D1: a restore claim's insert passes its CHECKs; refused while the area has a live machine, taken once it hasn't", async () => {
