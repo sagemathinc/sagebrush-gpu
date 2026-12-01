@@ -17,10 +17,22 @@ import { isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@s
 import { placementPolicy } from "@sbgpu/providers";
 import type { Ctx, Handlers } from "./app.ts";
 import { launchContainer, type ContainerEnv } from "./container.ts";
+import type { Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
 import { listPlacement } from "./placement.ts";
 import { admitStart } from "./start.ts";
+
+/** The window start calls are bounded over, and how many a user, and an organization, may make in it (SEC C1). */
+export const START_CALL_WINDOW_MS = 10 * 60_000;
+export const START_CALLS_PER_USER = 10;
+export const START_CALLS_PER_ORG = 120;
+
+/** Start-call records past the window, pruned (the scheduled job): soonest first, at most a batch a run. */
+export async function pruneStartCalls(db: Db, nowMs: number, batch: number): Promise<number> {
+  const r = await db.run(`DELETE FROM start_calls WHERE rowid IN (SELECT rowid FROM start_calls WHERE at_ms <= ? ORDER BY at_ms LIMIT ?)`, [nowMs - START_CALL_WINDOW_MS, batch]);
+  return r.changes;
+}
 
 /** The disk every container launch asks for, in GB. */
 export const LAUNCH_DISK_GB = 20;
@@ -59,12 +71,24 @@ export const START_HANDLERS: Handlers = {
     if (!container || !launch || deps.config.installation === null || !deps.placement) throw new HttpError("unavailable", "starting machines isn't configured here");
     // (the project's policy and margin, as admission reads them, to list only what it can admit)
     const p = (
-      await deps.db.all<{ policy_json: string; margin_bps_override: number | null; org_margin_bps: number }>(
-        `SELECT p.policy_json, p.margin_bps_override, o.margin_bps AS org_margin_bps FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ?`,
+      await deps.db.all<{ policy_json: string; margin_bps_override: number | null; org_margin_bps: number; org_id: string }>(
+        `SELECT p.policy_json, p.margin_bps_override, o.margin_bps AS org_margin_bps, o.id AS org_id FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ?`,
         [projectId],
       )
     )[0];
     if (!p) throw new HttpError("notFound", "no such project");
+    // (SEC C1: each start lists the platform's provider account fresh and may create, so starts are bounded
+    // per user and per organization over a short window; the call is recorded, in one guarded insert, before
+    // any provider is asked, and the one past either bound is refused with nothing listed)
+    const t = deps.now();
+    const since = t - START_CALL_WINDOW_MS;
+    const recorded = await deps.db.run(
+      `INSERT INTO start_calls (user_id, org_id, at_ms) SELECT ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM start_calls WHERE user_id = ? AND at_ms > ?) < ?
+         AND (SELECT COUNT(*) FROM start_calls WHERE org_id = ? AND at_ms > ?) < ?`,
+      [ctx.userId as string, p.org_id, t, ctx.userId as string, since, START_CALLS_PER_USER, p.org_id, since, START_CALLS_PER_ORG],
+    );
+    if (recorded.changes !== 1) throw new HttpError("rateLimited", "too many starts just now; try again in a few minutes");
     let policy: ProjectPolicy;
     try {
       policy = mergePolicy(DEFAULT_POLICY, JSON.parse(p.policy_json) as Partial<ProjectPolicy>);

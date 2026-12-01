@@ -6388,24 +6388,24 @@
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "new": "Object.freeze([pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "new": "Object.freeze([pruneSessions, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop]);",
   "note": "the VM watchdog left out of the cron"
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, containerLifetime, containerHardStop, vmWatchdog])",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, containerLifetime, containerHardStop, vmWatchdog])",
   "note": "heartbeat watchdog not scheduled"
  },
  {
@@ -6704,7 +6704,7 @@
  },
  {
   "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "new": "Object.freeze([pruneSessions, pruneAuthStates, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
   "note": "stale starts not scheduled"
  },
@@ -10752,5 +10752,65 @@
   "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
   "new": "const chargeTo = o.chargeTo ?? \"member\";",
   "note": "a null payer taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (recorded.changes !== 1) throw new HttpError(\"rateLimited\", \"too many starts just now; try again in a few minutes\");\n",
+  "new": "",
+  "note": "the start-call bound ignored"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "       WHERE (SELECT COUNT(*) FROM start_calls WHERE user_id = ? AND at_ms > ?) < ?\n",
+  "new": "       WHERE (SELECT COUNT(*) FROM start_calls WHERE ? IS NOT NULL AND at_ms > ?) < ?\n",
+  "note": "the user bound counts every user"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "         AND (SELECT COUNT(*) FROM start_calls WHERE org_id = ? AND at_ms > ?) < ?`,",
+  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL OR ? IS NOT NULL)`,",
+  "note": "no org bound"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "WHERE user_id = ? AND at_ms > ?) < ?",
+  "new": "WHERE user_id = ? AND at_ms > ?) <= ?",
+  "note": "one call over the user bound"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "WHERE org_id = ? AND at_ms > ?) < ?",
+  "new": "WHERE org_id = ? AND at_ms > ?) <= ?",
+  "note": "one call over the org bound"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    const since = t - START_CALL_WINDOW_MS;",
+  "new": "    const since = t - 2 * START_CALL_WINDOW_MS;",
+  "note": "a window twice as long"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "export const START_CALLS_PER_USER = 10;",
+  "new": "export const START_CALLS_PER_USER = 1000;",
+  "note": "no practical user bound"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "WHERE at_ms <= ? ORDER BY at_ms LIMIT ?)`",
+  "new": "WHERE at_ms < ? ORDER BY at_ms LIMIT ?)`",
+  "note": "the edge record kept"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "WHERE at_ms <= ? ORDER BY at_ms LIMIT ?)`",
+  "new": "WHERE at_ms <= ? ORDER BY at_ms DESC LIMIT ?)`",
+  "note": "pruned newest first"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "pruneSessions, pruneAuthStates, pruneStartCallRecords, ",
+  "new": "pruneSessions, pruneAuthStates, ",
+  "note": "start calls never pruned"
  }
 ]

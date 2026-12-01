@@ -52,6 +52,7 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0036_storage_mints.sql | Every storage credential control mints: machine, incarnation, purpose, access key id and expiry (never a secret), written before the credential is answered. Append-only and kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
 | 0037_machine_commands.sql | The commands control sends a machine's agent (a save, a stop after a save), delivered in heartbeats and closed once by the agent's answer. At most one open per op per incarnation; kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
 | 0038_machine_stops.sql | Who asked a machine's incarnation to stop (its member or staff) and whether the final save was skipped, written once in the stop's own batch, never changed, removed or replaced (a kept table under 0033's rule). Holds no money; nothing launches or charges from it. |
+| 0039_start_calls.sql | Each start call a member made, recorded before its provider listing, so starts are bounded per user and per organization over a short window (SEC C1). Holds no money; nothing launches or charges from it; pruned past the window. |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
 ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025. 0027

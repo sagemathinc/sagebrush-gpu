@@ -10,6 +10,7 @@ import { ProviderError, nameFields, type LaunchSpec, type Offer, type ProviderMa
 import { stmt } from "./db.ts";
 import type { ContainerProvider } from "./container.ts";
 import { T0, call, person, world, type World } from "./testing/world.ts";
+import { START_CALLS_PER_ORG, START_CALLS_PER_USER, START_CALL_WINDOW_MS, pruneStartCalls } from "./start-route.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
 const LAUNCHER = ["/opt/sbgpu/launcher", "--boot"];
@@ -21,7 +22,9 @@ class FakeRunPod implements ContainerProvider {
   mode: "ok" | "next-offer" | "unknown" | "refused" = "ok";
   specs: LaunchSpec[] = [];
   n = 0;
+  lists = 0;
   async listOffers(): Promise<Offer[]> {
+    this.lists++;
     if (this.listFails) throw new Error("down");
     return this.offers;
   }
@@ -143,4 +146,44 @@ test("start: offers are listed at the project's own margin (its override, else t
   assert.equal(await machines(), 0);
   await w.db.batch([stmt(`UPDATE projects SET margin_bps_override = NULL WHERE id = ?`, w.projectId)]);
   assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200, "at the org's margin it fits");
+});
+
+test("start: bounded per user over the window (SEC C1): every call is recorded before the listing, and the one past the bound is rateLimited with no provider asked", async () => {
+  const s1 = await student();
+  rp.offers = [];
+  for (let i = 0; i < START_CALLS_PER_USER; i++) assert.equal((await start(s1.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity", String(i));
+  assert.equal(rp.lists, START_CALLS_PER_USER);
+  const r = await start(s1.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [429, "rateLimited"]);
+  assert.equal(rp.lists, START_CALLS_PER_USER, "no listing for the refused call");
+  // (another user of the same org has their own bound)
+  const s2 = await student();
+  assert.equal((await start(s2.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity");
+  // (the window passes: the first user's calls age out)
+  w.clock.t = T0 + START_CALL_WINDOW_MS;
+  assert.equal((await start(s1.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity");
+});
+
+test("start: bounded per organization over the window, across its users", async () => {
+  const s1 = await student();
+  const org = (await w.db.all<{ org_id: string }>(`SELECT org_id FROM projects WHERE id = ?`, [w.projectId]))[0]!.org_id;
+  const s2 = await student();
+  const other = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s2.memberId]))[0]!.user_id;
+  await w.db.batch(Array.from({ length: START_CALLS_PER_ORG - 1 }, (_, i) => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, other, org, T0 - i)));
+  rp.offers = [];
+  assert.equal((await start(s1.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity", "the org's last place");
+  const lists = rp.lists;
+  const r = await start(s1.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code, rp.lists], [429, "rateLimited", lists]);
+});
+
+test("start calls: pruned past the window, soonest first, at most a batch", async () => {
+  const s1 = await student();
+  const org = (await w.db.all<{ org_id: string }>(`SELECT org_id FROM projects WHERE id = ?`, [w.projectId]))[0]!.org_id;
+  const user = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s1.memberId]))[0]!.user_id;
+  await w.db.batch([T0 - 3, T0 - 2, T0 - 1, T0 + 1].map((at) => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, user, org, at)));
+  const now = T0 + START_CALL_WINDOW_MS;
+  assert.equal(await pruneStartCalls(w.db, now, 2), 2);
+  assert.deepEqual((await w.db.all<{ at_ms: number }>(`SELECT at_ms FROM start_calls ORDER BY at_ms`)).map((r) => r.at_ms), [T0 - 1, T0 + 1]);
+  assert.equal(await pruneStartCalls(w.db, now, 10), 1, "the one at the window's edge goes; the one inside stays");
 });
