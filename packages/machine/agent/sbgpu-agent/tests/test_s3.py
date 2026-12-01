@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -277,13 +278,21 @@ class Client(unittest.TestCase):
         self.assertEqual(e.exception.word, "unreadable")
 
     def test_a_missing_object_is_none(self):
-        c, _ = self.client((404, {}, b""), (404, {}, b""))
+        missing = b'<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code></Error>'
+        c, _ = self.client((404, {}, missing), (404, {}, b""))
         self.assertIsNone(c.get("HEAD"))
-        self.assertIsNone(c.head("HEAD"))
+        self.assertIsNone(c.head("HEAD"))  # (a HEAD answer has no body to tell them apart)
+        for other in (b"<Error><Code>NoSuchBucket</Code></Error>", b"", b"not xml"):  # (Codex #157 F3)
+            c, _ = self.client((404, {}, other))
+            with self.assertRaises(s3.S3Error) as e:
+                c.get("HEAD")
+            self.assertEqual((e.exception.word, e.exception.status), ("unreadable", 404))
 
     def test_head_needs_a_size_and_an_etag(self):
         for headers in ({"etag": '"e"'}, {"content-length": "x", "etag": '"e"'}, {"content-length": "3"},
-                        {"content-length": "3", "etag": "e"}, {"content-length": "3", "etag": '"a"b"'}):
+                        {"content-length": "3", "etag": "e"}, {"content-length": "3", "etag": '"a"b"'},
+                        {"content-length": "\u00b2", "etag": '"e"'}, {"content-length": "\u0663", "etag": '"e"'},
+                        {"content-length": "1" * 16, "etag": '"e"'}):  # (Codex #157 F2: ASCII digits only)
             c, _ = self.client((200, headers, b""))
             with self.assertRaises(s3.S3Error) as e:
                 c.head(BLOB)
@@ -327,7 +336,13 @@ class Client(unittest.TestCase):
                     (200, {}, b"<Error/>"), (200, {}, b"not xml"),
                     (200, {}, b"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"),
                     (200, {}, b"<ListBucketResult><IsTruncated>maybe</IsTruncated></ListBucketResult>"),
-                    page(PREFIX + BLOB, more="t" * 1025)):  # (a continuation token past its 1024-byte cap)
+                    page(PREFIX + BLOB, more="t" * 1025),
+                    # (Codex #157 F4: no truncation flag with a token, or none at all; a token with "false")
+                    (200, {}, ("<ListBucketResult><Contents><Key>%s</Key></Contents><NextContinuationToken>t"
+                               "</NextContinuationToken></ListBucketResult>" % (PREFIX + BLOB)).encode()),
+                    (200, {}, b"<ListBucketResult></ListBucketResult>"),
+                    (200, {}, b"<ListBucketResult><IsTruncated>false</IsTruncated><NextContinuationToken>t"
+                              b"</NextContinuationToken></ListBucketResult>")):  # (a continuation token past its 1024-byte cap)
             c, _ = self.client(bad)
             with self.assertRaises(s3.S3Error) as e:
                 c.list("b/")
@@ -382,6 +397,32 @@ class RealTransport(unittest.TestCase):
             c.get(BLOB)
         self.assertEqual(e.exception.word, "network")
 
+    def raw(self, reply):
+        """An endpoint that answers one request with `reply` (bytes) and closes."""
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(reply)
+        threading.Thread(target=serve, daemon=True).start()
+        a = answer(endpoint="http://127.0.0.1:%d" % srv.getsockname()[1], bucket="sbgpu-local")
+        return s3.S3(s3.credentials(a, "save", now=NOW, local=True), now=lambda: NOW)
+
+    def test_a_body_cut_short_is_a_network_failure(self):
+        # (Codex #157 F1: 9 bytes declared, 3 sent, then the connection closes)
+        c = self.raw(b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nETag: "e1"\r\nConnection: close\r\n\r\nabc')
+        with self.assertRaises(s3.S3Error) as e:
+            c.get(BLOB)
+        self.assertEqual(e.exception.word, "network")
+        c = self.raw(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\nETag: "e1"\r\nConnection: close\r\n\r\nabc')
+        self.assertEqual(c.get(BLOB), (b"abc", '"e1"'))
+
     def test_a_redirect_is_refused_and_nothing_reaches_its_target(self):
         target, target_seen = self.server(200)
         for code in (301, 302, 303, 307, 308):
@@ -433,6 +474,15 @@ class AgainstTheStub(unittest.TestCase):
         self.assertEqual(c.list("b/"), blobs)
         self.assertEqual(c.list("s/"), [SNAP])
         self.assertEqual(sum(1 for m, k in self.stub.requests if m == "GET" and k is None), 3 + 1)
+
+    def test_a_signature_for_another_service_or_region_is_refused(self):
+        real = s3.authorization
+        for over in ({"service": "sqs"}, {"region": "us-east-1"}):  # (Codex #157 F5)
+            with unittest.mock.patch.object(s3, "authorization", lambda *a, **k: real(*a, **dict(k, **over))):
+                with self.assertRaises(s3.S3Error) as e:
+                    self.client().get(BLOB)
+            self.assertEqual(e.exception.word, "credentials", over)
+        self.assertIsNone(self.client().get(BLOB))  # (and the real scope is taken)
 
     def test_a_wrong_secret_is_refused(self):
         with self.assertRaises(s3.S3Error) as e:

@@ -3547,14 +3547,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if truncated not in (None, \"false\"):\n",
-  "new": "        if False:\n",
+  "old": "        if truncated == \"false\" and token is None:\n",
+  "new": "        if truncated != \"true\":\n",
   "note": "storage: a malformed IsTruncated accepted"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "        if not size.isdigit() or len(size) > 15:\n",
-  "new": "        if not size:\n",
+  "old": "LENGTH_RE = re.compile(r\"\\A[0-9]{1,15}\\Z\")",
+  "new": "LENGTH_RE = re.compile(r\"\\A\\d{1,15}\")",
   "note": "storage: a non-numeric size accepted"
  },
  {
@@ -3646,5 +3646,29 @@
   "old": "    except ValueError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
   "new": "    except KeyError:  # (a malformed authority, such as an unclosed \"[\")\n        u = None",
   "note": "storage: a malformed endpoint authority escapes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if method != \"HEAD\" and declared is not None and len(data) <= limit and \\\n                (not LENGTH_RE.match(declared) or int(declared) != len(data)):",
+  "new": "        if False:",
+  "note": "storage: a body cut short accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if status == 404 and _error_code(data) == \"NoSuchKey\":",
+  "new": "        if status == 404:",
+  "note": "storage: a missing bucket read as a missing object"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "        if truncated == \"false\" and token is None:\n",
+  "new": "        if truncated == \"false\":\n",
+  "note": "storage: a token beside IsTruncated false ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3stub.py",
+  "old": " or service != s3.SERVICE or \\\n                region != s3.REGION:",
+  "new": ":",
+  "note": "storage: the stub takes any service and region"
  }
 ]

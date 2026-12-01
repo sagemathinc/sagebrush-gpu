@@ -46,6 +46,7 @@ SECRET_RE = re.compile(r"\A[A-Za-z0-9_+/=-]{1,256}\Z")
 SESSION_RE = re.compile(r"\A[A-Za-z0-9_+/=.-]{1,4096}\Z")
 BUCKET_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
 ETAG_RE = re.compile(r'\A"[!#-~]{1,128}"\Z')  # (a quoted entity tag, printable ASCII without '"')
+LENGTH_RE = re.compile(r"\A[0-9]{1,15}\Z")
 ISO_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?Z\Z")
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
@@ -199,7 +200,12 @@ def http_transport(method, url, headers, body, timeout, limit):
         raise S3Error("network", None, type(e).__name__)  # (BadStatusLine and the like included)
     try:
         data = r.read(limit + 1) if r.fp else b""
-        return r.status if hasattr(r, "status") else r.code, {k.lower(): v for k, v in r.headers.items()}, data
+        headers = {k.lower(): v for k, v in r.headers.items()}
+        declared = headers.get("content-length")
+        if method != "HEAD" and declared is not None and len(data) <= limit and \
+                (not LENGTH_RE.match(declared) or int(declared) != len(data)):
+            raise S3Error("network", None, "an answer cut short")  # (or a length that isn't one)
+        return r.status if hasattr(r, "status") else r.code, headers, data
     except (OSError, http.client.HTTPException) as e:
         raise S3Error("network", None, type(e).__name__)
     finally:
@@ -274,8 +280,8 @@ class S3:
         if type(limit) is not int or not 0 <= limit <= CHUNK_MAX:
             raise ValueError("a GET's limit is a whole number of bytes, at most CHUNK_MAX")
         status, headers, data = self._request("get", "GET", self._key(key), limit=limit)
-        if status == 404:
-            return None
+        if status == 404 and _error_code(data) == "NoSuchKey":
+            return None  # (only a missing object: NoSuchBucket and the rest are failures)
         if status != 200:
             raise self._fail(status, data)
         return data, self._etag(headers)
@@ -288,7 +294,7 @@ class S3:
         if status != 200:
             raise self._fail(status, data)
         size = headers.get("content-length", "")
-        if not size.isdigit() or len(size) > 15:
+        if not LENGTH_RE.match(size):  # (ASCII digits only: str.isdigit takes "²")
             raise S3Error("unreadable", status, "no size")
         return int(size), self._etag(headers)
 
@@ -346,14 +352,15 @@ class S3:
                 raise S3Error("unreadable", 200, "a listed key outside the prefix's own")
             keys.append(rel)
         truncated = root.findtext(ns + "IsTruncated")
+        token = root.find(ns + "NextContinuationToken")
+        if truncated == "false" and token is None:
+            return keys, None
         if truncated == "true":
             token = root.findtext(ns + "NextContinuationToken")
             if not isinstance(token, str) or not token or len(token) > 1024:
                 raise S3Error("unreadable", 200, "a truncated listing with no token")
             return keys, token
-        if truncated not in (None, "false"):
-            raise S3Error("unreadable", 200, "a malformed listing")
-        return keys, None
+        raise S3Error("unreadable", 200, "a listing without a truncation flag, or a token it doesn't call for")
 
     @staticmethod
     def _etag(headers):
