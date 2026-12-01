@@ -305,8 +305,23 @@ test("view: a legacy machine's hourly price from its accrual's rate, exact at a 
   const list = await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie });
   assert.equal(list.res.status, 200, JSON.stringify(list.json));
   assert.deepEqual((list.json.items as Machine[]).find((m) => m.id === big)?.pricePerHour, split);
-  const stopped = await stop(a.cookie, big);
+  // (a stop's answer splits it too: an enrolled legacy machine, its rate only in its accrual)
+  const enrolled = await machine(a.memberId, "enrolled", { legacy: true, rate: 4_000_000_000_000 });
+  const stopped = await stop(a.cookie, enrolled);
   assert.deepEqual([stopped.res.status, (stopped.json as unknown as Machine).pricePerHour], [200, split]);
+});
+
+test("stop: a starting machine already accruing with no launch row (it predates launches) is invalidState on a stop and left out of stop-all; nothing changes", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const id = await machine(a.memberId, "none", { legacy: true });
+  await w.db.batch(openAccrual(id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+  const r = await stop(a.cookie, id);
+  assert.deepEqual([r.res.status, (r.json as { error?: { code: string } }).error?.code], [409, "invalidState"]);
+  const all = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  assert.deepEqual([all.res.status, all.json.stopping], [200, []]);
+  assert.equal(await stateOf(id), "starting");
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [id])).length, 1, "its accrual still open, as it was");
 });
 
 test("hourlySplit: priceSplit's half-up rounding, exact past priceSplit's product range", () => {
@@ -414,7 +429,7 @@ test("view: a pod the provider reported running that exited before its agent enr
     stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, id),
   ]);
   const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
-  assert.deepEqual([v.state, v.startFailure, v.finalSaveIncomplete], ["failed", "podExited", false]);
+  assert.deepEqual([v.state, v.startFailure, v.finalSaveIncomplete, v.startedAt], ["failed", "podExited", false, null]);
 });
 
 test("stop-all: a mark that loses a race to the watchdog's (after the selection, before the batch) isn't reported as stopping", async () => {

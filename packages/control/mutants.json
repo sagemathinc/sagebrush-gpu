@@ -7579,13 +7579,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9458,12 +9458,6 @@
   "note": "local mode's endpoint not loopback"
  },
  {
-  "file": "src/app.ts",
-  "old": "...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...VM_HANDLERS",
-  "new": "...SNAPSHOT_HANDLERS, ...VM_HANDLERS",
-  "note": "the storage handlers not wired"
- },
- {
   "file": "src/storage.ts",
   "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const cred",
   "new": "    const cred",
@@ -9945,8 +9939,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "(l.outcome IS NULL AND m.state = 'starting') OR (l.mode = 'container' AND l.outcome IN",
-  "new": "(l.outcome IS NULL AND m.state = 'starting') OR (l.outcome IN",
+  "old": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN",
+  "new": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.outcome IN",
   "note": "VMs fill the stop-all batch"
  },
  {
@@ -9969,14 +9963,14 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "(l.outcome IS NULL AND m.state = 'starting') OR",
+  "old": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR",
   "new": "(l.outcome IS NULL) OR",
   "note": "legacy machines past starting fill the stop-all batch"
  },
  {
   "file": "src/machines.ts",
-  "old": "         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)`,",
-  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "old": "         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)\n",
+  "new": "         AND ? IS NOT NULL AND ? IS NOT NULL\n",
   "note": "a stop's abandon fails a machine whose intent just landed"
  },
  {
@@ -10056,5 +10050,23 @@
   "old": "    const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE]);\n    const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
   "new": "    const rows = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE + 1]);\n    const page = rows.slice(0, MACHINES_PAGE_SIZE);\n    const more = rows.length > MACHINES_PAGE_SIZE;",
   "note": "the former page query (one row past the page, with its sums)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [r.id])).length > 0) {",
+  "new": "    if (false) {",
+  "note": "a starting machine accruing with no launch abandoned"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR",
+  "new": "AND m.state = 'starting') OR",
+  "note": "stop-all takes a starting machine accruing with no launch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;",
+  "new": "  const started = r.first_running_ms ?? r.first_active_ms;",
+  "note": "a start time for a machine that never had a session"
  }
 ]

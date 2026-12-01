@@ -138,7 +138,8 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
 
 export function machineView(r: Row): Machine {
   const running = r.state === "running" || r.state === "saving";
-  const started = r.first_running_ms ?? r.first_active_ms;
+  // (started once it had a session: a pod the provider ran that exited before enrolling never started)
+  const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
   const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
   return {
     id: r.id,
@@ -230,10 +231,16 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     // (a machine running or saving with no launch row predates launches: like a VM, it can't be stopped here)
     if (r.state === "running" || r.state === "saving") throw new HttpError("invalidState", "this machine can't be stopped here yet");
     if (r.state !== "starting") return false;
+    // (nor one starting that's already accruing with no launch row: it predates launches too, and failing
+    // it would leave its accrual open)
+    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [r.id])).length > 0) {
+      throw new HttpError("invalidState", "this machine can't be stopped here yet");
+    }
     const abandoned = await db.run(
       `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'
-         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)`,
-      [r.id, r.incarnation, r.id, r.incarnation],
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)
+         AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = ? AND a.end_ms IS NULL)`,
+      [r.id, r.incarnation, r.id, r.incarnation, r.id],
     );
     if (abandoned.changes === 1) return true;
     const now = await stopRowOf(db, r.id);
@@ -306,7 +313,7 @@ export const MACHINE_HANDLERS: Handlers = {
     // is past starting, are left out)
     const rows = await db.all<StopRow>(
       `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND ((l.outcome IS NULL AND m.state = 'starting') OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
       [projectId, STOP_ALL_BATCH],
     );
     const stopping: string[] = [];
