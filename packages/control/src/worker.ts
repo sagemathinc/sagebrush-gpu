@@ -138,6 +138,8 @@ export function createWorker(o: WorkerOptions = {}) {
         })(),
         // (row 3 wires the provider checks; until then no provider's keys are accepted)
         credentialCheck: null,
+        // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
+        storage: null,
         waitUntil: guardedWaitUntil(ctx, log),
         agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
         agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),

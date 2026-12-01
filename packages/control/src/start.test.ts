@@ -36,8 +36,11 @@ import {
 const COST = 1_000_000; // $1 an hour, the provider's
 const MARGIN = 3000; // the seed org's
 let w: World;
+// (the admission rows start several machines per member: the caps get their own rows, below, so here they're roomy)
+const ROOMY = { maxMachinesPerMember: 16, maxConcurrentMachines: 1000 };
 beforeEach(async () => {
   w = await world();
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(ROOMY), w.projectId)]);
 });
 
 /** A signed-in member of the seed project with `amount` on their allocation: their user and member ids. */
@@ -234,7 +237,7 @@ test("money: the canStartWithin boundary; then a second admission sees the first
 });
 
 test("money: LIMITS's probe figures, with our 60 s safety period too: 13000000 admits one and refuses the second; 26000000 admits two", async () => {
-  await w.db.batch([stmt(`UPDATE orgs SET margin_bps = 0 WHERE id = ?`, w.orgId), stmt(`UPDATE projects SET final_save_reserve_minutes = 1, policy_json = ? WHERE id = ?`, JSON.stringify({ minStartMinutes: 10, maxPricePerHour: 100_000_000 }), w.projectId)]);
+  await w.db.batch([stmt(`UPDATE orgs SET margin_bps = 0 WHERE id = ?`, w.orgId), stmt(`UPDATE projects SET final_save_reserve_minutes = 1, policy_json = json_patch(policy_json, ?) WHERE id = ?`, JSON.stringify({ minStartMinutes: 10, maxPricePerHour: 100_000_000 }), w.projectId)]);
   const at = (userId: string) => req(userId, { listed: { offer: offer({ providerCostPerHour: 60_000_000 }), listedAtMs: w.clock.t } });
   // (min 10 min + check 60 s + safety 60 s + reserve 60 s = 13 minutes at $1 a minute; the probe had no safety period, so 12000000 there)
   assert.equal(requiredToStart({ unspent: 0, newMachine: { providerCostPerHour: 60_000_000, marginBps: 0 }, running: [], unbilledSeconds: 0, minStartMinutes: 10, ...HARD_STOP_PERIODS, reserveSeconds: 60 }), 13_000_000);
@@ -420,7 +423,7 @@ test("race: 12 admissions over two database handles commit no more than the mone
   raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'O', 'resold', ?, ?)`).run(org, MARGIN, T0);
   const three = need([{ providerCostPerHour: COST, marginBps: MARGIN }, { providerCostPerHour: COST, marginBps: MARGIN }]);
   raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'P', ?, ?, 0, ?)`).run(prj, org, T0, T0 + 86_400_000, T0);
-  raw.prepare(`UPDATE projects SET budget = ? WHERE id = ?`).run(three, prj);
+  raw.prepare(`UPDATE projects SET budget = ?, policy_json = ? WHERE id = ?`).run(three, JSON.stringify(ROOMY), prj);
   raw.prepare(`INSERT INTO users (id, email, created_ms) VALUES (?, 'u@example.com', ?)`).run(usr, T0);
   raw.prepare(`INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES (?, ?, ?, 'u@example.com', 'member', 'active', ?)`).run(mbr, prj, usr, T0);
   raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, ?, ?)`).run(newId("allocation"), prj, mbr, three, T0);
@@ -439,6 +442,276 @@ test("race: 12 admissions over two database handles commit no more than the mone
   assert.equal((raw.prepare(`SELECT COUNT(*) AS n FROM machines`).get() as { n: number }).n, 3);
   raw.close();
   other.close();
+});
+
+// ---------------------------------------------------------------- the caps
+
+const policy = (p: object) => w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(p), w.projectId)]);
+const setState = (machineId: string, st: string) => w.db.batch([stmt(`UPDATE machines SET state = ? WHERE id = ?`, st, machineId)]);
+/** Money for `n` machines at a time. */
+const FOR = (n: number) => need(Array.from({ length: n - 1 }, () => ({ providerCostPerHour: COST, marginBps: MARGIN })));
+async function admitted(userId: string, over: Partial<StartRequest> = {}): Promise<string> {
+  const a = await admitStart(w.db, w.clock.t, req(userId, over));
+  assert.equal(a.ok, true, JSON.stringify(a));
+  return a.ok ? a.machineId : "";
+}
+function capped(a: Awaited<ReturnType<typeof admitStart>>, why: string, label = why) {
+  refused(a, why, label);
+  if (!a.ok) assert.equal(a.code, "concurrencyCap", label);
+}
+/** A team in the seed project with `amount` on its allocation, and these members in it. */
+async function team(amount: number, ...memberIds: string[]): Promise<string> {
+  const id = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, ?, ?)`, id, w.projectId, `T${id.slice(-6)}`, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, ?, ?)`, newId("allocation"), w.projectId, id, amount, T0),
+    ...memberIds.map((m) => stmt(`UPDATE members SET team_id = ? WHERE id = ?`, id, m)),
+  ]);
+  return id;
+}
+const gpus = (n: number): Partial<StartRequest> => ({ gpuCount: n, listed: { offer: offer({ gpuCount: n }), listedAtMs: w.clock.t } });
+
+test("caps: one live machine per member by default (concurrencyCap, nothing written); every live state holds the place, a final state frees it; another member's place is their own", async () => {
+  await policy({});
+  const m = await member(FOR(3));
+  const first = await admitted(m.userId);
+  const before = await state();
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "memberCap");
+  assert.equal(await state(), before, "nothing written");
+  for (const live of ["running", "saving", "stopping"]) {
+    await setState(first, live);
+    capped(await admitStart(w.db, w.clock.t, req(m.userId)), "memberCap", live);
+  }
+  const other = await member(FOR(1));
+  await admitted(other.userId);
+  await setState(first, "stopped");
+  const second = await admitted(m.userId);
+  await setState(second, "failed");
+  await admitted(m.userId);
+  await policy({ maxMachinesPerMember: 2 });
+  await admitted(m.userId);
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "memberCap", "at 2");
+  await policy({ maxMachinesPerMember: 0 });
+  capped(await admitStart(w.db, w.clock.t, req((await member(FOR(1))).userId)), "memberCap", "0: no machine at all");
+});
+
+test("caps: the project's live machines (maxConcurrentMachines), across its members; a final state frees a place", async () => {
+  await policy({ maxConcurrentMachines: 2 });
+  const [a, b, c] = [await member(FOR(1)), await member(FOR(2)), await member(FOR(1))];
+  const first = await admitted(a.userId);
+  await admitted(b.userId);
+  const before = await state();
+  capped(await admitStart(w.db, w.clock.t, req(c.userId)), "projectCap");
+  assert.equal(await state(), before, "nothing written");
+  await setState(first, "stopped");
+  await admitted(c.userId);
+  await policy({ maxConcurrentMachines: 0, maxMachinesPerMember: 16 });
+  capped(await admitStart(w.db, w.clock.t, req(a.userId)), "projectCap", "0: no machine at all");
+  // (the member's cap is the first refusal, then the team's, then the project's)
+  await policy({ maxConcurrentMachines: 0, maxMachinesPerMember: 1 });
+  capped(await admitStart(w.db, w.clock.t, req(b.userId)), "memberCap", "both: the member's");
+});
+
+test("caps: a team's live GPUs by its area key, whoever pays; null is its active member count (an invited member adds none); an explicit cap is exact", async () => {
+  const [a, b] = [await member(FOR(4)), await member(FOR(4))];
+  const invited = await addMember(w, "invited@example.com", "member");
+  const t = await team(FOR(4), a.memberId, b.memberId, invited);
+  // (null: 2 GPUs, the two active members)
+  const own = await admitted(a.userId);
+  const before = await state();
+  capped(await admitStart(w.db, w.clock.t, req(b.userId, { payer: "team", ...gpus(2) })), "teamCap", "1 + 2 > 2");
+  assert.equal(await state(), before, "nothing written");
+  await admitted(b.userId, { payer: "team" });
+  capped(await admitStart(w.db, w.clock.t, req(a.userId)), "teamCap", "the member's own money still takes a team place");
+  const outside = await member(FOR(1));
+  await admitted(outside.userId, gpus(4)); // (no team, no team cap)
+  const c = await member(FOR(3));
+  await w.db.batch([stmt(`UPDATE members SET team_id = ? WHERE id = ?`, t, c.memberId)]);
+  await admitted(a.userId, { payer: "team" }); // (a third active member: 3 places)
+  capped(await admitStart(w.db, w.clock.t, req(c.userId)), "teamCap", "3 of 3");
+  await policy({ ...ROOMY, maxGpusPerTeam: 4 });
+  await admitted(c.userId);
+  capped(await admitStart(w.db, w.clock.t, req(c.userId)), "teamCap", "4 of 4");
+  await setState(own, "stopped");
+  await admitted(c.userId);
+  await policy({ ...ROOMY, maxGpusPerTeam: 6 });
+  capped(await admitStart(w.db, w.clock.t, req(a.userId, gpus(3))), "teamCap", "4 + 3 > 6");
+  await admitted(a.userId, gpus(2));
+  const counts = await w.db.all<{ k: string | null; n: number }>(`SELECT team_area_key AS k, SUM(gpu_count) AS n FROM machines WHERE state IN ('starting', 'running', 'saving', 'stopping') GROUP BY k ORDER BY k`);
+  assert.deepEqual(counts.map((r) => ({ ...r })), [{ k: null, n: 4 }, { k: teamAreaKey(w.projectId, t), n: 6 }]);
+});
+
+test("caps: a member moved to another team still counts against the old one until their machine is final; the new team doesn't count it", async () => {
+  await policy({ ...ROOMY, maxGpusPerTeam: 1 });
+  const [a, b] = [await member(FOR(2)), await member(FOR(1))];
+  const t1 = await team(0, a.memberId, b.memberId);
+  const old = await admitted(a.userId);
+  const t2 = await team(0);
+  await w.db.batch([stmt(`UPDATE members SET team_id = ? WHERE id = ?`, t2, a.memberId)]);
+  capped(await admitStart(w.db, w.clock.t, req(b.userId)), "teamCap", "a's machine still holds t1's place");
+  await admitted(a.userId); // (t2 has none live)
+  await setState(old, "stopped");
+  await admitted(b.userId);
+  const keys = (rows: unknown[][]) => rows.map((r) => r.join(" ")).sort();
+  assert.deepEqual(keys((await machines()).map((x) => [x.member_id, x.team_area_key])), keys([
+    [a.memberId, teamAreaKey(w.projectId, t1)], [a.memberId, teamAreaKey(w.projectId, t2)], [b.memberId, teamAreaKey(w.projectId, t1)],
+  ]));
+});
+
+for (const point of ["'alloc' AS kind", "AS team_members"]) test(`caps: a cap raised between the read and the cap's own check is busy, not the old cap's refusal; the retry admits (after ${point})`, async () => {
+  await policy({ ...ROOMY, maxConcurrentMachines: 1 });
+  const [a, b] = [await member(FOR(1)), await member(FOR(1))];
+  const real = w.db;
+  let raised = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!raised && sql.includes(point)) {
+        raised = true;
+        // (the project has room throughout: the cap goes to 2, then another member takes one place)
+        await policy({ ...ROOMY, maxConcurrentMachines: 2 });
+        await admitted(b.userId);
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(a.userId)), "busy");
+  assert.ok(raised);
+  assert.equal((await machines()).length, 1, "nothing written by the stale start");
+  await admitted(a.userId);
+});
+
+test("caps: any policy change after the cap read (one the caps don't use) still refuses the write: busy, nothing written", async () => {
+  await policy(ROOMY);
+  const m = await member(FOR(1));
+  const real = w.db;
+  let changed = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!changed && sql.includes("AS team_members")) {
+        changed = true;
+        await policy({ ...ROOMY, idleStopMinutes: 45 });
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(m.userId)), "busy");
+  assert.ok(changed);
+  assert.equal((await machines()).length, 0);
+});
+
+test("caps: a start past a cap is refused before any write is attempted", async () => {
+  await policy({});
+  const m = await member(FOR(2));
+  await admitted(m.userId);
+  let batches = 0;
+  const counting: Db = { ...w.db, async batch(ss) {
+    batches++;
+    return w.db.batch(ss);
+  } };
+  capped(await admitStart(counting, w.clock.t, req(m.userId)), "memberCap");
+  assert.equal(batches, 0);
+});
+
+test("caps: another project's live machines never count against this project's cap", async () => {
+  await policy({ ...ROOMY, maxConcurrentMachines: 1 });
+  const other = newId("project");
+  await w.db.batch([stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, T0, T0 + 86_400_000, T0)]);
+  // (a live machine in another project, written as admission would)
+  const alloc = newId("allocation");
+  const mbr = newId("member");
+  await w.db.batch([
+    stmt(`INSERT INTO members (id, project_id, email, role, status, created_ms) VALUES (?, ?, 'x@example.com', 'member', 'invited', ?)`, mbr, other, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, alloc, other, mbr, T0),
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+       VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'running', 1, ?)`,
+      memberAreaKey(other, mbr), newId("machine"), other, alloc, mbr, T0,
+    ),
+  ]);
+  const m = await member(FOR(1));
+  await admitted(m.userId);
+});
+
+test("caps: the order of refusals: money before any cap; then the member's, the team's, the project's", async () => {
+  // (no money and no place: the money's refusal)
+  await policy({ ...ROOMY, maxConcurrentMachines: 0 });
+  const poor = await member(0);
+  refused(await admitStart(w.db, w.clock.t, req(poor.userId)), "allocationTooLow");
+  // (every cap at zero: the member's; the team's and the project's: the team's)
+  const m = await member(FOR(1));
+  await team(0, m.memberId);
+  await policy({ maxMachinesPerMember: 0, maxGpusPerTeam: 0, maxConcurrentMachines: 0 });
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "memberCap", "member, team and project");
+  await policy({ ...ROOMY, maxGpusPerTeam: 0, maxConcurrentMachines: 0 });
+  capped(await admitStart(w.db, w.clock.t, req(m.userId)), "teamCap", "team and project");
+});
+
+test("caps: each cap's refusal attempts no write (the member's, the team's, the project's)", async () => {
+  const m = await member(FOR(2));
+  await team(0, m.memberId);
+  const counting = () => {
+    const c = { batches: 0, db: { ...w.db, async batch(ss: Stmt[]) {
+      c.batches++;
+      return w.db.batch(ss);
+    } } as Db };
+    return c;
+  };
+  for (const [p, why] of [[{ ...ROOMY, maxGpusPerTeam: 0 }, "teamCap"], [{ ...ROOMY, maxConcurrentMachines: 0 }, "projectCap"]] as const) {
+    await policy(p);
+    const c = counting();
+    capped(await admitStart(c.db, w.clock.t, req(m.userId)), why);
+    assert.equal(c.batches, 0, why);
+  }
+});
+
+test("caps race: the last place, taken by another start between the cap read and the write; the write's own condition refuses, nothing written (member, team and project places)", async () => {
+  /** `start`'s cap read returns, then `rival` commits, then `start` writes. */
+  async function race(start: StartRequest, rival: StartRequest) {
+    const real = w.db;
+    let done = false;
+    const db: Db = {
+      ...real,
+      async all<T>(sql: string, p?: SqlValue[]) {
+        const out = await real.all<T>(sql, p);
+        if (!done && sql.includes("AS team_members")) {
+          done = true;
+          assert.equal((await admitStart(real, w.clock.t, rival)).ok, true, "the rival");
+        }
+        return out;
+      },
+    };
+    const a = await admitStart(db, w.clock.t, start);
+    assert.ok(done);
+    return a;
+  }
+  const count = async () => (await machines()).length;
+  // the member's place: one start on the member's own money, the other on the team's (two allocations, no common version)
+  await policy({ maxMachinesPerMember: 1, maxConcurrentMachines: 1000, maxGpusPerTeam: 1000 });
+  const m = await member(FOR(1));
+  await team(FOR(1), m.memberId);
+  capped(await race(req(m.userId), req(m.userId, { payer: "team" })), "memberCap");
+  assert.equal(await count(), 1);
+  // the team's place: two members, each on their own money
+  await policy({ ...ROOMY, maxGpusPerTeam: 1 });
+  const [a, b] = [await member(FOR(1)), await member(FOR(1))];
+  await team(0, a.memberId, b.memberId);
+  capped(await race(req(a.userId), req(b.userId)), "teamCap");
+  assert.equal(await count(), 2);
+  // the team's place with no explicit cap: its active members (an invited one adds none)
+  await policy(ROOMY);
+  const [e, f] = [await member(FOR(1)), await member(FOR(1))];
+  await team(0, e.memberId, f.memberId, await addMember(w, "invited-race@example.com", "member"));
+  capped(await race(req(e.userId), req(f.userId, gpus(2))), "teamCap");
+  assert.equal(await count(), 3);
+  // the project's place: two members outside any team
+  await policy({ ...ROOMY, maxConcurrentMachines: 4 });
+  const [c, d] = [await member(FOR(1)), await member(FOR(1))];
+  capped(await race(req(c.userId), req(d.userId)), "projectCap");
+  assert.equal(await count(), 4);
 });
 
 // ---------------------------------------------------------------- the restore claim
@@ -504,7 +777,7 @@ test("H1: any decision input changed between the read and the write: busy, nothi
       `INSERT INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, created_ms) VALUES (?, ?, ?, ?, 'adjustment', ?, 0, 0, 1, 0, 1, ?)`,
       newId("ledgerEntry"), w.orgId, w.projectId, await allocOf(m.memberId), T0, T0,
     )]), "allocationTooLow"],
-    ["the policy's price cap lowered", async () => w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ maxPricePerHour: 1 }), w.projectId)]), "overPolicyPrice"],
+    ["the policy's price cap lowered", async () => w.db.batch([stmt(`UPDATE projects SET policy_json = json_patch(policy_json, ?) WHERE id = ?`, JSON.stringify({ maxPricePerHour: 1 }), w.projectId)]), "overPolicyPrice"],
     ["the project's margin override set", async () => w.db.batch([stmt(`UPDATE projects SET margin_bps_override = 9000 WHERE id = ?`, w.projectId)]), "allocationTooLow"],
     ["the org's margin raised", async () => w.db.batch([stmt(`UPDATE orgs SET margin_bps = 9000 WHERE id = ?`, w.orgId)]), "allocationTooLow"],
     ["the project's end moved to the next millisecond", async () => w.db.batch([stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, w.clock.t + 1, w.projectId)]), "projectEnded", 1],
@@ -539,6 +812,7 @@ test("H1: any decision input changed between the read and the write: busy, nothi
 test("H1: a running machine's final-save estimate raised between the read and the write (a heartbeat): busy, nothing written; lowered, still admitted", async () => {
   for (const [why, estimate, first] of [["raised", 6000, "busy"], ["lowered", 0, "ok"]] as const) {
     w = await world();
+    await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(ROOMY), w.projectId)]);
     // (one running machine on the allocation, its accrual open, its estimate 600 s; just enough money for one more start)
     const running = { providerCostPerHour: COST, marginBps: MARGIN };
     const amount = requiredToStart({ unspent: 0, newMachine: running, running: [running], unbilledSeconds: 0, minStartMinutes: DEFAULT_POLICY.minStartMinutes, ...HARD_STOP_PERIODS, reserveSeconds: reserveSeconds(10, 600) });
@@ -578,16 +852,22 @@ test("H1 control: the ledger's own billing between the read and the write doesn'
   assert.equal(b.ok, true, JSON.stringify(b));
 });
 
-test("membership: a team change between the read and the write writes nothing", async () => {
+// (each change lands at two points: after the money read, which the cap read then sees; and after the
+// cap read, so only the write's own guard stands)
+const POINTS = ["'alloc' AS kind", "AS team_members"];
+
+for (const point of POINTS) test(`membership: a team change between the read and the write writes nothing (after ${point})`, async () => {
   const m = await member(ONE());
   const team = newId("team");
   await w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T3', ?)`, team, w.projectId, T0), stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m.memberId)]);
+  // (an explicit team cap: a member-count cap would itself refuse once they leave, hiding the write's own guard)
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ ...ROOMY, maxGpusPerTeam: 1000 }), w.projectId)]);
   const real = w.db;
   const mid: Db = {
     ...real,
     async all<T>(sql: string, p?: SqlValue[]) {
       const out = await real.all<T>(sql, p);
-      if (sql.includes("'alloc' AS kind")) await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
+      if (sql.includes(point)) await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
       return out;
     },
   };
@@ -595,18 +875,67 @@ test("membership: a team change between the read and the write writes nothing", 
   assert.equal((await machines()).length, 0);
 });
 
-test("membership: a member removed between the read and the write writes nothing", async () => {
+for (const point of POINTS) test(`membership: a member removed between the read and the write writes nothing (after ${point})`, async () => {
   const m = await member(ONE());
   const real = w.db;
   const mid: Db = {
     ...real,
     async all<T>(sql: string, p?: SqlValue[]) {
       const out = await real.all<T>(sql, p);
-      if (sql.includes("'alloc' AS kind")) await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m.memberId)]);
+      if (sql.includes(point)) await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m.memberId)]);
       return out;
     },
   };
   refused(await admitStart(mid, w.clock.t, req(m.userId)), "notMember");
+  assert.equal((await machines()).length, 0);
+});
+
+// (with the default team cap, a removed teammate adds no place: before the start, or between its read and its write)
+for (const point of [null, ...POINTS]) test(`caps: a removed teammate adds no place to the default team cap (${point === null ? "before the start" : `after ${point}`})`, async () => {
+  const [a, b] = [await member(FOR(4)), await member(FOR(4))];
+  await team(FOR(4), a.memberId, b.memberId);
+  await policy({ ...ROOMY, maxGpusPerTeam: null });
+  const remove = () => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, b.memberId)]);
+  if (point === null) await remove();
+  const real = w.db;
+  let done = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (point !== null && !done && sql.includes(point)) {
+        done = true;
+        await real.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, b.memberId)]);
+      }
+      return out;
+    },
+  };
+  const r = await admitStart(mid, w.clock.t, req(a.userId, { payer: "team", ...gpus(2) }));
+  capped(r, "teamCap", "2 > 1");
+  assert.equal((await machines()).length, 0);
+});
+
+// (with the default team cap, the team's active member count: their leaving empties it, and the refusal
+// is still notMember, not teamCap)
+for (const point of POINTS) test(`membership: the sole member leaving their team mid-start is notMember, not the emptied team cap (after ${point})`, async () => {
+  const m = await member(ONE());
+  await team(0, m.memberId);
+  await policy({ ...ROOMY, maxGpusPerTeam: null });
+  const real = w.db;
+  let moved = false;
+  const mid: Db = {
+    ...real,
+    async all<T>(sql: string, p?: SqlValue[]) {
+      const out = await real.all<T>(sql, p);
+      if (!moved && sql.includes(point)) {
+        moved = true;
+        await real.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m.memberId)]);
+      }
+      return out;
+    },
+  };
+  refused(await admitStart(mid, w.clock.t, req(m.userId)), "notMember");
+  assert.ok(moved);
   assert.equal((await machines()).length, 0);
 });
 

@@ -41,7 +41,7 @@ import {
   type ProjectPolicy,
   type ProviderId,
 } from "@sbgpu/api";
-import type { Db, Stmt } from "./db.ts";
+import type { Db, SqlValue, Stmt } from "./db.ts";
 import { stmt } from "./db.ts";
 import { pendingCharge, type LedgerMachine } from "./ledger.ts";
 
@@ -112,9 +112,12 @@ export type StartRefusal =
   | "hardStop"
   | "allocationTooLow"
   | "restoreInProgress"
-  | "busy";
+  | "busy"
+  | "memberCap"
+  | "projectCap"
+  | "teamCap";
 
-const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "policy" | "priceCap" | "budgetExhausted" | "allocationTooLow" | "conflict"> = {
+const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "policy" | "priceCap" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
   restartNotSupported: "invalidState",
   badRequest: "badRequest",
   staleOffer: "noCapacity",
@@ -130,6 +133,9 @@ const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | 
   allocationTooLow: "allocationTooLow",
   restoreInProgress: "invalidState",
   busy: "conflict",
+  memberCap: "concurrencyCap",
+  projectCap: "concurrencyCap",
+  teamCap: "concurrencyCap",
 };
 
 export type StartAdmission =
@@ -357,10 +363,18 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     return refuse("allocationTooLow");
   }
 
-  // the write: the CAS, then the machine (no restore claim on either key; the member and team as read)
-  const machineId = newId("machine");
+  // the caps (design r2; contract C1): a member's live machines (maxMachinesPerMember), the project's
+  // (maxConcurrentMachines), and a team's live GPUs by its admission-time area key, whoever pays
+  // (maxGpusPerTeam; null is the team's active member count). Checked here for the refusal and again in
+  // the write's own statement, so starts racing for the last place can't both take it.
   const mKey = memberAreaKey(projectId, ctx.member_id);
   const tKey = ctx.team_id === null ? null : teamAreaKey(projectId, ctx.team_id);
+  const caps = { member: policy.maxMachinesPerMember, project: policy.maxConcurrentMachines, team: policy.maxGpusPerTeam };
+  const why = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
+  if (why !== null) return refuse(why);
+
+  // the write: the CAS, then the machine (no restore claim on either key; the member and team as read)
+  const machineId = newId("machine");
   const guard = stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`);
   try {
     await db.batch([
@@ -385,12 +399,14 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
          WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))
            AND EXISTS (SELECT 1 FROM members x WHERE x.id = ? AND x.project_id = ? AND x.user_id = ? AND x.status = 'active' AND x.team_id IS ?)
            AND EXISTS (SELECT 1 FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?
-             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,
+             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')
+           AND ${CAPS_HOLD}`,
         machineId, projectId, mn.allocationId, ctx.member_id, o.provider, o.gpuType, o.gpuCount, o.dataCenter, nowMs,
         mKey, tKey, o.providerCostPerHour, marginBps,
         mKey, tKey ?? mKey,
         ctx.member_id, projectId, userId, ctx.team_id,
         projectId, ctx.starts_ms, ctx.ends_ms, ctx.policy_json, ctx.final_save_reserve_minutes, ctx.margin_bps_override, ctx.org_margin_bps,
+        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),
       ),
       guard,
     ]);
@@ -401,6 +417,9 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     // decides again on what is current)
     const claimed = await db.all(`SELECT 1 FROM area_restores WHERE state = 'claimed' AND area_key IN (?, ?)`, [mKey, tKey ?? mKey]);
     if (claimed.length > 0) return refuse("restoreInProgress");
+    // (a place taken by another start meanwhile)
+    const capped = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
+    if (capped !== null) return refuse(capped);
     const still = await db.all(`SELECT 1 FROM members WHERE id = ? AND project_id = ? AND user_id = ? AND status = 'active' AND team_id IS ?`, [ctx.member_id, projectId, userId, ctx.team_id]);
     return refuse(still.length === 1 ? "busy" : "notMember");
   }
@@ -416,6 +435,59 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     credentialKind: "ours",
     accountKind: "platform",
   };
+}
+
+// ---------------------------------------------------------------- the caps
+
+/** A machine that holds a place: the live states, exactly as the area indexes list them. */
+const LIVE_STATES = "('starting', 'running', 'saving', 'stopping')";
+
+interface Caps {
+  member: number;
+  project: number;
+  /** null: the team's active member count. */
+  team: number | null;
+}
+
+/**
+ * The caps as one condition of the machine's insert (in this order of parameters: capsParams):
+ * room for one more machine of the member and of the project, and, for a member in a team, room for
+ * gpuCount more GPUs among the team's live machines.
+ */
+const CAPS_HOLD = `(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ?
+           AND (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ?
+           AND (? IS NULL OR (SELECT COALESCE(SUM(gpu_count), 0) FROM machines WHERE team_area_key = ? AND state IN ${LIVE_STATES}) + ?
+                <= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`;
+
+function capsParams(mKey: string, projectId: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): SqlValue[] {
+  return [mKey, caps.member, projectId, caps.project, tKey, tKey, gpuCount, caps.team, teamId];
+}
+
+/**
+ * Which cap a start would pass now, if any (the member's first, then the team's, then the project's). A
+ * member no longer active in the team the start was read under is notMember, as the write's own guard
+ * would say, never a cap (their leaving would otherwise empty a member-count cap). A policy changed since
+ * the start read it is busy, as the write's own guard would say: the caps read are the old policy's, and
+ * the counts are now's, so neither a refusal nor a pass would be the current policy's answer.
+ */
+async function capRefusal(db: Db, memberId: string, mKey: string, projectId: string, policyJson: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): Promise<StartRefusal | null> {
+  const r = (
+    await db.all<{ still: number; same: number; member_live: number; project_live: number; team_gpus: number; team_members: number }>(
+      `SELECT (SELECT COUNT(*) FROM members WHERE id = ? AND status = 'active' AND team_id IS ?) AS still,
+              (SELECT COUNT(*) FROM projects WHERE id = ? AND policy_json = ?) AS same,
+              (SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) AS member_live,
+              (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) AS project_live,
+              (SELECT COALESCE(SUM(gpu_count), 0) FROM machines WHERE team_area_key = ? AND state IN ${LIVE_STATES}) AS team_gpus,
+              (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active') AS team_members`,
+      [memberId, teamId, projectId, policyJson, mKey, projectId, tKey, teamId],
+    )
+  )[0]!;
+  if (r.still !== 1) return "notMember";
+  if (r.same !== 1) return "busy";
+  if (r.member_live >= caps.member) return "memberCap";
+  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return "teamCap";
+  if (r.project_live >= caps.project) return "projectCap";
+  return null;
 }
 
 const toFailed = (machineId: string, incarnation: number) =>

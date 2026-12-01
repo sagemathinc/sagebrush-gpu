@@ -6584,12 +6584,6 @@
  },
  {
   "file": "src/start.ts",
-  "old": "ctx.margin_bps_override, ctx.org_margin_bps,\n      ),\n      guard,\n    ]);",
-  "new": "ctx.margin_bps_override, ctx.org_margin_bps,\n      ),\n    ]);",
-  "note": "the guard after the machine dropped"
- },
- {
-  "file": "src/start.ts",
   "old": "         WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))\n           AND EXISTS",
   "new": "         WHERE (? IS NOT NULL OR ? IS NOT NULL)\n           AND EXISTS",
   "note": "the restore claim ignored"
@@ -6725,42 +6719,6 @@
   "old": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
   "new": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND ? IS NOT NULL\n",
   "note": "the CAS doesn't bind adjustments"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the project's start"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the project's end"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the policy"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the reserve"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the margin override"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = 'resold')`,",
-  "note": "the write doesn't re-check the org's margin"
  },
  {
   "file": "src/start.ts",
@@ -9078,6 +9036,1290 @@
   "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
   "new": "    void ([",
   "note": "the back-off runs from the claim, not the request"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "areas.length === 1 ? areas[0]! : null",
+  "new": "areas.length >= 1 ? areas[0]! : null",
+  "note": "a repeated area accepted"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "if (!r || (area === \"team\" && r.team_id === null))",
+  "new": "if (!r)",
+  "note": "a team area without a team listed"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "keepLast: policy.snapshotKeepLast,",
+  "new": "keepLast: DEFAULT_POLICY.snapshotKeepLast,",
+  "note": "the project's keepLast ignored"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "namedMax: policy.snapshotNamedMax };",
+  "new": "namedMax: DEFAULT_POLICY.snapshotNamedMax };",
+  "note": "the project's namedMax ignored"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "throw new HttpError(SNAPSHOT_REFUSALS.badRequest.code, SNAPSHOT_REFUSALS.badRequest.message);",
+  "new": "throw new HttpError(SNAPSHOT_REFUSALS.badRequest.code, \"bad area\");",
+  "note": "the bad area refusal's words"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "throw new HttpError(SNAPSHOT_REFUSALS.notFound.code, SNAPSHOT_REFUSALS.notFound.message);",
+  "new": "throw new HttpError(SNAPSHOT_REFUSALS.notFound.code, \"no team\");",
+  "note": "the no-team refusal's words"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "const body: ListSnapshotsResponse = { items: [],",
+  "new": "const body: ListSnapshotsResponse = { items: [{}] as never,",
+  "note": "a list that isn't empty"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND ? IS NOT NULL AND m.status = 'active'",
+  "note": "another member's row answers for the caller"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE m.project_id = ? AND m.user_id = ? AND 1",
+  "note": "an inactive member's row answers"
+ },
+ {
+  "file": "src/snapshots.ts",
+  "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
+  "new": "WHERE ? IS NOT NULL AND m.user_id = ? AND m.status = 'active'",
+  "note": "another project's row answers"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
+  "new": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
+  "note": "the guard after the machine dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the project's start"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the project's end"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the reserve"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the margin override"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
+  "note": "the write doesn't re-check the org's margin"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ?\n           AND",
+  "new": "(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ? + 1\n           AND",
+  "note": "the write's member cap one place loose"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ?\n           AND",
+  "new": "(SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ? + 1\n           AND",
+  "note": "the write's project cap one place loose"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "AND (? IS NULL OR (SELECT COALESCE(SUM(gpu_count), 0)",
+  "new": "AND (? IS NOT NULL OR (SELECT COALESCE(SUM(gpu_count), 0)",
+  "note": "the write's team cap off for a member in a team"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE team_area_key = ? AND state IN ${LIVE_STATES}) + ?\n",
+  "new": "WHERE team_area_key = ? AND state IN ${LIVE_STATES}) + 0 * ?\n",
+  "note": "the write's team cap ignores the start's own GPUs"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "+ ?\n                <= COALESCE(",
+  "new": "+ ?\n                < COALESCE(",
+  "note": "the write's team cap one GPU tight"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`",
+  "new": "<= COALESCE(?, 1000 + 0 * ?))`",
+  "note": "the write's null team cap unlimited"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`",
+  "new": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ?)))`",
+  "note": "the write's null team cap counts invited and removed members"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`",
+  "new": "<= COALESCE(? + 0 * NULL, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`",
+  "note": "the write ignores an explicit team cap (the member count instead)"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "return [mKey, caps.member, projectId, caps.project, tKey, tKey, gpuCount, caps.team, teamId];",
+  "new": "return [mKey, caps.member, projectId, caps.project, tKey, tKey, gpuCount, caps.team, tKey];",
+  "note": "the write counts the team's members by the wrong id"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "const LIVE_STATES = \"('starting', 'running', 'saving', 'stopping')\";",
+  "new": "const LIVE_STATES = \"('starting', 'running', 'saving')\";",
+  "note": "a stopping machine holds no place"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "const LIVE_STATES = \"('starting', 'running', 'saving', 'stopping')\";",
+  "new": "const LIVE_STATES = \"('running', 'saving', 'stopping')\";",
+  "note": "a starting machine holds no place"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "const LIVE_STATES = \"('starting', 'running', 'saving', 'stopping')\";",
+  "new": "const LIVE_STATES = \"('starting', 'running', 'saving', 'stopping', 'stopped')\";",
+  "note": "a stopped machine holds a place"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.still !== 1) return \"notMember\";\n",
+  "new": "",
+  "note": "the cap read doesn't check the member is still in the team read"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.member_live >= caps.member) return \"memberCap\";",
+  "new": "  if (r.member_live > caps.member) return \"memberCap\";",
+  "note": "the member cap pre-check one place loose"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "new": "  if (r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "note": "the team cap pre-check for members in no team"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "new": "  if (tKey !== null && r.team_gpus + gpuCount >= (caps.team ?? r.team_members)) return \"teamCap\";",
+  "note": "the team cap pre-check one GPU tight"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "new": "  if (tKey !== null && r.team_gpus + 1 > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "note": "the team cap pre-check ignores the start's own GPUs"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";",
+  "new": "  if (tKey !== null && r.team_gpus + gpuCount > (r.team_members)) return \"teamCap\";",
+  "note": "the team cap pre-check ignores an explicit cap"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.project_live >= caps.project) return \"projectCap\";",
+  "new": "  if (r.project_live > caps.project) return \"projectCap\";",
+  "note": "the project cap pre-check one place loose"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if (capped !== null) return refuse(capped);\n",
+  "new": "",
+  "note": "a place lost to a racing start answered busy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  memberCap: \"concurrencyCap\",",
+  "new": "  memberCap: \"conflict\",",
+  "note": "the member cap's code"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  projectCap: \"concurrencyCap\",",
+  "new": "  projectCap: \"conflict\",",
+  "note": "the project cap's code"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  teamCap: \"concurrencyCap\",",
+  "new": "  teamCap: \"conflict\",",
+  "note": "the team cap's code"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "team: policy.maxGpusPerTeam };",
+  "new": "team: null };",
+  "note": "the policy's explicit team cap never read"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "member: policy.maxMachinesPerMember,",
+  "new": "member: DEFAULT_POLICY.maxMachinesPerMember,",
+  "note": "the policy's member cap never read"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "project: policy.maxConcurrentMachines,",
+  "new": "project: DEFAULT_POLICY.maxConcurrentMachines,",
+  "note": "the policy's project cap never read"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (why !== null) return refuse(why);\n",
+  "new": "",
+  "note": "the cap pre-check's refusal ignored (a write is attempted)"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.same !== 1) return \"busy\";\n",
+  "new": "",
+  "note": "a policy changed since the read answered by the old caps"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM projects WHERE id = ? AND policy_json = ?) AS same,",
+  "new": "(SELECT COUNT(*) FROM projects WHERE id = ?) + 0 * ? AS same,",
+  "note": "the cap read doesn't compare the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) AS project_live",
+  "new": "(SELECT COUNT(*) FROM machines WHERE ? IS NOT NULL AND state IN ${LIVE_STATES}) AS project_live",
+  "note": "the cap read counts every project's machines"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "AND (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ?",
+  "new": "AND (SELECT COUNT(*) FROM machines WHERE ? IS NOT NULL AND state IN ${LIVE_STATES}) < ?",
+  "note": "the write counts every project's machines"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.member_live >= caps.member) return \"memberCap\";\n  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n",
+  "new": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n  if (r.member_live >= caps.member) return \"memberCap\";\n",
+  "note": "the team cap answered before the member's"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n  if (r.project_live >= caps.project) return \"projectCap\";\n",
+  "new": "  if (r.project_live >= caps.project) return \"projectCap\";\n  if (tKey !== null && r.team_gpus + gpuCount > (caps.team ?? r.team_members)) return \"teamCap\";\n",
+  "note": "the project cap answered before the team's"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`;",
+  "new": "<= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status <> 'invited')))`;",
+  "note": "the insert's default team cap counts removed teammates"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active') AS team_members",
+  "new": "(SELECT COUNT(*) FROM members WHERE team_id = ? AND status <> 'invited') AS team_members",
+  "note": "the pre-check's default team cap counts removed teammates"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS",
+  "new": "...PROJECT_HANDLERS, ...STORAGE_HANDLERS",
+  "note": "the snapshot handlers not wired"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!isAgentStorageCredentialsRequest(ctx.body)) throw",
+  "new": "    if (false) throw",
+  "note": "any body accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (purpose === \"final\") throw",
+  "new": "    if (false) throw",
+  "note": "a final save minted while saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!storage) throw new HttpError(\"unavailable\"",
+  "new": "    if (false) throw new HttpError(\"unavailable\"",
+  "note": "no storage wired: no clear refusal"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw",
+  "new": "    if (!m) throw",
+  "note": "any state minted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const expiresMs = mintedMs + STORAGE_CREDENTIAL_TTL_MS;",
+  "new": "    const expiresMs = mintedMs + 2 * STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "the answered expiry past the credential's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
+  "note": "every credential minted with a save's actions"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (recorded[0]?.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "an unrecorded mint answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "           WHERE m.id = ? AND m.incarnation = ? AND ? IS NOT NULL AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's state guard dropped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores a stop's mark"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      actions,\n      expiresAt: toIso(expiresMs),",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      expiresAt: toIso(expiresMs),",
+  "note": "the answered actions not the purpose's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://127.0.0.1:9000\",",
+  "new": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://0.0.0.0:9000\",",
+  "note": "local mode's endpoint not loopback"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();\n    const cred",
+  "new": "    const cred",
+  "note": "a repeat mints before it's refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "           AND NOT EXISTS (${LIVE_MINT})`,",
+  "new": "           AND (? IS NOT NULL OR ? OR ? OR ? OR 1)`,",
+  "note": "two racing mints both recorded"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_CREDENTIAL_TTL_MS;",
+  "note": "no renewal window (a mint whenever asked)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();\n",
+  "new": "",
+  "note": "a lost race answered invalidState"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const mintedMs = Math.max(now, deps.now());",
+  "new": "    const mintedMs = now;",
+  "note": "a slow mint recorded as of before it ran"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      purpose: purpose as StoragePurpose,",
+  "new": "      purpose: \"restore\",",
+  "note": "the answered purpose not the asked one"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (still.length === 1 && (await tooSoon(",
+  "new": "      if ((await tooSoon(",
+  "note": "a stop during the mint answered rateLimited"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;",
+  "new": "export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS;",
+  "note": "a shorter renewal window"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs",
+  "new": "m.state, m.project_id, m.project_id, c.mch, incarnation, purpose, mintedMs",
+  "note": "the record's guard ignores a member move"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND ? IS NOT NULL)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores the project and member"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      secretAccessKey: cred.secretAccessKey,\n      sessionToken: cred.sessionToken,",
+  "new": "      secretAccessKey: cred.sessionToken,\n      sessionToken: cred.secretAccessKey,",
+  "note": "the credential's fields swapped"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;",
+  "new": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND ? IS NOT NULL AND purpose = ? AND expires_ms > ?`;",
+  "note": "the renewal bound across incarnations"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "        storage: null,",
+  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
+  "note": "storage wired in the Worker before its proof rows"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "new": "      ...cred,\n      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
+  "note": "the minter's other fields passed through"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)\n           AND NOT EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND ? IS NOT NULL AND m.member_id = ?)\n           AND NOT EXISTS",
+  "note": "the record's guard ignores a project move"
+ },
+ {
+  "file": "migrations/0036_storage_mints.sql",
+  "old": "CHECK (length(access_key_id) BETWEEN 1 AND 128)",
+  "new": "CHECK (length(access_key_id) BETWEEN 0 AND 128)",
+  "note": "an empty access key id recorded"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",
+  "note": "closed commands delivered"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms DESC, id",
+  "note": "newest first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
+  "new": "FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL ORDER BY created_ms, id",
+  "note": "another incarnation's commands delivered"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET delivered_ms = MAX(created_ms, ?) WHERE",
+  "new": "SET delivered_ms = ? WHERE",
+  "note": "a delivery marked before its command was created"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (!exactKeys(b, \"commandId,incarnation,save\") || b.incarnation !== inc) throw BAD();",
+  "new": "if (!exactKeys(b, \"commandId,incarnation,save\")) throw BAD();",
+  "note": "another incarnation's report taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (b.commandId !== null && !isId(\"command\", b.commandId)) throw BAD();",
+  "new": "",
+  "note": "a malformed command id looked up"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "new": "",
+  "note": "a malformed snapshot id stored"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.error !== null && !(SAVE_FAILURES as readonly unknown[]).includes(s.error)) throw BAD();",
+  "new": "",
+  "note": "a failure outside the fixed words"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"idle\" && (s.error !== null || (b.commandId !== null && s.snapshotId === null))) throw BAD();",
+  "new": "if (s.state === \"idle\" && s.error !== null) throw BAD();",
+  "note": "done without its snapshot"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"failed\" && (s.error === null || s.snapshotId !== null)) throw BAD();",
+  "new": "if (s.state === \"failed\" && s.snapshotId !== null) throw BAD();",
+  "note": "failed without its word"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.state === \"saving\" && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "",
+  "note": "saving with a snapshot"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "!int(p.bytesDone, 0, p.bytesTotal as number)",
+  "new": "!int(p.bytesDone, 0, SAFE)",
+  "note": "progress past its total"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "note": "another machine's command taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") {}",
+  "note": "a progress report closes the command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "now, r.state === \"idle\" ? \"done\" : \"failed\",",
+  "new": "now, r.state === \"idle\" ? \"failed\" : \"done\",",
+  "note": "done and failed swapped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL`,",
+  "new": "WHERE id = ? AND machine_id = ? AND incarnation = ?`,",
+  "note": "a closed command closed again"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      if (future) throw BAD();\n      throw new HttpError(\"invalidState\", \"no command\");",
+  "note": "a periodic report refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "{ commands: await deliverCommands(deps.db, c.mch, c.inc, now) }",
+  "new": "{ commands: [] }",
+  "note": "no command delivered"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS",
+  "new": "...HEARTBEAT_HANDLERS, ...ASSURANCE_HANDLERS",
+  "note": "save-status not wired"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET done_ms = MAX(created_ms, ?), outcome",
+  "new": "SET done_ms = ?, outcome",
+  "note": "a close stamped before its command was created"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
+  "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
+  "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
+  "new": "`SELECT done_ms FROM machine_commands WHERE id = ? AND machine_id = ? AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
+  "note": "another incarnation's command taken"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();",
+  "new": "  if (s.lastSavedAt !== null && typeof s.lastSavedAt !== \"string\") throw BAD();",
+  "note": "lastSavedAt in any format"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const future = r.lastSavedMs !== null && r.lastSavedMs > now + SKEW_MS;",
+  "new": "const future = false;",
+  "note": "no slack bound on lastSavedAt"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (future) throw BAD();\n      return json(200, OK);",
+  "new": "      return json(200, OK);",
+  "note": "no slack bound without a command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future) throw BAD();\n    if (cmd.done_ms !== null) return json(200, OK);",
+  "note": "the slack checked before a closed command's replay"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (future) throw BAD();\n    if (r.state === \"saving\") return json(200, OK);",
+  "new": "    if (r.state === \"saving\") return json(200, OK);",
+  "note": "no slack bound on an open command"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "\"conflict\", \"too-large\", \"deadline\"",
+  "new": "\"conflict\", \"deadline\"",
+  "note": "a failure word dropped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
+  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "note": "delivered in id order, not by creation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)",
+  "new": "WHERE id = ? AND done_ms IS NULL`, nowMs, c.id)",
+  "note": "a racing mark fails the other's"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.done_ms !== null) return json(200, OK);\n    if (future) throw BAD();",
+  "new": "    if (future && cmd.done_ms === null) throw BAD();",
+  "note": "a closed command's replay reaches the guarded write"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS",
+  "new": "...SNAPSHOT_HANDLERS, ...MACHINE_HANDLERS",
+  "note": "the storage handlers not wired"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      return r.by_staff === 1 ? \"manager\" : \"user\";",
+  "new": "      return \"user\";",
+  "note": "a staff stop reads as the member's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"idle-stop\":\n      return \"idle\";",
+  "new": "    case \"idle-stop\":\n      return \"watchdog\";",
+  "note": "idle reason"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"hard-stop\":\n      return \"budget\";",
+  "new": "    case \"hard-stop\":\n      return \"watchdog\";",
+  "note": "budget reason"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    case \"pod-exited\":\n      return \"provider\";",
+  "new": "    case \"pod-exited\":\n      return \"watchdog\";",
+  "note": "provider reasons"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.state !== \"failed\" || hadSession(r)) return null;",
+  "new": "  if (r.state !== \"failed\") return null;",
+  "note": "a start failure for one that ran"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.terminate_reason === \"create-deadline\") return \"createDeadline\";",
+  "new": "",
+  "note": "create deadline failure dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    stopReason: ended || r.state === \"stopping\" ? stopReasonOf(r) : null,",
+  "new": "    stopReason: stopReasonOf(r),",
+  "note": "a reason while still running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,",
+  "new": "finalSaveIncomplete: ended && r.terminate_reason !== null,",
+  "note": "incomplete save for one that never ran"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,",
+  "new": "    stoppedAt: null,",
+  "note": "stoppedAt dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,",
+  "new": "    maxSessionEndsAt: r.max_end_ms !== null ? toIso(r.max_end_ms) : null,",
+  "note": "max session shown once ended"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    terminalAvailable: r.state === \"running\" && r.enrolled === 1,",
+  "new": "    terminalAvailable: r.state === \"running\",",
+  "note": "terminal before enrolment"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hourlySplit(r.rate, r.margin_bps),",
+  "new": "hourlySplit(r.rate, 0),",
+  "note": "price without margin"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,",
+  "new": "       0 AS spent_total,",
+  "note": "spent dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "     LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation",
+  "new": "     LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation + 1",
+  "note": "the wrong incarnation's launch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!r || r.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");",
+  "new": "  if (!r) throw new HttpError(\"notFound\", \"no such machine\");",
+  "note": "a deleted machine visible"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!isStaff(ctx) && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw",
+  "new": "  if (false && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw",
+  "note": "another member's machine visible"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, \"assistant\");",
+  "new": "const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, \"manager\");",
+  "note": "assistants not staff"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (typeof s !== \"boolean\") throw new HttpError(\"badRequest\", \"save must be true or false\");\n",
+  "new": "",
+  "note": "save unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!s && !projectRoleAtLeast(ctx.projectRole as ProjectRole, \"manager\")) throw",
+  "new": "  if (!s && !projectRoleAtLeast(ctx.projectRole as ProjectRole, \"assistant\")) throw",
+  "note": "assistant may skip the save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (abandoned.changes === 1) return true;",
+  "new": "    if (abandoned.changes === 1) return false;",
+  "note": "an admitted start not abandoned"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n      stopMachineStmt",
+  "new": "      stopMachineStmt",
+  "note": "the mark's guard dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      stopMachineStmt(r.id, r.incarnation),\n",
+  "new": "",
+  "note": "the machine stays running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),",
+  "new": "byStaff ? 1 : 0, 0, nowMs),",
+  "note": "skip_save not recorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.launch_mode !== \"container\") throw new HttpError",
+  "new": "  if (false) throw new HttpError",
+  "note": "a VM marked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (all !== null && all !== \"1\") throw new HttpError(\"badRequest\", \"all must be 1\");",
+  "new": "",
+  "note": "all unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (all === \"1\" && !isStaff(ctx)) throw new HttpError(\"forbidden\", \"only staff may list every machine\");",
+  "new": "",
+  "note": "members list everyone's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (cursor !== null && !CURSOR.test(cursor)) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "",
+  "note": "cursor unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });",
+  "new": "    return json(200, { items: page.map(machineView), next: null });",
+  "note": "no next page"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "export const MACHINES_PAGE_SIZE = 100;",
+  "new": "export const MACHINES_PAGE_SIZE = 101;",
+  "note": "page size"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const { db, now } = ctx.deps;\n    const skip = !saveFlag(ctx);\n    const projectId",
+  "new": "    const { db, now } = ctx.deps;\n    const skip = false;\n    const projectId",
+  "note": "stop-all save flag ignored"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN",
+  "new": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.outcome IN",
+  "note": "VMs fill the stop-all batch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);",
+  "new": "      await stopOne(db, r, t, true, skip); stopping.push(r.id);",
+  "note": "stop-all reports the unstopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "total: exactSum(r.spent_total) },",
+  "new": "total: Number(r.spent_total) },",
+  "note": "a machine's spent read as a number"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,",
+  "new": "${spent ? `0 AS spent_provider,",
+  "note": "provider cost spent dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR",
+  "new": "(l.outcome IS NULL) OR",
+  "note": "legacy machines past starting fill the stop-all batch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)\n",
+  "new": "         AND ? IS NOT NULL AND ? IS NOT NULL\n",
+  "note": "a stop's abandon fails a machine whose intent just landed"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;",
+  "new": "    return false;",
+  "note": "an intent landed mid-stop left running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hourlySplit(r.rate, r.margin_bps),",
+  "new": "hourlySplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
+  "note": "the hourly price through seconds"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    const skip = !saveFlag(ctx);",
+  "new": "    const skip = !saveFlag(ctx);\n    const r = await visible(ctx);",
+  "note": "the save flag checked before visibility"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "* 2n + unit) / (2n * unit)",
+  "new": "* 2n) / (2n * unit)",
+  "note": "the margin rounded down"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "total: checkedAdd(rate, margin) };",
+  "new": "total: rate + margin };",
+  "note": "an unsafe total unchecked"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.max_end_ms !== null || r.first_active_ms !== null;",
+  "new": "r.first_active_ms !== null;",
+  "note": "a container's enrollment not counted as a session"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.max_end_ms !== null || r.first_active_ms !== null;",
+  "new": "r.max_end_ms !== null;",
+  "note": "a VM's run not counted as a session"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  const r = await stopRowOf(db, ctx.params.machineId as string);",
+  "new": "  const r = await rowOf(db, ctx.params.machineId as string);",
+  "note": "visibility reads the ledger sums"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "`${STOP_SELECT} WHERE m.project_id = ? AND m.state IN",
+  "new": "`${SELECT} WHERE m.project_id = ? AND m.state IN",
+  "note": "stop-all reads the ledger sums"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (r.state === \"running\" || r.state === \"saving\") throw new HttpError(\"invalidState\", \"this machine can't be stopped here yet\");\n",
+  "new": "",
+  "note": "a running machine with no launch answered as stopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
+  "new": "const more = page.length === MACHINES_PAGE_SIZE;",
+  "note": "a full page always has a next"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE]);\n    const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;",
+  "new": "    const rows = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? \"\"), MACHINES_PAGE_SIZE + 1]);\n    const page = rows.slice(0, MACHINES_PAGE_SIZE);\n    const more = rows.length > MACHINES_PAGE_SIZE;",
+  "note": "the former page query (one row past the page, with its sums)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [r.id])).length > 0) {",
+  "new": "    if (false) {",
+  "note": "a starting machine accruing with no launch abandoned"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR",
+  "new": "AND m.state = 'starting') OR",
+  "note": "stop-all takes a starting machine accruing with no launch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;",
+  "new": "  const started = r.first_running_ms ?? r.first_active_ms;",
+  "note": "a start time for a machine that never had a session"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      if (open.endMs !== null) {\n        reserved = checkedAdd(reserved, pendingCharge(m));",
+  "new": "      if (open.endMs !== null) {\n        reserved = checkedAdd(reserved, 0 * pendingCharge(m));",
+  "note": "a stopped machine's unbilled minutes not held"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? now, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "new": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? 0, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "note": "unbilled minutes of the open placement not held"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 60);",
+  "new": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, 0), 60);",
+  "note": "the save estimate ignored"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 60);",
+  "new": "      const window = checkedAdd(reserveSeconds(policy.finalSaveReserveMinutes, estimate), 0);",
+  "note": "the reserve's extra minute dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      asOf = Math.min(asOf, m.billedThroughMs);",
+  "new": "      asOf = asOf;",
+  "note": "asOf ignores billing lag"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(amount, -spent.total)),",
+  "note": "remaining without reserved"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      rates.push(entrySplit(open.providerCostPerHour, 3600, open.marginBps));",
+  "new": "      rates.push(entrySplit(open.providerCostPerHour, 3600, 0));",
+  "note": "the hourly rate without margin"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      if (m.allocationId !== a.allocation_id) continue;",
+  "new": "",
+  "note": "machines charged to another allocation counted"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "for (const x of machines.values()) x.m.intervals.sort((a, b) => a.incarnation - b.incarnation);",
+  "new": "for (const x of machines.values()) x.m.intervals.sort((a, b) => b.incarnation - a.incarnation);",
+  "note": "intervals out of order"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "WHERE a.project_id = ? AND ((a.holder_kind = 'member' AND a.holder_id = m.id) OR (a.holder_kind = 'team' AND a.holder_id = m.team_id))`,",
+  "new": "WHERE a.project_id = ?`,",
+  "note": "a member sees every allocation"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    const all = projectRoleAtLeast(ctx.projectRole as ProjectRole, \"assistant\");",
+  "new": "    const all = projectRoleAtLeast(ctx.projectRole as ProjectRole, \"member\");",
+  "note": "members see all meters"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    if (!(SPEND_CSV_GROUPINGS as readonly (string | null)[]).includes(by)) throw new HttpError(\"badRequest\", \"by must be member, team or day\");\n",
+  "new": "",
+  "note": "csv grouping unchecked"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "       WHERE m.project_id = ? AND m.status <> 'removed' ORDER BY m.email, m.id`,",
+  "new": "       WHERE m.project_id = ? ORDER BY m.email, m.id`,",
+  "note": "csv lists removed members"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(SELECT COUNT(*) FROM members m WHERE m.team_id = t.id AND m.status <> 'removed') AS members",
+  "new": "(SELECT COUNT(*) FROM members m WHERE m.team_id = t.id) AS members",
+  "note": "csv team count includes removed"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "       WHERE t.project_id = ? AND t.deleted_ms IS NULL ORDER BY t.name, t.id`,",
+  "new": "       WHERE t.project_id = ? ORDER BY t.name, t.id`,",
+  "note": "csv lists deleted teams"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "FROM ledger_entries WHERE project_id = ? GROUP BY day ORDER BY day`,",
+  "new": "FROM ledger_entries WHERE ? IS NOT NULL GROUP BY day ORDER BY day`,",
+  "note": "csv by day across projects"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    if (!m || !Number.isSafeInteger(Number(m[1])) || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "    if (!m || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "note": "cursor past the safe range accepted"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    if (!m || !Number.isSafeInteger(Number(m[1])) || !isId(\"ledgerEntry\", m[2])) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "new": "    if (!m || !Number.isSafeInteger(Number(m[1]))) throw new HttpError(\"badRequest\", \"bad cursor\");",
+  "note": "cursor id unchecked"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": " AND (created_ms < ? OR (created_ms = ? AND id < ?))\"}",
+  "new": " AND (created_ms < ? OR (created_ms = ? AND id <= ?))\"}",
+  "note": "cursor repeats an entry"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": " AND (created_ms < ? OR (created_ms = ? AND id < ?))\"}",
+  "new": " AND (created_ms < ? OR (created_ms = ? AND ? IS NOT NULL))\"}",
+  "note": "cursor skips the tie-break"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "     ORDER BY created_ms DESC, id DESC LIMIT ?`,",
+  "new": "     ORDER BY created_ms DESC LIMIT ?`,",
+  "note": "unstable order"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "  return { items, next: rows.length > LEDGER_PAGE_SIZE && last ? `${last.created_ms}.${last.id}` : null };",
+  "new": "  return { items, next: rows.length >= LEDGER_PAGE_SIZE && last ? `${last.created_ms}.${last.id}` : null };",
+  "note": "a next cursor on the last page"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "export const LEDGER_PAGE_SIZE = 200;",
+  "new": "export const LEDGER_PAGE_SIZE = 250;",
+  "note": "page size"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...MACHINE_HANDLERS, ...SPEND_HANDLERS,",
+  "new": "...MACHINE_HANDLERS,",
+  "note": "spend handlers not wired"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "total: exactSum(a.total) };",
+  "new": "total: Number(a.total) };",
+  "note": "a meter's sum read as a number"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "usd(exactSum(r.total))]);",
+  "new": "usd(Number(r.total))]);",
+  "note": "a day's sum read as a number"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "const usd = (micros: number): CsvDecimal => csvDecimal(usdDecimal(micros));",
+  "new": "const usd = (micros: number): CsvValue => usdDecimal(micros);",
+  "note": "money cells written as text"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "mb.team_id IS NOT t.holder_id OR mb.status = 'removed')",
+  "new": "mb.status = 'removed')",
+  "note": "a moved member not former"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "mb.team_id IS NOT t.holder_id OR mb.status = 'removed')",
+  "new": "mb.team_id IS NOT t.holder_id)",
+  "note": "a removed member not former"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "AND t.holder_kind = 'team' AND e.kind = 'compute'",
+  "new": "AND t.holder_kind = 'team'",
+  "note": "non-compute counted as a member's"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "GROUP BY e.allocation_id, mm.member_id",
+  "new": "GROUP BY mm.member_id",
+  "note": "a member's spend across teams"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "AND t.holder_kind = 'team' AND c.end_ms IS NULL`",
+  "new": "AND t.holder_kind = 'team'`",
+  "note": "ended machines listed as running"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "JOIN allocations t ON t.id = mm.allocation_id\n",
+  "new": "JOIN allocations t ON t.project_id = mm.project_id\n",
+  "note": "running machines on another allocation"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    if (r.kind === \"who\") m.spent = exactSum(r.total);",
+  "new": "    if (r.kind === \"who\") m.spent = 0;",
+  "note": "a member's spend dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "  members.sort((x, y) => Number(x.former) - Number(y.former) || y.spent - x.spent ||",
+  "new": "  members.sort((x, y) => y.spent - x.spent ||",
+  "note": "former members not last"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "Number(x.former) - Number(y.former) || y.spent - x.spent ||",
+  "new": "Number(x.former) - Number(y.former) || x.spent - y.spent ||",
+  "note": "least spend first"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(x.memberId < y.memberId ? -1 : 1));\n  // (spent.total less",
+  "new": "(x.memberId < y.memberId ? 1 : -1));\n  // (spent.total less",
+  "note": "ties by id reversed"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "  const other = members.reduce((left, m) => checkedAdd(left, -m.spent), total);",
+  "new": "  const other = 0;",
+  "note": "other dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      ...(a.holder_kind === \"team\" ? teamSpend(",
+  "new": "      ...(true ? teamSpend(",
+  "note": "member meters get lines"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "!isId(\"ledgerEntry\", m[2])",
+  "new": "!isId(\"machine\", m[2])",
+  "note": "cursor checked as another kind's id"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": " AND (created_ms < ? OR (created_ms = ? AND id < ?))\"}",
+  "new": " AND (created_ms < ? OR (created_ms = ? AND id < ? AND 0))\"}",
+  "note": "entries tied with the page's last dropped"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    rows.push([\"date_utc\",",
+  "new": "    await metersNow();\n    rows.push([\"date_utc\",",
+  "note": "the day export reads the allocations' lifetime meters"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "runningBound(m, Math.max(now, m.billedThroughMs), window)",
+  "new": "runningBound(m, m.billedThroughMs, window)",
+  "note": "the forward hold from the billed-through mark (unbilled minutes counted twice)"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      if (before.length > 0) reserved = checkedAdd(reserved, pendingCharge({ ...m, intervals: before }));\n",
+  "new": "",
+  "note": "unbilled placements before the open one not held"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "const before = m.intervals.map((iv) => ({ ...iv, endMs: Math.min(iv.endMs ?? now, now) })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "new": "const before = m.intervals.map((iv) => ({ ...iv, endMs: iv.endMs ?? now })).filter((iv) => iv.endMs > Math.max(iv.startMs, m.billedThroughMs));",
+  "note": "the placements not clipped at the current minute (a current minute counted twice)"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(amount - reserved, -Math.max(0, spent.total))),",
+  "note": "a net credit not added to what remains"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "    const ms = await metersOf(list.map((r) => r.allocation_id));\n    for (const r of list) {\n      const m = ms.get(r.allocation_id)!;\n      rows.push([r.email,",
+  "new": "    const ms = await metersOf(null as never);\n    for (const r of list) {\n      const m = ms.get(r.allocation_id)!;\n      rows.push([r.email,",
+  "note": "the member export sums every allocation"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(? IS NULL OR a.id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
+  "note": "visibility filter ignored (the meters' own arm)"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "(? IS NULL OR e.allocation_id IN (SELECT value FROM json_each(?)))",
+  "new": "(? IS NULL OR 1 OR ? IS NULL)",
+  "note": "who's spending summed for unwanted allocations"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "const only = ids === null ? null : JSON.stringify(ids);",
+  "new": "const only = null as string | null; void ids;",
+  "note": "the ids never restrict the query"
+ },
+ {
+  "file": "src/spend.ts",
+  "old": "      remaining: Math.max(0, checkedAdd(amount - reserved, -spent.total)),",
+  "new": "      remaining: Math.max(0, checkedAdd(checkedAdd(amount, -spent.total), -reserved)),",
+  "note": "the credit added before the reserve is taken (an intermediate past the range)"
  },
  {
   "file": "src/container.ts",
