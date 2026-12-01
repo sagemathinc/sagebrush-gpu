@@ -181,9 +181,9 @@ test("start calls: pruned past the window, soonest first, at most a batch", asyn
   const s1 = await student();
   const org = (await w.db.all<{ org_id: string }>(`SELECT org_id FROM projects WHERE id = ?`, [w.projectId]))[0]!.org_id;
   const user = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s1.memberId]))[0]!.user_id;
-  await w.db.batch([T0 - 3, T0 - 2, T0 - 1, T0 + 1].map((at) => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, user, org, at)));
+  await w.db.batch([T0 - 2, T0 - 1, T0, T0 + 1].map((at) => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, user, org, at)));
   const now = T0 + START_CALL_WINDOW_MS;
   assert.equal(await pruneStartCalls(w.db, now, 2), 2);
-  assert.deepEqual((await w.db.all<{ at_ms: number }>(`SELECT at_ms FROM start_calls ORDER BY at_ms`)).map((r) => r.at_ms), [T0 - 1, T0 + 1]);
+  assert.deepEqual((await w.db.all<{ at_ms: number }>(`SELECT at_ms FROM start_calls ORDER BY at_ms`)).map((r) => r.at_ms), [T0, T0 + 1]);
   assert.equal(await pruneStartCalls(w.db, now, 10), 1, "the one at the window's edge goes; the one inside stays");
 });
