@@ -351,3 +351,10 @@ test("save-status: once the deadline ended the saving, the agent's late report i
   assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
   assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
 });
+
+test("save-status: a stop-after-save closed for a machine that isn't saving (never, by the stop path) ends nothing", async () => {
+  const m = await machine();
+  const id = await command(m.id, "stop-after-save");
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 200);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "running" });
+});

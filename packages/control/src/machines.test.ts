@@ -257,6 +257,8 @@ test("stop: staff may stop any machine (the manager's stop); skipping the save n
   const id2 = await machine(a.memberId);
   await stop(boss.cookie, id2, { save: false });
   assert.deepEqual((await stops(id2)).map((x) => ({ ...x })), [{ by_staff: 1, skip_save: 1 }]);
+  // (skipping the save marks the launch at once: no saving, no stop-after-save)
+  assert.deepEqual([await stateOf(id2), await launchOf(id2), await finalSaves(id2)], ["stopping", { outcome: "terminate", terminate_reason: "member-stop" }, []]);
 });
 
 test("stop: a start admitted but never launched fails at once (its liability released); one being created is marked, and fails once the watchdog ends it", async () => {
@@ -728,4 +730,30 @@ test("save now: the open-save check is the target machine's at its incarnation: 
   ]);
   assert.equal((await save(a.cookie, old)).res.status, 200, "an older incarnation's open save");
   assert.deepEqual((await saves(old)).map((x) => [x.incarnation, x.done_ms]).sort(), [[1, null], [2, null]]);
+});
+
+test("stop: a skipped save's mark that loses a race to the watchdog's writes nothing (the immediate path's guard)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const boss = await person(w, "m@example.com", "manager");
+  const id = await machine(a.memberId);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+      w.deps.db = real;
+      await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, T0, id)]);
+    }
+    return real.batch(ss);
+  } };
+  assert.equal((await stop(boss.cookie, id, { save: false })).res.status, 200);
+  w.deps.db = real;
+  assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "heartbeat-lost" });
+  assert.equal((await stops(id)).length, 0);
+});
+
+test("the deadline job ends only machines still saving (a running machine with a stop record is left alone)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  await w.db.batch([stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0)]);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0);
+  assert.deepEqual([await stateOf(id), (await launchOf(id)).outcome], ["running", "enrolled"]);
 });
