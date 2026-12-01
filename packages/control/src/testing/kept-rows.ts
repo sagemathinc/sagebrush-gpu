@@ -50,7 +50,7 @@ export const COVERED: Readonly<Record<string, Readonly<Record<string, string>>>>
   stripe_events: { "event_id": "stripe_events_conflict" },
   // (0027's tables: their replay and conflict triggers refuse every key, and credit_events' reserved references are
   // refused by credit_events_never_replaced, as SEC verified on #125)
-  // (and 0034's one credit per organization and reference: credit_events_reference_once refuses it)
+  // (and 0039's one credit per organization and reference: credit_events_reference_once refuses it)
   credit_events: { "reference": "credit_events_never_replaced", "org_id, reference": "credit_events_reference_once" },
   org_payment_txns: { "txn_id": "org_payment_txns_conflict" },
   org_payments: { "kind, stripe_key": "org_payments_conflict" },

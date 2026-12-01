@@ -202,7 +202,7 @@ const OPENING_BALANCE_REFERENCE = normalizeCreditReference("opening balance: pro
 /**
  * Operators add credit to an organization (an invoice, a purchase order, a wire): never over HTTP. One batch:
  * the credit event, then both balances, moved only for this call's own new event. The reference is the
- * credit's key, once per organization (0034; Codex audit G02-2): the same reference and amount again is a
+ * credit's key, once per organization (0039; Codex audit G02-2): the same reference and amount again is a
  * replay, which credits nothing and returns the organization as it is; the same reference with another amount
  * throws CreditReferenceConflict. The reference is normalized first (normalizeCreditReference), so case and
  * spacing typed by hand don't make a second credit.

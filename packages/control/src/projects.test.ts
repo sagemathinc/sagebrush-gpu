@@ -107,7 +107,7 @@ test("G02-2: the migration refuses a database where one organization already has
     () =>
       sqliteDb({
         upgrade: {
-          at: "0034",
+          at: "0039",
           seed(raw) {
             raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES ('org_aaaaaaaaaaaaaaaaaaaa', 'Old', 'resold', 0, 0)`).run();
             for (const id of ["cre_1", "cre_2"]) raw.prepare(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, 'org_aaaaaaaaaaaaaaaaaaaa', 'credit', 5, 'WIRE-1', 0)`).run(id);
@@ -118,11 +118,11 @@ test("G02-2: the migration refuses a database where one organization already has
   );
 });
 
-/** A database at 0034 over credits stored before it: each [org, amount, reference], the org's balances their sum. */
-function creditsBefore0034(credits: readonly (readonly [string, number, string])[]) {
+/** A database at 0039 over credits stored before it: each [org, amount, reference], the org's balances their sum. */
+function creditsBefore0039(credits: readonly (readonly [string, number, string])[]) {
   return sqliteDb({
     upgrade: {
-      at: "0034",
+      at: "0039",
       seed(raw) {
         for (const org of new Set(credits.map(([o]) => o))) {
           const sum = credits.filter(([o]) => o === org).reduce((a, [, n]) => a + n, 0);
@@ -144,8 +144,8 @@ function creditsBefore0034(credits: readonly (readonly [string, number, string])
 const ORG_A = "org_aaaaaaaaaaaaaaaaaaaa";
 const ORG_B = "org_bbbbbbbbbbbbbbbbbbbb";
 
-test("G02-2 upgrade: 0034 normalizes the credit references already stored, so typing one again is a replay, not a second credit", async () => {
-  const db = creditsBefore0034([
+test("G02-2 upgrade: 0039 normalizes the credit references already stored, so typing one again is a replay, not a second credit", async () => {
+  const db = creditsBefore0039([
     [ORG_A, 5_000_000_000, " wire\t 7 "],
     [ORG_A, 3, "stripe:in_lower"],
     [ORG_B, 5_000_000_000, "wire 7"],
@@ -161,15 +161,15 @@ test("G02-2 upgrade: 0034 normalizes the credit references already stored, so ty
   assert.throws(() => db.raw.prepare(`UPDATE credit_events SET reference = 'X' WHERE id = 'cre_old0'`).run(), /never updated/);
 });
 
-test("G02-2 upgrade: 0034's SQL normalization is normalizeCreditReference's, over ASCII references", () => {
+test("G02-2 upgrade: 0039's SQL normalization is normalizeCreditReference's, over ASCII references", () => {
   const typed = ["inv-1", " PO\t77 \n", "a\u000bb\fc\rd", "  Wire   2026 - 001  ", "x", "Mixed Case\t\t\tTabs", " ".repeat(98) + "z" + "\t".repeat(98) + "y", "~!@#$%^&*()_+{}|:\"<>?`-=[]\;',./"];
-  const db = creditsBefore0034(typed.map((t, i) => [`org_${String(i).padStart(20, "c")}`, 1, t] as const));
+  const db = creditsBefore0039(typed.map((t, i) => [`org_${String(i).padStart(20, "c")}`, 1, t] as const));
   const stored = db.raw.prepare(`SELECT reference FROM credit_events ORDER BY id`).all().map((r) => r.reference);
   assert.deepEqual(stored, typed.map(normalizeCreditReference));
 });
 
-test("G02-2 upgrade: 0034 refuses, for a human, references that would collide once normalized, or that it can't normalize exactly", () => {
-  const refused = (credits: readonly (readonly [string, number, string])[]) => assert.throws(() => creditsBefore0034(credits), /malformed JSON/, JSON.stringify(credits));
+test("G02-2 upgrade: 0039 refuses, for a human, references that would collide once normalized, or that it can't normalize exactly", () => {
+  const refused = (credits: readonly (readonly [string, number, string])[]) => assert.throws(() => creditsBefore0039(credits), /malformed JSON/, JSON.stringify(credits));
   refused([[ORG_A, 5, "WIRE 7"], [ORG_A, 5, " wire  7"]]);
   refused([[ORG_A, 5, "wire\t7"], [ORG_A, 9, "Wire 7 "]]);
   refused([[ORG_A, 5, "WIRE 7"]]);
@@ -183,7 +183,7 @@ test("G02-2 upgrade: 0034 refuses, for a human, references that would collide on
   // stripe:pi_7, a NUL and more): no writer puts one there, and the prefix checks can't see past it
   refused([[ORG_A, 5, "stripe:pi_7"], [ORG_A, 5, "stripe:pi_7\u0000x"]]);
   // the same two in different organizations are fine
-  creditsBefore0034([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
+  creditsBefore0039([[ORG_A, 5, "WIRE 7"], [ORG_B, 5, " wire  7"]]);
 });
 
 test("G02-2: a reference written only by code (stripe:, manual:, 0006's opening balance) is refused when an operator types it, in any case", async () => {
@@ -196,13 +196,13 @@ test("G02-2: a reference written only by code (stripe:, manual:, 0006's opening 
   assert.equal((await addOrgCredit(w.db, w.orgId, 1, "PO stripe:1", T0)).totalCredit, 1);
 });
 
-test("G02-2 upgrade: an operator credit stored before 0034 under the opening balance's reference can't be credited again", async () => {
+test("G02-2 upgrade: an operator credit stored before 0039 under the opening balance's reference can't be credited again", async () => {
   const OPENING = "opening balance: project budgets before credit accounting";
-  // (in another case or spacing, 0034 refuses it: once normalized it would be a second opening-balance key)
+  // (in another case or spacing, 0039 refuses it: once normalized it would be a second opening-balance key)
   for (const typed of [OPENING.toUpperCase(), " Opening  balance: project budgets before credit accounting\t"]) {
-    assert.throws(() => creditsBefore0034([[ORG_A, 5, typed]]), /malformed JSON/, JSON.stringify(typed));
+    assert.throws(() => creditsBefore0039([[ORG_A, 5, typed]]), /malformed JSON/, JSON.stringify(typed));
   }
-  const db = creditsBefore0034([[ORG_A, 5_000_000_000, OPENING]]);
+  const db = creditsBefore0039([[ORG_A, 5_000_000_000, OPENING]]);
   await assert.rejects(addOrgCredit(db, ORG_A, 5_000_000_000, OPENING, T0), /reserved/);
   const o = await db.all<{ t: number }>(`SELECT total_credit AS t FROM orgs WHERE id = ?`, [ORG_A]);
   assert.deepEqual(o.map((r) => r.t), [5_000_000_000], "$5,000 once, not $10,000");
@@ -234,25 +234,25 @@ test("G02-2: a reference with a lone surrogate is refused, so two different ones
   assert.deepEqual(await orgRow(w), { u: 2, t: 2 });
 });
 
-test("G02-2 upgrade: 0034 refuses an operator reference that would take a reserved prefix once normalized, and changes nothing", () => {
+test("G02-2 upgrade: 0039 refuses an operator reference that would take a reserved prefix once normalized, and changes nothing", () => {
   for (const ref of [" stripe:pi_7", "\tmanual:PO 1 ", "\n Stripe:in_1"]) {
-    assert.throws(() => creditsBefore0034([[ORG_A, 5, ref]]), /malformed JSON/, JSON.stringify(ref));
+    assert.throws(() => creditsBefore0039([[ORG_A, 5, ref]]), /malformed JSON/, JSON.stringify(ref));
   }
   // one whose prefix only looks close stays an operator's, normalized
-  const db = creditsBefore0034([[ORG_A, 5, " stripe :pi_7"]]);
+  const db = creditsBefore0039([[ORG_A, 5, " stripe :pi_7"]]);
   assert.deepEqual(db.raw.prepare(`SELECT reference FROM credit_events`).all().map((r) => r.reference), ["STRIPE :PI_7"]);
 });
 
-test("PROD-CHECKLIST: 0034's preflight is nonzero for each legacy set 0034 would change or refuse, a NUL included, and zero for a clean one", () => {
-  const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0034_"));
+test("PROD-CHECKLIST: 0039's preflight is nonzero for each legacy set 0039 would change or refuse, a NUL included, and zero for a clean one", () => {
+  const row = readFileSync(new URL("../migrations/PROD-CHECKLIST.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| 0039_"));
   const sql = /`(SELECT count\(\*\) FROM credit_events[^`]*)`/.exec(row ?? "")?.[1];
-  assert.ok(sql, "the 0034 row has its preflight");
+  assert.ok(sql, "the 0039 row has its preflight");
   const count = (...references: string[]) => {
     let n = -1;
     try {
       sqliteDb({
         upgrade: {
-          at: "0034",
+          at: "0039",
           seed(raw) {
             raw.prepare(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'Old', 'resold', 0, 0)`).run(ORG_A);
             // (a reserved prefix in another case can't be inserted since 0027: such a row would predate its
@@ -268,20 +268,20 @@ test("PROD-CHECKLIST: 0034's preflight is nonzero for each legacy set 0034 would
         },
       });
     } catch {
-      // (0034 refusing it afterwards is the migration's business; the count is the preflight's)
+      // (0039 refusing it afterwards is the migration's business; the count is the preflight's)
     }
     return n;
   };
   for (const ref of ["WIRE\u0000", "ab\u0000\u00e9", " wire 7", "café", "a  b", " stripe:pi_7"]) assert.equal(count(ref), 1, JSON.stringify(ref));
   for (const ref of ["WIRE 7", "PO-1"]) assert.equal(count(ref), 0, JSON.stringify(ref));
-  // in normalized form, but refused by 0034 all the same: the opening balance's text, and one reference twice
+  // in normalized form, but refused by 0039 all the same: the opening balance's text, and one reference twice
   assert.equal(count("OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING"), 1);
   assert.equal(count("WIRE 7", "WIRE 7"), 2);
   assert.equal(count("WIRE 7", "WIRE 8"), 0);
   // a NUL behind a reserved prefix
   assert.equal(count("stripe:pi_7\u0000x"), 1);
-  // the opening balance's own text twice (0006's row and an operator's, before 0034), and one reference
-  // differing only in case or spacing: both refused by 0034's duplicate check
+  // the opening balance's own text twice (0006's row and an operator's, before 0039), and one reference
+  // differing only in case or spacing: both refused by 0039's duplicate check
   const opening = "opening balance: project budgets before credit accounting";
   assert.equal(count(opening, opening), 2);
   assert.equal(count(" wire 7", "WIRE 7"), 2);
