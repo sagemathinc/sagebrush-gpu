@@ -10620,5 +10620,23 @@
   "old": "    if (!skipSave) return false;\n",
   "new": "",
   "note": "a repeat stop cuts a save short"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "new": "`,\n        nowMs, r.id, r.incarnation,",
+  "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "now.incarnation === r.incarnation && now.state === \"saving\"",
+  "new": "now.incarnation === r.incarnation && now.state !== \"saving\"",
+  "note": "a skip that lost the race to a member's stop isn't re-read"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave)\n      : false;",
+  "new": "      ? false\n      : false;",
+  "note": "a skip that lost the race to a member's stop leaves the save running"
  }
 ]

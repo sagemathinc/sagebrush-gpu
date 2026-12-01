@@ -770,6 +770,27 @@ test("stop: a manager's stop skipping the save cuts a save under way short: the 
   assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0, "no longer saving");
 });
 
+test("stop: a manager's skip that read the machine running, when the member's stop moves it to saving first, still cuts the save short", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const boss = await person(w, "m@example.com", "manager");
+  const id = await machine(a.memberId);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+      w.deps.db = real;
+      assert.equal((await stop(a.cookie, id)).res.status, 200);
+      assert.equal(await stateOf(id), "saving");
+    }
+    return real.batch(ss);
+  } };
+  const r = await stop(boss.cookie, id, { save: false });
+  w.deps.db = real;
+  assert.deepEqual([r.res.status, (r.json as unknown as Machine).state], [200, "stopping"], JSON.stringify(r.json));
+  assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "member-stop" });
+  assert.deepEqual(await finalSaves(id), [{ op: "stop-after-save", incarnation: 1, created_ms: T0, done_ms: null }]);
+  assert.equal((await stops(id)).length, 1, "the member's stop record stands");
+});
+
 test("the deadline job takes machines already due, soonest first: one due behind a full batch of long saves still ends", async () => {
   const a = await person(w, "a@example.com", "member");
   const long: string[] = [];

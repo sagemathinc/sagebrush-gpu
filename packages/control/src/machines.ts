@@ -285,12 +285,15 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));
     return true;
   }
+  // (the mark holds only while the machine is in the state read: one that moved to saving meanwhile (a
+  // member's stop) is re-read, so a skip still ends its save; anything else came first and it's ending already)
   try {
     await db.batch([
       stmt(
         `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
-         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')`,
-        nowMs, r.id, r.incarnation,
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
+        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
       stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
       stopMachineStmt(r.id, r.incarnation),
@@ -298,9 +301,11 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     ]);
     return true;
   } catch (e) {
-    // (another mark came first: it is ending already)
-    if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
-    throw e;
+    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    const now = await stopRowOf(db, r.id);
+    return now !== null && now.incarnation === r.incarnation && now.state === "saving"
+      ? stopOne(db, now, nowMs, byStaff, skipSave)
+      : false;
   }
 }
 
