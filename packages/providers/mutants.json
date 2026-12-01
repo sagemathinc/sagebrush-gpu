@@ -5557,7 +5557,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });\n",
+  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n",
   "new": "",
   "note": "onCreate is never called"
  },
@@ -5584,12 +5584,6 @@
   "old": "    if (running && !pod.terminated && pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
   "new": "    if (pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
   "note": "pod_exits taken by a pod that isn't running yet"
- },
- {
-  "file": "src/mock.ts",
-  "old": "spec: copySpec(pod.spec) });\n        if (take",
-  "new": "spec: pod.spec });\n        if (take",
-  "note": "onCreate gets the pod's own spec"
  },
  {
   "file": "src/mock.ts",

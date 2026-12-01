@@ -142,6 +142,7 @@ test("Codex HOLD (#152): pod_exits hits the next pod to reach running, not the n
   m.fail("pod_exits"); // (armed while A provisions)
   const b = (await m.container.runpod.launch(spec())).providerMachineId;
   t.now = 10;
+  assert.equal((await m.container.runpod.status(b)).state, "provisioning", "B, polled first, isn't running yet");
   assert.equal((await m.container.runpod.status(a)).state, "failed", "A reaches running first, and exits");
   t.now = 15;
   assert.equal((await m.container.runpod.status(b)).state, "running");

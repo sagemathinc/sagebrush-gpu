@@ -111,7 +111,7 @@ function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent
   }
 }
 
-/** A copy of a launch spec (its launcher too), frozen: what the pod keeps, and what each hook gets. */
+/** A copy of a launch spec (its launcher too), frozen: what the pod keeps, and what each hook gets (no hook can change it). */
 function copySpec(spec: LaunchSpec): LaunchSpec {
   return Object.freeze({ ...spec, launcher: Object.freeze([...spec.launcher]) });
 }
@@ -177,7 +177,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         counters.set(provider, n);
         const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: clock(), terminated: false, exits: null };
         mine().set(pod.id, pod);
-        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });
+        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (take("lost_reply", provider)) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
         return { providerMachineId: pod.id };
       },
@@ -191,7 +191,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const pod = mine().get(id);
         if (pod && !pod.terminated) {
           pod.terminated = true;
-          hook(o.onTerminate, { provider, providerMachineId: pod.id, spec: copySpec(pod.spec) });
+          hook(o.onTerminate, { provider, providerMachineId: pod.id, spec: pod.spec });
         }
       },
       async listMachines() {
