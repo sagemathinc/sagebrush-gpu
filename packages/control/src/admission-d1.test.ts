@@ -4,6 +4,8 @@
 // bytes), so these rows are proven where production runs:
 // - admitStart's guarded insert of a live machine, as a member's start (member_area_key) and as a
 //   team's (both keys);
+// - the caps' condition in that insert (its subqueries over the live states and the team's members),
+//   refusing a start past the default one machine per member;
 // - a restore claim's insert (area_restores), as 0017 defines it, refused while the area has a live
 //   machine and taken once it hasn't. (No production writer of restore claims exists yet: this is
 //   0017's own claim statement, as its schema rows use it.)
@@ -78,6 +80,36 @@ test("on D1: admitStart's live machine insert passes every CHECK, a member's sta
     { member_area_key: memberAreaKey(w.projectId, a.memberId), team_area_key: null },
     { member_area_key: memberAreaKey(w.projectId, b.memberId), team_area_key: teamAreaKey(w.projectId, team) },
   ].sort((x, y) => (x.member_area_key < y.member_area_key ? -1 : 1)));
+});
+
+test("on D1: the insert's cap condition refuses a place taken between the cap read and the write (the default, one machine a member), nothing written", async () => {
+  const e = await member("e@example.com", 50_000_000);
+  const team = newId("team");
+  await db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T2', ?)`, team, w.projectId, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 50000000, ?)`, newId("allocation"), w.projectId, team, T0),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, e.memberId),
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ maxGpusPerTeam: 1000 }), w.projectId),
+  ]);
+  // (the rival pays from the team's allocation, and the team has GPUs to spare: only the member's cap
+  // stands between the two)
+  let raced = false;
+  const racing: Db = {
+    ...db,
+    async all<T>(sql: string, p?: unknown[]) {
+      const out = await db.all<T>(sql, p as never);
+      if (!raced && sql.includes("AS team_members")) {
+        raced = true;
+        assert.equal((await admitStart(db, T0, req(e.userId, "team"))).ok, true, "the rival");
+      }
+      return out;
+    },
+  };
+  const a = await admitStart(racing, T0, req(e.userId, "member"));
+  assert.ok(raced);
+  assert.deepEqual(a.ok ? null : [a.code, a.why], ["concurrencyCap", "memberCap"]);
+  assert.equal((await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machines WHERE member_id = ?`, [e.memberId]))[0]!.n, 1);
+  await db.batch([stmt(`UPDATE projects SET policy_json = '{}' WHERE id = ?`, w.projectId)]);
 });
 
 test("on D1: a restore claim's insert passes its CHECKs; refused while the area has a live machine, taken once it hasn't", async () => {

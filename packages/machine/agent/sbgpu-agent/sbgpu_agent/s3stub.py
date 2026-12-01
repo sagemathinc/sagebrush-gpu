@@ -96,7 +96,8 @@ class _Handler(BaseHTTPRequestHandler):
         if stub.verify is None:
             return True
         akid, date, region, service, signed, sig = auth.groups()
-        if akid != stub.verify[0] or self.headers.get("x-amz-date", "")[:8] != date:
+        if akid != stub.verify[0] or self.headers.get("x-amz-date", "")[:8] != date or service != s3.SERVICE or \
+                region != s3.REGION:
             return False
         payload = self.headers.get("x-amz-content-sha256", "")
         if payload != hashlib.sha256(body).hexdigest():

@@ -1,0 +1,143 @@
+// The storage data plane's control contract (design r2, SEC DESIGN CLEAR with S1-S6, and SEC's P1-P4 on
+// the control side): the credentials an agent gets to save and restore its member's home, and the only
+// keys anything builds in the bucket.
+//
+// - One bucket per environment. A member's data is under their own prefix, p/<project>/m/<member>/,
+//   with no team in it (S6: a team move would strand the data; the team stays in control's metadata).
+// - An agent asks for credentials on POST /v1/agent/storage-credentials, for one purpose, at its
+//   machine's incarnation. Control mints them only after checking the machine's state for that
+//   purpose (S4, P4), scoped to that member's prefix, and never for another purpose: a final save's
+//   credentials aren't a periodic save's.
+// - No purpose can delete (SEC's recommendation): deletion is control's alone, through retention, with
+//   its own credential (S3). A restore can't write either (P1): a machine still restoring has no reason
+//   to move HEAD before the member's session opens.
+// - Credentials live 15 minutes and are refreshed before each PUT; a final save's live as long as the
+//   final-save reserve, at most an hour. With no per-credential revocation, the TTL is the bound (S4).
+
+import { isId, type MemberId, type ProjectId, type SnapshotId } from "./ids.ts";
+import type { IsoTime } from "./time.ts";
+
+export const STORAGE_PURPOSES = Object.freeze(["restore", "save", "final"] as const);
+export type StoragePurpose = (typeof STORAGE_PURPOSES)[number];
+
+/** What a credential allows, by S3 operation: never delete. */
+export const STORAGE_ACTIONS = Object.freeze(["get", "head", "list", "put"] as const);
+export type StorageAction = (typeof STORAGE_ACTIONS)[number];
+
+/**
+ * Each purpose's actions: a restore reads only, and only by key (P1: it follows HEAD to its manifest and
+ * blobs, and never lists); a save and a final save also list and write.
+ */
+export const STORAGE_PURPOSE_ACTIONS: Readonly<Record<StoragePurpose, readonly StorageAction[]>> = Object.freeze({
+  restore: Object.freeze(["get", "head"] as const),
+  save: Object.freeze(["get", "head", "list", "put"] as const),
+  final: Object.freeze(["get", "head", "list", "put"] as const),
+});
+
+/**
+ * The machine states each purpose is minted in, at the asking incarnation (S4), within what the agent
+ * token itself admits (starting, running or saving, with the launch enrolled; tokens.ts): a restore while
+ * running, before the member's session opens; a periodic save only while running; a final save only while
+ * saving, the final save before a stop. Anything else is refused: a stopping machine (its launch is
+ * already marked to end), an ended or revoked one.
+ */
+export const STORAGE_PURPOSE_STATES: Readonly<Record<StoragePurpose, readonly ("running" | "saving")[]>> = Object.freeze({
+  restore: Object.freeze(["running"] as const),
+  save: Object.freeze(["running"] as const),
+  final: Object.freeze(["saving"] as const),
+});
+
+/** A restore's or a periodic save's credential lifetime. */
+export const STORAGE_CREDENTIAL_TTL_MS = 15 * 60_000;
+/** A final save's credential lives as long as the final-save reserve, at most this. */
+export const STORAGE_FINAL_TTL_MAX_MS = 60 * 60_000;
+/** The agent asks again once its credential has less than this left, before each PUT. */
+export const STORAGE_REFRESH_MARGIN_MS = 60_000;
+
+/** POST /v1/agent/storage-credentials. */
+export interface AgentStorageCredentialsRequest {
+  incarnation: number;
+  purpose: StoragePurpose;
+}
+
+/**
+ * S3-compatible temporary credentials for one member's prefix. Held in the agent's memory only: never
+ * on disk, never in the member's environment, never logged (the access key id at most).
+ *
+ * Refusals (the agent doesn't save or restore, and says so in words):
+ * - `invalidState` (409): the machine isn't in a state for this purpose (STORAGE_PURPOSE_STATES), or
+ *   the incarnation isn't the machine's current one, or (for a final save) its stop skips the save;
+ * - `unauthenticated` (401) or `forbidden` (403): the Worker refused the agent token itself (the
+ *   machine is gone or the token expired);
+ * - `badRequest` (400): the body isn't exactly AgentStorageCredentialsRequest.
+ */
+export interface AgentStorageCredentialsResponse {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+  /** The S3 endpoint: https; http only to a loopback host, in local mode (the agent refuses anything else). */
+  endpoint: string;
+  bucket: string;
+  /** The member's prefix (storagePrefix): every key the credential reaches starts with it. */
+  prefix: string;
+  purpose: StoragePurpose;
+  /** Exactly STORAGE_PURPOSE_ACTIONS[purpose]. */
+  actions: readonly StorageAction[];
+  expiresAt: IsoTime;
+}
+
+function isPlainObject(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x) && Object.getPrototypeOf(x) === Object.prototype;
+}
+
+/** Exactly the request's shape: these two fields, an incarnation (a whole number, at least 1) and a purpose. */
+export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageCredentialsRequest {
+  if (!isPlainObject(x)) return false;
+  // (two own keys, no hidden, inherited or symbol key besides, and they're these two: each an enumerable plain
+  // data property, as an accessor could answer one value now and another later)
+  const own = Reflect.ownKeys(x);
+  if (own.length !== 2) return false;
+  if (!["incarnation", "purpose"].every((k) => { const d = Object.getOwnPropertyDescriptor(x, k); return d !== undefined && d.enumerable === true && "value" in d; })) return false;
+  return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
+    && (STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);
+}
+
+// ---------------------------------------------------------------- keys (S3, S5, S6)
+
+const PREFIX = /^p\/prj_[0-9a-z]{20}\/m\/mbr_[0-9a-z]{20}\/$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** A member's prefix: p/<project>/m/<member>/, always ending in "/" (so no member's is another's prefix). */
+export function storagePrefix(projectId: ProjectId, memberId: MemberId): string {
+  if (!isId("project", projectId) || !isId("member", memberId)) throw new RangeError("a storage prefix needs a project id and a member id");
+  return `p/${projectId}/m/${memberId}/`;
+}
+
+/** Whether `x` is a member's prefix exactly as storagePrefix makes one. */
+export function isStoragePrefix(x: unknown): x is string {
+  if (typeof x !== "string" || !PREFIX.test(x)) return false;
+  const [, project, , member] = x.split("/");
+  return isId("project", project) && isId("member", member);
+}
+
+function under(prefix: string): string {
+  if (!isStoragePrefix(prefix)) throw new RangeError("not a member's storage prefix");
+  return prefix;
+}
+
+/** A blob's key: only <prefix>b/<64 hex>, never anything a manifest names (S3). Dedupe is within a prefix only (S5). */
+export function blobKey(prefix: string, sha256: string): string {
+  if (typeof sha256 !== "string" || !SHA256.test(sha256)) throw new RangeError("a blob is named by its sha256, 64 lowercase hex digits");
+  return `${under(prefix)}b/${sha256}`;
+}
+
+/** A snapshot manifest's key: <prefix>s/<snapshot id>.json. */
+export function manifestKey(prefix: string, snapshotId: SnapshotId): string {
+  if (!isId("snapshot", snapshotId)) throw new RangeError("a manifest is named by a snapshot id");
+  return `${under(prefix)}s/${snapshotId}.json`;
+}
+
+/** The prefix's HEAD: the latest committed snapshot's id, written last with a conditional PUT. */
+export function headKey(prefix: string): string {
+  return `${under(prefix)}HEAD`;
+}

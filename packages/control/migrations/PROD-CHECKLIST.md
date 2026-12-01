@@ -41,7 +41,7 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0021_credential_assurance.sql | Recent reauthentication with MFA proven per session. |
 | 0022_stripe_ledger.sql | GPU billing: an individual's prepaid balance through Stripe, and their plan (money). |
 | 0023_allocation_commitments.sql | An allocation never gives back money it has already committed (money). |
-| 0024, 0025 | Reserved for open PRs (the admin limit and its assurances). |
+| 0024, 0025 | Never used: the open PRs that held them took numbers above main's highest (the machine stops are 0038). |
 | 0026_allocations_kept.sql | An allocation is never deleted (money). |
 | 0027_org_payments.sql | Organization payments through Stripe, credited net (money; with #125). |
 | 0028_pending_checks.sql | When the pending top-up re-fetch last asked Stripe about each marker. Holds no money; nothing credits from it. |
@@ -49,6 +49,9 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0031_vast_providers.sql | Vast is a provider control knows: 'vast' admitted wherever a provider is checked (container mode only), by rebuilding those tables with every row, index and trigger kept. Every row is put back with its foreign keys checked, so a row whose parent is missing fails the whole file and changes nothing; `PRAGMA foreign_key_check` (read-only) shows none beforehand. |
 | 0032_d1_patterns.sql | The area-key and snapshot-id CHECKs on machines and area_restores in patterns D1 can evaluate (D1 refuses a pattern over 50 bytes, so before it no machine could be stored with its area keys). Accepts the same values; goes with 0031 in the same OK. Rebuilds both tables as 0031 does, so the same note applies: a row whose parent is missing fails the whole file and changes nothing. |
 | 0033_rowid_kept.sql | Kept rows can't be replaced through SQLite's row identity: every kept table refuses an insert naming a kept row's rowid (or, for credential_events, its id), and keeps rowids positive. Only triggers are added; no row is touched. |
+| 0036_storage_mints.sql | Every storage credential control mints: machine, incarnation, purpose, access key id and expiry (never a secret), written before the credential is answered. Append-only and kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
+| 0037_machine_commands.sql | The commands control sends a machine's agent (a save, a stop after a save), delivered in heartbeats and closed once by the agent's answer. At most one open per op per incarnation; kept. Holds no money; nothing launches or charges from it. (0034 and 0035 belong to open PRs.) |
+| 0038_machine_stops.sql | Who asked a machine's incarnation to stop (its member or staff) and whether the final save was skipped, written once in the stop's own batch, never changed, removed or replaced (a kept table under 0033's rule). Holds no money; nothing launches or charges from it. |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
 ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025. 0027
