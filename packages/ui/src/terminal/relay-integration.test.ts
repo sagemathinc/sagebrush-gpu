@@ -154,11 +154,12 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   await new Promise((r) => setTimeout(r, 200)); // (anything a relay repeated after the end mark arrives too)
   assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
   assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark");
-  // (ECMA-48's 7-bit forms: the strings OSC, DCS, SOS, PM and APC to their terminator, CSI, then any
-  // other escape with its intermediates, such as ESC ( B)
+  // (ECMA-48's 7-bit forms: the strings OSC, DCS, SOS, PM and APC to their terminator, CSI (a DEL
+  // inside is ignored, as a terminal does), then any other escape with its intermediates, such as
+  // ESC ( B. A string or CSI left open isn't a complete escape: its introducer stays, and fails the count.)
   const payload = p.text
     .slice(from + start.length, end)
-    .replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g, "");
+    .replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?\x7f]*[ -/\x7f]*[@-~]|\x1b(?:[ -/]+[0-~]|[0-OQ-WYZ\\`a-~])/g, "");
   const body = payload.replace(/\r?\n$/, "");
   assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
   assert.equal(body.length, n, "the payload's length");
