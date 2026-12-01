@@ -3,10 +3,10 @@
 // heartbeats, answers commands and serves real terminals through the relay: the agent's own code, run by
 // sbgpu_agent/local.py, which talks only to a loopback control plane.  A terminated pod's process is stopped
 // (SIGTERM, then SIGKILL after the grace, each to the machine's own process group) and stays tracked until the agent
-// has exited and its group is gone.  The member's terminals are not in that group: each runs in its own session (it
-// needs its PTY as controlling terminal), and the agent stops them itself on SIGTERM (terminal.py's tree rule, about
-// 2 s, inside the default 5 s grace).  An agent that only SIGKILL ends leaves its terminals running: this is a local
-// development mock, and that is its known limit.  Never deploy it.
+// has exited and its group is gone.  The member's terminals are not in that group (each runs in a session of its own,
+// for its PTY): local.py's supervisor, the group's leader, contains them.  It is their subreaper, lets the agent stop
+// them on SIGTERM, SIGKILLs an agent that doesn't exit within its own 4 s, and then kills and reaps whatever is left
+// under it before it exits; this module's grace (10 s) is past all of that.  Never deploy it.
 //
 //   const machines = localMachines({ controlUrl: process.env.MOCK_CONTROL_URL! });
 //   mockProviders({ ..., onCreate: machines.onCreate, onTerminate: machines.onTerminate });
@@ -26,7 +26,8 @@ export interface LocalMachineOptions {
   python?: string;
   /** The directory the member's terminals open in (default: this process's). */
   cwd?: string;
-  /** How long a stopped machine gets between SIGTERM and SIGKILL. */
+  /** How long a stopped machine gets between SIGTERM and SIGKILL (default 10 s: past local.py's own 4 s and its
+   * containment of what the agent leaves). */
   graceMs?: number;
   /** Where a machine's output and exit go (default: stderr lines, tagged with the pod id). */
   log?: (podId: string, line: string) => void;
@@ -92,7 +93,7 @@ interface Machine {
 export function localMachines(opts: LocalMachineOptions) {
   const running = new Map<string, Machine>();
   const log = opts.log ?? ((id, line) => process.stderr.write(`[machine ${id}] ${line}\n`));
-  const graceMs = opts.graceMs ?? 5000;
+  const graceMs = opts.graceMs ?? 10_000;
   const start = opts.spawn ?? spawn;
   const signal = opts.killGroup ?? killGroup;
   const alive = opts.groupAlive ?? groupAlive;
@@ -111,7 +112,7 @@ export function localMachines(opts: LocalMachineOptions) {
     const child = start(opts.python ?? "python3", ["-I", "-S", LOCAL_PY, opts.controlUrl, id, pin], {
       cwd: opts.cwd ?? process.cwd(),
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true, // (its own process group: the agent and whatever it starts without a session of its own)
+      detached: true, // (its own process group: the supervisor, the agent, and what they start in it)
     });
     let finish!: () => void;
     const m: Machine = { id, child, leaderExited: false, stopping: false, finished: false,

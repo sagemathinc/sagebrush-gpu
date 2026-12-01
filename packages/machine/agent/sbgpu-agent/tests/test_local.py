@@ -4,9 +4,12 @@ import http.server
 import io
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 
@@ -14,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sbgpu_agent import eradication, local  # noqa: E402
 from sbgpu_agent.control import ControlError  # noqa: E402
 
+F = 2 ** 30  # (fake pids past Linux's pid_max: no process has them)
 TOKEN = "A" * 20 + "b-_" + "9" * 20
 SHA = "a" * 64
 
@@ -104,6 +108,121 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("x" * 600 + "\n")), local.EXIT_USAGE)
+        self.assertEqual(local.cli(["--agent", "http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
+        calls = []
+        with unittest.mock.patch.object(local, "supervise", lambda argv, token: calls.append(("supervise", argv, token)) or 0), \
+                unittest.mock.patch.object(local, "run", lambda *a: calls.append(("run",) + a) or 0):
+            local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO(TOKEN + "\n"))  # (the mock's call: supervised)
+            local.cli(["--agent", "http://127.0.0.1:1", "p", SHA], io.StringIO(TOKEN + "\n"))  # (the supervisor's)
+        self.assertEqual(calls, [("supervise", ["http://127.0.0.1:1", "p", SHA], TOKEN),
+                                 ("run", "http://127.0.0.1:1", "p", SHA, TOKEN)])
+
+
+
+class Supervisor(unittest.TestCase):
+    """local.py's supervisor (SEC #161: a terminal session the agent leaves is contained).  Every signal and child here is
+    a fake: nothing is killed for real, whatever a mutant removes."""
+
+    def test_contain_ends_children_round_by_round_and_only_its_own(self):
+        a, b, c = F + 10, F + 11, F + 12  # (12: a terminal re-parented when 10 died)
+        rounds = [{a, b, 1, os.getpid(), 0}, {c}, set()]
+        kills, reaps = [], []
+        ok = local.contain(children=lambda: rounds.pop(0), kill=lambda p, s: kills.append((p, s)),
+                           reap=lambda p, f: reaps.append(p))
+        self.assertTrue(ok)
+        self.assertEqual(sorted(kills), [(a, signal.SIGKILL), (b, signal.SIGKILL), (c, signal.SIGKILL)])
+        self.assertEqual(sorted(reaps), [a, b, c])
+        self.assertEqual(rounds, [])
+
+    def test_contain_gives_up_and_says_so(self):
+        logged = []
+        with unittest.mock.patch.object(local, "CONTAIN_ROUNDS_MAX", 3):
+            ok = local.contain(children=lambda: {F + 7}, kill=lambda p, s: None, reap=lambda p, f: None, log=logged.append)
+        self.assertFalse(ok)
+        self.assertEqual(len(logged), 1)
+
+    def test_contain_tolerates_a_child_already_gone(self):
+        rounds = [{F + 10}, set()]
+
+        def kill(p, s):
+            raise ProcessLookupError
+
+        def reap(p, f):
+            raise ChildProcessError
+        self.assertTrue(local.contain(children=lambda: rounds.pop(0), kill=kill, reap=reap))
+
+    def run_supervisor(self, agent, term_at=None):
+        events, now, handler = [], [0.0], []
+
+        class Popen:
+            def __init__(self, argv, stdin):
+                events.append(("start", argv[-4:]))
+                self.stdin = io.BytesIO()
+                self.stdin.close = lambda: events.append(("token", self.stdin.getvalue()))
+                agent["proc"] = self
+
+            def poll(self):
+                return agent["rc"]
+
+            def send_signal(self, sig):
+                events.append(("signal", sig))
+                if not agent["ignores_term"]:
+                    agent["rc"] = -signal.SIGTERM
+
+            def kill(self):
+                events.append(("signal", signal.SIGKILL))
+                agent["rc"] = -signal.SIGKILL
+
+        def sleep(s):
+            now[0] += s
+            if term_at is not None and abs(now[0] - term_at) < 1e-9 and handler:
+                handler[0](signal.SIGTERM, None)
+            agent.get("tick", lambda t: None)(now[0])
+
+        rc = local.supervise(["http://127.0.0.1:1", "pod-1", SHA], TOKEN, popen=Popen,
+                             contain=lambda log: events.append(("contain",)), set_subreaper=lambda: True,
+                             clock=lambda: now[0], sleep=sleep, install=lambda sig, h: handler.append(h), grace_s=4)
+        return rc, events, now[0]
+
+    def test_a_forced_agent_kill_is_followed_by_containment(self):
+        # (SEC #161: the agent ignores SIGTERM, a terminal of its in a session of its own is left: the supervisor
+        # SIGKILLs the agent after its grace and only then contains, and it returns only after containing)
+        rc, events, t = self.run_supervisor({"rc": None, "ignores_term": True}, term_at=0.05)
+        self.assertEqual(events[0], ("start", ["--agent", "http://127.0.0.1:1", "pod-1", SHA]))
+        self.assertEqual(events[1], ("token", (TOKEN + "\n").encode()))
+        self.assertEqual(events[2:], [("signal", signal.SIGTERM), ("signal", signal.SIGKILL), ("contain",)])
+        self.assertGreaterEqual(t, 4)
+        self.assertEqual(rc, 128 + signal.SIGKILL)
+
+    def test_an_agent_that_exits_on_its_own_is_contained_too(self):
+        agent = {"rc": None, "ignores_term": False}
+        agent["tick"] = lambda t: agent.update(rc=3) if t > 0.2 else None
+        rc, events, _ = self.run_supervisor(agent)
+        self.assertEqual([e for e in events if e[0] != "start" and e[0] != "token"], [("contain",)])
+        self.assertEqual(rc, 3)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "a subreaper is Linux's")
+    def test_the_supervisor_becomes_a_subreaper(self):
+        # (in a throwaway process: it reports what prctl(PR_GET_CHILD_SUBREAPER) says after set_subreaper)
+        code = ("import ctypes, sys; sys.path.insert(0, sys.argv[1]); from sbgpu_agent import local; "
+                "ok = local.set_subreaper(); v = ctypes.c_int(); "
+                "ctypes.CDLL(None).prctl(37, ctypes.byref(v), 0, 0, 0); print(ok, v.value)")
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, here], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.split(), ["True", "1"], out.stderr)
+
+    def test_own_children_sees_its_own_child(self):
+        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"])  # (it exits by itself; nothing is signalled)
+        try:
+            for _ in range(100):
+                if p.pid in local.own_children():
+                    break
+                time.sleep(0.02)
+            self.assertIn(p.pid, local.own_children())  # (a zombie until reaped)
+        finally:
+            p.wait()
+        self.assertNotIn(p.pid, local.own_children())
+        self.assertNotIn(os.getpid(), local.own_children())
 
 
 if __name__ == "__main__":

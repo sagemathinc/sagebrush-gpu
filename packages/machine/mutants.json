@@ -4036,5 +4036,47 @@
   "old": "  } catch {\n    return false;\n  }\n}\n\nconst POLL_MS",
   "new": "  } catch {\n    return true;\n  }\n}\n\nconst POLL_MS",
   "note": "local machine: a gone group probed as alive"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        kids = {k for k in children() if isinstance(k, int) and k > 1 and k != me}",
+  "new": "        kids = {k for k in children() if isinstance(k, int)}",
+  "note": "local machine: contain signals 0, 1 or itself"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "CONTAIN_ROUNDS_MAX = 10000",
+  "new": "CONTAIN_ROUNDS_MAX = 1",
+  "note": "local machine: contain stops after one round"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    contain(log=say)\n",
+  "new": "",
+  "note": "local machine: the supervisor doesn't contain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "            child.kill()\n",
+  "new": "            pass\n",
+  "note": "local machine: the supervisor never SIGKILLs the agent"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0",
+  "new": "        return True",
+  "note": "local machine: not a subreaper"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        if len(fields) > 1 and fields[1] == str(me).encode():",
+  "new": "        if len(fields) > 1 and fields[0] == str(me).encode():",
+  "note": "local machine: children read from the wrong field"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not agent:\n        return supervise(argv, token)\n",
+  "new": "",
+  "note": "local machine: no supervisor: the agent runs alone"
  }
 ]

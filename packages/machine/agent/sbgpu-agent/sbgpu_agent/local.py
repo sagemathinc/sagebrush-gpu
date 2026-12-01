@@ -10,17 +10,28 @@ differences, each of which only a loopback control plane accepts:
     computer's).
 The launcher never runs this module, and the production agent has no path to it.
 
+What the mock starts is a small supervisor (cli), and the agent is its child (`--agent`).  The supervisor makes itself
+a child subreaper (Linux), so a terminal session the agent started is re-parented to it if the agent dies, even a
+session in a group and session of its own.  When the agent has exited, whatever is left under the supervisor is
+SIGKILLed and reaped until nothing is: contain().  It signals only its own children, which can't be reaped (and their
+pids can't be reused) by anyone but it.  On SIGTERM it lets the agent stop its terminals (the tree rule), and SIGKILLs
+the agent if it hasn't exited within SUPERVISOR_GRACE_S.
+
     python3 -I -S packages/machine/agent/sbgpu-agent/sbgpu_agent/local.py CONTROL_URL PROVIDER_MACHINE_ID AGENT_SHA256
     (the boot token on stdin, one line)
 
 Exit codes as the agent's: 0 stopped as asked, 3 refused, 2 a usage error."""
 
 import asyncio
+import ctypes
 import ipaddress
 import os
+import signal
 import socket
+import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +43,9 @@ from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError  # noqa: E40
 
 EXIT_USAGE = 2
 TOKEN_MAX = 512
+SUPERVISOR_GRACE_S = 4  # (the agent's terminal stop takes about 2 s; the mock's own grace is longer)
+CONTAIN_ROUNDS_MAX = 10000  # (a process that forks faster than it is killed: give up, and say so)
+PR_SET_CHILD_SUBREAPER = 36
 
 
 def loopback(url, schemes=("http", "https")):
@@ -99,15 +113,103 @@ def run(control_url, provider_machine_id, agent_sha256, token, transport=loopbac
                                   relay_sleep=relay_sleep, heartbeat_wake=wake))
 
 
+def set_subreaper():
+    """Whether this process is now a child subreaper (Linux only)."""
+    try:
+        return ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def own_children():
+    """The pids whose parent is this process (zombies included), from /proc."""
+    me = os.getpid()
+    kids = set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return kids
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as f:
+                stat = f.read()
+        except OSError:
+            continue  # (gone meanwhile)
+        fields = stat[stat.rfind(b")") + 2:].split()  # (after the command name, which may hold spaces)
+        if len(fields) > 1 and fields[1] == str(me).encode():
+            kids.add(int(name))
+    return kids
+
+
+def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda line: None):
+    """SIGKILLs and reaps this process's children until it has none.  As a subreaper, a killed child's descendants
+    become its children and are ended in a later round.  Only its own unreaped children are ever signalled."""
+    me = os.getpid()
+    for _ in range(CONTAIN_ROUNDS_MAX):
+        kids = {k for k in children() if isinstance(k, int) and k > 1 and k != me}
+        if not kids:
+            return True
+        for k in kids:
+            try:
+                kill(k, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for k in kids:
+            try:
+                reap(k, 0)
+            except ChildProcessError:
+                pass
+    log("processes still appearing after %d rounds; left running" % CONTAIN_ROUNDS_MAX)
+    return False
+
+
+def supervise(argv, token, popen=subprocess.Popen, contain=contain, set_subreaper=set_subreaper,
+              clock=time.monotonic, sleep=time.sleep, install=signal.signal, grace_s=SUPERVISOR_GRACE_S):
+    """Runs the agent as this process's child and, once it has exited, ends whatever is left under this process."""
+    say = lambda line: sys.stderr.write("local.py: %s\n" % line)
+    if not set_subreaper():
+        say("not a subreaper here: a terminal of an agent that is killed may outlive it")
+    stop = []
+    install(signal.SIGTERM, lambda *_: stop.append(clock()))
+    child = popen([sys.executable, "-I", "-S", os.path.abspath(__file__), "--agent"] + list(argv),
+                  stdin=subprocess.PIPE)
+    try:
+        child.stdin.write((token + "\n").encode())
+        child.stdin.close()
+    except OSError:
+        pass  # (an agent that is already gone: its exit says why)
+    forwarded = killed = False
+    while True:
+        rc = child.poll()
+        if rc is not None:
+            break
+        if stop and not forwarded:
+            forwarded = True
+            child.send_signal(signal.SIGTERM)  # (its own unreaped child: the agent stops its terminals)
+        if stop and not killed and clock() - stop[0] >= grace_s:
+            killed = True
+            child.kill()
+        sleep(0.05)
+    contain(log=say)
+    return rc if rc >= 0 else 128 - rc
+
+
 def cli(argv=None, stdin=None):
     argv = sys.argv[1:] if argv is None else argv
     stdin = sys.stdin if stdin is None else stdin
+    agent = argv[:1] == ["--agent"]
+    if agent:
+        argv = argv[1:]
     if len(argv) != 3:
         sys.stderr.write("usage: local.py CONTROL_URL PROVIDER_MACHINE_ID AGENT_SHA256 (boot token on stdin)\n")
         return EXIT_USAGE
     token = stdin.readline(TOKEN_MAX + 1).strip()
     if not token or len(token) > TOKEN_MAX:
         return EXIT_USAGE
+    if not agent:
+        return supervise(argv, token)
     return run(argv[0], argv[1], argv[2], token)
 
 
