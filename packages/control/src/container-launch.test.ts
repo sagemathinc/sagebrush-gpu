@@ -1021,3 +1021,26 @@ test("Codex HOLD 2/3 (r2): next-offer only once the refused launch reads termina
   const m4 = await machine();
   assert.equal(await launchContainer(env(), req(m4)), "abandoned", "with the claim written, it is abandoned");
 });
+
+/** The db, with every final "terminated" write failing. */
+function failingFinal(): ContainerEnv["db"] {
+  const db = w.db;
+  return {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("SET outcome = 'terminated'") ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+}
+
+test("Codex HOLD 1 (r3): a failed final write doesn't reject the launch: capacity is unknown, a rate limit abandoned, and the watchdog finishes it", async () => {
+  rp.mode = "definitive";
+  for (const [refusal, outcome] of [["no_capacity", "unknown"], ["rate_limited", "abandoned"]] as const) {
+    rp.refusal = refusal;
+    const m = await machine();
+    assert.equal(await launchContainer({ ...env(), db: failingFinal() }, req(m)), outcome, refusal);
+    assert.equal((await launch(m)).outcome, "terminate", "claimed, not yet marked terminated");
+    assert.notEqual((await token(m)).used_ms, null, "the token is revoked");
+    assert.equal(await runContainerWatchdog(env()), 1, "still due: the watchdog retries it");
+    assert.equal((await launch(m)).outcome, "terminated");
+  }
+});

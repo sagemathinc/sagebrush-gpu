@@ -27,6 +27,7 @@
 
 import {
   DEFAULT_POLICY,
+  STOCK_LEVELS,
   canStartWithin,
   checkedMul,
   entrySplit,
@@ -71,7 +72,7 @@ export function offerAdmissible(o: unknown): o is Offer {
     typeof x.dataCenter === "string" && DATA_CENTER.test(x.dataCenter) &&
     isCount(x.providerCostPerHour) && x.providerCostPerHour <= COST_MAX &&
     isGpuTypeId(x.gpuType) && Number.isSafeInteger(x.gpuCount) && (x.gpuCount as number) >= 1 && (x.gpuCount as number) <= 64 &&
-    typeof x.country === "string" && typeof x.stock === "string" && typeof x.observedAt === "string"
+    typeof x.country === "string" && (STOCK_LEVELS as readonly unknown[]).includes(x.stock) && typeof x.observedAt === "string"
   );
 }
 

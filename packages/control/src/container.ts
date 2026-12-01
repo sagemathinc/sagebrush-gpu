@@ -384,6 +384,8 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   }
   if (gone && cleaned) {
     const at = env.clock();
+    // (a write that fails leaves the launch terminate and due at the claim's now: the next attempt
+    // confirms again and marks it; the claim, and the token's revocation, are already durable)
     await env.db.batch([
       {
         sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate'`,
@@ -393,7 +395,7 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
       // (a launch that ended before it enrolled: its machine, still starting, fails, releasing its liability)
       ...failStartStmts(r.machine_id, r.incarnation),
       ...closeAccrual(r.machine_id, r.incarnation, at),
-    ]);
+    ]).catch(() => undefined);
   }
   return true;
 }

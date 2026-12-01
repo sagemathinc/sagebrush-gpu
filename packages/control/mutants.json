@@ -10420,7 +10420,7 @@
  {
   "file": "src/container.ts",
   "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
-  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return claimed ? \"next-offer\" : \"unknown\";",
+  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
   "note": "every definitive refusal a next offer"
  },
  {
@@ -10500,5 +10500,17 @@
   "old": "    if (!(await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\"))) return \"unknown\";",
   "new": "    await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
   "note": "HOLD 3: abandoned without the claim"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
+  "new": "    ]);\n  }\n  return true;\n}",
+  "note": "a failed final write rejects the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
+  "new": "typeof x.stock === \"string\"",
+  "note": "any stock label is admissible"
  }
 ]
