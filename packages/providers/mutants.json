@@ -5497,8 +5497,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "pod.exits !== null || now >= pod.createdMs + podDelayMs;",
-  "new": "pod.exits !== null || now > pod.createdMs + podDelayMs;",
+  "old": "pod.exits === null && now >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null && now > pod.createdMs + podDelayMs) due.push",
   "note": "a pod runs only after its delay, not at it"
  },
  {
