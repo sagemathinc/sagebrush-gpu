@@ -3835,14 +3835,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "        left = [pid for pid, s in processes(uid) if s == sid and pid != me]\n",
-  "new": "        left = [pid for pid, s in processes(uid) if pid != me]\n",
+  "old": "        left = [pid for pid, s in processes(uid) if s == sid and pid != sid and pid != me]  # (not the leader itself)",
+  "new": "        left = [pid for pid, s in processes(uid) if pid != sid and pid != me]  # (not the leader itself)",
   "note": "provisioning: the session sweep kills outside its session"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    if processes is None:\n        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != me]",
-  "new": "    if processes is None:\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != me]",
+  "old": "    if processes is None:\n        if uid == os.getuid():\n            raise ProvisionError(\"sweep-own-uid\")\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != sid and pid != me]  # (not the leader itself)",
+  "new": "    if processes is None:\n        processes = member_processes\n    deadline = clock() + grace\n    me = os.getpid()\n    while True:\n        left = [pid for pid, s in processes(uid) if s == sid and pid != sid and pid != me]  # (not the leader itself)",
   "note": "provisioning: the session sweep allowed on the agent's own uid"
  },
  {
@@ -3862,5 +3862,17 @@
   "old": "        kill()\n        try:\n            code = proc.wait(STOP_GRACE_S)",
   "new": "        if not ok:\n            kill()\n        try:\n            code = proc.wait(STOP_GRACE_S)",
   "note": "provisioning: a helper that exits is reaped unswept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "        left = [pid for pid, s in processes(uid) if s == sid and pid != sid and pid != me]  # (not the leader itself)",
+  "new": "        left = [pid for pid, s in processes(uid) if s == sid and pid != me]  # (not the leader itself)",
+  "note": "provisioning: the session sweep waits on its own leader"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if fields[0] == b\"Z\":\n                continue\n",
+  "new": "",
+  "note": "provisioning: zombies counted as member processes"
  }
 ]

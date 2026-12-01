@@ -300,8 +300,8 @@ def stop(proc, grace=STOP_GRACE_S, uid=None, processes=None):
 
 
 def sweep_session(sid, uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
-    """SIGKILL to every process of `uid` in session `sid` until none is left (a helper's descendants that left its
-    process group); returns whether none is.  The real scan is refused for the agent's own uid, as sweep_member's."""
+    """SIGKILL to every process of `uid` in session `sid` but its leader until none is left (a helper's descendants
+    that left its process group; the leader, the helper itself, is the caller's to reap); returns whether none is.  The real scan is refused for the agent's own uid, as sweep_member's."""
     if processes is None:
         if uid == os.getuid():
             raise ProvisionError("sweep-own-uid")
@@ -309,7 +309,7 @@ def sweep_session(sid, uid, processes=None, grace=STOP_GRACE_S, clock=time.monot
     deadline = clock() + grace
     me = os.getpid()
     while True:
-        left = [pid for pid, s in processes(uid) if s == sid and pid != me]
+        left = [pid for pid, s in processes(uid) if s == sid and pid != sid and pid != me]  # (not the leader itself)
         if not left:
             return True
         if clock() >= deadline:
@@ -346,7 +346,9 @@ def sweep_member(uid, processes=None, grace=STOP_GRACE_S, clock=time.monotonic):
 
 
 def member_processes(uid, proc_root="/proc"):
-    """(pid, session id) of every process any of whose uids (real, effective, saved, filesystem) is `uid`."""
+    """(pid, session id) of every live process any of whose uids (real, effective, saved, filesystem) is `uid`.  A
+    zombie is left out: it runs nothing and holds no file, and an unreaped one (a helper or the daemon between its
+    kill and its reap, on purpose) would otherwise keep a sweep waiting its whole grace."""
     out = []
     for name in os.listdir(proc_root):
         if not name.isdigit():
@@ -358,6 +360,8 @@ def member_processes(uid, proc_root="/proc"):
                 continue
             with open(os.path.join(proc_root, name, "stat"), "rb") as f:
                 fields = f.read().rsplit(b")", 1)[1].split()
+            if fields[0] == b"Z":
+                continue
             out.append((int(name), int(fields[3])))  # (after the name: state, ppid, pgrp, session)
         except (OSError, IndexError, ValueError):
             continue  # (gone meanwhile)

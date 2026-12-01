@@ -620,6 +620,21 @@ class TestLifecycleEdges(Base):
             P.drain(self.member, self.provision()[0], 0, switch=False, sagebrush=self.sagebrush, grace=1, processes=fake)
         self.assertEqual(seen, [(4242, os.getuid(), fake)] * 2)  # (status's and drain's helpers, the member's scan)
 
+    def test_the_session_sweep_spares_its_unreaped_leader(self):
+        """SEC #155 H2: the leader (pid == sid) is the caller's to reap; the sweep kills only the escaped descendant
+        and returns as soon as that one is gone, not after its whole grace."""
+        scans, kills = [], []
+
+        def fake_scan(uid):
+            scans.append(uid)
+            return [(77, 77), (1001, 77)] if len(scans) == 1 else [(77, 77)]
+        started = time.monotonic()
+        with mock.patch.object(P.os, "kill", lambda pid, sig: kills.append((pid, sig))):
+            self.assertTrue(P.sweep_session(77, 4321, fake_scan, grace=5))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(kills, [(1001, signal.SIGKILL)])
+        self.assertEqual(len(scans), 2)
+
     def test_the_session_sweep_kills_only_that_session(self):
         scans, kills = [], []
 
@@ -773,6 +788,11 @@ class TestNoOtherMemberProcess(Base):
         proc(12, (0, 0, 0, 1001), 12, name="a) b")  # (filesystem uid, and a name with ") " in it)
         proc(13, (0, 0, 0, 0), 13)
         proc(14, (10010, 10010, 10010, 10010), 14)  # (not a prefix match)
+        os.makedirs(os.path.join(root, "16"))  # (a zombie of the uid: left out)
+        with open(os.path.join(root, "16", "status"), "w") as f:
+            f.write("Name:\tz\nUid:\t1001\t1001\t1001\t1001\n")
+        with open(os.path.join(root, "16", "stat"), "w") as f:
+            f.write("16 (z) Z 1 16 16 0 -1\n")
         os.makedirs(os.path.join(root, "15"))  # (gone meanwhile: no files)
         os.makedirs(os.path.join(root, "self"))
         self.assertEqual(sorted(P.member_processes(1001, root)), [(10, 10), (11, 11), (12, 12)])
