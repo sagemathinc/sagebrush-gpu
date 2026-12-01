@@ -162,7 +162,7 @@ test("an agent that exits on its own takes its group's remnants with it, and not
   lone.emit("exit", 3, null);
   withTerminal.exited = true;
   withTerminal.emit("exit", 0, null);
-  await machines.stopAll();
+  for (let i = 0; i < 100 && machines.running().length > 0; i++) await sleep(20); // (no stop asked for: the exit alone)
   assert.deepEqual(lone.signals, []); // (its group was already gone: its id is never signalled again)
   assert.deepEqual(withTerminal.signals, ["SIGTERM", "SIGKILL"]);
   assert.deepEqual(machines.running(), []);
