@@ -3931,8 +3931,8 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "setTimeout(() => signal(pid, \"SIGKILL\"), graceMs)",
-  "new": "setTimeout(() => {}, graceMs)",
+  "old": "        signal(pid, \"SIGKILL\");\n",
+  "new": "        void 0;\n",
   "note": "local machine: no SIGKILL after the grace"
  },
  {
@@ -3949,14 +3949,14 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "    if (running.has(pod.providerMachineId)) {\n",
+  "old": "    if (running.has(id)) {\n",
   "new": "    if (false) {\n",
   "note": "local machine: a second create replaces the first"
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "      if (child.pid === undefined && running.get",
-  "new": "      if (false && running.get",
+  "old": "      if (child.pid === undefined) m.finish();",
+  "new": "      void 0;",
   "note": "local machine: a child that failed to start stays tracked"
  },
  {
@@ -3973,8 +3973,8 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;",
-  "new": "  if (!Number.isInteger(pid)) return;",
+  "old": "  return Number.isInteger(pid) && pid > 1 && pid !== process.pid;",
+  "new": "  return Number.isInteger(pid);",
   "note": "local machine: group 0, 1 or our own signalled"
  },
  {
@@ -4006,5 +4006,35 @@
   "old": "    except (ValueError, TypeError):  # (a malformed bracketed host, a non-string)\n        return False\n",
   "new": "    except ZeroDivisionError:\n        return False\n",
   "note": "local machine: a malformed URL raises"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      if (gone()) return m.finish();",
+  "new": "      if (m.leaderExited) return m.finish();",
+  "note": "local machine: a stop ends at the agent's exit while its group lives"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      void stop(m); // (whatever of its group is left goes too: its terminals don't outlive it)",
+  "new": "      void 0;",
+  "note": "local machine: an agent's own exit leaves its group's remnants"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    if (gone()) {\n      m.finish();\n      return m.done;\n    }\n",
+  "new": "",
+  "note": "local machine: a gone group signalled again"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    process.kill(-pid, 0);\n    return true;",
+  "new": "    return true;",
+  "note": "local machine: the group probe always says alive"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  } catch {\n    return false;\n  }\n}\n\nconst POLL_MS",
+  "new": "  } catch {\n    return true;\n  }\n}\n\nconst POLL_MS",
+  "note": "local machine: a gone group probed as alive"
  }
 ]

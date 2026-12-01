@@ -3,7 +3,7 @@
 // heartbeats, answers commands and serves real terminals through the relay: the agent's own code, run by
 // sbgpu_agent/local.py, which talks only to a loopback control plane.  A terminated pod's process is stopped
 // (SIGTERM, then SIGKILL after the grace, each to the machine's own process group, so its terminals go with it) and
-// stays tracked until it exits.  Never deploy it.
+// stays tracked until the agent has exited and its group is gone.  Never deploy it.
 //
 //   const machines = localMachines({ controlUrl: process.env.MOCK_CONTROL_URL! });
 //   mockProviders({ ..., onCreate: machines.onCreate, onTerminate: machines.onTerminate });
@@ -29,20 +29,41 @@ export interface LocalMachineOptions {
   log?: (podId: string, line: string) => void;
   /** Starts a process (tests pass a fake; default node's spawn). */
   spawn?: typeof spawn;
-  /** Signals a machine's process group (tests pass a fake; default process.kill(-pid)). */
+  /** Signals a machine's process group (tests pass a fake; default killGroup). */
   killGroup?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Whether a machine's process group still has a member (tests pass a fake; default groupAlive). */
+  groupAlive?: (pid: number) => boolean;
 }
 
 const LOCAL_PY = fileURLToPath(new URL("../../agent/sbgpu-agent/sbgpu_agent/local.py", import.meta.url));
-/** The machine's own group only: never 0, -1 or this process's group (a pid that isn't a started child's is skipped). */
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+/** A pid whose group a machine may be signalled through: never 0, 1 or this process's own. */
+function ownGroup(pid: number): boolean {
+  return Number.isInteger(pid) && pid > 1 && pid !== process.pid;
+}
+
+/** Signals the machine's process group (an unsafe pid is skipped; ESRCH means the group is already gone). */
+export function killGroup(pid: number, signal: NodeJS.Signals): void {
+  if (!ownGroup(pid)) return;
   try {
     process.kill(-pid, signal);
   } catch {
-    // (ESRCH: the group is already gone)
+    // (ESRCH)
   }
 }
+
+/** Whether the machine's process group still has a member (signal 0 sends nothing).  EPERM is "gone" too: the group
+ * id is no longer ours. */
+export function groupAlive(pid: number): boolean {
+  if (!ownGroup(pid)) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const POLL_MS = 50;
 
 const PIN_RE = /\bSBGPU_AGENT_SHA256='([0-9a-f]{64})'/;
 
@@ -55,78 +76,106 @@ export function launchPin(launcher: readonly string[]): string | null {
   return null;
 }
 
+interface Machine {
+  id: string;
+  child: ChildProcess;
+  leaderExited: boolean;
+  stopping: boolean;
+  finished: boolean;
+  done: Promise<void>;
+  finish: () => void;
+}
+
 export function localMachines(opts: LocalMachineOptions) {
-  const running = new Map<string, ChildProcess>();
+  const running = new Map<string, Machine>();
   const log = opts.log ?? ((id, line) => process.stderr.write(`[machine ${id}] ${line}\n`));
   const graceMs = opts.graceMs ?? 5000;
   const start = opts.spawn ?? spawn;
   const signal = opts.killGroup ?? killGroup;
-  const exited = new Map<ChildProcess, Promise<void>>();
+  const alive = opts.groupAlive ?? groupAlive;
 
   function onCreate(pod: LocalPodEvent): void {
+    const id = pod.providerMachineId;
     const pin = launchPin(pod.spec.launcher);
     if (!pin) {
-      log(pod.providerMachineId, "no agent pin in the launcher; not started");
+      log(id, "no agent pin in the launcher; not started");
       return;
     }
-    if (running.has(pod.providerMachineId)) {
-      log(pod.providerMachineId, "already running; not started again"); // (the first stays tracked and stoppable)
+    if (running.has(id)) {
+      log(id, "already running; not started again"); // (the first stays tracked and stoppable)
       return;
     }
-    const child = start(opts.python ?? "python3", ["-I", "-S", LOCAL_PY, opts.controlUrl, pod.providerMachineId, pin], {
+    const child = start(opts.python ?? "python3", ["-I", "-S", LOCAL_PY, opts.controlUrl, id, pin], {
       cwd: opts.cwd ?? process.cwd(),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true, // (its own process group: the agent and every terminal it starts)
     });
-    running.set(pod.providerMachineId, child);
-    exited.set(child, new Promise((resolve) => child.once("exit", () => resolve())));
+    let finish!: () => void;
+    const m: Machine = { id, child, leaderExited: false, stopping: false, finished: false,
+      done: new Promise<void>((resolve) => (finish = resolve)), finish: () => {} };
+    m.finish = () => {
+      if (m.finished) return;
+      m.finished = true;
+      if (running.get(id) === m) running.delete(id);
+      finish();
+    };
+    running.set(id, m);
     child.on("error", (err: NodeJS.ErrnoException) => {
-      // (a child that never started is forgotten; one that did stays tracked until its exit)
-      if (child.pid === undefined && running.get(pod.providerMachineId) === child) {
-        running.delete(pod.providerMachineId);
-        exited.delete(child);
-      }
-      log(pod.providerMachineId, `process error ${String(err.code ?? err.name).slice(0, 40)}`);
+      log(id, `process error ${String(err.code ?? err.name).slice(0, 40)}`);
+      if (child.pid === undefined) m.finish(); // (it never started: nothing to stop, and no exit will come)
     });
     child.stdin!.on("error", () => {}); // (EPIPE from a child that already exited: its exit is what gets logged)
     child.stdin!.end(pod.spec.bootToken + "\n"); // (stdin only: never argv or the environment)
     for (const stream of [child.stdout!, child.stderr!]) {
       stream.setEncoding("utf8");
       stream.on("data", (d: string) => {
-        for (const line of d.split("\n")) if (line) log(pod.providerMachineId, line);
+        for (const line of d.split("\n")) if (line) log(id, line);
       });
     }
-    child.on("exit", (code, signal) => {
-      if (running.get(pod.providerMachineId) === child) running.delete(pod.providerMachineId);
-      exited.delete(child);
-      log(pod.providerMachineId, `exited ${signal ?? code}`);
+    child.on("exit", (code, sig) => {
+      m.leaderExited = true;
+      log(id, `exited ${sig ?? code}`);
+      void stop(m); // (whatever of its group is left goes too: its terminals don't outlive it)
     });
   }
 
-  const stopping = new Set<ChildProcess>();
-
-  /** SIGTERM, then SIGKILL if it hasn't exited after the grace; resolves at its exit. */
-  function stop(child: ChildProcess): Promise<void> {
-    const done = exited.get(child) ?? Promise.resolve();
-    if (stopping.has(child)) return done;
-    stopping.add(child);
-    const pid = child.pid;
-    if (pid === undefined) return done;
+  /** SIGTERM to the machine's group, then SIGKILL to what is left of it after the grace; resolves when the agent has
+   * exited and its group is gone.  After the agent's exit the group is signalled only while it is seen alive, so a
+   * reused group id is never signalled. */
+  function stop(m: Machine): Promise<void> {
+    if (m.stopping || m.finished) return m.done;
+    m.stopping = true;
+    const pid = m.child.pid;
+    if (pid === undefined) return m.done; // (settled by its spawn error)
+    const gone = () => m.leaderExited && !alive(pid);
+    if (gone()) {
+      m.finish();
+      return m.done;
+    }
     signal(pid, "SIGTERM");
-    const timer = setTimeout(() => signal(pid, "SIGKILL"), graceMs);
-    void done.then(() => {
-      clearTimeout(timer);
-      stopping.delete(child);
-    });
-    return done;
+    const deadline = Date.now() + graceMs;
+    let killed = false;
+    const tick = () => {
+      if (gone()) return m.finish();
+      if (!killed && Date.now() >= deadline) {
+        killed = true;
+        signal(pid, "SIGKILL");
+      } else if (killed && Date.now() >= deadline + graceMs) {
+        log(m.id, "its process group outlived SIGKILL; no longer waited for");
+        return m.finish();
+      }
+      setTimeout(tick, POLL_MS);
+    };
+    setTimeout(tick, POLL_MS);
+    return m.done;
   }
 
   function onTerminate(pod: LocalPodEvent): Promise<void> {
-    const child = running.get(pod.providerMachineId);
-    return child ? stop(child) : Promise.resolve();
+    const m = running.get(pod.providerMachineId);
+    return m ? stop(m) : Promise.resolve();
   }
 
-  /** Every running machine stopped, the same way; resolves when all have exited (for the runner's own exit). */
+  /** Every running machine stopped, the same way; resolves when all are gone (for the runner's own exit). */
   async function stopAll(): Promise<void> {
     await Promise.all([...running.values()].map(stop));
   }

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
-import { launchPin, localMachines } from "./local-machine.ts";
+import { groupAlive, killGroup, launchPin, localMachines } from "./local-machine.ts";
 
 const TOKEN = "A".repeat(20) + "b-_" + "9".repeat(20);
 const PIN = "c".repeat(64);
@@ -74,23 +74,36 @@ test("a launcher without a pin starts nothing", () => {
 // (pids past Linux's pid_max, so even a mutant that bypasses the fake kill signals no process)
 let nextPid = 2 ** 30;
 const fakeChildren = new Map<number, FakeChild>();
+const POD = { provider: "runpod", spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A machine's process group: the agent (the leader), and optionally a terminal that ignores SIGTERM. */
 class FakeChild extends EventEmitter {
   pid: number | undefined = nextPid++;
   signals: string[] = [];
   stdin = new PassThrough();
   stdout = new PassThrough();
   stderr = new PassThrough();
+  exited = false;
   readonly ignoresTerm: boolean;
-  constructor(ignoresTerm = false) {
+  member: boolean; // (a terminal of the group, alive until SIGKILL)
+  constructor(ignoresTerm = false, member = false) {
     super();
     this.ignoresTerm = ignoresTerm;
+    this.member = member;
     fakeChildren.set(this.pid!, this);
   }
   kill(signal: string): boolean {
     this.signals.push(signal);
-    if (signal === "SIGKILL" || !this.ignoresTerm) setImmediate(() => this.emit("exit", null, signal));
+    if (signal === "SIGKILL") this.member = false;
+    if (!this.exited && (signal === "SIGKILL" || !this.ignoresTerm)) {
+      this.exited = true;
+      setImmediate(() => this.emit("exit", null, signal));
+    }
     return true;
+  }
+  alive(): boolean {
+    return !this.exited || this.member;
   }
 }
 
@@ -104,9 +117,9 @@ function fakes(...children: FakeChild[]) {
   }) as never;
   const machines = localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 50, log: (id, l) => lines.push(`${id} ${l}`), spawn,
     killGroup: (pid, signal) => void fakeChildren.get(pid)?.kill(signal),
+    groupAlive: (pid) => fakeChildren.get(pid)?.alive() ?? false,
   });
-  const create = (id: string) =>
-    machines.onCreate({ provider: "runpod", providerMachineId: id, spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } });
+  const create = (id: string) => machines.onCreate({ ...POD, providerMachineId: id });
   return { machines, lines, started, create };
 }
 
@@ -114,12 +127,43 @@ test("terminate: SIGKILL after the grace for a child that ignores SIGTERM, track
   const child = new FakeChild(true);
   const { machines, create } = fakes(child);
   create("p1");
-  const done = machines.onTerminate({ provider: "runpod", providerMachineId: "p1", spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } });
-  await new Promise((r) => setTimeout(r, 10));
+  const done = machines.onTerminate({ ...POD, providerMachineId: "p1" });
+  await sleep(10);
   assert.deepEqual(child.signals, ["SIGTERM"]);
   assert.deepEqual(machines.running(), ["p1"]);
   await done;
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
+  assert.deepEqual(machines.running(), []);
+});
+
+test("terminate: the agent's quick exit doesn't end the stop while its group lives; SIGKILL reaches the rest", async () => {
+  const child = new FakeChild(false, true); // (SEC H1: the agent exits on SIGTERM, a terminal of its group doesn't)
+  const { machines, create } = fakes(child);
+  create("p1");
+  let settled = false;
+  const done = machines.onTerminate({ ...POD, providerMachineId: "p1" }).then(() => (settled = true));
+  await sleep(20);
+  assert.ok(child.exited && !settled);
+  assert.deepEqual(machines.running(), ["p1"]);
+  await done;
+  assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
+  assert.ok(!child.alive());
+  assert.deepEqual(machines.running(), []);
+});
+
+test("an agent that exits on its own takes its group's remnants with it, and nothing is signalled once it's gone", async () => {
+  const lone = new FakeChild();
+  const withTerminal = new FakeChild(false, true);
+  const { machines, create } = fakes(lone, withTerminal);
+  create("p1");
+  create("p2");
+  lone.exited = true;
+  lone.emit("exit", 3, null);
+  withTerminal.exited = true;
+  withTerminal.emit("exit", 0, null);
+  await machines.stopAll();
+  assert.deepEqual(lone.signals, []); // (its group was already gone: its id is never signalled again)
+  assert.deepEqual(withTerminal.signals, ["SIGTERM", "SIGKILL"]);
   assert.deepEqual(machines.running(), []);
 });
 
@@ -130,7 +174,7 @@ test("stopAll stops every machine the same way and resolves when all have exited
   create("p1");
   create("p2");
   const done = machines.stopAll();
-  await new Promise((r) => setTimeout(r, 10));
+  await sleep(20);
   assert.deepEqual(machines.running(), ["p2"]);
   await done;
   assert.deepEqual(quick.signals, ["SIGTERM"]);
@@ -161,23 +205,47 @@ test("a child that fails to start is forgotten and logged; a stdin error is abso
   assert.ok(lines.includes("p1 process error ENOENT"), lines.join("|"));
 });
 
-test("the default signals the group: never 0, 1 or this process", () => {
+test("a stop raced with a failed spawn settles at its error", async () => {
+  const broken = new FakeChild();
+  broken.pid = undefined; // (SEC H2: no pid yet, and the error comes after stopAll began)
+  const { machines, create } = fakes(broken);
+  create("p1");
+  let settled = false;
+  const done = machines.stopAll().then(() => (settled = true));
+  await sleep(20);
+  assert.ok(!settled);
+  broken.emit("error", Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" }));
+  await done;
+  assert.deepEqual(broken.signals, []);
+  assert.deepEqual(machines.running(), []);
+});
+
+test("the defaults: the group only, never 0, 1 or this process; signal 0 to probe it", () => {
   const sent: [number, NodeJS.Signals | number | undefined][] = [];
   const real = process.kill;
-  process.kill = ((pid: number, sig?: NodeJS.Signals | number) => (sent.push([pid, sig]), true)) as typeof process.kill;
+  let answer: "yes" | "ESRCH" | "EPERM" = "yes";
+  process.kill = ((pid: number, sig?: NodeJS.Signals | number) => {
+    sent.push([pid, sig]);
+    if (answer !== "yes") throw Object.assign(new Error(answer), { code: answer });
+    return true;
+  }) as typeof process.kill;
+  const big = 2 ** 30 + 999;
+  const alive: boolean[] = [];
   try {
-    const spawn = ((..._a: unknown[]) => new FakeChild()) as never;
-    for (const pid of [0, 1, process.pid, 2 ** 30 + 999]) {
-      const machines = localMachines({ controlUrl: "http://127.0.0.1:1", log: () => {}, spawn });
-      machines.onCreate({ provider: "runpod", providerMachineId: "p", spec: { machineId: "m", incarnation: 1, bootToken: TOKEN, launcher: LAUNCHER } });
-      const [child] = [...fakeChildren.values()].slice(-1);
-      fakeChildren.delete(child!.pid!);
-      child!.pid = pid;
-      void machines.stopAll();
-      child!.emit("exit", null, "SIGTERM");
+    for (const pid of [0, 1, process.pid, -5, 1.5]) {
+      killGroup(pid, "SIGKILL");
+      alive.push(groupAlive(pid));
     }
+    killGroup(big, "SIGTERM");
+    alive.push(groupAlive(big));
+    answer = "ESRCH";
+    killGroup(big, "SIGKILL"); // (a gone group: no throw)
+    alive.push(groupAlive(big));
+    answer = "EPERM";
+    alive.push(groupAlive(big));
   } finally {
     process.kill = real;
   }
-  assert.deepEqual(sent, [[-(2 ** 30 + 999), "SIGTERM"]]);
+  assert.deepEqual(sent, [[-big, "SIGTERM"], [-big, 0], [-big, "SIGKILL"], [-big, 0], [-big, 0]]);
+  assert.deepEqual(alive, [false, false, false, false, false, true, false, false]);
 });
