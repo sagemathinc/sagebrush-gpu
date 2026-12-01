@@ -313,6 +313,20 @@ sections are rewritten as the data plane's PRs land. What's built so far:
   make them. A listing is only of `b/` or `s/`, and a listed key outside them is refused. There is no delete.
 - **The failures** are save-status's fixed words: `credentials`, `network`, `conflict` (a failed `If-Match` or
   `If-None-Match`), `too-large` and `unreadable`.
+- **The snapshot format** (`sbgpu_agent/snapshot.py`):
+  - blobs `b/<sha256>`, one chunk of at most 32 MiB each, checked against their hash on every read, and deduplicated only within the member's own prefix;
+  - an immutable manifest `s/<snapshot id>.json`, written once (`If-None-Match: *`);
+  - `HEAD` moved last, with `If-Match` on the ETag it had when the save began (or `If-None-Match` for a first save). A second writer gets `conflict`, and its snapshot is not live.
+
+  A manifest read back is untrusted (SEC S2), so `parse_manifest` refuses anything not exactly the format, before anything is fetched or written:
+  - every path must be relative, normalized and strict UTF-8: no `..`, no absolute path, no NUL, no backslash, no empty or `.` component, no duplicate, nothing under a listed file or link (link targets strict UTF-8 too);
+  - no key twice in any object, and `createdAt` in ASCII digits;
+  - modes are permission bits only;
+  - every hash must be 64 lowercase hex, and every file's chunk count must fit its size;
+  - entries, bytes and the manifest itself must be within the caps;
+  - the totals must add up, and the manifest must carry the id it was fetched under.
+
+  `build_manifest` checks its own output the same way, and `commit` parses the bytes before writing anything, so a save never writes what a restore would refuse.
 - **The stub** (`sbgpu_agent/s3stub.py`), for tests and local mode only:
   - in tests it checks every signature, the payload's sha256 and the credential's scope;
   - in local mode (control's `mockStorage`) it accepts any signed request, on `python3 -I -S .../s3stub.py --port 9000`.

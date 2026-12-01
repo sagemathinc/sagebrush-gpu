@@ -4144,5 +4144,155 @@
   "old": " or service != s3.SERVICE or \\\n                region != s3.REGION:",
   "new": ":",
   "note": "storage: the stub takes any service and region"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        if part in (\"\", \".\", \"..\"):  # (\"\" also refuses an absolute path, a trailing \"/\" and \"//\")\n",
+  "new": "        if part in (\"\", \".\"):  # (\"\" also refuses an absolute path, a trailing \"/\" and \"//\")\n",
+  "note": "snapshot: a .. component accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if not isinstance(path, str) or not path or \"\\x00\" in path or \"\\\\\" in path:",
+  "new": "    if not isinstance(path, str) or not path:",
+  "note": "snapshot: a NUL or backslash in a path accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "                raise ManifestError(\"a path under a file or a link\")",
+  "new": "                pass",
+  "note": "snapshot: a path under a file or a link accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        if e[\"path\"] in seen:\n            raise ManifestError(\"a path listed twice\")\n",
+  "new": "",
+  "note": "snapshot: a duplicate path accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        if not isinstance(chunks, list) or len(chunks) != chunk_count(size):",
+  "new": "        if not isinstance(chunks, list):",
+  "note": "snapshot: a chunk list that doesn't fit its size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "            if not isinstance(c, str) or not SHA_RE.match(c):",
+  "new": "            if not isinstance(c, str):",
+  "note": "snapshot: a malformed chunk hash accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "MODE_MASK = 0o777",
+  "new": "MODE_MASK = 0o7777",
+  "note": "snapshot: setuid modes kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if m[\"snapshotId\"] != snapshot_id or not isinstance(snapshot_id, str) or not SNAPSHOT_RE.match(snapshot_id):",
+  "new": "    if not isinstance(snapshot_id, str) or not SNAPSHOT_RE.match(snapshot_id):",
+  "note": "snapshot: a manifest under another name accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if len(m[\"dirs\"]) + len(m[\"files\"]) + len(m[\"links\"]) > FILES_MAX:",
+  "new": "    if len(m[\"files\"]) > FILES_MAX:",
+  "note": "snapshot: the entry cap counts only files"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if total > TOTAL_MAX:\n        raise ManifestError(\"more bytes than the cap\")\n",
+  "new": "",
+  "note": "snapshot: the byte cap not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if t[\"files\"] != len(files) or t[\"bytes\"] != total",
+  "new": "    if t[\"files\"] != len(files)",
+  "note": "snapshot: totals' bytes not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if not isinstance(data, (bytes, bytearray)) or len(data) > MANIFEST_MAX:",
+  "new": "    if not isinstance(data, (bytes, bytearray)):",
+  "note": "snapshot: a manifest past its size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if hashlib.sha256(data).hexdigest() != sha:\n        raise ManifestError(\"a blob that doesn't match its hash\")\n",
+  "new": "",
+  "note": "snapshot: a blob not checked against its hash"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if not SNAPSHOT_RE.match(sid):\n        raise ManifestError(\"a malformed HEAD\")\n",
+  "new": "",
+  "note": "snapshot: a malformed HEAD accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    client.put(manifest_key(snapshot_id), manifest_bytes, if_none_match=True)",
+  "new": "    client.put(manifest_key(snapshot_id), manifest_bytes)",
+  "note": "snapshot: a manifest overwritten"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    return client.put(\"HEAD\", body, if_match=head_etag)",
+  "new": "    return client.put(\"HEAD\", body)",
+  "note": "snapshot: HEAD moved without If-Match"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        return client.put(\"HEAD\", body, if_none_match=True)",
+  "new": "        return client.put(\"HEAD\", body)",
+  "note": "snapshot: a first HEAD overwrites"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if present is not None and sha in present:\n        return sha\n",
+  "new": "",
+  "note": "snapshot: a known blob uploaded again"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    parse_manifest(data, snapshot_id)\n    return data",
+  "new": "    return data",
+  "note": "snapshot: build writes what parse refuses"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if len(data) > HEAD_MAX:\n        raise ManifestError(\"a malformed HEAD\")\n",
+  "new": "",
+  "note": "snapshot: HEAD past its size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    leaves = {e[\"path\"] for e in files + links}",
+  "new": "    leaves = {e[\"path\"] for e in links}",
+  "note": "snapshot: a path under a file accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "        return len(s.encode(\"utf-8\"))",
+  "new": "        return len(s.encode(\"utf-8\", \"surrogatepass\"))",
+  "note": "snapshot: a lone surrogate accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "ISO_RE = re.compile(r\"\\A[0-9]{4}-[0-9]{2}",
+  "new": "ISO_RE = re.compile(r\"\\A\\d{4}-[0-9]{2}",
+  "note": "snapshot: a non-ASCII digit in createdAt accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    if len(d) != len(pairs):\n",
+  "new": "    if False:\n",
+  "note": "snapshot: a key twice accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/snapshot.py",
+  "old": "    parse_manifest(manifest_bytes, snapshot_id)\n    client.put(",
+  "new": "    client.put(",
+  "note": "snapshot: commit writes unparsed bytes"
  }
 ]
