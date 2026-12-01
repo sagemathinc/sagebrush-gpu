@@ -5,13 +5,16 @@
 //
 // A pod is "provisioning" from its launch until podDelayMs has passed on the clock, then "running",
 // reporting exactly what it was launched with (the image, the launcher as its command, and only the boot
-// token's variable), so control's first-running check passes as it would on a real provider. The failure
-// knobs make each error flow happen on demand: a create the provider refuses for capacity, a create whose
-// reply is lost (the pod exists; control finds it by name later), and a running pod that exits.
+// token's variable) at its offer's price, so control's first-running check passes as it would on a real
+// provider. A launch is priced from the offer table, as each adapter prices it: Vast refuses an ask above
+// the cap before creating anything, RunPod makes the pod and then refuses it by its id (price_above_cap).
+// The failure knobs make each error flow happen on demand: a create the provider refuses for capacity, a
+// create whose reply is lost (the pod exists; control finds it by name later), and a running pod that exits.
 
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
 import { ProviderError } from "./errors.ts";
 import { nameFields, specNameMatches } from "./machine-name.ts";
+import { MAX_GPU_COUNT, MAX_QUOTED_COST_PER_HOUR } from "./availability.ts";
 import { vastMachineId } from "./vast/catalog.ts";
 import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
 
@@ -25,7 +28,7 @@ export type MockFailure =
   | "no_capacity"
   /** The next create makes its pod but its reply is lost (outcome unknown). */
   | "lost_reply"
-  /** The next pod to reach running exits right after (it reads "failed"). */
+  /** The next pod to reach running (by the clock, whichever is read first) exits right after (it reads "failed"). */
   | "pod_exits";
 
 export const MOCK_FAILURES: readonly MockFailure[] = ["no_capacity", "lost_reply", "pod_exits"];
@@ -95,6 +98,8 @@ interface Pod {
   spec: LaunchSpec;
   id: string;
   createdMs: number;
+  /** The offer's price for the launch's GPU count (micro-USD per hour). */
+  costPerHour: number;
   terminated: boolean;
   /** Whether it exits once running: decided the first time it is seen running (null until then). */
   exits: boolean | null;
@@ -109,6 +114,20 @@ function hook(f: ((pod: MockPodEvent) => unknown) | undefined, pod: MockPodEvent
   } catch {
     // (a hook's failure is the caller's; the provider's outcome stays as it was)
   }
+}
+
+/** The table's price for a GPU type at a data center and a GPU count, as the adapters list it; null when there is no such offer or its price isn't one they would quote. */
+function offerPrice(provider: MockProviderId, gpuType: string, dataCenter: string, gpuCount: number): number | null {
+  const row = OFFERS[provider].find(([g, d]) => g === gpuType && d === dataCenter);
+  if (!row) return null;
+  const total = row[3] * gpuCount;
+  return Number.isSafeInteger(total) && total <= MAX_QUOTED_COST_PER_HOUR ? total : null;
+}
+
+/** A query's GPU count as each real lister checks it (RangeError otherwise). */
+function checkCount(provider: MockProviderId, gpuCount: number): void {
+  if (provider === "runpod" && (!Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > MAX_GPU_COUNT)) throw new RangeError(`gpuCount must be a whole number from 1 to ${MAX_GPU_COUNT}`);
+  if (!Number.isInteger(gpuCount) || gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
 }
 
 /** A copy of a launch spec (its launcher too), frozen: what the pod keeps, and what each hook gets (no hook can change it). */
@@ -139,11 +158,19 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     return true;
   };
 
-  const statusOf = (provider: MockProviderId, pod: Pod): ProviderMachineStatus => {
-    const now = clock();
+  /**
+   * Decides "pod_exits" for every pod that has reached running by `now`, in the order they reached it
+   * (then provider, then id): run before every call, so which pod exits never depends on which is read first.
+   */
+  const settle = (now: number): void => {
+    const due: Array<[MockProviderId, Pod]> = [];
+    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null && now >= pod.createdMs + podDelayMs) due.push([p, pod]);
+    due.sort(([pa, a], [pb, b]) => a.createdMs - b.createdMs || pa.localeCompare(pb) || a.id.localeCompare(b.id));
+    for (const [p, pod] of due) pod.exits = take("pod_exits", p);
+  };
+
+  const statusOf = (provider: MockProviderId, pod: Pod, now: number): ProviderMachineStatus => {
     const running = now >= pod.createdMs + podDelayMs;
-    // ("pod_exits" is for the next pod to reach running, whichever it is)
-    if (running && !pod.terminated && pod.exits === null) pod.exits = take("pod_exits", provider);
     const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
     return {
       provider,
@@ -161,7 +188,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       command: [...pod.spec.launcher],
       envNames: [BOOT_TOKEN_ENV],
       unexpectedSettings: [],
-      providerCostPerHour: pod.spec.maxProviderCostPerHour,
+      providerCostPerHour: pod.costPerHour,
       observedAt: new Date(now).toISOString(),
     };
   };
@@ -170,24 +197,37 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     const mine = () => pods.get(provider)!;
     return {
       async launch(spec) {
+        const now = clock();
+        settle(now);
         if (!specNameMatches(spec)) throw new ProviderError(provider as ProviderId, "invalid_request", "the launch's name isn't this machine's");
         if (provider === "vast" && vastMachineId(spec.dataCenter) === null) throw new ProviderError("vast", "invalid_request", "Vast: not a Vast machine id");
         if (take("no_capacity", provider)) throw new ProviderError(provider as ProviderId, "no_capacity", "no instances available (mock)");
+        const cost = offerPrice(provider, spec.gpuType, spec.dataCenter, spec.gpuCount);
+        if (cost === null) throw new ProviderError(provider as ProviderId, "no_capacity", "no such offer (mock)");
+        if (provider === "vast" && cost > spec.maxProviderCostPerHour) throw new ProviderError("vast", "unplaceable", "Vast: the offer is above the price cap now");
         const n = counters.get(provider)! + 1;
         counters.set(provider, n);
-        const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: clock(), terminated: false, exits: null };
+        const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: now, costPerHour: cost, terminated: false, exits: null };
         mine().set(pod.id, pod);
+        // (this create's own outcome is decided before the hook runs: a failure the hook arms is the next create's)
+        const lost = take("lost_reply", provider);
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
-        if (take("lost_reply", provider)) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
+        if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
+        if (cost > spec.maxProviderCostPerHour) {
+          throw new ProviderError(provider as ProviderId, "price_above_cap", "launched pod does not match the spec in: providerCostPerHour", null, null, pod.id, ["providerCostPerHour"]);
+        }
         return { providerMachineId: pod.id };
       },
       async status(id) {
+        const now = clock();
+        settle(now);
         const pod = mine().get(id);
-        if (pod) return statusOf(provider, pod);
+        if (pod) return statusOf(provider, pod, now);
         // (a pod the provider doesn't know reads terminated, as the real adapters report it)
-        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, terminated: true, exits: false }), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
+        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, costPerHour: 0, terminated: true, exits: false }, now), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
       },
       async terminate(id) {
+        settle(clock());
         const pod = mine().get(id);
         if (pod && !pod.terminated) {
           pod.terminated = true;
@@ -195,25 +235,24 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         }
       },
       async listMachines() {
-        return [...mine().values()].map((p) => statusOf(provider, p));
+        const now = clock();
+        settle(now);
+        return [...mine().values()].map((p) => statusOf(provider, p, now));
       },
     };
   };
 
   const listerFor = (provider: MockProviderId) => ({
     async listOffers(query: OfferQuery): Promise<Offer[]> {
-      if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
+      checkCount(provider, query.gpuCount);
       const observedAt = new Date(clock()).toISOString();
-      return OFFERS[provider].map(([gpuType, dataCenter, country, perGpu, stock]) => ({
-        provider: provider as ProviderId,
-        gpuType,
-        gpuCount: query.gpuCount,
-        dataCenter,
-        country,
-        providerCostPerHour: perGpu * query.gpuCount,
-        stock,
-        observedAt,
-      }));
+      const offers: Offer[] = [];
+      for (const [gpuType, dataCenter, country, , stock] of OFFERS[provider]) {
+        // (a price the adapter wouldn't quote, past the safe range or control's ceiling, isn't an offer)
+        const cost = offerPrice(provider, gpuType, dataCenter, query.gpuCount);
+        if (cost !== null) offers.push({ provider: provider as ProviderId, gpuType, gpuCount: query.gpuCount, dataCenter, country, providerCostPerHour: cost, stock, observedAt });
+      }
+      return offers;
     },
   });
 
@@ -224,10 +263,16 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       if (!MOCK_FAILURES.includes(failure)) throw new RangeError(`not a mock failure: ${String(failure)}`);
       const times = f.times ?? 1;
       if (!Number.isSafeInteger(times) || times < 1) throw new RangeError("times is a count of at least 1");
+      // (pods that reached running before it was armed have had their turn)
+      settle(clock());
       pending.push({ failure, provider: f.provider ?? null, left: times });
     },
     reset,
-    pods: (provider) => [...pods.get(provider)!.values()].map((p) => statusOf(provider, p)),
+    pods: (provider) => {
+      const now = clock();
+      settle(now);
+      return [...pods.get(provider)!.values()].map((p) => statusOf(provider, p, now));
+    },
   };
 }
 

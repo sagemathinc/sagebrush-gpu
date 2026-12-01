@@ -5539,14 +5539,14 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        mine().set(pod.id, pod);\n        hook(o.onCreate",
-  "new": "        hook(o.onCreate",
+  "old": "        mine().set(pod.id, pod);\n        // (this create's",
+  "new": "        // (this create's",
   "note": "a lost reply's pod isn't kept"
  },
  {
   "file": "src/mock.ts",
-  "old": "        providerCostPerHour: perGpu * query.gpuCount,",
-  "new": "        providerCostPerHour: perGpu,",
+  "old": "  const total = row[3] * gpuCount;",
+  "new": "  const total = row[3];",
   "note": "an offer's price ignores the GPU count"
  },
  {
@@ -5581,8 +5581,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "    if (running && !pod.terminated && pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
-  "new": "    if (pod.exits === null) pod.exits = take(\"pod_exits\", provider);",
+  "old": "pod.exits === null && now >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null) due.push",
   "note": "pod_exits taken by a pod that isn't running yet"
  },
  {
@@ -5599,7 +5599,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "      if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError(\"gpuCount must be a positive integer\");\n",
+  "old": "      checkCount(provider, query.gpuCount);\n",
   "new": "",
   "note": "an invalid GPU count lists offers"
  },
@@ -5614,5 +5614,65 @@
   "old": "[\"RTX-3090\", \"machine-4242\"",
   "new": "[\"RTX-3090\", \"Quebec, CA\"",
   "note": "a Vast offer outside the adapter's data-center form"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const [p, pod] of due) pod.exits = take(\"pod_exits\", p);",
+  "new": "    for (const [p, pod] of due.reverse()) pod.exits = take(\"pod_exits\", p);",
+  "note": "pods settle in the wrong order"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      settle(clock());\n      pending.push",
+  "new": "      pending.push",
+  "note": "arming doesn't settle the pods already running"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        const lost = take(\"lost_reply\", provider);\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        if (lost)",
+  "new": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        const lost = take(\"lost_reply\", provider);\n        if (lost)",
+  "note": "the hook's armed failure is this create's"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour) throw",
+  "new": "        if (provider === \"vast\" && cost > spec.maxProviderCostPerHour + 1) throw",
+  "note": "Vast takes an ask just above the cap"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (cost > spec.maxProviderCostPerHour) {",
+  "new": "        if (false) {",
+  "note": "RunPod accepts a pod above the cap"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      providerCostPerHour: pod.costPerHour,",
+  "new": "      providerCostPerHour: pod.spec.maxProviderCostPerHour,",
+  "note": "the cap reported as the price"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (cost === null) throw new ProviderError(provider as ProviderId, \"no_capacity\", \"no such offer (mock)\");\n",
+  "new": "",
+  "note": "a launch with no offer is accepted"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  if (provider === \"runpod\" && (!Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > MAX_GPU_COUNT))",
+  "new": "  if (provider === \"runpod\" && (!Number.isSafeInteger(gpuCount) || gpuCount < 1))",
+  "note": "RunPod lists past 16 GPUs"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  return Number.isSafeInteger(total) && total <= MAX_QUOTED_COST_PER_HOUR ? total : null;",
+  "new": "  return total;",
+  "note": "an unquotable price is offered"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null",
+  "new": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (pod.exits === null",
+  "note": "a terminated pod takes pod_exits"
  }
 ]

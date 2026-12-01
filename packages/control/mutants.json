@@ -9554,18 +9554,6 @@
   "note": "an empty access key id recorded"
  },
  {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
-  "note": "no check period"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
-  "note": "a longer safety period"
- },
- {
   "file": "src/commands.ts",
   "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
   "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",

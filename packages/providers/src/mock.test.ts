@@ -24,7 +24,7 @@ const spec = (machineId = newId("machine"), dataCenter = "EU-SE-1"): LaunchSpec 
 });
 
 /** A spec for a Vast launch: its data center is a Vast host machine, as the Vast adapter requires. */
-const vspec = () => spec(newId("machine"), "machine-4242");
+const vspec = () => ({ ...spec(newId("machine"), "machine-4242"), gpuType: "RTX-3090" });
 
 test("a pod provisions, then runs after podDelayMs, reporting exactly what it was launched with", async () => {
   const t = { now: 1_000 };
@@ -86,11 +86,12 @@ test("failure knobs: no capacity, a lost reply (the pod exists), a pod that exit
   m.fail("lost_reply");
   await assert.rejects(m.container.runpod.launch(spec()), (e) => e instanceof ProviderError && e.kind === "outcome_unknown");
   assert.equal(m.pods("runpod").length, 3); // (the lost reply's pod exists, findable by name)
+  t.now = 10; // (the pods so far reach running before the knob is armed)
   m.fail("pod_exits", { times: 2 });
   const a = (await m.container.vast.launch(vspec())).providerMachineId;
   const b = (await m.container.vast.launch(vspec())).providerMachineId;
   const c = (await m.container.vast.launch(vspec())).providerMachineId;
-  t.now = 10;
+  t.now = 20;
   assert.deepEqual([(await m.container.vast.status(a)).state, (await m.container.vast.status(b)).state, (await m.container.vast.status(c)).state], ["failed", "failed", "running"]);
   assert.throws(() => m.fail("nope" as never), RangeError);
   assert.throws(() => m.fail("no_capacity", { times: 0 }), RangeError);
@@ -186,4 +187,95 @@ test("Codex HOLD (#152): an invalid GPU count is refused as the real listers ref
   }
   const gone = await m.container.vast.status("mock-vast-9999");
   assert.deepEqual([gone.state, gone.envNames, gone.command, gone.providerCostPerHour], ["terminated", [], [], null]);
+});
+
+test("Codex HOLD r2 (#152): which pod exits never depends on which pod is read first", async () => {
+  for (const read of ["b-first", "pods-first", "list-first"] as const) {
+    const t = { now: 0 };
+    const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+    const a = (await m.container.runpod.launch(spec())).providerMachineId; // (due at 10)
+    t.now = 5;
+    m.fail("pod_exits");
+    const b = (await m.container.runpod.launch(spec())).providerMachineId; // (due at 15)
+    t.now = 15;
+    if (read === "pods-first") m.pods("runpod");
+    if (read === "list-first") await m.container.runpod.listMachines();
+    assert.equal((await m.container.runpod.status(b)).state, "running", read);
+    assert.equal((await m.container.runpod.status(a)).state, "failed", read);
+  }
+  // a pod that reached running before the knob was armed isn't the one that exits
+  const t = { now: 0 };
+  const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+  const a = (await m.container.runpod.launch(spec())).providerMachineId;
+  t.now = 12;
+  m.fail("pod_exits");
+  const b = (await m.container.runpod.launch(spec())).providerMachineId;
+  t.now = 30;
+  assert.deepEqual([(await m.container.runpod.status(a)).state, (await m.container.runpod.status(b)).state], ["running", "failed"]);
+  // nor one terminated before it ran
+  const c = (await m.container.runpod.launch(spec())).providerMachineId;
+  m.fail("pod_exits");
+  await m.container.runpod.terminate(c);
+  const d = (await m.container.runpod.launch(spec())).providerMachineId;
+  t.now = 50;
+  assert.deepEqual([(await m.container.runpod.status(c)).state, (await m.container.runpod.status(d)).state], ["terminated", "failed"]);
+});
+
+test("Codex HOLD r2 (#152): GPU counts and prices as each real lister has them", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  for (const n of [17, 1e308]) await assert.rejects(m.listers.runpod.listOffers({ gpuCount: n }), RangeError, String(n));
+  assert.equal((await m.listers.runpod.listOffers({ gpuCount: 16 })).length, 6);
+  assert.deepEqual(await m.listers.vast.listOffers({ gpuCount: 1e308 }), [], "no price it could quote");
+  for (const n of [1, 2, 16, 1000]) {
+    for (const o of [...(await m.listers.runpod.listOffers({ gpuCount: Math.min(n, 16) })), ...(await m.listers.vast.listOffers({ gpuCount: n }))]) {
+      assert.ok(Number.isSafeInteger(o.providerCostPerHour) && o.providerCostPerHour > 0 && o.providerCostPerHour <= 1_000_000_000, `${o.dataCenter} ${n}`);
+    }
+  }
+});
+
+test("Codex HOLD r2 (#152): a launch is priced from its offer; Vast refuses an ask above the cap with no pod, RunPod refuses its pod by id", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  const v = { ...vspec(), maxProviderCostPerHour: 219_999 }; // (RTX-3090 at machine-4242: 220,000)
+  await assert.rejects(m.container.vast.launch(v), (e) => e instanceof ProviderError && e.kind === "unplaceable" && e.providerMachineId === null);
+  assert.equal(m.pods("vast").length, 0);
+  const id = (await m.container.vast.launch({ ...v, maxProviderCostPerHour: 220_000 })).providerMachineId;
+  assert.equal((await m.container.vast.status(id)).providerCostPerHour, 220_000, "its price, not the cap");
+  await assert.rejects(m.container.runpod.launch({ ...spec(), maxProviderCostPerHour: 399_999 }), (e) => e instanceof ProviderError && e.kind === "price_above_cap" && e.providerMachineId === "mock-runpod-0001");
+  assert.equal(m.pods("runpod").length, 1, "RunPod's pod exists, for the caller to end by its id");
+  const two = (await m.container.runpod.launch({ ...spec(), gpuCount: 2 })).providerMachineId; // (A40 at EU-SE-1: 400,000 a GPU)
+  assert.equal((await m.container.runpod.status(two)).providerCostPerHour, 800_000);
+  await assert.rejects(m.container.runpod.launch({ ...spec(), gpuType: "L40S" }), (e) => e instanceof ProviderError && e.kind === "no_capacity", "no such offer");
+});
+
+test("Codex HOLD r2 (#152): a failure a create hook arms is the next create's, not its own", async () => {
+  let first = true;
+  const m = mockProviders({
+    clock: () => 0,
+    onCreate: () => {
+      if (first) m.fail("lost_reply");
+      first = false;
+    },
+  });
+  assert.equal((await m.container.runpod.launch(spec())).providerMachineId, "mock-runpod-0001");
+  await assert.rejects(m.container.runpod.launch(spec()), (e) => e instanceof ProviderError && e.kind === "outcome_unknown");
+});
+
+test("Codex HOLD r2 (#152): the offer tables, exactly, and every offer launches at its own price", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  const vast = await m.listers.vast.listOffers({ gpuCount: 1 });
+  assert.deepEqual(vast.map((o) => [o.gpuType, o.dataCenter, o.providerCostPerHour]), [
+    ["RTX-3090", "machine-4242", 220_000],
+    ["RTX-4090", "machine-5150", 380_000],
+    ["L4", "machine-6011", 360_000],
+    ["A100-80GB-SXM", "machine-7337", 1_200_000],
+  ]);
+  const runpod = await m.listers.runpod.listOffers({ gpuCount: 1 });
+  assert.deepEqual(runpod.map((o) => o.dataCenter), ["EU-SE-1", "EU-RO-1", "EU-SE-1", "US-TX-3", "US-KS-2", "US-GA-1"]);
+  for (const [p, offers] of [["vast", vast], ["runpod", runpod]] as const) {
+    for (const o of offers) {
+      const s = { ...spec(newId("machine"), o.dataCenter), gpuType: o.gpuType, maxProviderCostPerHour: o.providerCostPerHour };
+      const id = (await m.container[p].launch(s)).providerMachineId;
+      assert.equal((await m.container[p].status(id)).providerCostPerHour, o.providerCostPerHour, `${p} ${o.dataCenter}`);
+    }
+  }
 });

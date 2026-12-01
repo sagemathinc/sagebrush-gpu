@@ -78,6 +78,7 @@ test("the failure knobs: no capacity abandons the launch; a lost reply leaves it
   m.fail("lost_reply");
   assert.equal(await launchContainer(env(), req(await machine())), "unknown");
   assert.equal(m.pods("runpod").length, 1);
+  w.clock.t += 5_000; // (the lost reply's pod runs first, so the knob is for the next pod to reach running)
   m.fail("pod_exits");
   const id = await machine();
   assert.equal(await launchContainer(env(), req(id)), "created");
