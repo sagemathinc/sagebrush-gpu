@@ -48,24 +48,31 @@ export async function deliverCommands(db: Db, machineId: string, incarnation: nu
 
 /**
  * "Save now" (design r1, B): queues a save for the machine's current incarnation, only while it's running
- * on an enrolled container launch, in one guarded insert. An open save for that incarnation answers it
- * again (idempotent: the first one's name stands), so a member repeating it queues nothing more. Anything
- * else (starting, saving before a stop, stopping, ended, a VM) is invalidState.
+ * on an enrolled container launch, in one guarded insert. While it still is, an open save for that
+ * incarnation answers it again (idempotent: the first one's name stands), so a member repeating it queues
+ * nothing more. Anything else (starting, saving before a stop, stopping, ended, a VM) is invalidState,
+ * whatever save is open.
  */
 export async function queueSave(db: Db, machineId: string, incarnation: number, nowMs: number, name: string | null): Promise<void> {
+  // (the machine at that incarnation, running on an enrolled container launch)
+  const eligible = `SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
+    WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;
   const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;
   const r = await db.batch([
     stmt(
       `INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, name)
-       SELECT ?, ?, ?, 'save', ?, ? WHERE EXISTS (
-         SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
-         WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled')
-         AND NOT EXISTS (${open})`,
+       SELECT ?, ?, ?, 'save', ?, ? WHERE EXISTS (${eligible}) AND NOT EXISTS (${open})`,
       newId("command"), machineId, incarnation, nowMs, name, machineId, incarnation, machineId, incarnation,
     ),
   ]);
   if (r[0]?.changes === 1) return;
-  if ((await db.all(open, [machineId, incarnation])).length > 0) return;
+  // (not queued: a repeat is answered only while the machine is still eligible and a save of that
+  // incarnation is open, or was closed since this call began, when the agent answered it meanwhile)
+  const repeat = await db.all(
+    `SELECT 1 WHERE EXISTS (${eligible}) AND EXISTS (SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND (done_ms IS NULL OR done_ms >= ?))`,
+    [machineId, incarnation, machineId, incarnation, nowMs],
+  );
+  if (repeat.length > 0) return;
   throw new HttpError("invalidState", "only a running machine can be saved now");
 }
 

@@ -611,3 +611,64 @@ test("save now: a stop marked between the read and the insert queues nothing (in
   }
   assert.deepEqual(await saves(id), []);
 });
+
+test("save now: the guard is the target machine at the incarnation read: an eligible running peer beside it, or a new incarnation enrolled between the read and the insert, queues nothing (invalidState)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  await machine(a.memberId); // (an eligible peer, running on an enrolled launch)
+  const unstarted = await machine(a.memberId, "admitted");
+  assert.equal((await save(a.cookie, unstarted)).res.status, 409, "the peer's eligibility isn't the target's");
+  assert.deepEqual(await saves(unstarted), []);
+  // (incarnation 2 enrolls between visibility and the insert)
+  const id = await machine(a.memberId);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("INSERT INTO machine_commands"))) {
+      await real.batch([
+        stmt(`UPDATE machines SET incarnation = 2, state = 'starting' WHERE id = ?`, id),
+        stmt(`INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
+              VALUES (?, 2, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`, id, H, T0, T0),
+        stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 2, 1000000, 3000)`, id),
+        stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, max_end_ms = ?, heartbeat_due_ms = ?, outcome = 'enrolled', next_ms = NULL WHERE machine_id = ? AND incarnation = 2`, `pod2-${id.slice(4, 12)}`, T0 + 1000, T0 + 3_600_000, T0 + 200_000, id),
+        stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, id),
+      ]);
+    }
+    return real.batch(ss);
+  } };
+  try {
+    assert.equal((await save(a.cookie, id)).res.status, 409);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.deepEqual(await saves(id), []);
+});
+
+test("save now: an open save answers a repeat only while the machine is still running; after a stop it's invalidState", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  assert.equal((await save(a.cookie, id, { name: "first" })).res.status, 200);
+  assert.equal((await stop(a.cookie, id)).res.status, 200);
+  const r = await save(a.cookie, id);
+  assert.deepEqual([r.res.status, (r.json as { error?: { code: string } }).error?.code], [409, "invalidState"]);
+  assert.deepEqual((await saves(id)).map((x) => [x.name, x.done_ms]), [["first", null]]);
+});
+
+test("save now: a repeat whose open save the agent closes between the skipped insert and the re-read still answers ok", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  assert.equal((await save(a.cookie, id)).res.status, 200);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    const out = await real.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO machine_commands"))) {
+      await real.batch([stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE machine_id = ? AND done_ms IS NULL`, T0, newId("snapshot"), id)]);
+    }
+    return out;
+  } };
+  try {
+    const r = await save(a.cookie, id);
+    assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  } finally {
+    w.deps.db = real;
+  }
+  assert.deepEqual((await saves(id)).map((x) => x.done_ms), [T0], "nothing more queued");
+});
