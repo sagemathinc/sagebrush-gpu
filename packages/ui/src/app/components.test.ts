@@ -280,6 +280,22 @@ test("a start that never came up says so on its card, with what it cost, and off
   assert.deepEqual([demo.backend.machines.get(id)!.m.state, demo.backend.machines.get(id)!.m.startFailure], ["starting", null]);
 });
 
+test("the two newer start failures each show their own explanation on the rendered card", async () => {
+  for (const [reason, words] of [
+    ["providerRefused", "the provider couldn't start this GPU"],
+    ["setupFailed", "its setup couldn't be completed"],
+  ] as const) {
+    const { demo, store } = await memberStore();
+    await store.start("L4");
+    demo.backend.advance(30_000);
+    demo.backend.failStart(store.machines.value[0]!.id, reason);
+    await store.refresh();
+    const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
+    assert.match(t, /1× L4 Didn't start/, reason);
+    assert.ok(t.includes(`The machine didn't start: ${words}.`), reason);
+  }
+});
+
 test("under byok the failed start shows its metered use, and says the provider bills the organization", async () => {
   const demo = seedDemo({ billingMode: "byok" });
   for (const provider of ["runpod", "hyperstack", "nebius"] as const) {
