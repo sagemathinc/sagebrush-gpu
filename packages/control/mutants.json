@@ -9645,8 +9645,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      actions,\n      expiresAt: toIso(expiresMs),",
-  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      expiresAt: toIso(expiresMs),",
+  "old": "      actions,\n      // (the earlier",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      // (the earlier",
   "note": "the answered actions not the purpose's"
  },
  {
@@ -10813,7 +10813,7 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");\n",
+  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");\n",
   "new": "",
   "note": "a final credential minted past the deadline"
  },
@@ -11131,18 +11131,6 @@
  },
  {
   "file": "src/r2.ts",
-  "old": "  if (typeof k !== \"string\" || k === \"\" || k.length > 128) return null;",
-  "new": "  if (typeof k !== \"string\" || k === \"\") return null;",
-  "note": "an over-long key id accepted"
- },
- {
-  "file": "src/r2.ts",
-  "old": "  if (typeof s !== \"string\" || s === \"\") return null;",
-  "new": "  if (typeof s !== \"string\") return null;",
-  "note": "an empty parent secret accepted"
- },
- {
-  "file": "src/r2.ts",
   "old": " || !r.prefix.endsWith(\"/\")",
   "new": "",
   "note": "a prefix without its trailing slash accepted"
@@ -11218,5 +11206,35 @@
   "old": "        sessionToken: btoa(`jwt/${jwt}`),",
   "new": "        sessionToken: btoa(jwt),",
   "note": "a session token without its jwt/ marker"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "const KEY = /^[\\x21-\\x7e]{1,128}$/;",
+  "new": "const KEY = /^[\\x20-\\x7e]{1,128}$/;",
+  "note": "a blank parent key id accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "const SECRET = /^[\\x21-\\x7e]{1,256}$/;",
+  "new": "const SECRET = /^[\\x20-\\x7e]{1,256}$/;",
+  "note": "a blank parent secret accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        expiresMs: (iat + ttlS) * 1000,\n",
+  "new": "",
+  "note": "the minter doesn't report its signed expiry"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      expiresAt: toIso(Math.min(expiresMs, cred.expiresMs ?? expiresMs)),",
+  "new": "      expiresAt: toIso(expiresMs),",
+  "note": "an answer advertising past the credential's own expiry"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");",
+  "new": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");",
+  "note": "under a second left: an internal error"
  }
 ]

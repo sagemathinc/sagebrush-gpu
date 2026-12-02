@@ -369,3 +369,28 @@ test("final: once the saving is cut short (a manager's skip, or the end of savin
   assert.notEqual(r.status, 200);
   assert.equal(minted, 0);
 });
+
+test("the answer's expiresAt is the earlier of the record's window and the credential's own expiry (a minter's signed whole-second exp); the record keeps the later", async () => {
+  const m0 = mockStorage((n) => crypto.getRandomValues(new Uint8Array(n)));
+  await setup({ ...m0, async mint(r) {
+    return { ...(await m0.mint(r)), expiresMs: Math.floor((w.clock.t + r.ttlMs) / 1000) * 1000 - 1000 };
+  } });
+  w.clock.t = T0 + 999;
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "restore" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const signed = Math.floor((T0 + 999 + STORAGE_CREDENTIAL_TTL_MS) / 1000) * 1000 - 1000;
+  assert.equal(r.json.expiresAt, new Date(signed).toISOString());
+  assert.deepEqual((await mints()).map((x) => x.expires_ms), [T0 + 999 + STORAGE_CREDENTIAL_TTL_MS], "the record covers the credential");
+});
+
+test("final: under a second left of the window is refused (invalidState), never an internal error", async () => {
+  const m = await savingAfterStop();
+  w.clock.t = T0 + 600_000 - 999;
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
+  assert.equal(minted, 0);
+  w.clock.t = T0 + 600_000 - 1000;
+  assert.equal((await ask(m.token, { incarnation: 1, purpose: "final" })).status, 200, "a second left is enough");
+});
+

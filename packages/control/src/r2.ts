@@ -36,14 +36,17 @@ export interface R2Config {
 const ACCOUNT = /^[0-9a-f]{32}$/;
 // (R2's bucket names: 3 to 63 lowercase letters, digits and hyphens, not starting or ending with a hyphen)
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+// (the parent's key id and secret: printable ASCII, no space or control character)
+const KEY = /^[\x21-\x7e]{1,128}$/;
+const SECRET = /^[\x21-\x7e]{1,256}$/;
 
 /** The config if every field is well formed, else null (no storage is wired: the route answers unavailable). */
 export function r2Config(env: { R2_ACCOUNT_ID?: unknown; R2_BUCKET?: unknown; R2_PARENT_ACCESS_KEY_ID?: unknown; R2_PARENT_SECRET_ACCESS_KEY?: unknown }): R2Config | null {
   const { R2_ACCOUNT_ID: a, R2_BUCKET: b, R2_PARENT_ACCESS_KEY_ID: k, R2_PARENT_SECRET_ACCESS_KEY: s } = env;
   if (typeof a !== "string" || !ACCOUNT.test(a)) return null;
   if (typeof b !== "string" || !BUCKET.test(b)) return null;
-  if (typeof k !== "string" || k === "" || k.length > 128) return null;
-  if (typeof s !== "string" || s === "") return null;
+  if (typeof k !== "string" || !KEY.test(k)) return null;
+  if (typeof s !== "string" || !SECRET.test(s)) return null;
   return { accountId: a, bucket: b, parentAccessKeyId: k, parentSecretAccessKey: s };
 }
 
@@ -72,6 +75,7 @@ export function r2Storage(c: R2Config, now: () => number): StorageDeps {
         .setExpirationTime(iat + ttlS)
         .sign(key);
       return {
+        expiresMs: (iat + ttlS) * 1000,
         accessKeyId: c.parentAccessKeyId,
         secretAccessKey: hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jwt))),
         sessionToken: btoa(`jwt/${jwt}`),

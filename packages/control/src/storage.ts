@@ -44,6 +44,8 @@ export interface MintedCredential {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken: string;
+  /** When the credential itself expires, if the minter knows (R2's signed exp): the answer never advertises later. */
+  expiresMs?: number;
 }
 
 export interface StorageDeps {
@@ -120,7 +122,8 @@ export const STORAGE_HANDLERS: Handlers = {
       if (!s || s.skip_save !== 0) throw refused("this stop skips the final save");
       deadlineMs = finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds);
       ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);
-      if (ttlMs <= 0) throw refused("the final save's window has passed");
+      // (a credential lives at least a second: less than that left is the window's end)
+      if (ttlMs < 1000) throw refused("the final save's window has passed");
     }
     // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
     // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
@@ -164,7 +167,8 @@ export const STORAGE_HANDLERS: Handlers = {
       prefix,
       purpose: purpose as StoragePurpose,
       actions,
-      expiresAt: toIso(expiresMs),
+      // (the earlier of the record's window and the credential's own expiry: the agent refreshes in time)
+      expiresAt: toIso(Math.min(expiresMs, cred.expiresMs ?? expiresMs)),
     };
     return json(200, out);
   },

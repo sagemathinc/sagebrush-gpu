@@ -11,11 +11,12 @@ const ENV = { R2_ACCOUNT_ID: C.accountId, R2_BUCKET: C.bucket, R2_PARENT_ACCESS_
 const T = 1_800_000_000_123;
 const PREFIX = "p/prj_00000000000000000000/m/mbr_00000000000000000000/mch_00000000000000000000/";
 
-async function open(sessionToken: string, secret = C.parentSecretAccessKey) {
+async function open(sessionToken: string, secret = C.parentSecretAccessKey, at = T) {
   const s = atob(sessionToken);
   assert.ok(s.startsWith("jwt/"), "the session token is base64 of jwt/<JWT>");
   const jwt = s.slice(4);
-  return { jwt, ...(await jwtVerify(jwt, new TextEncoder().encode(secret), { algorithms: ["HS256"] })) };
+  // (verified at the mint's own time, not the calendar's)
+  return { jwt, ...(await jwtVerify(jwt, new TextEncoder().encode(secret), { algorithms: ["HS256"], currentDate: new Date(at) })) };
 }
 const sha256 = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))), (x) => x.toString(16).padStart(2, "0")).join("");
 
@@ -25,8 +26,8 @@ test("config: all four fields, each well formed, else none (the route answers un
   for (const [k, bad] of [
     ["R2_ACCOUNT_ID", undefined], ["R2_ACCOUNT_ID", "0123456789ABCDEF0123456789ABCDEF"], ["R2_ACCOUNT_ID", "0123"], ["R2_ACCOUNT_ID", 5],
     ["R2_BUCKET", undefined], ["R2_BUCKET", "ab"], ["R2_BUCKET", "-bucket"], ["R2_BUCKET", "Bucket"], ["R2_BUCKET", "b".repeat(64)],
-    ["R2_PARENT_ACCESS_KEY_ID", undefined], ["R2_PARENT_ACCESS_KEY_ID", ""], ["R2_PARENT_ACCESS_KEY_ID", "k".repeat(129)],
-    ["R2_PARENT_SECRET_ACCESS_KEY", undefined], ["R2_PARENT_SECRET_ACCESS_KEY", ""],
+    ["R2_PARENT_ACCESS_KEY_ID", undefined], ["R2_PARENT_ACCESS_KEY_ID", ""], ["R2_PARENT_ACCESS_KEY_ID", "k".repeat(129)], ["R2_PARENT_ACCESS_KEY_ID", "   "], ["R2_PARENT_ACCESS_KEY_ID", "key id"], ["R2_PARENT_ACCESS_KEY_ID", "k\n"],
+    ["R2_PARENT_SECRET_ACCESS_KEY", undefined], ["R2_PARENT_SECRET_ACCESS_KEY", ""], ["R2_PARENT_SECRET_ACCESS_KEY", " "], ["R2_PARENT_SECRET_ACCESS_KEY", "s".repeat(257)],
   ] as const) {
     assert.equal(r2Config({ ...ENV, [k]: bad }), null, `${k}=${String(bad)}`);
   }
@@ -66,8 +67,10 @@ test("each purpose's actions exactly: a restore reads and lists; a save and a fi
 
 test("the expiry is at or before now + ttl, in whole seconds (the record's window always covers it)", async () => {
   for (const [now, ttlMs, exp] of [[T, 60_999, Math.floor(T / 1000) + 60], [1_800_000_000_999, 1_000, 1_800_000_001], [1_800_000_000_000, 3_600_000, 1_800_003_600]] as const) {
-    const { payload } = await open((await r2Storage(C, () => now).mint({ prefix: PREFIX, actions: ["get"], ttlMs })).sessionToken);
+    const cred = await r2Storage(C, () => now).mint({ prefix: PREFIX, actions: ["get"], ttlMs });
+    const { payload } = await open(cred.sessionToken, C.parentSecretAccessKey, now);
     assert.equal(payload.exp, exp, `${now} + ${ttlMs}`);
+    assert.equal(cred.expiresMs, exp * 1000, "the minter reports its signed expiry");
     assert.ok(payload.exp! * 1000 <= now + ttlMs);
   }
 });
