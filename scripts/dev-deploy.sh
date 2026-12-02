@@ -138,6 +138,7 @@ print(json.dumps([{"effect": "allow", "resources": res[s], "permission_groups": 
 ' "$PERMS" "$CLOUDFLARE_ACCOUNT_ID" "$ZONE_ID" "$USER_ID") || die "resolving the deploy token's permission groups"
   EXPIRES=$(python3 -I -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
   # (the token's value goes from cf's stdout through a pipe into this shell's memory: never a file, argument or log)
+  CLOUDFLARE_API_TOKEN=""
   MINTED=$(cfs user tokens create --name "$TOKEN_NAME" --expires-on "$EXPIRES" --policies "$POLICIES") && \
     read -r TOKEN_ID CLOUDFLARE_API_TOKEN < <(printf '%s' "$MINTED" | result | python3 -I -c 'import json,re,sys
 t=json.load(sys.stdin); i, v = t.get("id",""), t.get("value","")
