@@ -99,6 +99,32 @@ export function guardedWaitUntil(ctx: WorkerContext, log: (line: string) => void
   return (work) => ctx.waitUntil(work.catch((e: unknown) => log(backgroundFailureLine(e))));
 }
 
+/** The API's dependencies in this Worker, from its environment and config. */
+export function apiDeps(env: WorkerEnv, config: AppConfig, now: () => number, waitUntil: (work: Promise<unknown>) => void, log: (line: string) => void): Parameters<typeof createApp>[0] {
+  return {
+    db: d1Db(env.DB),
+    now,
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    config,
+    fetch: (input, init) => fetch(input, init),
+    vm: null,
+    container: (() => {
+      const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);
+      return "deps" in d ? d.deps : null;
+    })(),
+    // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
+    placement: placementDeps(config, env.RUNPOD_API_KEY, fetch, now),
+    // (row 3 wires the provider checks; until then no provider's keys are accepted)
+    credentialCheck: null,
+    // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
+    storage: null,
+    waitUntil,
+    agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
+    agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
+    alert: (line) => log(`control: alert: ${line}`),
+  };
+}
+
 export interface WorkerOptions {
   now?: () => number;
   log?: (line: string) => void;
@@ -131,30 +157,7 @@ export function createWorker(o: WorkerOptions = {}) {
       });
     }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
-      const db = d1Db(env.DB);
-      const app = createApp({
-        db,
-        now,
-        randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
-        config,
-        fetch: (input, init) => fetch(input, init),
-        vm: null,
-        container: (() => {
-          const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);
-          return "deps" in d ? d.deps : null;
-        })(),
-        // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
-        placement: placementDeps(config, env.RUNPOD_API_KEY, fetch, now),
-        // (row 3 wires the provider checks; until then no provider's keys are accepted)
-        credentialCheck: null,
-        // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
-        storage: null,
-        waitUntil: guardedWaitUntil(ctx, log),
-        agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
-        agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
-        alert: (line) => log(`control: alert: ${line}`),
-      });
-      return app.fetch(req);
+      return createApp(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log)).fetch(req);
     }
     const relay = await relayRoute(req, env);
     if (relay) return relay.status === 101 ? relay : withSecurityHeaders(relay);
