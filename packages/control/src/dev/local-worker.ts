@@ -11,13 +11,16 @@ import { BridgeProvider } from "./bridge-client.ts";
 import { localConfig } from "./local-origin.ts";
 
 /**
- * The launcher a local pod is expected to show. The mock providers report a pod's command as launched,
- * and the runner's local machines never run it: they start the fixed local agent (local.py), with the
- * control URL from the runner's own config.
+ * The launcher a local pod is expected to show, for the release's agent pin. The mock providers report a
+ * pod's command as launched, and the runner's local machines never run it: they start the fixed local
+ * agent (local.py), with the control URL from the runner's own config. Its one use is the pin, which they
+ * read from it (local-machine.ts launchPin) and which the agent presents at enroll, as a real launcher's.
  */
-export const LOCAL_LAUNCHER: readonly string[] = ["sbgpu-local-agent"];
+export function localLauncher(agentSha256: string): readonly string[] {
+  return ["sbgpu-local-agent", `SBGPU_AGENT_SHA256='${agentSha256}'`];
+}
 
-const localExpect: ExpectSource = (_config, c) => ({ image: c.image, launcher: LOCAL_LAUNCHER, bootEnv: BOOT_TOKEN_ENV });
+const localExpect: ExpectSource = (_config, c) => ({ image: c.image, launcher: localLauncher(c.agentSha256), bootEnv: BOOT_TOKEN_ENV });
 
 /** The runner passes the bridge's origin and this run's token as bindings; only this entry reads them. */
 function bridgeProvider(env: WorkerEnv): ProviderSource {

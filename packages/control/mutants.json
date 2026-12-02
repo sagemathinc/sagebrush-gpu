@@ -10972,5 +10972,11 @@
   "old": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, first, e.drift, e.commandShape, rest);",
   "new": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, null, e.drift, e.commandShape, []);",
   "note": "a bridged failure loses the machines it left behind"
+ },
+ {
+  "file": "src/dev/local-worker.ts",
+  "old": "  return [\"sbgpu-local-agent\", `SBGPU_AGENT_SHA256='${agentSha256}'`];",
+  "new": "  return [\"sbgpu-local-agent\"];",
+  "note": "the local launcher carries no agent pin (no local machine would start)"
  }
 ]

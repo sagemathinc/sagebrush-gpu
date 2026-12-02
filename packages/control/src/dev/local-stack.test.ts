@@ -19,6 +19,7 @@ import { BridgeProvider, BRIDGE_CLIENT_MARKER } from "./bridge-client.ts";
 import { MAX_BRIDGE_BODY } from "./bridge-protocol.ts";
 import { startBridge, type StartedBridge } from "./bridge-server.ts";
 import { LOCAL_ORIGIN_MARKER, localConfig, parseLoopbackOrigin } from "./local-origin.ts";
+import { localLauncher } from "./local-worker.ts";
 
 const spec = (machineId = newId("machine")): LaunchSpec => ({
   machineId,
@@ -179,6 +180,14 @@ test("L2: the bridge refuses every request that isn't the Worker's own, and a re
   assert.equal(created.length, 0, "no pod was made, so no local machine started");
   assert.equal(await raw(good), 200, "the same request, as the Worker sends it, is taken");
   assert.equal(created.length, 1);
+});
+
+test("the local launcher carries the release's agent pin, as the local machines read it and the agent presents it at enroll", () => {
+  const sha = "0123456789abcdef".repeat(4);
+  const launcher = localLauncher(sha);
+  // (local-machine.ts launchPin's pattern: one argument holding SBGPU_AGENT_SHA256='<64 hex>')
+  const pins = launcher.flatMap((a) => [.../\bSBGPU_AGENT_SHA256='([0-9a-f]{64})'/.exec(a)?.slice(1) ?? []]);
+  assert.deepEqual(pins, [sha]);
 });
 
 test("the bridge client refuses a non-loopback bridge or a malformed token before any call", () => {
