@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import unittest
+import urllib.request
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -126,42 +127,20 @@ class EnrollRetrying(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(main.NOT_READY_WAIT_S, int(m.group(1)))
 
-    def test_a_body_that_trickles_in_is_not_accepted_late(self):
-        # (Codex review at fe3cb53: the whole exchange is bounded, not each read)
-        now = [0.0]
+    def test_the_https_transport_is_under_its_watchdog(self):
+        made, Real = [], control.Watchdog
 
-        class Trickle:
-            pieces = [b"aaaa"] * 4
-            reads = 0
+        class Recorded(Real):
+            def __init__(self, *a, **k):
+                Real.__init__(self, *a, **k)
+                made.append(self)
+
+        class Answer:
+            status = 200
 
             def read(self, n):
-                Trickle.reads += 1
-                now[0] += 0.7
-                return self.pieces.pop(0) if self.pieces else b""
-        with self.assertRaises(ControlError) as e:
-            control.read_within(Trickle(), 100, 1.2, clock=lambda: now[0])
-        self.assertEqual((e.exception.status, str(e.exception)), (None, "network: deadline"))
-        self.assertEqual(Trickle.reads, 2)  # (checked before every read: no third read past the deadline)
-        now[0] = 0.0
-        quick = Trickle()
-        quick.pieces = [b"ok"]
-        self.assertEqual(control.read_within(quick, 100, 1.2, clock=lambda: now[0] * 0), b"ok")
-        late = Trickle()
-        late.pieces = [b"ab"]  # (fills the limit in one read that ends at 0.7 s, past a 0.5 s deadline)
-        now[0] = 0.0
-        with self.assertRaises(ControlError):
-            control.read_within(late, 2, 0.5, clock=lambda: now[0])
-
-    def test_the_https_transport_reads_within_its_timeout(self):
-        now = [0.0]
-
-        class Slow:
-            status = 200
-            pieces = [b"{}"] * 3
-
-            def read1(self, n):
-                now[0] += 0.7
-                return self.pieces.pop(0) if self.pieces else b""
+                made[0].fire()  # (the deadline passes while the answer is read; it ends complete, but late)
+                return b"{}"
 
             def __enter__(self):
                 return self
@@ -169,14 +148,23 @@ class EnrollRetrying(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
+        handlers = []
+
         class Opener:
             def open(self, req, timeout):
-                return Slow()
-        with unittest.mock.patch.object(control.urllib.request, "build_opener", lambda *h: Opener()):
+                return Answer()
+
+        def build_opener(*h):
+            handlers.extend(h)
+            return Opener()
+        with unittest.mock.patch.object(control, "Watchdog", Recorded), \
+                unittest.mock.patch.object(control.urllib.request, "build_opener", build_opener):
             with self.assertRaises(ControlError) as e:
-                control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 1.2,
-                                        clock=lambda: now[0])
+                control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 5)
         self.assertEqual(str(e.exception), "network: deadline")
+        self.assertEqual(len(made), 1)
+        bounded = [h for h in handlers if getattr(h, "watchdog", None) is made[0]]
+        self.assertTrue(any(isinstance(h, urllib.request.HTTPSHandler) for h in bounded), handlers)
 
     def test_the_watchdog_shuts_every_socket_at_the_deadline(self):
         import socket
@@ -190,11 +178,15 @@ class EnrollRetrying(unittest.TestCase):
             self.assertEqual(a.recv(10), b"")  # (blocked in recv until the deadline shut the socket)
         self.assertTrue(wd.fired)
         self.assertLess(time.monotonic() - start, 2)
+        c, d = socket.socketpair()
+        self.addCleanup(c.close)
+        self.addCleanup(d.close)
         late = control.Watchdog(time.monotonic() + 5)
         late.fire()
-        with unittest.mock.patch.object(control.socket, "create_connection", lambda *a, **k: b):
+        with unittest.mock.patch.object(control.socket, "create_connection", lambda *a, **k: d):
             late.create_connection(("x", 1))  # (a socket opened after the deadline is shut at once)
-        self.assertEqual(a.recv(10), b"")
+        c.settimeout(2)
+        self.assertEqual(c.recv(10), b"")
 
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)

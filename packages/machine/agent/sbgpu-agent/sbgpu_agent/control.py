@@ -79,7 +79,8 @@ def _shut(s):
 
 
 def bounded_handlers(watchdog):
-    """urllib handlers whose connections open their sockets through `watchdog` (http and https)."""
+    """urllib handlers whose connections open their sockets through `watchdog` (http and https); each carries it as
+    `.watchdog`."""
     def connection(base):
         class Conn(base):
             def __init__(self, *a, **k):
@@ -94,30 +95,16 @@ def bounded_handlers(watchdog):
     class Https(urllib.request.HTTPSHandler):
         def https_open(self, req):
             return self.do_open(connection(http.client.HTTPSConnection), req, context=self._context)
-    return Http(), Https()
-
-
-def read_within(r, limit, deadline, clock=time.monotonic):
-    """Up to `limit` bytes of a response's body, or ControlError("network: deadline") once `deadline` (on `clock`)
-    passes, checked before every read, zero-length ones included, and after the last: a body that trickles in is never
-    accepted late.  (The transports' Watchdog ends a read blocked at the deadline.)"""
-    read1 = getattr(r, "read1", None) or r.read
-    chunks, n = [], 0
-    while n < limit:
-        if deadline - clock() <= 0:
-            raise ControlError(None, "network: deadline")
-        chunk = read1(min(65536, limit - n))  # (at most one socket read: a buffered read(n) waits for all n)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        n += len(chunk)
-    if deadline - clock() <= 0:
-        raise ControlError(None, "network: deadline")
-    return b"".join(chunks)
+    handlers = Http(), Https()
+    for h in handlers:
+        h.watchdog = watchdog
+    return handlers
 
 
 def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
-    """(status, body bytes) for one request; https only, no redirects followed; bounded as a whole by `timeout`."""
+    """(status, body bytes) for one request; https only, no redirects followed; bounded as a whole by `timeout`: a
+    request the Watchdog ended, or that ended after its deadline, is ControlError("network: deadline"), and nothing it
+    returned is used."""
     if not url.startswith("https://"):
         raise ControlError(None, "the control URL must be https")
     deadline = clock() + timeout
@@ -125,9 +112,9 @@ def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
     with Watchdog(deadline, clock) as wd:
         try:
             with urllib.request.build_opener(_HttpsOnly, *bounded_handlers(wd)).open(req, timeout=timeout) as r:
-                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)
+                answer = r.status, r.read(RESPONSE_MAX + 1)
         except urllib.error.HTTPError as e:
-            answer = e.code, read_within(e, RESPONSE_MAX + 1, deadline, clock) if e.fp else b""
+            answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise ControlError(None, "network: deadline" if wd.fired else "network: %s" % type(e).__name__)
     if wd.fired:

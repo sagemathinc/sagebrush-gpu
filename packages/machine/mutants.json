@@ -4615,39 +4615,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "        if deadline - clock() <= 0:\n            raise ControlError(None, \"network: deadline\")\n        chunk",
-  "new": "        chunk",
-  "note": "enroll retry: a response read past its deadline"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "    if deadline - clock() <= 0:\n        raise ControlError(None, \"network: deadline\")\n    return b\"\".join(chunks)",
-  "new": "    return b\"\".join(chunks)",
-  "note": "enroll retry: a body completed past the deadline accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
   "old": "        self.timer.start()\n",
   "new": "        pass\n",
   "note": "enroll retry: the watchdog never fires"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "    read1 = getattr(r, \"read1\", None) or r.read",
-  "new": "    read1 = r.read",
-  "note": "enroll retry: a buffered read waits for the whole body"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)",
-  "new": "                answer = r.status, r.read(RESPONSE_MAX + 1)",
-  "note": "enroll retry: the https transport unbounded as a whole"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline)",
-  "new": "                answer = r.status, r.read(RESPONSE_MAX + 1)",
-  "note": "enroll retry: the loopback transport unbounded as a whole"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",

@@ -43,7 +43,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sbgpu_agent import eradication, main  # noqa: E402
-from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, Watchdog, bounded_handlers, read_within  # noqa: E402
+from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, Watchdog, bounded_handlers  # noqa: E402
 
 EXIT_USAGE = 2
 TOKEN_MAX = 512
@@ -86,9 +86,9 @@ def loopback_transport(method, url, headers, body, timeout):
             # (no proxy from the environment: the request goes straight to this computer)
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))
             with opener.open(req, timeout=timeout) as r:
-                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline)
+                answer = r.status, r.read(RESPONSE_MAX + 1)
         except urllib.error.HTTPError as e:
-            answer = e.code, read_within(e, RESPONSE_MAX + 1, deadline) if e.fp else b""
+            answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise ControlError(None, "network: deadline" if wd.fired else "network: %s" % type(e).__name__)
     if wd.fired:
