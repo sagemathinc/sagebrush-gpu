@@ -9,7 +9,8 @@
 # probe object and gives it back; sign-in redirects to WorkOS with our client id.
 #
 # Secrets: none is printed. The WorkOS client id is read from its secret file and compared inside Python;
-# the R2 check goes through wrangler's own Cloudflare login. Environment:
+# the D1 and R2 checks go through wrangler with the deploy token dev-deploy.sh exports (CLOUDFLARE_API_TOKEN, never
+# printed); run alone, they use whatever Cloudflare credentials wrangler finds. Environment:
 #   WRANGLER     the wrangler command (default: npx wrangler)
 #   D1_NAME      the D1 database (default: sbgpu-control)
 #   R2_BUCKET    the DEV bucket (required for the R2 check; the check FAILs if unset)
