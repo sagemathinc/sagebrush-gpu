@@ -7,6 +7,7 @@ import { runHeartbeatWatchdog } from "./heartbeat.ts";
 import { runContainerLifetime } from "./container.ts";
 import { runContainerHardStop } from "./hard-stop.ts";
 import { failStaleStarts } from "./start.ts";
+import { pruneStartCalls } from "./start-route.ts";
 
 export type { JobEnv };
 
@@ -58,4 +59,7 @@ export const containerHardStop: ScheduledJob = { name: "accrual and container ha
 /** Admitted starts whose launch intent never came (start.ts): failed after their grace, releasing their liability. */
 export const staleStarts: ScheduledJob = { name: "stale starts", run: ({ db, now }) => failStaleStarts(db, now) };
 
-export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
+/** Start-call records past their window (start-route.ts), soonest first: only the bound reads them. */
+export const pruneStartCallRecords: ScheduledJob = { name: "prune start calls", run: ({ db, now }) => pruneStartCalls(db, now, PRUNE_BATCH) };
+
+export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
