@@ -14,6 +14,7 @@ export type {
   ProviderId,
   ProviderMachineState as MachineState,
   ProviderMachineStatus,
+  SshEndpoint,
   StockLevel,
 } from "@sbgpu/api";
 
@@ -85,6 +86,8 @@ export interface AdapterInfo {
   provider: ProviderId;
   selfIdentity: SelfIdentity;
   bootDelivery: BootDelivery;
+  /** The ports its machines expose, as "port/protocol", exactly (none when absent). */
+  exposedPorts?: readonly string[];
 }
 
 /** The environment names a machine launched by this adapter must show: the token's variable, or none. */

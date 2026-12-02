@@ -3908,12 +3908,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    s.exposedPorts.length === 0 &&",
-  "new": "    true &&",
-  "note": "exposed ports accepted"
- },
- {
-  "file": "src/container.ts",
   "old": "    s.unexpectedSettings.length === 0;",
   "new": "    true;",
   "note": "unexpected settings accepted"
@@ -7587,13 +7581,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -9645,12 +9639,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      actions,\n      // (the earlier",
-  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      // (the earlier",
-  "note": "the answered actions not the purpose's"
- },
- {
-  "file": "src/storage.ts",
   "old": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://127.0.0.1:9000\",",
   "new": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://0.0.0.0:9000\",",
   "note": "local mode's endpoint not loopback"
@@ -10813,12 +10801,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");\n",
-  "new": "",
-  "note": "a final credential minted past the deadline"
- },
- {
-  "file": "src/storage.ts",
   "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
   "new": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
   "note": "the minted life not the final window"
@@ -11110,6 +11092,42 @@
   "old": "  if (!m) return \"gone\";",
   "new": "  if (!m) return \"unavailable\";",
   "note": "a launch with no machine at its incarnation read as unavailable"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&\n",
+  "new": "",
+  "note": "first running ignores ports"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&",
+  "new": "    sameList([...s.exposedPorts], [...(e.ports ?? [])]) &&",
+  "note": "first running's port order matters"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS };",
+  "new": " };",
+  "note": "the release expects no ports"
+ },
+ {
+  "file": "src/dev/local-worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS });",
+  "new": " });",
+  "note": "the local stack expects no ports from the mock pods"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      actions,\n      // (the earlier",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      // (the earlier",
+  "note": "the answered actions not the purpose's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");\n",
+  "new": "",
+  "note": "a final credential minted past the deadline"
  },
  {
   "file": "src/worker.ts",

@@ -4722,6 +4722,168 @@
   "note": "enroll retry: a non-OSError lookup failure lost in its thread"
  },
  {
+  "file": "image/Dockerfile",
+  "old": "FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+  "new": "FROM ubuntu:24.04",
+  "note": "image: base not pinned by digest"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r",
+  "new": "pip install --no-cache-dir --no-deps --only-binary :all: -r",
+  "note": "image: uv installed without hashes"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "--no-cache --require-hashes --no-deps",
+  "new": "--no-cache --no-deps",
+  "note": "image: the env installed without hashes"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "      --index-strategy unsafe-best-match -r /opt/sbgpu/lock/env.txt",
+  "new": "      --index-strategy unsafe-best-match torch sagebrush",
+  "note": "image: the env not from its lock file"
+ },
+ {
+  "file": "image/env.in",
+  "old": "torch==2.14.1+cu126",
+  "new": "torch==2.14.1",
+  "note": "image: torch pin not the CUDA 12.6 build"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "for tool in sh python3 curl tar gzip sha256sum wc timeout env sed uv sagebrush; do",
+  "new": "for tool in sh python3 curl tar gzip sha256sum wc env sed uv sagebrush; do",
+  "note": "image: smoke skips timeout"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \\\n",
+  "new": "RUN rm -f /etc/apt/sources.list.d/snapshot.sources \\\n",
+  "note": "image: the live archive sources kept"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "\"URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT\"",
+  "new": "\"URIs: https://snapshot.ubuntu.com/ubuntu/\"",
+  "note": "image: the snapshot not bound to the instant"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "update --error-on=any",
+  "new": "update",
+  "note": "image: an index failure not fatal"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'",
+  "new": "'Trusted: yes'",
+  "note": "image: the snapshot not signature-checked"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "[ \"$(ls /etc/apt/sources.list.d)\" = snapshot.sources ] || { echo \"another apt source\" >&2; exit 1; }\n",
+  "new": "",
+  "note": "image smoke: another apt source accepted"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" = \"$(want jupyterlab env.txt)\" ] || { echo \"jupyter lab version\" >&2; exit 1; }\n",
+  "new": "",
+  "note": "image smoke: JupyterLab not checked"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "--no-cache --require-hashes --no-deps --no-build \\",
+  "new": "--no-cache --require-hashes --no-deps \\",
+  "note": "image: the env may build source archives"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "--require-hashes --only-binary :all: -r",
+  "new": "--require-hashes -r",
+  "note": "image: uv may be built from a source archive"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "-r /opt/sbgpu/lock/env.txt",
+  "new": "-r /opt/sbgpu/lock/tools.txt",
+  "note": "image: the env installed from the tools lock"
+ },
+ {
+  "file": "image/lock.sh",
+  "old": "uv pip compile env.in --no-build ",
+  "new": "uv pip compile env.in ",
+  "note": "image lock: the env locked with source-only pins"
+ },
+ {
+  "file": "image/env.txt",
+  "old": "\nnvidia-cuda-runtime-cu12==",
+  "new": "\nnvidia-cuda-runtimx-cu12==",
+  "note": "image: the CUDA runtime missing from the env lock"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert torch.version.cuda == \"12.6\", torch.version.cuda\n",
+  "new": "",
+  "note": "image smoke: CUDA version not checked"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "import ipykernel  # noqa: F401  (the kernel JupyterLab starts)\n",
+  "new": "",
+  "note": "image smoke: ipykernel not imported"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "sagebrush remote --help >/dev/null\n",
+  "new": "",
+  "note": "image smoke: the CLI not run"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" =",
+  "new": "[ \"$(/opt/sbgpu/env/bin/jupyter lab --version)\" =",
+  "note": "image smoke: jupyter's exit status lost"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "ubuntu/20261126T000000Z' 'Suites",
+  "new": "ubuntu/20261125T000000Z' 'Suites",
+  "note": "image smoke: another snapshot accepted"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert torch.__version__ == want_torch, (torch.__version__, want_torch)\n",
+  "new": "",
+  "note": "image smoke: any torch version accepted"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert version(\"sagebrush\") == want_sb, version(\"sagebrush\")\n",
+  "new": "",
+  "note": "image smoke: any sagebrush version accepted"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && [ \"${#APT_SNAPSHOT}\" -eq 16 ] && case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac \\\n",
+  "new": "",
+  "note": "image: any snapshot build argument written into apt's source"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac",
+  "new": "case \"$APT_SNAPSHOT\" in *[!0-9TZ\n]*) false ;; esac",
+  "note": "image: a newline allowed in the snapshot build argument"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "[ \"${#APT_SNAPSHOT}\" -eq 16 ] && case",
+  "new": "[ \"${#APT_SNAPSHOT}\" -ge 16 ] && case",
+  "note": "image: a longer snapshot build argument accepted"
+ },
+ {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
   "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
   "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/?\\Z\" % (_ID, _ID, _ID))",
