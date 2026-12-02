@@ -11485,8 +11485,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"runpod\", env.clock(), { anyStatus: true });",
-  "new": "\"runpod\", env.clock());",
+  "old": "\"runpod\", env.clock(), { anyStatus: !o.forCreate });",
+  "new": "\"runpod\", env.clock(), { anyStatus: false });",
   "note": "BYO: a paused key cuts off the pods it made"
  },
  {
@@ -11512,5 +11512,17 @@
   "old": "  if (r && \"missing\" in resolved && resolved.missing === \"unavailable\" && (r.outcome === \"creating\" || r.outcome === \"issued\")) return \"unavailable\";\n",
   "new": "",
   "note": "observe refuses a pod whose org key can't open now"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"runpod\", env.clock(), { anyStatus: !o.forCreate });",
+  "new": "\"runpod\", env.clock(), { anyStatus: true });",
+  "note": "BYO B1: a paused key creates a new pod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });",
+  "new": "  const p = await providerFor(env, l.machineId, l.incarnation);",
+  "note": "BYO B1: create opens any status"
  }
 ]

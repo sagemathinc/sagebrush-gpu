@@ -26,6 +26,7 @@ import {
 } from "./container.ts";
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
+import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -244,6 +245,36 @@ test("intent: the launch's account is pinned: ours is the platform's; an organiz
   assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "abandoned");
   assert.equal(rp.specs.length, before, "our provider never created an org launch's pod");
   assert.deepEqual(await acct(m2), [["org", "org", w.orgId]]);
+});
+
+test("intent: an organization's launch creates on its own key only while that key is usable (sec2 B1); ours is never called", async () => {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+  const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
+  const [userId, credId] = [newId("user"), newId("credential")];
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: "test", orgId: w.orgId, provider: "runpod", credentialId: credId, version: 1 }, KEY);
+  await w.db.batch([
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, userId, `${userId}@example.com`, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms) VALUES (?, ?, 'runpod', 1, ?, ?, ?, ?, 'rejected', ?, ?, ?)`,
+      credId, w.orgId, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), T0, userId, T0,
+    ),
+  ]);
+  const org = new FakeRunPod();
+  const opened: string[] = [];
+  const orgEnv = (): ContainerEnv => ({ ...env(), orgProvider: (k) => { opened.push(k); return org; }, credentialSecrets: secrets });
+  // the key was paused between admission and the create: no create anywhere, the launch abandoned
+  const m = await machine();
+  assert.equal(await launchContainer(orgEnv(), req(m, { credentialKind: "org" })), "abandoned");
+  assert.deepEqual([rp.specs.length, org.specs.length], [0, 0]);
+  // usable again: the pod is created on the organization's key, never on ours
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, credId)]);
+  const m2 = await machine();
+  assert.equal(await launchContainer(orgEnv(), req(m2, { credentialKind: "org" })), "created");
+  assert.deepEqual([rp.specs.length, org.specs.length], [0, 1]);
+  assert.ok(opened.length > 0 && opened.every((k) => k === KEY), "only the organization's key reached its adapter");
 });
 
 test("intent: all or nothing, and no create without it", async () => {

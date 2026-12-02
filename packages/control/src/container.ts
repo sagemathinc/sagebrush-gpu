@@ -92,8 +92,8 @@ export interface ContainerEnv {
  * key on file, or no org adapter here: null, which the caller treats as unavailable. Never ours instead.
  * (When the launch's credential_id lands, the opened key must also be that credential.)
  */
-export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number): Promise<ContainerProvider | null> {
-  const r = await resolveProvider(env, machineId, incarnation);
+export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<ContainerProvider | null> {
+  const r = await resolveProvider(env, machineId, incarnation, o);
   return "provider" in r ? r.provider : null;
 }
 
@@ -102,7 +102,7 @@ export async function providerFor(env: ContainerEnv, machineId: string, incarnat
  * removed it) or the launch is unknown; "unavailable" when this deployment can't open the key right now (no
  * credential store, no org adapter, or a key that doesn't open), which a caller retries rather than refuses.
  */
-export async function resolveProvider(env: ContainerEnv, machineId: string, incarnation: number): Promise<{ provider: ContainerProvider } | { missing: "gone" | "unavailable" }> {
+export async function resolveProvider(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<{ provider: ContainerProvider } | { missing: "gone" | "unavailable" }> {
   const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null }>(
     `SELECT provider, account_kind, account_org_id FROM launches WHERE machine_id = ? AND incarnation = ?`,
     [machineId, incarnation],
@@ -111,7 +111,9 @@ export async function resolveProvider(env: ContainerEnv, machineId: string, inca
   if (l.account_kind === "platform") return env.provider ? { provider: env.provider } : { missing: "gone" };
   if (l.account_kind !== "org" || l.account_org_id === null) return { missing: "gone" };
   if (!env.orgProvider || !env.credentialSecrets) return { missing: "unavailable" };
-  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), { anyStatus: true });
+  // (a new pod only on a usable key: one paused since admission creates nothing; calls about pods it already
+  // made open it whatever its status, so those are never cut off; sec2 B1)
+  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), { anyStatus: !o.forCreate });
   if (opened.ok) return { provider: env.orgProvider(opened.key) };
   return { missing: opened.reason === "no-credential" ? "gone" : "unavailable" };
 }
@@ -553,7 +555,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   } catch {
     return "not-started";
   }
-  const p = await providerFor(env, l.machineId, l.incarnation);
+  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });
   if (!p) {
     await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
     return "abandoned";

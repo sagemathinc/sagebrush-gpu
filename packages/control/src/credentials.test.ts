@@ -578,6 +578,8 @@ test("providerFor: ours for a platform launch; the org's own key, opened per cal
     assert.equal(await providerFor(env(), mine.machineId, 1), ORG, status);
     assert.deepEqual(keys, [KEY], status);
   }
+  // ... but never a new pod on it (sec2 B1: create opens strictly)
+  assert.equal(await providerFor(env(), mine.machineId, 1, { forCreate: true }), null);
   // ... while a new call for the organization still refuses it
   assert.deepEqual(await openCredential(db, s, orgId, "runpod", T0), { ok: false, reason: "paused" });
   // the key removed: nothing
