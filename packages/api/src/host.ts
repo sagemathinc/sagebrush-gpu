@@ -113,7 +113,8 @@ export function parsePutFleetRequest(x: unknown): FleetSetting | null {
 export const SSH_PUBLIC_KEYS_MAX = 16;
 /**
  * One key's line: at most this many characters (an 8192-bit RSA key with a comment fits). 16 of them fit a request
- * body's 64 KiB as JSON even when every comment character is one JSON escapes (a quote or a backslash, two bytes).
+ * body's 64 KiB as JSON.stringify encodes them (as our clients send them), even when every comment character is
+ * one it escapes (a quote or a backslash, two bytes); a client that \u-escapes every character can exceed it.
  */
 export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;
 

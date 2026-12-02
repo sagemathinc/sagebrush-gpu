@@ -130,14 +130,14 @@ test("the SSH keys setting's body: exactly { keys }, at most 16, each a key, no 
   assert.ok(distinct.every(isSshPublicKey));
   assert.deepEqual(parsePutSshKeysRequest({ keys: distinct })?.keys.length, 16);
   assert.ok(JSON.stringify({ keys: distinct }).length < 64 * 1024, String(JSON.stringify({ keys: distinct }).length));
-  // (and with every comment character one JSON escapes: a quote or a backslash, two bytes each)
-  let m = 0;
-  while (rsa(m + 1).length <= SSH_PUBLIC_KEY_MAX_LENGTH - 2) m++;
+  // (and the worst case: the shortest key and the longest comment, every comment character one JSON escapes,
+  // a quote or a backslash, two bytes each; as JSON.stringify encodes it, as our clients send it)
   const quoted = Array.from({ length: 16 }, (_, i) => {
-    const line = `ssh-rsa ${wire("ssh-rsa", Array.from({ length: m }, (_, j) => (j + i) & 255))} `;
+    const line = `${ed(i)} `;
     return line + (i % 2 ? '"' : "\\").repeat(SSH_PUBLIC_KEY_MAX_LENGTH - line.length);
   });
   assert.ok(quoted.every((k) => k.length === SSH_PUBLIC_KEY_MAX_LENGTH && isSshPublicKey(k)));
+  assert.ok(quoted.every((k) => k.length - ed(0).length - 1 > 1900), "almost all comment");
   assert.equal(parsePutSshKeysRequest({ keys: quoted })?.keys.length, 16);
   const bytes = new TextEncoder().encode(JSON.stringify({ keys: quoted })).length;
   assert.ok(bytes < 64 * 1024, String(bytes));
