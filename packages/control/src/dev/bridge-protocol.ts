@@ -1,6 +1,7 @@
 // LOCAL DEVELOPMENT ONLY: the wire between the local full stack's Worker (dev/entry-local.ts, through
 // bridge-client.ts) and its runner's mock providers (bridge-server.ts). Never imported by the deployed
-// entry (src/entry.ts); prod-bundle.test.ts checks that its marker isn't in the production bundle.
+// entry (src/entry.ts): only the bridge client and server import it, and local-stack.test.ts (its L1 rows)
+// checks that the bridge client isn't in the production bundle.
 //
 // One POST per call, a JSON body {op, args}, answered {ok: true, result} or {ok: false, error}. The
 // request schema is closed (exact keys, bounded sizes): the server refuses anything else before a mock

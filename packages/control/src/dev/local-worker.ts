@@ -3,7 +3,7 @@
 // seams set: the config allows the app origin to be http on loopback (local-origin.ts), container mode's
 // provider is the runner's bridge to its mock providers (bridge-client.ts), and a pod is expected to
 // show the fixed local launcher. No env binding switches any of this on in the deployed Worker: the
-// deployed entry never imports this module, and prod-bundle.test.ts checks that none of it is bundled.
+// deployed entry never imports this module, and local-stack.test.ts (its L1 rows) checks that none of it is bundled.
 
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
 import { createWorker, type ExpectSource, type ProviderSource, type WorkerEnv } from "../worker.ts";

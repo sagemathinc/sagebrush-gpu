@@ -1,6 +1,6 @@
 // LOCAL DEVELOPMENT ONLY: the local full stack's app origin, plain http on loopback. Used only by
 // dev/entry-local.ts (and the bridge client), never by the deployed entry: configFromEnv stays https
-// only, and prod-bundle.test.ts checks that LOCAL_ORIGIN_MARKER isn't in the production bundle.
+// only, and local-stack.test.ts (its L1 rows) checks that LOCAL_ORIGIN_MARKER isn't in the production bundle.
 
 import { configFromEnv, type AppConfig } from "../app.ts";
 

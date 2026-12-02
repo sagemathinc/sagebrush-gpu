@@ -1,6 +1,6 @@
 // LOCAL DEVELOPMENT ONLY: container mode's provider for the local full stack, over the runner's bridge
 // to its mock providers (bridge-server.ts). Built only by dev/entry-local.ts, never by the deployed
-// entry; prod-bundle.test.ts checks that BRIDGE_CLIENT_MARKER isn't in the production bundle.
+// entry; local-stack.test.ts (its L1 rows) checks that BRIDGE_CLIENT_MARKER isn't in the production bundle.
 
 import type { LaunchSpec } from "@sbgpu/providers";
 import type { ProviderMachineStatus } from "@sbgpu/api";
