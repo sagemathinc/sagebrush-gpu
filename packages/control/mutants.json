@@ -11221,8 +11221,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "items: page.map((r) => machineView(r, r.member_id === self))",
-  "new": "items: page.map((r) => machineView(r, true))",
+  "old": "machineView(r, r.member_id === self, ctx.deps.now())",
+  "new": "machineView(r, true, ctx.deps.now())",
   "note": "C1: staff's list shows every code"
  },
  {
@@ -11242,5 +11242,17 @@
   "old": "  return Array.isArray(keys) ? keys.filter(isSshPublicKey) : [];",
   "new": "  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === \"string\") : [];",
   "note": "a stored multi-line key reaches a pod"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": "",
+  "note": "an expired pairing code shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": " && r.pairing_expires_ms >= nowMs",
+  "note": "a code shown at its expiry"
  }
 ]

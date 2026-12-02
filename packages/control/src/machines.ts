@@ -152,10 +152,11 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
 }
 
 /**
- * A machine as the contract shows it. `own`: the caller is the machine's own member, the only one shown its
- * pairing code (SEC's C1 on #181: staff see paired only).
+ * A machine as the contract shows it, at `nowMs`. `own`: the caller is the machine's own member, the only one
+ * shown its pairing code (SEC's C1 on #181: anyone else, staff included, sees paired only); a code past its
+ * expiry isn't shown.
  */
-export function machineView(r: Row, own: boolean): Machine {
+export function machineView(r: Row, own: boolean, nowMs: number): Machine {
   const running = r.state === "running" || r.state === "saving";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
@@ -194,7 +195,7 @@ export function machineView(r: Row, own: boolean): Machine {
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:
-      own && r.pairing_code !== null && r.pairing_expires_ms !== null && (r.state === "starting" || r.state === "running" || r.state === "saving")
+      own && r.pairing_code !== null && r.pairing_expires_ms !== null && r.pairing_expires_ms > nowMs && (r.state === "starting" || r.state === "running" || r.state === "saving")
         ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms) }
         : null,
     paired: r.paired_ms !== null,
@@ -354,14 +355,14 @@ export const MACHINE_HANDLERS: Handlers = {
     const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;
     // (the caller's own machines, for the pairing code: theirs alone, whoever lists)
     const self = mine ?? (await memberOf(db, projectId, ctx.userId as string));
-    return json(200, { items: page.map((r) => machineView(r, r.member_id === self)), next: more ? page.at(-1)!.id : null });
+    return json(200, { items: page.map((r) => machineView(r, r.member_id === self, ctx.deps.now())), next: more ? page.at(-1)!.id : null });
   },
 
   async getMachine(ctx: Ctx) {
     const r = await visible(ctx);
     const full = await rowOf(ctx.deps.db, r.id);
     if (!full) throw new HttpError("notFound", "no such machine");
-    return json(200, machineView(full, await isOwn(ctx, full)));
+    return json(200, machineView(full, await isOwn(ctx, full), ctx.deps.now()));
   },
 
   async saveMachine(ctx: Ctx) {
@@ -371,7 +372,7 @@ export const MACHINE_HANDLERS: Handlers = {
     const body = parseSaveMachineRequest(ctx.body);
     if (!body) throw new HttpError("badRequest", "the body is {} or { name }, a snapshot name");
     await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
-    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r)));
+    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));
   },
 
   async stopMachine(ctx: Ctx) {
@@ -380,7 +381,7 @@ export const MACHINE_HANDLERS: Handlers = {
     const r = await visible(ctx);
     const skip = !saveFlag(ctx);
     await stopOne(db, r, now(), isStaff(ctx), skip);
-    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r)));
+    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));
   },
 
   async stopAllMachines(ctx: Ctx) {

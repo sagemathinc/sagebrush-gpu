@@ -23,6 +23,8 @@ const KEYS = (await loadAgentPublicKeys(PINS))!;
 const H = "a".repeat(64);
 const FLEET = { fingerprint: "SHA256:student", serviceOrigin: "https://fleet.example.com" };
 const ED = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+// (another distinct ed25519 key: its wire form, a length and the type, then 32 bytes)
+const ed = (n: number) => `ssh-ed25519 ${btoa(String.fromCharCode(0, 0, 0, 11, ...[..."ssh-ed25519"].map((c) => c.charCodeAt(0)), 0, 0, 0, 32, ...Array.from({ length: 32 }, (_, i) => (n * 7 + i) & 255)))}`;
 
 let w: World;
 beforeEach(async () => {
@@ -86,10 +88,10 @@ test("/v1/me/ssh-keys: each user's own; replaced whole; a malformed body is badR
   const b = await person(w, "b@example.com", "member");
   const get = async (cookie: string) => (await call(w, "GET", "/v1/me/ssh-keys", { cookie })).json;
   assert.deepEqual(await get(a.cookie), { keys: [] });
-  const keys = [ED, `${ED} laptop`];
+  const keys = [ED, `${ed(1)} laptop`];
   assert.deepEqual((await call(w, "PUT", "/v1/me/ssh-keys", { cookie: a.cookie, body: { keys } })).json, { keys });
   assert.deepEqual([await get(a.cookie), await get(b.cookie)], [{ keys }, { keys: [] }]);
-  for (const body of [{ keys: [`command="x" ${ED}`] }, { keys: [ED, ED] }, { keys: Array.from({ length: 17 }, (_, i) => `${ED} k${i}`) }, {}]) {
+  for (const body of [{ keys: [`command="x" ${ED}`] }, { keys: [ED, ED] }, { keys: Array.from({ length: 17 }, (_, i) => `${ed(i)} k${i}`) }, { keys: [`${ED} a`, `${ED} b`] }, {}]) {
     const r = await call(w, "PUT", "/v1/me/ssh-keys", { cookie: a.cookie, body });
     assert.deepEqual([r.res.status, r.json.error?.code], [400, "badRequest"], JSON.stringify(body).slice(0, 60));
   }
@@ -203,3 +205,25 @@ test("C1: the pairing code is shown to the machine's own member only; staff see 
   await w.db.batch([stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, m.id)]);
   assert.equal((await view(s.cookie)).pairing, null);
 });
+
+test("C1: a code is shown only before its expiry; a staff member's own machine shows its code to them (the rule is the machine's own member)", async () => {
+  const s = await person(w, "s@example.com", "member");
+  const m = await machine(s.memberId);
+  await pair(m.token, codeBody());
+  const view = async (cookie: string, id = m.id) => (await call(w, "GET", `/v1/machines/${id}`, { cookie })).json as unknown as Machine;
+  const at = w.clock.t + 10 * 60_000;
+  w.clock.t = at - 1;
+  assert.notEqual((await view(s.cookie)).pairing, null, "its last millisecond");
+  w.clock.t = at;
+  assert.equal((await view(s.cookie)).pairing, null, "at its expiry");
+  const own = (await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: s.cookie })).json.items as Machine[];
+  assert.equal(own.find((x) => x.id === m.id)!.pairing, null, "the list too");
+  // (a manager's own machine: the manager is its member)
+  w.clock.t = T0;
+  const boss = await person(w, "boss@example.com", "manager");
+  const b = await machine(boss.memberId);
+  await pair(b.token, codeBody());
+  assert.deepEqual((await view(boss.cookie, b.id)).pairing, { code: "AB12-CD34", expiresAt: iso(T0 + 10 * 60_000) });
+  assert.equal((await view(s.cookie, b.id)).pairing ?? null, null, "another member never sees it");
+});
+
