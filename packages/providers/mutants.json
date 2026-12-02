@@ -5887,5 +5887,47 @@
   "old": "  if (cuda !== undefined && cuda !== null) {",
   "new": "  if (cuda !== undefined) {",
   "note": "a not-yet-placed (null) CUDA version drifts"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === \"auth\" || e.kind === \"forbidden\");",
+  "new": "    const refused = (e: unknown) => e instanceof ProviderError && e.kind === \"auth\";",
+  "note": "key check: a 403 (read-only key) not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (!isObject(json) || !Array.isArray(json[\"pods\"])) return \"error\";\n",
+  "new": "",
+  "note": "key check: a malformed list accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return \"error\"; // (a pod with that id can't exist",
+  "new": "      return \"ok\"; // (a pod with that id can't exist",
+  "note": "key check: the impossible id deleted is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (e instanceof ProviderError && e.kind === \"not_found\") return \"ok\";",
+  "new": "      if (e instanceof ProviderError) return \"ok\";",
+  "note": "key check: any delete error is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return refused(e) ? \"rejected\" : \"error\";\n    }\n  }",
+  "new": "      return \"error\";\n    }\n  }",
+  "note": "key check: a refused delete is error, not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      await this.#call(\"DELETE\", `/v2/pods/${KEY_CHECK_POD_ID}`);\n",
+  "new": "",
+  "note": "key check: no write probe"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const KEY_CHECK_POD_ID = \"sbgpu-keycheck-0\";",
+  "new": "export const KEY_CHECK_POD_ID = \"sbgpukeycheck0\";",
+  "note": "key check: an id RunPod could issue"
  }
 ]

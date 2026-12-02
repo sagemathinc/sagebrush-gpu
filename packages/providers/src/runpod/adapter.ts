@@ -164,6 +164,9 @@ function volumeGb(mounts: unknown): number {
  */
 export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
 
+/** The pod id the key check deletes: not one RunPod issues (theirs are 14 lowercase letters and digits). */
+export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
+
 /**
  * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
  * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
@@ -575,6 +578,31 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       );
     }
     return { providerMachineId: status.providerMachineId, status };
+  }
+
+  /**
+   * Whether this API key can run our launches, for an organization's own key (BYO) at set time (a scheduled
+   * re-check is a later row). It reads (lists one pod) and writes (deletes a pod id no pod can have, which a key allowed
+   * to delete answers with 404), and never creates or changes anything. "rejected": RunPod refuses the
+   * key (401 or 403) on either call; "error": anything else that isn't the two expected answers, so a
+   * key is never called good or bad on an answer we don't understand. (Checked live on Dec 2: list 200,
+   * the unknown id 404, a bad key 401 on both.)
+   */
+  async checkKey(): Promise<"ok" | "rejected" | "error"> {
+    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === "auth" || e.kind === "forbidden");
+    try {
+      const { json } = await this.#call("GET", "/v2/pods?limit=1");
+      if (!isObject(json) || !Array.isArray(json["pods"])) return "error";
+    } catch (e) {
+      return refused(e) ? "rejected" : "error";
+    }
+    try {
+      await this.#call("DELETE", `/v2/pods/${KEY_CHECK_POD_ID}`);
+      return "error"; // (a pod with that id can't exist: deleting one is an answer we don't understand)
+    } catch (e) {
+      if (e instanceof ProviderError && e.kind === "not_found") return "ok";
+      return refused(e) ? "rejected" : "error";
+    }
   }
 
   async status(providerMachineId: string): Promise<ProviderMachineStatus> {
