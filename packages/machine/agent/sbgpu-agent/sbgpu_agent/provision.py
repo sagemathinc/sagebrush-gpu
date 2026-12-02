@@ -94,6 +94,8 @@ class MemberGate:
         self._lock = threading.Lock()
         self._in_handoff = False
         self._provisioned = False
+        self._closing = False
+        self._final_claimed = False
 
     def handoff(self):
         gate = self
@@ -115,8 +117,23 @@ class MemberGate:
 
     def admit(self):
         with self._lock:
-            if self._in_handoff or not self._provisioned:
+            if self._in_handoff or not self._provisioned or self._closing:
                 raise ProvisionError("member-gate")
+
+    def begin_stop(self):
+        """The machine is stopping: from now on admit() refuses every new process of the member's, so the final save
+        sees a home nobody new starts writing."""
+        with self._lock:
+            self._closing = True
+
+    def claim_final_save(self):
+        """True exactly once, and only once begin_stop() has run: the one final save.  A second stop, or a stop racing
+        another, gets False and saves nothing."""
+        with self._lock:
+            if not self._closing or self._final_claimed:
+                return False
+            self._final_claimed = True
+            return True
 
 
 class Member:

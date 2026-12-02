@@ -303,8 +303,30 @@ class StartTest(unittest.TestCase):
         async def no_sleep(s):
             await asyncio.sleep(0.01)
         kw.setdefault("stop_everything", lambda: self.stops.append(1) or [])
+        kw.setdefault("lifecycle", None)  # (no real user or daemon in tests; the life cycle has rows of its own)
         return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                           sleep=self.sleeps.append, cwd=self.fs.root, relay_sleep=no_sleep, **kw)
+
+    def test_container_start_hands_the_member_life_cycle_control_and_the_incarnation(self):
+        self.fs.boot()
+        made = []
+
+        class Life:
+            def __init__(self, control, incarnation):
+                made.append((control.token, incarnation))
+                self.events = made
+
+            def start(self):
+                made.append("start")
+
+            def stop(self):
+                made.append("stop")
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})] * 3})
+        self.assertEqual(self.start(control, max_beats=3, lifecycle=Life), 0)
+        self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"]))
+        self.assertEqual(made[-1], "stop")
+        self.assertIn("start", made)
 
     def test_enroll_then_heartbeats(self):
         self.fs.boot()

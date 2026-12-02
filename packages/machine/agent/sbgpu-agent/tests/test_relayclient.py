@@ -465,7 +465,7 @@ class BackoffRunTest(unittest.TestCase):
 class StopPathsTest(unittest.TestCase):
     """Every way serve() ends calls stop_everything once in container mode, after the terminals; never in VM mode."""
 
-    async def serve(self, beats, container=True, on_leg=None, beat_gap=0.05, agent_run=None):
+    async def serve(self, beats, container=True, on_leg=None, beat_gap=0.05, agent_run=None, lifecycle=None):
         relay = await FakeRelay().start()
         control = Control("https://control.example.com", Heartbeats(beats))
         control.token = "agent-tok-1"
@@ -487,7 +487,8 @@ class StopPathsTest(unittest.TestCase):
         try:
             try:
                 code = await asyncio.wait_for(main.serve(agent, relay.url, container, stop_everything=lambda: stops.append(1) or [],
-                                                         cwd=tmp, relay_sleep=no_sleep, heartbeat_wake=wake), 20)
+                                                         cwd=tmp, relay_sleep=no_sleep, heartbeat_wake=wake,
+                                                         lifecycle=lifecycle), 20)
             except BaseException as e:  # (a cleanup failure or cancellation escaping serve: returned, to be asserted)
                 code = e
         finally:
@@ -517,6 +518,39 @@ class StopPathsTest(unittest.TestCase):
                     out, stops = await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], container=container)
                 self.assertIsInstance(out, BaseException, (name, container))
                 self.assertEqual(stops, [1] if container else [], (name, container))
+
+    @aio
+    async def test_the_member_is_set_up_beside_the_heartbeats_and_stopped_before_everything_else(self):
+        # (container mode: lifecycle.start runs in a thread while heartbeats go on; at the stop, lifecycle.stop runs
+        # after the terminals' drain and before the container-wide stop, exactly once)
+        order = []
+
+        class Life:
+            def start(self):
+                order.append("start")
+
+            def stop(self):
+                order.append("lifecycle-stop")
+        stops = []
+        code, stops = await self.serve([(200, {"commands": []}), (200, {"commands": []}),
+                                        (200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life())
+        self.assertEqual((code, stops), (0, [1]))
+        self.assertEqual(order, ["start", "lifecycle-stop"])
+
+    @aio
+    async def test_a_failed_setup_stops_the_machine(self):
+        # (a failed restore or provisioning: exit 3, and the stop still runs, lifecycle.stop then everything)
+        order = []
+
+        class Life:
+            def start(self):
+                raise RuntimeError("restore failed")
+
+            def stop(self):
+                order.append("lifecycle-stop")
+        code, stops = await self.serve([(200, {"commands": []})] * 50, lifecycle=Life())
+        self.assertEqual((code, stops), (3, [1]))
+        self.assertEqual(order, ["lifecycle-stop"])
 
     @aio
     async def test_a_stop_command(self):

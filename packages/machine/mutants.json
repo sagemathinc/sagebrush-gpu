@@ -4726,5 +4726,95 @@
   "old": "            except Exception as e:  # (any failure is the lookup's answer, never the thread's)",
   "new": "            except OSError as e:  # (any failure is the lookup's answer, never the thread's)",
   "note": "enroll retry: a non-OSError lookup failure lost in its thread"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.restore is not None:\n            self.record = self.restore(self.member)\n",
+  "new": "",
+  "note": "lifecycle: provisioning without the restore"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        self.gate.begin_stop()\n",
+  "new": "",
+  "note": "lifecycle: member processes still admitted during the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.save is None or self.record is None:\n",
+  "new": "        if self.save is None:\n",
+  "note": "lifecycle: a final save without a restore record"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if not self.gate.claim_final_save():\n            return None\n",
+  "new": "",
+  "note": "lifecycle: a final save on every stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if r[\"handoff\"] != expected:\n",
+  "new": "        if False:\n",
+  "note": "lifecycle: any handoff number accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if r.get(\"kind\") != \"enrolled\" or r.get(\"remoteId\") != remote_id:\n",
+  "new": "        if r.get(\"kind\") != \"enrolled\":\n",
+  "note": "lifecycle: another remote id acked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if self._in_handoff or not self._provisioned or self._closing:\n",
+  "new": "            if self._in_handoff or not self._provisioned:\n",
+  "note": "member gate: admitted while closing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if not self._closing or self._final_claimed:\n",
+  "new": "            if self._final_claimed:\n",
+  "note": "member gate: a final save before the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            self._final_claimed = True\n",
+  "new": "",
+  "note": "member gate: the final save claimed twice"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                or len(token.encode(\"utf-8\")) > PROVISION_TOKEN_MAX_BYTES):",
+  "new": "                or len(token) > PROVISION_TOKEN_MAX_BYTES):",
+  "note": "provision call: the token cap in characters, not bytes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                or not 1 <= n <= PROVISION_HANDOFFS or",
+  "new": "                or not 1 <= n <= PROVISION_HANDOFFS + 1 or",
+  "note": "provision call: a fourth handoff accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            if sorted(r) != [\"kind\", \"remoteId\"] or not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):",
+  "new": "            if not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):",
+  "note": "provision call: extra keys on the ack accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            code = EXIT_REFUSED  # (the member couldn't be set up",
+  "new": "            code = code  # (the member couldn't be set up",
+  "note": "serve: a failed member setup ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                    await asyncio.to_thread(lifecycle.stop)\n",
+  "new": "                    pass\n",
+  "note": "serve: no member stop or final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    life = lifecycle(control, enrolled[\"incarnation\"]) if container and lifecycle is not None else None\n",
+  "new": "    life = None\n",
+  "note": "start: no member life cycle"
  }
 ]
