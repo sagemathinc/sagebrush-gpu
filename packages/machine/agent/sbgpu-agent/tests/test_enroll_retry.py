@@ -96,6 +96,13 @@ class EnrollRetrying(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(main.CONTAINER_ENROLL_WINDOW_S, int(m.group(1)) * 60)
 
+    def test_the_wait_is_controls_retry_after(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "..", "..", "api", "src", "objects.ts")) as f:
+            m = re.search(r"export const ENROLL_RETRY_AFTER_SECONDS = (\d+);", f.read())
+        self.assertIsNotNone(m)
+        self.assertEqual(main.NOT_READY_WAIT_S, int(m.group(1)))
+
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)
         self.assertIsNone(r.code)
