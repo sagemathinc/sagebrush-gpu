@@ -10,6 +10,8 @@
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { connect } from "node:net";
+import { networkInterfaces } from "node:os";
 import { newId } from "@sbgpu/api";
 import { ProviderError, machineName, mockProviders, type LaunchSpec, type MockPodEvent } from "@sbgpu/providers";
 import { bundle } from "@sbgpu/testing/worker";
@@ -188,6 +190,27 @@ test("the local launcher carries the release's agent pin, as the local machines 
   // (local-machine.ts launchPin's pattern: one argument holding SBGPU_AGENT_SHA256='<64 hex>')
   const pins = launcher.flatMap((a) => [.../\bSBGPU_AGENT_SHA256='([0-9a-f]{64})'/.exec(a)?.slice(1) ?? []]);
   assert.deepEqual(pins, [sha]);
+});
+
+test("L2: the bridge listens on 127.0.0.1 only: its port refuses a connection on every other address of this computer", async () => {
+  const b = await startBridge({ provider: mockProviders({ podDelayMs: 1, clock: () => 0 }).container.runpod });
+  const port = Number(new URL(b.url).port);
+  const addrs = Object.values(networkInterfaces()).flat().filter((a) => a !== undefined && !a.internal && a.family === "IPv4").map((a) => a!.address);
+  try {
+    assert.ok(addrs.length > 0, "a non-loopback address to try");
+    for (const host of addrs) {
+      const r = await new Promise<string>((resolve) => {
+        const sock = connect({ host, port }, () => {
+          sock.destroy();
+          resolve("connected");
+        });
+        sock.on("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
+      });
+      assert.equal(r, "ECONNREFUSED", host);
+    }
+  } finally {
+    await b.close();
+  }
 });
 
 test("the bridge client refuses a non-loopback bridge or a malformed token before any call", () => {
