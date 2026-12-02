@@ -2,7 +2,7 @@
 
 These are only the steps a person must do. Everything else is in `scripts/dev-deploy.sh`, which is idempotent: re-running it changes nothing that's already in place and never rotates a key. **Expected total: about 30–40 minutes**, most of it waiting on deploy output.
 
-Run everything in this project's terminal, from the sagebrush-gpu checkout gpu4 names in the hand-off message.
+Run everything in this project's terminal, from a clean sagebrush-gpu checkout that contains this script (the PR branch `gpu2/dev-deploy` until it merges, then `main`). For example: `cd /home/user/sagebrush-gpu-wt/gpu2-deploy`. The script deploys the commit that's checked out and prints its sha. It must contain the pinned migrations commit fb8c567 (main after #166). Logs from the migration step go to `~/sagebrush-gpu-deploy-logs`.
 
 ## 1. Look before doing (2 min)
 
@@ -14,18 +14,9 @@ It prints every step it would take, and changes nothing. Secrets are shown as na
 
 ## 2. Cloudflare sign-in (3 min): the one manual step
 
-Pick ONE of these.
+Use an **API token**. A browser `wrangler login` isn't enough: the migration step runs the SEC-reviewed, pinned Cloudflare CLI (gpu-d1 r8), which authenticates only from `CLOUDFLARE_API_TOKEN`.
 
-- **a. Browser login (simplest).**
-  ```
-  npx wrangler login
-  ```
-  Click **Allow** in the browser, signed in to the Cloudflare account that owns the `sagebrush.space` zone. Then check:
-  ```
-  npx wrangler whoami
-  ```
-  It should list that account.
-- **b. An API token.** Create it at dash.cloudflare.com → My Profile → API Tokens → Create Custom Token, with exactly these permissions:
+- Create it at dash.cloudflare.com → My Profile → API Tokens → Create Custom Token, with exactly these permissions:
   - Account / Workers Scripts: Edit
   - Account / D1: Edit
   - Account / Workers R2 Storage: Edit
@@ -34,10 +25,8 @@ Pick ONE of these.
   - Zone (`sagebrush.space` only) / DNS: Edit
   - User / User Details: Read
 
-  Then, in the terminal (the token isn't echoed, and isn't saved to disk):
-  ```
-  read -rs CLOUDFLARE_API_TOKEN; export CLOUDFLARE_API_TOKEN
-  ```
+- Paste it when the script asks: `paste the Cloudflare API token (input hidden)`. It's never echoed, saved to disk or put on a command line. Or set it beforehand, with `read -rs CLOUDFLARE_API_TOKEN; export CLOUDFLARE_API_TOKEN`.
+- If the token sees more than one account, also `export CLOUDFLARE_ACCOUNT_ID=<the account that owns sagebrush.space>`.
 
 ## 3. WorkOS DEV redirect (2 min): skip if already present
 
@@ -56,15 +45,19 @@ scripts/dev-deploy.sh
 ```
 
 In order, it:
-1. creates the D1 database `sbgpu-control` if it's missing;
-2. applies the reviewed, pinned migrations (gpu-d1 r8: a list first, then apply);
-3. sets the Worker secrets (read from the project secrets or generated locally, never printed);
-4. binds the DEV R2 bucket;
-5. routes `gpu-dev.sagebrush.space`;
-6. builds the UI and deploys the pinned revision;
+1. verifies the token and picks the account;
+2. creates the D1 database `sbgpu-control` if it's missing;
+3. applies the reviewed, pinned migrations: gpu-d1 r8 (SEC-carried), from a sha-checked copy, list first, then apply;
+4. builds the UI (`packages/ui` → `dist/web`);
+5. deploys the Worker, with a generated config:
+   - the database id;
+   - the DEV vars: the WorkOS issuer and key set from the discovery document;
+   - the existing DEV R2 bucket bound (`R2_BUCKET`, else the one `sagebrush-gpu-dev*` bucket);
+   - the custom domain `gpu-dev.sagebrush.space`, whose DNS record Cloudflare creates;
+6. sets only the Worker secrets that aren't set yet. They're read from the project secrets or generated locally, never printed, and never rotated on a re-run;
 7. runs the smoke check.
 
-If it prints a DNS record it couldn't create, add it in Cloudflare → `sagebrush.space` → DNS → Add record, exactly as printed, and re-run the script.
+If the deploy fails on the custom domain, the script prints what to fix: a leftover `gpu-dev` DNS record, or the token's Zone permissions. Fix it and re-run.
 
 ## 5. Read the smoke result (1 min)
 

@@ -190,7 +190,12 @@ else
   fi
   if [ -n "$R2_BUCKET" ]; then echo "  R2: binding the existing bucket $R2_BUCKET as STORAGE_BUCKET"; else echo "  R2: no single sagebrush-gpu-dev* bucket visible to this token: not bound (set R2_BUCKET to bind one)"; fi
   gen_config || die "generating the deploy config"
-  wrangler deploy --config "$(basename "$GEN")" || die "wrangler deploy"
+  if ! wrangler deploy --config "$(basename "$GEN")"; then
+    echo "  If the error is about the custom domain or DNS (the token lacks Zone permissions, or a record named" >&2
+    echo "  gpu-dev already exists): in Cloudflare -> sagebrush.space -> DNS, remove any existing gpu-dev record," >&2
+    echo "  check the token has Zone / Workers Routes: Edit and Zone / DNS: Edit for sagebrush.space, and run again." >&2
+    die "wrangler deploy"
+  fi
 fi
 
 # ---------------------------------------------------------------- 6. secrets
@@ -262,6 +267,7 @@ fi
 # ---------------------------------------------------------------- 7. smoke
 step "7. smoke checks"
 if [ "$DRY" = 1 ]; then
+  [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
   echo "  would check: the app page (200 HTML), the API (/v1/me answers 401 JSON), D1 (d1_migrations has every pinned file),"
   echo "  WorkOS sign-in (/v1/auth/start redirects to WorkOS with this origin's callback); R2: SKIP (control has no R2 binding yet)"
   echo; echo "DRY RUN: nothing was done."
@@ -269,7 +275,7 @@ if [ "$DRY" = 1 ]; then
 fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
-  "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
+  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0
 check() { if "$2"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAILS=$((FAILS + 1)); fi; }
