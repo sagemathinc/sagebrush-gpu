@@ -28,8 +28,9 @@ export const FINGERPRINT_MAX = 128;
 const PRINTABLE = /^[\x21-\x7e]+$/;
 
 export interface Fleet {
+  /** 1 to 128 printable ASCII characters other than a space. */
   fingerprint: string;
-  /** The fleet service's origin: https, a host, no path. */
+  /** The fleet service's origin: https, exactly as URL serializes it (no path), at most 256 characters. */
   serviceOrigin: string;
 }
 
@@ -93,9 +94,10 @@ const isIncarnation = (x: unknown) => typeof x === "number" && Number.isSafeInte
 
 /** The pairing route's body, exactly one of its two shapes, or null. (How soon expiresAt falls is the handler's check.) */
 export function parseAgentPairingRequest(x: unknown): AgentPairingRequest | null {
-  if (!isPlainObject(x) || !isIncarnation(x.incarnation)) return null;
-  if (exactKeys(x, ["incarnation", "paired"])) return x.paired === true ? { incarnation: x.incarnation as number, paired: true } : null;
-  if (!exactKeys(x, ["incarnation", "code", "hostFingerprint", "expiresAt"])) return null;
+  if (!isPlainObject(x)) return null;
+  // (the shape first, so no accessor is ever invoked: every key a plain data property)
+  if (exactKeys(x, ["incarnation", "paired"])) return isIncarnation(x.incarnation) && x.paired === true ? { incarnation: x.incarnation as number, paired: true } : null;
+  if (!exactKeys(x, ["incarnation", "code", "hostFingerprint", "expiresAt"]) || !isIncarnation(x.incarnation)) return null;
   if (typeof x.code !== "string" || !PAIRING_CODE_PATTERN.test(x.code) || !isFingerprint(x.hostFingerprint) || !isIsoTime(x.expiresAt)) return null;
   return { incarnation: x.incarnation as number, code: x.code, hostFingerprint: x.hostFingerprint, expiresAt: x.expiresAt };
 }
@@ -115,25 +117,60 @@ export interface SshEndpoint {
 
 /** A user's SSH public keys: at most this many. */
 export const SSH_PUBLIC_KEYS_MAX = 16;
-/** One key's line: at most this many characters (a 16384-bit RSA key fits). */
-export const SSH_PUBLIC_KEY_MAX_LENGTH = 4096;
+/** One key's line: at most this many characters (a 16384-bit RSA key fits; 16 of them fit a request body's 64 KiB). */
+export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;
 
 // (one authorized_keys line: a key type, its base64 data, and an optional printable comment; never options
 // before the type, and never a newline, so one entry is exactly one key)
-const SSH_PUBLIC_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,2}( [\x20-\x7e]*)?$/;
+const SSH_PUBLIC_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]+={0,2})( [\x20-\x7e]*)?$/;
+
+/**
+ * The key itself, `<type> <base64>` without its comment (two lines naming one key are one key), when its data
+ * decodes and names its own type first (the SSH wire form: a length, then the type); an ed25519 key's blob is
+ * exactly its type and a 32-byte key. Else null.
+ */
+function sshKeyOf(x: string): string | null {
+  const m = SSH_PUBLIC_KEY.exec(x);
+  if (!m) return null;
+  const [, type, data] = m as unknown as [string, string, string];
+  let blob: string;
+  try {
+    blob = atob(data);
+  } catch {
+    return null;
+  }
+  const n = ((blob.charCodeAt(0) << 24) | (blob.charCodeAt(1) << 16) | (blob.charCodeAt(2) << 8) | blob.charCodeAt(3)) >>> 0;
+  if (n !== type.length || blob.slice(4, 4 + n) !== type) return null;
+  if (type === "ssh-ed25519" && (blob.length !== 4 + n + 4 + 32 || blob.slice(4 + n, 8 + n) !== "\x00\x00\x00\x20")) return null;
+  return `${type} ${data}`;
+}
 
 export interface SshKeys {
   keys: string[];
 }
 
 export function isSshPublicKey(x: unknown): x is string {
-  return typeof x === "string" && x.length <= SSH_PUBLIC_KEY_MAX_LENGTH && SSH_PUBLIC_KEY.test(x);
+  return typeof x === "string" && x.length <= SSH_PUBLIC_KEY_MAX_LENGTH && sshKeyOf(x) !== null;
 }
 
-/** The SSH keys setting's body, exactly { keys }: at most SSH_PUBLIC_KEYS_MAX keys, each one line, no repeats; or null. */
+/**
+ * The SSH keys setting's body, exactly { keys }: at most SSH_PUBLIC_KEYS_MAX keys, each one line, no key twice
+ * (whatever its comments); or null.
+ */
 export function parsePutSshKeysRequest(x: unknown): SshKeys | null {
   if (!isPlainObject(x) || !exactKeys(x, ["keys"]) || !Array.isArray(x.keys)) return null;
-  const keys = x.keys as unknown[];
-  if (keys.length > SSH_PUBLIC_KEYS_MAX || !keys.every(isSshPublicKey) || new Set(keys).size !== keys.length) return null;
-  return { keys: [...keys] as string[] };
+  const arr = x.keys as unknown[];
+  if (arr.length > SSH_PUBLIC_KEYS_MAX) return null;
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  // (each index an own property holding a key: a hole, or an accessor, has no value)
+  for (let i = 0; i < arr.length; i++) {
+    const d = Object.getOwnPropertyDescriptor(arr, i);
+    if (!d || !isSshPublicKey(d.value)) return null;
+    const key = sshKeyOf(d.value)!;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    keys.push(d.value);
+  }
+  return { keys };
 }
