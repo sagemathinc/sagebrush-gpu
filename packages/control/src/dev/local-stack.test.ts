@@ -142,7 +142,7 @@ test("L2: the bridge refuses every request that isn't the Worker's own, and a re
   const body = JSON.stringify({ op: "launch", args: { spec: spec() } });
   const host = new URL(b.url).host;
   const good = { "content-type": "application/json", authorization: `Bearer ${b.token}` };
-  const raw = (headers: Record<string, string>, payload = body, path = "/bridge", method = "POST") =>
+  const raw = (headers: Record<string, string>, payload: string | Buffer = body, path = "/bridge", method = "POST") =>
     new Promise<number>((resolve, reject) => {
       // (node:http, so Host and Origin are exactly what each row sends)
       import("node:http").then(({ request }) => {
@@ -179,6 +179,9 @@ test("L2: the bridge refuses every request that isn't the Worker's own, and a re
   const long = JSON.stringify({ op: "launch", args: { spec: { ...spec(), launcher: Array.from({ length: 6 }, () => "x".repeat(4000)) } } });
   assert.ok(long.length > MAX_BRIDGE_BODY && long.length < 2 * MAX_BRIDGE_BODY);
   assert.equal(await raw(good, long), 413, "an oversized body");
+  // (a body that isn't strict UTF-8, as JSON requires: refused, not read with U+FFFD in place of the byte)
+  const malformed = Buffer.concat([Buffer.from('{"op":"status","args":{"providerMachineId":"1'), Buffer.from([0xff]), Buffer.from('"}}')]);
+  assert.equal(await raw(good, malformed), 400, "malformed UTF-8");
   assert.equal(created.length, 0, "no pod was made, so no local machine started");
   assert.equal(await raw(good), 200, "the same request, as the Worker sends it, is taken");
   assert.equal(created.length, 1);

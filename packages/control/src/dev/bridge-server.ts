@@ -41,8 +41,11 @@ function sameToken(given: string, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The request's body, or null past the cap (the rest is not read). */
-function readBody(req: IncomingMessage): Promise<string | null> {
+/** A body that isn't UTF-8. */
+const MALFORMED = Symbol("malformed");
+
+/** The request's body, null past the cap (the rest is not read), or MALFORMED when it isn't strict UTF-8. */
+function readBody(req: IncomingMessage): Promise<string | null | typeof MALFORMED> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -57,7 +60,14 @@ function readBody(req: IncomingMessage): Promise<string | null> {
       chunks.push(c);
     };
     req.on("data", onData);
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => {
+      // (strict UTF-8, as JSON requires: a malformed byte refuses the body rather than becoming U+FFFD)
+      try {
+        resolve(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+      } catch {
+        resolve(MALFORMED);
+      }
+    });
     req.on("error", reject);
   });
 }
@@ -91,6 +101,7 @@ export async function startBridge(o: { provider: ContainerProvider; token?: stri
       if (!auth.startsWith("Bearer ") || !sameToken(auth.slice(7), token)) return send(res, 401, { ok: false });
       const text = await readBody(req);
       if (text === null) return send(res, 413, { ok: false });
+      if (text === MALFORMED) return send(res, 400, { ok: false });
       let body: unknown;
       try {
         body = JSON.parse(text);

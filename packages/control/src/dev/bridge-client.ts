@@ -32,7 +32,8 @@ export class BridgeProvider implements ContainerProvider {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${this.#token}` },
       body: JSON.stringify({ op, args }),
-      redirect: "error",
+      // (workerd has no "error" mode: a redirect comes back as itself, a 3xx, and is refused below with any non-200)
+      redirect: "manual",
     });
     if (res.status !== 200) throw new Error(`the bridge refused ${op} (${res.status})`);
     const reply = (await res.json()) as Reply;

@@ -57,12 +57,13 @@ export function cleanupDeps(config: AppConfig, apiKey: unknown, f: typeof fetch)
 }
 
 /** cleanupDeps over any provider source (the deployed Worker's is RunPod with our key; see WorkerOptions.provider). */
-export function cleanupDepsFrom(config: AppConfig, provider: ProviderSource, expect?: ExpectSource): { deps: ContainerDeps } | { unusable: string } {
+export function cleanupDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect): { deps: ContainerDeps } | { unusable: string } {
   if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
+  // (the source is asked once: the launch deps, when usable, are built on this same provider)
   const p = provider();
   if ("unusable" in p) return p;
-  const on = containerDepsFrom(config, provider, expect);
-  if ("deps" in on) return on;
+  const on = launchDeps(config, p.provider, expect);
+  if (on !== null && "deps" in on) return on;
   return { deps: { provider: p.provider, expect: { image: "", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };
 }
 
@@ -95,14 +96,20 @@ export const releaseExpect: ExpectSource = (config, c) => {
 
 /** containerDeps over any provider and expectation source. */
 export function containerDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect): { deps: ContainerDeps } | { off: true } | { unusable: string } {
-  const c = config.containerLaunch;
-  if (c === null) return { off: true };
+  if (config.containerLaunch === null) return { off: true };
   if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
   const p = provider();
   if ("unusable" in p) return p;
+  return launchDeps(config, p.provider, expect) ?? { off: true };
+}
+
+/** The launch deps on a provider already resolved: null when container launch is off. */
+function launchDeps(config: AppConfig, provider: ContainerProvider, expect: ExpectSource): { deps: ContainerDeps } | { unusable: string } | null {
+  const c = config.containerLaunch;
+  if (c === null) return null;
   const e = expect(config, c);
   if ("unusable" in e) return e;
-  return { deps: { provider: p.provider, expect: e } };
+  return { deps: { provider, expect: e } };
 }
 
 export interface WorkerContext {

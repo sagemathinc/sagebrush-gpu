@@ -10990,5 +10990,29 @@
   "old": "    server.listen(0, \"127.0.0.1\", () => resolve());",
   "new": "    server.listen(0, () => resolve());",
   "note": "L2: the bridge listens on every interface (no host given)"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "      redirect: \"manual\",",
+  "new": "      redirect: \"error\",",
+  "note": "F1: a redirect mode workerd refuses (no call reaches the bridge)"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "      redirect: \"manual\",",
+  "new": "      redirect: \"follow\",",
+  "note": "F1: the bridge client follows a redirect"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "new TextDecoder(\"utf-8\", { fatal: true })",
+  "new": "new TextDecoder(\"utf-8\", { fatal: false })",
+  "note": "F2: the bridge reads malformed UTF-8 (U+FFFD in place of the byte)"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  const on = launchDeps(config, p.provider, expect);",
+  "new": "  const on = containerDepsFrom(config, provider, expect);",
+  "note": "F3: cleanup asks its provider source a second time"
  }
 ]
