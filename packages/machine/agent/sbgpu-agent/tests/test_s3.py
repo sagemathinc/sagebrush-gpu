@@ -104,6 +104,9 @@ class CredentialChecks(unittest.TestCase):
         self.assertFalse(hasattr(c, "__dict__"))
 
     def test_each_purpose_with_its_own_actions_only(self):
+        # (control's table, @sbgpu/api storage.ts: a restore lists; a save and a final save also put and delete)
+        self.assertEqual(s3.PURPOSE_ACTIONS, {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put", "delete"),
+                                              "final": ("get", "head", "list", "put", "delete")})
         for purpose in ("restore", "save", "final"):
             self.assertEqual(s3.credentials(answer(purpose), purpose, now=NOW).actions, s3.PURPOSE_ACTIONS[purpose])
         self.refused(answer("save"), "restore")
