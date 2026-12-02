@@ -69,10 +69,10 @@ export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = "
 const refused = (message: string) => new HttpError("invalidState", message);
 const TOO_SOON = () => new HttpError("rateLimited", "this machine already holds a live credential for that purpose");
 
-/** A new credential only once the latest one for that purpose has this little left: the refresh margin, plus slack for clocks. */
 /** How far past the final-save deadline a final credential may live, by its mint's own latency, at most. */
 export const FINAL_MINT_SLACK_MS = 5_000;
 
+/** A new credential only once the latest one for that purpose has this little left: the refresh margin, plus slack for clocks. */
 export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;
 /** A mint of that machine incarnation and purpose still live past now + RENEW_WITHIN_MS (parameters: machine, incarnation, purpose, that time). */
 const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;

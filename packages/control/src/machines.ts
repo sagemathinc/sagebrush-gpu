@@ -285,8 +285,8 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));
     return true;
   }
-  // (the mark holds only while the machine is in the state read: one that moved to saving meanwhile (a
-  // member's stop) is re-read, so a skip still ends its save; anything else came first and it's ending already)
+  // (the mark holds only while the machine is in the state read: one that moved on meanwhile, enrolled (now
+  // running) or a member's stop (now saving), is stopped as it now is, re-read; a mark that came first ends it already)
   try {
     await db.batch([
       stmt(
@@ -303,7 +303,7 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
     const now = await stopRowOf(db, r.id);
-    return now !== null && now.incarnation === r.incarnation && now.state === "saving"
+    return now !== null && now.incarnation === r.incarnation && now.state !== r.state
       ? stopOne(db, now, nowMs, byStaff, skipSave)
       : false;
   }

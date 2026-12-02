@@ -93,15 +93,17 @@ export async function runSaveDeadlines(db: Db, nowMs: number): Promise<number> {
   );
   let ended = 0;
   for (const r of due) {
-    await db.batch([
+    // (only while it's still saving: one a manager's skip ended meanwhile keeps its save open, as the skip left it)
+    const out = await db.batch([
       stmt(
         `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'
-         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL`,
-        nowMs, r.id, r.incarnation,
+         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,
+        nowMs, r.id, r.incarnation, r.id, r.incarnation,
       ),
       ...endSavingStmts(r.id, r.incarnation, nowMs),
     ]);
-    ended++;
+    if (out[0]?.changes === 1) ended++;
   }
   return ended;
 }

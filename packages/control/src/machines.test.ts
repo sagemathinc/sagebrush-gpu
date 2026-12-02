@@ -808,6 +808,66 @@ test("stop: a manager's skip that read the machine running, when the member's st
   assert.equal((await stops(id)).length, 1, "the member's stop record stands");
 });
 
+test("stop: a start that enrolls between the stop's read and its write is stopped as it now is: saved first, or cut short by a manager's skip", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const boss = await person(w, "m@example.com", "manager");
+  for (const [cookie, body, state, skip] of [[a.cookie, {}, "saving", 0], [boss.cookie, { save: false }, "stopping", 1]] as const) {
+    const id = await machine(a.memberId, "creating");
+    const real = w.deps.db;
+    let raced = false;
+    w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+      if (!raced && ss.some((s) => s.sql.includes("'member-stop'"))) {
+        raced = true;
+        // (it enrolls, as the fixture's enrolled stage does)
+        await real.batch([
+          stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, max_end_ms = ?, heartbeat_due_ms = ?, outcome = 'enrolled', next_ms = NULL WHERE machine_id = ?`, `pod-${id.slice(4, 12)}`, T0 + 1000, T0 + 3_600_000, T0 + 200_000, id),
+          ...openAccrual(id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }),
+          stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, id),
+        ]);
+      }
+      return real.batch(ss);
+    } };
+    const r = await stop(cookie, id, body);
+    w.deps.db = real;
+    assert.deepEqual([r.res.status, (r.json as unknown as Machine).state], [200, state], JSON.stringify(r.json));
+    assert.deepEqual((await stops(id)).map((x) => x.skip_save), [skip]);
+  }
+});
+
+test("the deadline job, a full batch due: the soonest deadline goes first, whenever its stop was asked", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const long: string[] = [];
+  for (let i = 0; i < SAVE_DEADLINE_BATCH; i++) {
+    const id = await machine(a.memberId);
+    long.push(id);
+    await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 1200 WHERE id = ?`, id)]);
+    await stop(a.cookie, id);
+  }
+  w.clock.t = T0 + 1000;
+  const soonest = await machine(a.memberId);
+  await stop(a.cookie, soonest);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 1_200_000), SAVE_DEADLINE_BATCH);
+  assert.equal(await stateOf(soonest), "stopping", "due at 10 minutes, asked last");
+  assert.equal((await Promise.all(long.map(stateOf))).filter((s) => s === "saving").length, 1);
+});
+
+test("the deadline job leaves alone a machine a manager's skip ended after it was selected: its save stays open, not counted", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId);
+  await stop(a.cookie, id);
+  let skipped = false;
+  const db = { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    if (!skipped) {
+      skipped = true;
+      await w.db.batch(endSavingStmts(id, 1, T0 + 1));
+    }
+    return w.db.batch(ss);
+  } };
+  assert.equal(await runSaveDeadlines(db, T0 + 600_000), 0);
+  assert.equal(await stateOf(id), "stopping");
+  assert.deepEqual(await finalSaves(id), [{ op: "stop-after-save", incarnation: 1, created_ms: T0, done_ms: null }]);
+});
+
 test("the deadline job takes machines already due, soonest first: one due behind a full batch of long saves still ends", async () => {
   const a = await person(w, "a@example.com", "member");
   const long: string[] = [];

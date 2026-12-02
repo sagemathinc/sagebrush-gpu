@@ -352,6 +352,25 @@ test("heartbeat: once saving before a stop, a new save estimate is ignored, so t
   assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
 });
 
+test("save-status: the close and the end are one batch: a failure ending the saving leaves the command open (500), so the report can be retried", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("'member-stop'"))) throw new Error("injected");
+    return real.batch(ss);
+  } };
+  try {
+    assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 500);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.equal((await row(id)).done_ms, null);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 200, "retried");
+  assert.equal((await row(id)).outcome, "done");
+});
+
 test("save-status: a save (Save now) closed while saving before a stop doesn't end it; progress on the stop-after-save doesn't either", async () => {
   const m = await machine();
   const save = await command(m.id, "save");
