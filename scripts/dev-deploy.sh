@@ -407,7 +407,7 @@ app_page() { curl -fsS "$ORIGIN/" | grep -qi "<html"; }
 api_401() { [ "$(curl -sS -o "$TMP/me" -w '%{http_code}' "$ORIGIN/v1/me")" = 401 ] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))["error"]["code"]' "$TMP/me" >/dev/null; }
 d1_ok() {
   local n
-  n=$(wrangler d1 execute "$DBNAME" --remote --json --command "SELECT count(*) AS n FROM d1_migrations" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || return 1
+  n=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT count(*) AS n FROM d1_migrations" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || return 1
   [ "$n" = "$(wc -l < "$TMP/gpu-d1/SUMS.dev")" ]
 }
 workos_redirect() {
