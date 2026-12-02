@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
-  "include": ["src"], "exclude": ["src/entry.ts"],
+  "include": ["src"], "exclude": ["src/entry.ts", "src/dev/entry-local.ts"],
   "references": [{ "path": "../api" }, { "path": "../providers" }, { "path": "../machine" }, { "path": "../testing" }]
 }

@@ -1,0 +1,171 @@
+// The storage credentials route (POST /v1/agent/storage-credentials; the contract is @sbgpu/api's
+// storage.ts): an enrolled agent gets S3-compatible temporary credentials for its member's prefix, for
+// one purpose, at its machine's current incarnation, only in that purpose's states (S4).
+//
+// - Minting is behind StorageDeps.mint: R2's temporary credentials in production (with their own proof
+//   rows against real R2, S1 and P2), and mockStorage's in tests and local mode. Null where no storage is
+//   wired: the route then answers unavailable, never a credential for nothing.
+// - Every mint is recorded in storage_mints (0036) in its own batch before it's answered (P4): machine,
+//   incarnation, purpose, access key id and expiry, never a secret (P3). With no per-credential
+//   revocation, that record is what bounds a leak's window.
+// - A final save's credential (a machine saving before its stop, design r1 C) lives at most until the
+//   stop's final-save deadline (commands.ts's finalSaveDeadline: the stop request's time plus the reserve,
+//   at most an hour), fixed when the stop was asked, so asking again never stretches it (SEC's R1). A stop
+//   that skips the save never moves a machine to saving, and is refused here besides (R2).
+
+import {
+  STORAGE_CREDENTIAL_TTL_MS,
+  STORAGE_FINAL_TTL_MAX_MS,
+  STORAGE_PURPOSE_ACTIONS,
+  STORAGE_PURPOSE_STATES,
+  STORAGE_REFRESH_MARGIN_MS,
+  isAgentStorageCredentialsRequest,
+  storagePrefix,
+  toIso,
+  type AgentClaims,
+  type AgentStorageCredentialsResponse,
+  type MachineState,
+  type StorageAction,
+  type StoragePurpose,
+} from "@sbgpu/api";
+import type { Ctx, Handlers } from "./app.ts";
+import { stmt, type Db } from "./db.ts";
+import { HttpError, json } from "./http.ts";
+import { finalSaveDeadline } from "./commands.ts";
+
+/** One credential: scoped to `prefix`, for exactly `actions`, living `ttlMs`. */
+export interface MintRequest {
+  prefix: string;
+  actions: readonly StorageAction[];
+  ttlMs: number;
+}
+
+export interface MintedCredential {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+}
+
+export interface StorageDeps {
+  bucket: string;
+  /** https; http only to a loopback host, in local mode. */
+  endpoint: string;
+  mint(r: MintRequest): Promise<MintedCredential>;
+}
+
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** Tests' and local mode's storage (the agent's S3 stub accepts any credential): random values, no network. */
+export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = "http://127.0.0.1:9000", bucket = "sbgpu-local"): StorageDeps {
+  return {
+    bucket,
+    endpoint,
+    async mint() {
+      return { accessKeyId: `mock${b64(randomBytes(12))}`, secretAccessKey: b64(randomBytes(30)), sessionToken: b64(randomBytes(30)) };
+    },
+  };
+}
+
+const refused = (message: string) => new HttpError("invalidState", message);
+const TOO_SOON = () => new HttpError("rateLimited", "this machine already holds a live credential for that purpose");
+
+/** How far past the final-save deadline a final credential may live, by its mint's own latency, at most. */
+export const FINAL_MINT_SLACK_MS = 5_000;
+
+/** A new credential only once the latest one for that purpose has this little left: the refresh margin, plus slack for clocks. */
+export const RENEW_WITHIN_MS = STORAGE_REFRESH_MARGIN_MS + 30_000;
+/** A mint of that machine incarnation and purpose still live past now + RENEW_WITHIN_MS (parameters: machine, incarnation, purpose, that time). */
+const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;
+
+async function tooSoon(db: Db, machineId: string, incarnation: number, purpose: string, nowMs: number): Promise<boolean> {
+  return (await db.all(LIVE_MINT, [machineId, incarnation, purpose, nowMs + RENEW_WITHIN_MS])).length > 0;
+}
+
+export const STORAGE_HANDLERS: Handlers = {
+  async agentStorageCredentials(ctx: Ctx) {
+    const { deps } = ctx;
+    const c = ctx.agent as AgentClaims;
+    if (!isAgentStorageCredentialsRequest(ctx.body)) throw new HttpError("badRequest", "the body is exactly { incarnation, purpose }");
+    const { incarnation, purpose } = ctx.body;
+    if (incarnation !== c.inc) throw refused("not this machine's current incarnation");
+    const storage = deps.storage;
+    if (!storage) throw new HttpError("unavailable", "storage isn't configured");
+    // (the machine as it is now, at this incarnation: the agent token's own check ran before the handler,
+    // and this re-reads the state the purpose needs)
+    const m = (
+      await deps.db.all<{ state: MachineState; project_id: string; member_id: string }>(
+        `SELECT m.state, m.project_id, m.member_id FROM machines m
+         JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+         WHERE m.id = ? AND m.incarnation = ?`,
+        [c.mch, incarnation],
+      )
+    )[0];
+    if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw refused(`not in a state for ${purpose}`);
+    const prefix = storagePrefix(m.project_id, m.member_id);
+    const actions = STORAGE_PURPOSE_ACTIONS[purpose as StoragePurpose];
+    const now = deps.now();
+    // (a final save's credential lives at most until the stop's final-save deadline, fixed when the stop was
+    // asked (SEC R1), and never for a stop that skips the save (R2): asking again never stretches it)
+    let ttlMs = STORAGE_CREDENTIAL_TTL_MS;
+    let deadlineMs = Number.MAX_SAFE_INTEGER;
+    if (purpose === "final") {
+      const s = (
+        await deps.db.all<{ at_ms: number; skip_save: number; final_save_reserve_minutes: number; save_estimate_seconds: number }>(
+          `SELECT s.at_ms, s.skip_save, p.final_save_reserve_minutes, m.save_estimate_seconds
+           FROM machine_stops s JOIN machines m ON m.id = s.machine_id JOIN projects p ON p.id = m.project_id
+           WHERE s.machine_id = ? AND s.incarnation = ?`,
+          [c.mch, incarnation],
+        )
+      )[0];
+      if (!s || s.skip_save !== 0) throw refused("this stop skips the final save");
+      deadlineMs = finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds);
+      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);
+      if (ttlMs <= 0) throw refused("the final save's window has passed");
+    }
+    // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
+    // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
+    if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
+    const cred = await storage.mint({ prefix, actions, ttlMs });
+    // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
+    const mintedMs = Math.max(now, deps.now());
+    const expiresMs = mintedMs + ttlMs;
+    // (a final credential whose mint answered so late that it would outlive the deadline by more than the
+    // slack is never answered (nor recorded): the window is the deadline, however slow the minter)
+    if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused("the final save's window has passed");
+    // (recorded before it's answered, and only while the machine is still as read, its project and member
+    // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
+    const recorded = await deps.db.batch([
+      stmt(
+        `INSERT INTO storage_mints (machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms)
+         SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
+           SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+           WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)
+           AND NOT EXISTS (${LIVE_MINT})`,
+        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
+      ),
+    ]);
+    if (recorded[0]?.changes !== 1) {
+      // (which guard: the machine moved on first, whatever else happened; else another mint was recorded)
+      const still = await deps.db.all(
+        `SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+         WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?`,
+        [c.mch, incarnation, m.state, m.project_id, m.member_id],
+      );
+      if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
+      throw refused(`not in a state for ${purpose}`);
+    }
+    // (exactly the credential's three fields: nothing else a minter returns reaches the agent)
+    const out: AgentStorageCredentialsResponse = {
+      accessKeyId: cred.accessKeyId,
+      secretAccessKey: cred.secretAccessKey,
+      sessionToken: cred.sessionToken,
+      endpoint: storage.endpoint,
+      bucket: storage.bucket,
+      prefix,
+      purpose: purpose as StoragePurpose,
+      actions,
+      expiresAt: toIso(expiresMs),
+    };
+    return json(200, out);
+  },
+};

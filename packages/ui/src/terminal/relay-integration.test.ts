@@ -136,16 +136,47 @@ test("2. relay flow control: well over 1 MiB of output all arrives, the page ack
   const p = new Page();
   await p.live();
   const n = 3_000_000;
-  // (the letter counted, A, is made by tr from octal, so the echoed command line has none)
-  p.type(`head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND\r`);
-  await p.until("the end of the large output", () => p.text.includes("\nEND"), 60_000);
-  // Every byte before the end mark (the PTY passes 'A' through unchanged).
-  const out = p.text.slice(0, p.text.indexOf("\nEND"));
-  assert.equal(out.length - out.replace(/A/g, "").length, n);
+  // The output is fenced by a start and an end mark, each carrying a nonce and split by printf in the echoed
+  // command line, so neither the echo nor a prompt can be taken for one. The letter counted, A, is made by tr
+  // from octal, so the echo has none.
+  const nonce = Math.random().toString(16).slice(2, 10).toUpperCase();
+  const start = `STR${nonce}T`;
+  const mark = `END${nonce}D`;
+  p.type(`{ set +x; } 2>/dev/null; printf 'S%sT' TR${nonce}; head -c ${n} /dev/zero | tr '\\0' '\\101'; printf '\\nE%sD\\n' ND${nonce}\r`);
+  await p.until("the end of the large output", () => p.text.includes(mark), 60_000);
+  // Between the marks: exactly n A's and the line end printf writes before the end mark (CR LF where the PTY
+  // maps newlines), escape sequences removed (the shell emits none while the command runs, but a host's
+  // could). A lost, extra or foreign byte anywhere in it fails.
+  // (each mark exactly once: a relay that sent part of the output twice could repeat one)
+  const end = p.text.indexOf(mark);
+  const from = p.text.indexOf(start);
+  assert.ok(from >= 0 && from < end, "the start mark, before the end mark");
+  await new Promise((r) => setTimeout(r, 200)); // (anything a relay repeated after the end mark arrives too)
+  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark");
+  assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark");
+  // (ECMA-48's 7-bit forms: the strings OSC, DCS, SOS, PM and APC to their terminator, CSI (a DEL
+  // inside is ignored, as a terminal does), then any other escape with its intermediates, such as
+  // ESC ( B. A string or CSI left open isn't a complete escape: its introducer stays, and fails the count.)
+  const payload = p.text
+    .slice(from + start.length, end)
+    .replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?\x7f]*[ -/\x7f]*[@-~]|\x1b(?:[ -/]+[0-~]|[0-OQ-WYZ\\`a-~])/g, "");
+  const body = payload.replace(/\r?\n$/, "");
+  assert.notEqual(body, payload, "the payload ends with the line end before the end mark");
+  assert.equal(body.length, n, "the payload's length");
+  assert.equal(body.replace(/A/g, ""), "", "the payload is A's only");
+  // and right after the end mark, its own line end, the same as the one before it (CR LF where the PTY maps
+  // newlines), however it's framed
+  const nl = payload.endsWith("\r\n") ? "\r\n" : "\n";
+  await p.until("the end mark's line end", () => p.text.length >= end + mark.length + nl.length);
+  assert.equal(p.text.slice(end + mark.length, end + mark.length + nl.length), nl, "the end mark's line end follows it directly");
   // A page that didn't ack the relay's receipts would have been closed 1013 past 1 MiB.
   assert.deepEqual(p.failures(), []);
   assert.equal(p.status.kind, "live");
   await p.finish();
+  // (and once the shell has exited, still each mark once: nothing was replayed as the session ended)
+  assert.equal(p.text.indexOf(start), from, "one start mark, to the end");
+  assert.equal(p.text.indexOf(start, from + 1), -1, "one start mark, to the end");
+  assert.equal(p.text.indexOf(mark, end + 1), -1, "one end mark, to the end");
 });
 
 test("3. terminal credit: a slow screen pauses the shell's output at the high-water mark, and acks resume it with no loss", async () => {

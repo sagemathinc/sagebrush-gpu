@@ -15,6 +15,7 @@ import type { ProviderId } from "./providers.ts";
 import type { CredentialAssuranceRequest, ProviderCredential, ProviderPause, PutCredentialRequest } from "./credentials.ts";
 import type { OrphanReport } from "./orphans.ts";
 import type { ListSnapshotsResponse, NameSnapshotRequest, RestoreSnapshotRequest, SaveMachineRequest, Snapshot } from "./snapshots.ts";
+import type { AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
 import type {
   AgentAbortRequest,
   AgentAnnounceRequest,
@@ -174,6 +175,7 @@ export interface Endpoints {
   agentHeartbeat: { method: "POST"; path: "/v1/agent/heartbeat"; params: {}; query: {}; body: AgentHeartbeatRequest; response: AgentHeartbeatResponse };
   agentWorkspaceToken: { method: "POST"; path: "/v1/agent/workspace-token"; params: {}; query: {}; body: { incarnation: number }; response: AgentWorkspaceTokenResponse };
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
+  agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
 
   // operators
@@ -301,10 +303,11 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
     access: { auth: "public" },
     note: "VM mode: authenticated by the launch nonce, the edge's client IPv4 and the boot script's hash; one attempt (a second terminates); every refusal is one fixed 403",
   },
-  agentEnroll: { method: "POST", path: "/v1/agent/enroll", access: { auth: "public" }, note: "authenticated by the boot token in the body (bootExchange); a second use is refused (tokenReused), alerted and terminates the machine" },
+  agentEnroll: { method: "POST", path: "/v1/agent/enroll", access: { auth: "public" }, note: "authenticated by the boot token in the body (bootExchange); a second use is refused (tokenReused), alerted and terminates the machine; container mode: 503 notReady with Retry-After when every check passed but the provider doesn't show the pod running yet or can't be read for now (retry); any other refusal, and every VM-mode refusal, 403 (final)" },
   agentHeartbeat: { method: "POST", path: "/v1/agent/heartbeat", access: { auth: "agent" } },
   agentWorkspaceToken: { method: "POST", path: "/v1/agent/workspace-token", access: { auth: "agent" } },
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
+  agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore's reads only; none can delete" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },
 
   getOrphanReport: {
