@@ -103,7 +103,7 @@ class MemberGate:
         class _Held:
             def __enter__(self):
                 with gate._lock:
-                    if gate._in_handoff or gate._provisioned:
+                    if gate._in_handoff or gate._provisioned or gate._closing:
                         raise ProvisionError("member-gate")
                     gate._in_handoff = True
 
@@ -121,10 +121,15 @@ class MemberGate:
                 raise ProvisionError("member-gate")
 
     def begin_stop(self):
-        """The machine is stopping: from now on admit() refuses every new process of the member's, so the final save
-        sees a home nobody new starts writing."""
+        """The machine is stopping: from now on admit() and handoff() refuse, so no new process of the member's
+        starts and the final save sees a home nobody new starts writing."""
         with self._lock:
             self._closing = True
+
+    @property
+    def closing(self):
+        with self._lock:
+            return self._closing
 
     def claim_final_save(self):
         """True exactly once, and only once begin_stop() has run: the one final save.  A second stop, or a stop racing

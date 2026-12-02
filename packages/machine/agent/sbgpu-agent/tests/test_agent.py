@@ -314,12 +314,14 @@ class StartTest(unittest.TestCase):
         class Life:
             def __init__(self, control, incarnation):
                 made.append((control.token, incarnation))
-                self.events = made
+                self.settled = __import__("threading").Event()
 
             def start(self):
                 made.append("start")
+                self.settled.set()
 
             def stop(self):
+                self.settled.wait(5)  # (as Lifecycle.stop: a start in progress settles first)
                 made.append("stop")
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
                                "/v1/agent/heartbeat": [(200, {"commands": []})] * 3})

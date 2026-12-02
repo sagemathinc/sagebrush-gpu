@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from sbgpu_agent import provision as prov  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
-from sbgpu_agent.lifecycle import Lifecycle  # noqa: E402
+from sbgpu_agent.lifecycle import Lifecycle, Stopping  # noqa: E402
+import threading  # noqa: E402
 
 
 class Recorded:
@@ -162,6 +163,101 @@ class StopTest(unittest.TestCase):
         gate.begin_stop()
         self.assertTrue(gate.claim_final_save())
         self.assertFalse(gate.claim_final_save())
+
+
+class StopDuringStartTest(unittest.TestCase):
+    """A stop that arrives while the member is being set up (Codex F1, SEC A L1): nothing of the member's starts after
+    it, a service that came up meanwhile is ended before the save, and the one final save never runs beside a writer."""
+
+    def life(self, order, restore_gate=None, provision_gate=None):
+        events = order
+
+        def restore(member):
+            events.append("restore")
+            if restore_gate is not None:
+                restore_gate.wait(5)
+            return {"snapshotId": None, "etag": None}
+
+        def provision(member, fetch_token, report_remote, gate=None, processes=None):
+            with gate.handoff():
+                events.append("service-started")
+                if provision_gate is not None:
+                    provision_gate.wait(5)
+            return "daemon", "rA_9"
+        lc = Lifecycle(control([]), 1, restore=restore, save=lambda m, r: events.append("save"),
+                       ensure_member=lambda: Member(), provision=provision,
+                       stop_daemon=lambda proc, uid=None, processes=None: events.append("service-stopped"),
+                       processes=lambda uid: [])
+        return lc
+
+    def run_start(self, lc, errors):
+        def go():
+            try:
+                lc.start()
+            except Exception as e:
+                errors.append(type(e).__name__)
+        t = threading.Thread(target=go)
+        t.start()
+        return t
+
+    def test_a_stop_during_the_restore_starts_no_service_and_saves_after_it(self):
+        order, errors, gate = [], [], threading.Event()
+        lc = self.life(order, restore_gate=gate)
+        t = self.run_start(lc, errors)
+        while "restore" not in order:
+            threading.Event().wait(0.01)
+        stopper = threading.Thread(target=lc.stop)
+        stopper.start()
+        threading.Event().wait(0.1)
+        self.assertNotIn("save", order)  # (the stop waits for the start to settle)
+        gate.set()
+        t.join(5)
+        stopper.join(5)
+        self.assertEqual(errors, ["Stopping"])
+        self.assertEqual(order, ["restore", "save"])  # (no service ever started; then the one save)
+
+    def test_a_service_that_came_up_during_the_stop_is_ended_before_the_save(self):
+        order, errors, gate = [], [], threading.Event()
+        lc = self.life(order, provision_gate=gate)
+        t = self.run_start(lc, errors)
+        while "service-started" not in order:
+            threading.Event().wait(0.01)
+        stopper = threading.Thread(target=lc.stop)
+        stopper.start()
+        threading.Event().wait(0.1)
+        self.assertNotIn("save", order)
+        gate.set()
+        t.join(5)
+        stopper.join(5)
+        self.assertEqual(errors, ["Stopping"])
+        self.assertEqual(order, ["restore", "service-started", "service-stopped", "save"])
+        self.assertIsNone(lc.daemon)
+
+    def test_a_stop_before_the_start_began_restores_nothing(self):
+        order, errors = [], []
+        lc = self.life(order)
+        lc.stop()
+        t = self.run_start(lc, errors)
+        t.join(5)
+        self.assertEqual((errors, order), (["Stopping"], []))
+
+    def test_a_start_that_never_settles_means_no_save(self):
+        order, errors, gate = [], [], threading.Event()
+        lc = self.life(order, restore_gate=gate)
+        t = self.run_start(lc, errors)
+        while "restore" not in order:
+            threading.Event().wait(0.01)
+        self.assertIsNone(lc.stop(wait_s=0.2))
+        self.assertNotIn("save", order)
+        gate.set()
+        t.join(5)
+
+    def test_the_gate_refuses_a_handoff_once_closing(self):
+        gate = prov.MemberGate()
+        gate.begin_stop()
+        with self.assertRaises(prov.ProvisionError):
+            with gate.handoff():
+                pass
 
 
 if __name__ == "__main__":

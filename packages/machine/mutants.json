@@ -4729,7 +4729,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "        if self.restore is not None:\n            self.record = self.restore(self.member)\n",
+  "old": "            if self.restore is not None:\n                self.record = self.restore(self.member)\n",
   "new": "",
   "note": "lifecycle: provisioning without the restore"
  },
@@ -4816,5 +4816,35 @@
   "old": "    life = lifecycle(control, enrolled[\"incarnation\"]) if container and lifecycle is not None else None\n",
   "new": "    life = None\n",
   "note": "start: no member life cycle"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if gate._in_handoff or gate._provisioned or gate._closing:\n",
+  "new": "                    if gate._in_handoff or gate._provisioned:\n",
+  "note": "member gate: a handoff after the stop began"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:\n                raise Stopping()\n            daemon, remote_id",
+  "new": "            daemon, remote_id",
+  "note": "lifecycle: provisioning after a stop during the restore"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:  # (the stop came while the service was coming up: it never serves)\n                self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)\n                raise Stopping()\n",
+  "new": "",
+  "note": "lifecycle: a service that came up during the stop left running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if started and not self._settled.wait(wait_s):\n",
+  "new": "        if False:\n",
+  "note": "lifecycle: the stop doesn't wait for a start in progress"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:\n                raise Stopping()  # (a stop came before the start began",
+  "new": "            if False:\n                raise Stopping()  # (a stop came before the start began",
+  "note": "lifecycle: a start after the stop began"
  }
 ]
