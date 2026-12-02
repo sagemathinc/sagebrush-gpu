@@ -39,4 +39,4 @@ After triage, we may track it in the open under the labels above.
 
 ## This policy will change
 
-Before sagebrush-gpu has paying customers, this policy will change to private disclosure only, with response times.
+This policy will be revised before sagebrush-gpu has paying customers.
