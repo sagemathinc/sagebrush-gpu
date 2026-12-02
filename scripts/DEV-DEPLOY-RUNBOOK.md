@@ -1,0 +1,20 @@
+# DEV deploy runbook (sagebrush-gpu, E2E-Dec12)
+
+Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent and never prints a secret.
+
+1. **Sign in to Cloudflare** (a browser window opens; click Allow, signed in to the account that owns `sagebrush.space`):
+   ```
+   cf auth login
+   ```
+2. **Run the deploy** (about 20–30 minutes, mostly waiting):
+   ```
+   scripts/dev-deploy.sh
+   ```
+   To see what it would do without changing anything, run `scripts/dev-deploy.sh --dry-run` first.
+3. **Read the last 5 lines.** Each is PASS or FAIL, then `SMOKE PASS` or `SMOKE FAIL`. On any FAIL, send the whole output to gpu4 or gpu2; it contains no secrets.
+4. **Sign out:**
+   ```
+   cf auth logout
+   ```
+
+If the script stops with "run: cf auth login", do step 1 and run it again.

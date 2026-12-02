@@ -11130,6 +11130,12 @@
   "note": "the release expects no ports"
  },
  {
+  "file": "src/dev/local-worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS });",
+  "new": " });",
+  "note": "the local stack expects no ports from the mock pods"
+ },
+ {
   "file": "src/container.ts",
   "old": "  if (ssh !== null) {\n    await db\n      .run(",
   "new": "  if (false) {\n    await db\n      .run(",

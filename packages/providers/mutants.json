@@ -5776,9 +5776,45 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;",
-  "new": "const SSH_HOST = /^.{1,253}$/;",
-  "note": "an SSH host with spaces accepted"
+  "old": "    if (!proxyOk) out.push(\"startSsh\");\n",
+  "new": "",
+  "note": "RunPod's SSH on with no route reported accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "typeof host !== \"string\" || !sshHostOk(host) ||",
+  "new": "typeof host !== \"string\" ||",
+  "note": "any SSH host string accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;\n",
+  "new": "    if (!/^[0-9A-Fa-f:.]+$/.test(host)) return false;\n",
+  "note": "a colon-only SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return new URL(`http://[${host}]/`).hostname !== \"\";",
+  "new": "      return true;",
+  "note": "any hex-and-colon SSH host accepted as IPv6"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
+  "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
+  "note": "an SSH host label with a leading hyphen or empty accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (host.length < 1 || host.length > 253) return false;",
+  "new": "  if (host.length < 1) return false;",
+  "note": "an SSH host past 253 bytes accepted"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -5812,8 +5848,50 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;",
-  "new": "const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;",
-  "note": "an SSH host may start with a dash"
+  "old": "      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },",
+  "new": "      gpu: { id: gpuId, count: spec.gpuCount },",
+  "note": "the CUDA floor not asked for at create"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const RUNPOD_MIN_CUDA = \"12.2\";",
+  "new": "export const RUNPOD_MIN_CUDA = \"12.0\";",
+  "note": "a CUDA floor below the image's driver"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push(\"cudaVersion:below\");\n",
+  "new": "",
+  "note": "a host below the CUDA floor accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "(have[0] === floor[0] && have[1] < floor[1])",
+  "new": "(have[0] === floor[0] && have[1] <= floor[1])",
+  "note": "the CUDA floor itself refused"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);\n",
+  "new": "    if (have === null) {}\n",
+  "note": "an unreadable host CUDA version accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  const m = /^([0-9]{1,3})\\.([0-9]{1,3})$/.exec(v);",
+  "new": "  const m = /([0-9]{1,3})\\.([0-9]{1,3})/.exec(v);",
+  "note": "a CUDA version unanchored"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (cuda !== undefined && cuda !== null) {",
+  "new": "  if (cuda !== undefined) {",
+  "note": "a not-yet-placed (null) CUDA version drifts"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0|[1-9][0-9]{0,2})$/.test(l)",
+  "new": "/^[0-9]{1,3}$/.test(l)",
+  "note": "a dotted quad with leading zeros accepted"
  }
 ]

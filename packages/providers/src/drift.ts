@@ -89,7 +89,7 @@ const DRIFT_FIELDS: ReadonlySet<string> = new Set([
 /** The words an adapter's unexpectedSettings entries are built from; any other word reads "other". */
 const SETTING_WORDS: ReadonlySet<string> = new Set([
   // RunPod
-  "cloud", "ssh", "proxy", "direct", "template", "globalNetworking", "enabled",
+  "cloud", "ssh", "proxy", "direct", "startSsh", "cudaVersion", "below", "template", "globalNetworking", "enabled",
   // Shadeform
   "key", "shade_cloud", "false", "rental", "template_id", "cluster_id", "commitment_id", "set",
   // Vast

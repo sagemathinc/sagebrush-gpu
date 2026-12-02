@@ -164,23 +164,59 @@ function volumeGb(mounts: unknown): number {
  */
 export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
 
+/**
+ * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
+ * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
+ * and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
+ */
+export const RUNPOD_MIN_CUDA = "12.2";
+
+/** "major.minor" as [major, minor], or null for anything else. */
+function cudaOf(v: string): [number, number] | null {
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})$/.exec(v);
+  return m === null ? null : [Number(m[1]), Number(m[2])];
+}
+
 /** A published SSH endpoint: a hostname or IP and a TCP port; null for anything else. */
 function sshEndpointOf(x: unknown): SshEndpoint | null {
   if (!isObject(x)) return null;
   const host = x["host"];
   const port = x["port"];
-  if (typeof host !== "string" || !SSH_HOST.test(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
+  if (typeof host !== "string" || !sshHostOk(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
   return { host, port: port as number };
 }
-// (a DNS name or an IPv4/IPv6 literal: letters, digits, dots, hyphens and colons only, as an ssh line can carry it;
-// never a leading "-", so the host can't read as an option wherever it's rendered alone)
-const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;
+
+/**
+ * A DNS name, a dotted-quad IPv4 or an IPv6 literal, and nothing else (so never a leading "-", and
+ * never a colon-only string like ":::"): what an ssh line can carry as its host.
+ */
+function sshHostOk(host: string): boolean {
+  if (host.length < 1 || host.length > 253) return false;
+  if (host.includes(":")) {
+    // (not "::", the unspecified address, which nothing listens on)
+    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;
+    try {
+      // WHATWG URL parsing is the IPv6 grammar: it throws on anything else
+      return new URL(`http://[${host}]/`).hostname !== "";
+    } catch {
+      return false;
+    }
+  }
+  const labels = host.split(".");
+  if (labels.every((l) => /^[0-9]+$/.test(l))) {
+    // (no leading zeros: ssh's resolver may read "010" as octal)
+    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);
+  }
+  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));
+}
 
 /**
  * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global
- * networking, and SSH only as our launch has it. Missing or malformed values are reported too.
+ * networking, SSH only as our launch has it, and a host CUDA version at our floor or above.
+ * Missing or malformed values are reported too.
  *
- * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must not be true. The `direct`
+ * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must be absent or false, even with
+ * no route reported. The `direct`
  * route is accepted when it's a well-formed endpoint (RunPod's mapping of our 22/tcp, to the sshd
  * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
  * which accepts only the student's keys. Exposed ports are held exactly by drift.
@@ -194,6 +230,8 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
     // A closed object: exactly the two known endpoints. Any other key drifts, whatever its value.
     for (const k of ["proxy", "direct"]) if (!Object.hasOwn(ssh, k)) out.push(`ssh:${k}:${UNREADABLE}`);
     const proxyOk = pod["startSsh"] === undefined || pod["startSsh"] === false;
+    // RunPod's own SSH setup on is drift whatever the routes say (it may report no route yet)
+    if (!proxyOk) out.push("startSsh");
     for (const k of Object.keys(ssh)) {
       if (k !== "proxy" && k !== "direct") {
         out.push(`ssh:${k}`);
@@ -202,6 +240,14 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
       if (ssh[k] === null || (k === "proxy" && proxyOk) || (k === "direct" && proxyOk && sshEndpointOf(ssh[k]) !== null)) continue;
       out.push(`ssh:${k}`);
     }
+  }
+  // The host's CUDA version, once RunPod reports one (absent or null: not placed yet)
+  const cuda = pod["cudaVersion"];
+  if (cuda !== undefined && cuda !== null) {
+    const have = typeof cuda === "string" ? cudaOf(cuda) : null;
+    const floor = cudaOf(RUNPOD_MIN_CUDA)!;
+    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);
+    else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push("cudaVersion:below");
   }
   if (pod["template"] !== null) out.push(`template:${typeof pod["template"] === "string" ? pod["template"] : UNREADABLE}`);
   const gn = pod["globalNetworking"];
@@ -461,7 +507,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,
