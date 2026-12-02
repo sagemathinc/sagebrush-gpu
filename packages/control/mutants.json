@@ -7581,13 +7581,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -10077,12 +10077,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });",
-  "new": "    return json(200, { items: page.map(machineView), next: null });",
-  "note": "no next page"
- },
- {
-  "file": "src/machines.ts",
   "old": "export const MACHINES_PAGE_SIZE = 100;",
   "new": "export const MACHINES_PAGE_SIZE = 101;",
   "note": "page size"
@@ -11140,5 +11134,197 @@
   "old": "(provider === \"runpod\" ? new RunPodAdapter",
   "new": "(provider !== \"vast\" ? new RunPodAdapter",
   "note": "key check: another provider's key sent to RunPod"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "next: more ? page.at(-1)!.id : null });",
+  "new": "next: null });",
+  "note": "no next page"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "`SELECT b.user_id FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?`",
+  "new": "`SELECT b.user_id FROM members b WHERE b.status = 'active' LIMIT 1`",
+  "note": "C2: a pod gets another member's fleet and keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: await sshKeysOf(db, u.user_id) };",
+  "new": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: [] };",
+  "note": "C2: a pod never gets its member's keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (r.incarnation !== c.inc) throw new HttpError(\"invalidState\", \"not this machine's current incarnation\");\n",
+  "new": "",
+  "note": "C4: a pairing for another incarnation"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t))",
+  "note": "C4: a pairing code past the hour"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires <= t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: an expired pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t && expires < t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: the hour's last millisecond refused"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " AND m.state IN ('starting', 'running', 'saving'))",
+  "new": ")",
+  "note": "C4: a pairing in any state"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (out[0]?.changes !== 1) throw new HttpError(\"invalidState\", \"not starting, running or saving at this incarnation\");\n",
+  "new": "",
+  "note": "C4: a refused write answered ok"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "code === null ? t : null, t, c.mch, c.inc,",
+  "new": "null, t, c.mch, c.inc,",
+  "note": "paired never recorded"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "      await db.batch([stmt(`DELETE FROM user_fleets WHERE user_id = ?`, userId)]);",
+  "new": "",
+  "note": "a fleet can't be cleared"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_FLEET();",
+  "new": "    if (!body) return json(200, { fleet: null });",
+  "note": "a malformed fleet answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_KEYS();",
+  "new": "    if (!body) return json(200, { keys: [] });",
+  "note": "malformed keys answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!r) throw BAD_PAIRING();",
+  "new": "    if (!r) return json(200, OK);",
+  "note": "a malformed pairing answered ok"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      own && r.pairing_code !== null",
+  "new": "      r.pairing_code !== null",
+  "note": "C1: staff see the pairing code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")\n",
+  "new": "\n",
+  "note": "a stopped machine shows its code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    paired: r.paired_ms !== null,",
+  "new": "    paired: false,",
+  "note": "never paired"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  return (await memberOf(ctx.deps.db, r.project_id, ctx.userId as string)) === r.member_id;",
+  "new": "  return true;",
+  "note": "C1: every caller is the machine's own member"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "machineView(r, r.member_id === self, ctx.deps.now())",
+  "new": "machineView(r, true, ctx.deps.now())",
+  "note": "C1: staff's list shows every code"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    fleet: host.fleet,\n    sshPublicKeys: host.sshPublicKeys,",
+  "new": "    fleet: null,\n    sshPublicKeys: [],",
+  "note": "the enroll answer carries no fleet or keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END",
+  "new": "ELSE excluded.paired_ms END",
+  "note": "paired again moves the first time"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return Array.isArray(keys) ? keys.filter(isSshPublicKey) : [];",
+  "new": "  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === \"string\") : [];",
+  "note": "a stored multi-line key reaches a pod"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": "",
+  "note": "an expired pairing code shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": " && r.pairing_expires_ms >= nowMs",
+  "note": "a code shown at its expiry"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a save's ownership read after its commit"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a stop's ownership read after its commit"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?",
+  "new": "FROM machines m JOIN members b ON b.project_id = m.project_id WHERE m.id = ? ORDER BY b.rowid",
+  "note": "a pod given the project's first member's settings"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "new": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "note": "a pairing written after the launch left enrolled"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "length(code) = 9 AND length(CAST(code AS BLOB)) = 9 AND",
+  "new": "length(code) = 9 AND",
+  "note": "a pairing code with a NUL and more after it stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "    AND length(host_fingerprint) = length(CAST(host_fingerprint AS BLOB)) AND",
+  "new": "    AND",
+  "note": "a host fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(fingerprint) = length(CAST(fingerprint AS BLOB)) AND fingerprint NOT GLOB",
+  "new": "AND fingerprint NOT GLOB",
+  "note": "a fleet fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(service_origin) = length(CAST(service_origin AS BLOB))\n",
+  "new": "\n",
+  "note": "a service origin with a NUL stored"
  }
 ]
