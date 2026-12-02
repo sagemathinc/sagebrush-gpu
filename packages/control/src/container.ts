@@ -456,16 +456,20 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
 async function handOver(env: ContainerEnv, machineId: string, incarnation: number, heldIds: readonly string[]): Promise<void> {
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
   if (held.length === 0) return;
-  try {
-    await env.db.batch(
-      held.map((id) => ({
-        sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-        params: [machineId, incarnation, id],
-      })),
-    );
-    return;
-  } catch {
-    // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
+  // (tried as many times as a claim is: a write that fails once isn't the last word)
+  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {
+    try {
+      await env.db.batch(
+        held.map((id) => ({
+          sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+          params: [machineId, incarnation, id],
+        })),
+      );
+      return;
+    } catch {
+      // (nothing durable yet: tried again, then the last chance to end them, each kept until its
+      // own status proves it gone)
+    }
   }
   const p = env.provider;
   const left: string[] = [];

@@ -1167,3 +1167,26 @@ test("Codex (r9, via #159): a malformed id beside a renamed pod's valid one, wit
   assert.equal(await launchContainer(env(), req(m2)), "unknown");
   assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m2])).map((r) => r.provider_machine_id), [known]);
 });
+
+test("Codex HOLD 2 (r9): a cleanup write that fails once is tried again: the renamed pod's id is kept, and the watchdog ends it by id at the deadline", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.terminateFaults = ["early"]; // (an immediate terminate would return without ending it)
+  let fails = 1;
+  const db = w.db;
+  const flaky: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") && fails-- > 0 ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  assert.equal(await launchContainer({ ...env(), db: flaky }, req(m)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m])).map((r) => r.provider_machine_id), [known]);
+  w.clock.t += CREATE_DEADLINE_MS;
+  rp.terminateFaults = [];
+  await runContainerWatchdog(env());
+  assert.ok(!rp.pods.has(known), "the renamed pod is ended by its kept id");
+});

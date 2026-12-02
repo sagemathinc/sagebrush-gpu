@@ -4172,14 +4172,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (held.length === 0) return;\n  try {",
-  "new": "  return;\n  try {",
+  "old": "  if (held.length === 0) return;\n  // (tried",
+  "new": "  return;\n  // (tried",
   "note": "held ids dropped when no claim is won"
  },
  {
   "file": "src/container.ts",
-  "old": "    );\n    return;\n  } catch {\n    // (nothing durable",
-  "new": "    );\n  } catch {\n    // (nothing durable",
+  "old": "      );\n      return;\n    } catch {\n      // (nothing durable yet",
+  "new": "      );\n    } catch {\n      // (nothing durable yet",
   "note": "a handed-over pod also ended unrecorded"
  },
  {
@@ -11128,5 +11128,11 @@
   "old": "        await handOver(env, l.machineId, l.incarnation, valid);\n        return \"unknown\";",
   "new": "        return \"unknown\";",
   "note": "a malformed id's valid neighbour is never kept for cleanup"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "new": "  for (let i = 0; i < 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "note": "a cleanup write that fails once isn't tried again"
  }
 ]
