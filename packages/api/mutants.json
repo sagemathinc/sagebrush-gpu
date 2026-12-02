@@ -2025,8 +2025,8 @@
  },
  {
   "file": "src/host.ts",
-  "old": "return x.paired === true ? { incarnation: x.incarnation as number, paired: true } : null;",
-  "new": "return { incarnation: x.incarnation as number, paired: true };",
+  "old": "isIncarnation(x.incarnation) && x.paired === true ? { incarnation",
+  "new": "isIncarnation(x.incarnation) ? { incarnation",
   "note": "paired: false read as paired"
  },
  {
@@ -2067,8 +2067,8 @@
  },
  {
   "file": "src/host.ts",
-  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 4096;",
-  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 4097;",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3073;",
   "note": "a longer key line"
  },
  {
@@ -2079,8 +2079,8 @@
  },
  {
   "file": "src/host.ts",
-  "old": "[A-Za-z0-9+/]+={0,2}( [\\x20-\\x7e]*)?$/;",
-  "new": "[A-Za-z0-9+/]+={0,2}( [\\x20-\\x7e]*)?/;",
+  "old": "([A-Za-z0-9+/]+={0,2})( [\\x20-\\x7e]*)?$/;",
+  "new": "([A-Za-z0-9+/]+={0,2})( [\\x20-\\x7e]*)?/;",
   "note": "a key line with trailing text (a second line)"
  },
  {
@@ -2097,20 +2097,44 @@
  },
  {
   "file": "src/host.ts",
-  "old": " || new Set(keys).size !== keys.length) return null;",
-  "new": ") return null;",
+  "old": "    if (seen.has(key)) return null;\n",
+  "new": "",
   "note": "repeated keys"
  },
  {
   "file": "src/host.ts",
-  "old": "keys.length > SSH_PUBLIC_KEYS_MAX || ",
+  "old": "  if (arr.length > SSH_PUBLIC_KEYS_MAX) return null;\n",
   "new": "",
   "note": "any number of keys"
  },
  {
   "file": "src/host.ts",
-  "old": " || !keys.every(isSshPublicKey)",
-  "new": "",
+  "old": " || !isSshPublicKey(d.value)) return null;",
+  "new": ") return null;",
   "note": "any key text"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (n !== type.length || blob.slice(4, 4 + n) !== type) return null;\n",
+  "new": "",
+  "note": "key data naming another type accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (type === \"ssh-ed25519\" && (blob.length !== 4 + n + 4 + 32 || ",
+  "new": "  if (type === \"ssh-ed25519\" && (",
+  "note": "an ed25519 key of any length"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    const key = sshKeyOf(d.value)!;",
+  "new": "    const key = d.value as string;",
+  "note": "the same key twice under two comments"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (!exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"]) || !isIncarnation(x.incarnation)) return null;",
+  "new": "  if (!isIncarnation(x.incarnation) || !exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"])) return null;",
+  "note": "the incarnation read before the shape (an accessor called)"
  }
 ]
