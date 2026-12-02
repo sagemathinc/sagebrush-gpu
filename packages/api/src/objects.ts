@@ -15,6 +15,7 @@ import type {
   UserId,
 } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
+import type { Fleet, MachinePairing, SshEndpoint } from "./host.ts";
 import type { CountryCode, GpuTypeId, ProviderId, StockLevel } from "./providers.ts";
 
 // ---------------------------------------------------------------- roles
@@ -489,6 +490,15 @@ export interface Machine {
   terminalAvailable: boolean;
   jupyterAvailable: boolean;
   error: string | null;
+  /**
+   * The host's pairing code while it waits for the member's approval in their own fleet (host.ts); null
+   * otherwise, and always null to anyone but the machine's own member (staff see paired: false only).
+   */
+  pairing: MachinePairing | null;
+  /** True once the agent reports the pod paired, for this incarnation. */
+  paired: boolean;
+  /** Where its sshd is reached (the terminal fallback: `ssh -p <port> sagebrush@<host>`), once the provider reports it; null otherwise. */
+  sshEndpoint: SshEndpoint | null;
 }
 
 export interface StartMachineRequest {
@@ -639,6 +649,12 @@ export interface AgentEnrollResponse {
   maxSessionEndsAt: IsoTime;
   setupScript: string | null;
   workspace: { restore: boolean };
+  /** The project's host machine id (host.ts): one per project; null until control assigns it (the agent then runs no host). */
+  hostMachineId: string | null;
+  /** The member's own fleet the host pairs with (host.ts); null when they have none set. */
+  fleet: Fleet | null;
+  /** The member's SSH public keys for ~/.ssh/authorized_keys (host.ts), as of this enroll. */
+  sshPublicKeys: string[];
 }
 
 export const AGENT_COMMAND_OPS = ["save", "stop", "stop-after-save", "revoke"] as const;

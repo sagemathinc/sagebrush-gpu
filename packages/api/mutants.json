@@ -1950,5 +1950,167 @@
   "old": "const DECIMAL = /^-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
   "new": "const DECIMAL = /-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
   "note": "the decimal unanchored at the start"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;",
+  "new": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}/;",
+  "note": "a host machine id with trailing text"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;",
+  "new": "export const PAIRING_CODE_PATTERN = /^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/;",
+  "note": "lowercase pairing codes"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;",
+  "new": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4,}$/;",
+  "note": "a longer pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_TTL_MAX_MS = 60 * 60_000;",
+  "new": "export const PAIRING_TTL_MAX_MS = 2 * 60 * 60_000;",
+  "note": "a two-hour pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const FINGERPRINT_MAX = 128;",
+  "new": "export const FINGERPRINT_MAX = 129;",
+  "note": "a longer fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const PRINTABLE = /^[\\x21-\\x7e]+$/;",
+  "new": "const PRINTABLE = /^[\\x20-\\x7e]+$/;",
+  "note": "a space in a fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return u.protocol === \"https:\" && u.origin === x;",
+  "new": "  return u.protocol === \"https:\";",
+  "note": "an origin with a path"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return u.protocol === \"https:\" && u.origin === x;",
+  "new": "  return u.origin === x;",
+  "note": "an http origin"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (typeof x !== \"string\" || x.length > 256) return false;",
+  "new": "if (typeof x !== \"string\") return false;",
+  "note": "an unbounded origin"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "isPlainObject(x) && exactKeys(x, [\"fingerprint\", \"serviceOrigin\"]) && ",
+  "new": "isPlainObject(x) && ",
+  "note": "a fleet with extra keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    return d !== undefined && d.enumerable === true && \"value\" in d;",
+  "new": "    return d !== undefined;",
+  "note": "an accessor accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (own.length !== keys.length) return false;\n",
+  "new": "",
+  "note": "extra keys accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "return x.paired === true ? { incarnation: x.incarnation as number, paired: true } : null;",
+  "new": "return { incarnation: x.incarnation as number, paired: true };",
+  "note": "paired: false read as paired"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const isIncarnation = (x: unknown) => typeof x === \"number\" && Number.isSafeInteger(x) && x >= 1;",
+  "new": "const isIncarnation = (x: unknown) => typeof x === \"number\" && x >= 1;",
+  "note": "a fractional incarnation"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !isFingerprint(x.hostFingerprint)",
+  "new": "",
+  "note": "any host fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !isIsoTime(x.expiresAt)) return null;",
+  "new": ") return null;",
+  "note": "any pairing expiry"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (x.fleet === null) return { fleet: null };\n",
+  "new": "",
+  "note": "a fleet can't be cleared"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "&& typeof x.code === \"string\" && PAIRING_CODE_PATTERN.test(x.code) && isIsoTime(x.expiresAt);",
+  "new": "&& typeof x.code === \"string\" && isIsoTime(x.expiresAt);",
+  "note": "a machine pairing with any code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEYS_MAX = 16;",
+  "new": "export const SSH_PUBLIC_KEYS_MAX = 17;",
+  "note": "a seventeenth key"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 4096;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 4097;",
+  "note": "a longer key line"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "x.length <= SSH_PUBLIC_KEY_MAX_LENGTH && ",
+  "new": "",
+  "note": "an unbounded key line"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "[A-Za-z0-9+/]+={0,2}( [\\x20-\\x7e]*)?$/;",
+  "new": "[A-Za-z0-9+/]+={0,2}( [\\x20-\\x7e]*)?/;",
+  "note": "a key line with trailing text (a second line)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const SSH_PUBLIC_KEY = /^(ssh-ed25519",
+  "new": "const SSH_PUBLIC_KEY = /(ssh-ed25519",
+  "note": "options before the key type"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "( [\\x20-\\x7e]*)?$/;",
+  "new": "( .*)?$/;",
+  "note": "any comment"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || new Set(keys).size !== keys.length) return null;",
+  "new": ") return null;",
+  "note": "repeated keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "keys.length > SSH_PUBLIC_KEYS_MAX || ",
+  "new": "",
+  "note": "any number of keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !keys.every(isSshPublicKey)",
+  "new": "",
+  "note": "any key text"
  }
 ]
