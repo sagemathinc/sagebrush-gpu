@@ -108,6 +108,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,
+    pairing: null, paired: false, sshEndpoint: null,
   });
   // one not yet enrolled offers no terminal; a legacy one (no admitted rate) not yet accruing shows no price
   const b = await machine(a.memberId, "creating", { legacy: true });

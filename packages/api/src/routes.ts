@@ -16,6 +16,7 @@ import type { CredentialAssuranceRequest, ProviderCredential, ProviderPause, Put
 import type { OrphanReport } from "./orphans.ts";
 import type { ListSnapshotsResponse, NameSnapshotRequest, RestoreSnapshotRequest, SaveMachineRequest, Snapshot } from "./snapshots.ts";
 import type { AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
+import type { AgentPairingRequest, FleetSetting, SshKeys } from "./host.ts";
 import type {
   AgentAbortRequest,
   AgentAnnounceRequest,
@@ -117,6 +118,10 @@ export interface Endpoints {
   signInCallback: { method: "GET"; path: "/v1/auth/callback"; params: {}; query: { code?: string; state?: string; error?: string }; body: undefined; response: Redirect };
   signOut: { method: "POST"; path: "/v1/auth/sign-out"; params: {}; query: {}; body: {}; response: Ok };
   getMe: { method: "GET"; path: "/v1/me"; params: {}; query: { orgId?: OrgId }; body: undefined; response: Me };
+  getMyFleet: { method: "GET"; path: "/v1/me/fleet"; params: {}; query: {}; body: undefined; response: FleetSetting };
+  putMyFleet: { method: "PUT"; path: "/v1/me/fleet"; params: {}; query: {}; body: FleetSetting; response: FleetSetting };
+  getMySshKeys: { method: "GET"; path: "/v1/me/ssh-keys"; params: {}; query: {}; body: undefined; response: SshKeys };
+  putMySshKeys: { method: "PUT"; path: "/v1/me/ssh-keys"; params: {}; query: {}; body: SshKeys; response: SshKeys };
 
   // organizations
   getOrg: { method: "GET"; path: "/v1/orgs/:orgId"; params: { orgId: OrgId }; query: {}; body: undefined; response: Organization };
@@ -178,6 +183,7 @@ export interface Endpoints {
   agentWorkspaceToken: { method: "POST"; path: "/v1/agent/workspace-token"; params: {}; query: {}; body: { incarnation: number }; response: AgentWorkspaceTokenResponse };
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
   agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
+  agentPairing: { method: "POST"; path: "/v1/agent/pairing"; params: {}; query: {}; body: AgentPairingRequest; response: Ok };
   agentProvision: { method: "POST"; path: "/v1/agent/provision"; params: {}; query: {}; body: AgentProvisionRequest; response: AgentProvisionResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
 
@@ -228,6 +234,10 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
     access: { auth: "session", scope: "none" },
     note: "orgId (optional, isId org; badRequest otherwise) chooses the organization recentAuthForMs is for; without it, or for an organization the caller doesn't own, recentAuthForMs is null",
   },
+  getMyFleet: { method: "GET", path: "/v1/me/fleet", access: { auth: "session", scope: "none" }, note: "host.ts: the caller's own fleet, or null" },
+  putMyFleet: { method: "PUT", path: "/v1/me/fleet", access: { auth: "session", scope: "none" }, note: "host.ts: set or clear (null) the caller's own fleet, which their pods pair with; pods already enrolled keep the fleet they were given" },
+  getMySshKeys: { method: "GET", path: "/v1/me/ssh-keys", access: { auth: "session", scope: "none" }, note: "host.ts: the caller's own SSH public keys" },
+  putMySshKeys: { method: "PUT", path: "/v1/me/ssh-keys", access: { auth: "session", scope: "none" }, note: "host.ts: replace the caller's own SSH public keys (at most 16); machines get them at their next enroll" },
 
   getOrg: { method: "GET", path: "/v1/orgs/:orgId", access: { auth: "session", scope: "org", minRole: "viewer" } },
   addOrgCredit: { method: "POST", path: "/v1/orgs/:orgId/credit", access: { auth: "system" }, note: "manual top-up against an invoice or PO" },
@@ -311,6 +321,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentWorkspaceToken: { method: "POST", path: "/v1/agent/workspace-token", access: { auth: "agent" } },
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
   agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore's reads only; none can delete" },
+  agentPairing: { method: "POST", path: "/v1/agent/pairing", access: { auth: "agent" }, note: "host.ts: the host's pairing code (at most an hour) until the agent reports the pod paired; that incarnation only, while starting, running or saving" },
   agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },
 

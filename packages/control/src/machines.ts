@@ -181,6 +181,11 @@ export function machineView(r: Row): Machine {
     terminalAvailable: r.state === "running" && r.enrolled === 1,
     jupyterAvailable: r.state === "running" && r.enrolled === 1,
     error: null,
+    // (the agent host's pairing: recorded by the pairing route's handler; until then none)
+    pairing: null,
+    paired: false,
+    // (recorded at first running from the provider's report: the ports row; until then none)
+    sshEndpoint: null,
   };
 }
 

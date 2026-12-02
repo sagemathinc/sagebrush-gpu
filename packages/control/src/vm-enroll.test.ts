@@ -202,6 +202,9 @@ test("enroll: one batch (token used, launch enrolled and final, machine running,
       maxSessionEndsAt: new Date(T0 + 30_000 + 8 * 60 * 60_000).toISOString(),
       setupScript: null,
       workspace: { restore: true },
+      hostMachineId: null,
+      fleet: null,
+      sshPublicKeys: [],
     },
   );
   assert.deepEqual([w.alerts, vm.terminated], [[], []]);

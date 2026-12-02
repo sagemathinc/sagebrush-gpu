@@ -108,6 +108,11 @@ test("access rules", () => {
   assert.equal(min("createProject"), "owner");
   assert.equal(min("getSpendCsv"), "assistant");
   assert.equal(min("startMachine"), "member");
+  // a user's own fleet and SSH keys (scope none: the caller's own); the pairing route is the agent's
+  for (const [n, method, path] of [["getMyFleet", "GET", "/v1/me/fleet"], ["putMyFleet", "PUT", "/v1/me/fleet"], ["getMySshKeys", "GET", "/v1/me/ssh-keys"], ["putMySshKeys", "PUT", "/v1/me/ssh-keys"]] as const) {
+    assert.deepEqual([ROUTES[n].method, ROUTES[n].path, ROUTES[n].access], [method, path, { auth: "session", scope: "none" }], n);
+  }
+  assert.deepEqual([ROUTES.agentPairing.method, ROUTES.agentPairing.path, ROUTES.agentPairing.access], ["POST", "/v1/agent/pairing", { auth: "agent" }]);
   // /me's reauth window is one organization's, chosen by orgId
   assert.match(ROUTES.getMe.note ?? "", /orgId .*chooses the organization recentAuthForMs is for/);
   assert.match(ROUTES.getMe.note ?? "", /without it, or for an organization the caller doesn't own, recentAuthForMs is null/);

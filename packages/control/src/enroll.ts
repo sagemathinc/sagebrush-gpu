@@ -273,6 +273,10 @@ function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; po
     maxSessionEndsAt: toIso(at + policy.maxSessionMinutes * 60_000),
     setupScript: policy.setupScript,
     workspace: { restore: true },
+    // (the agent host's: assigned by the host handlers; until then none, and the agent runs no host)
+    hostMachineId: null,
+    fleet: null,
+    sshPublicKeys: [],
   };
 }
 
