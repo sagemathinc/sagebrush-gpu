@@ -417,8 +417,9 @@ fi
 # operator's job, outside the API (dev/seed.ts writes the same rows for the local demo). So this writes, in one
 # idempotent D1 batch: the DEV test org (resold, on our provider), the owner's user and org ownership, a class
 # project with a budget from the org's credit, the owner as the project's owner, and the owner's allocation.
-# Fixed ids; every row is INSERT ... WHERE NOT EXISTS, and each credit move happens once, so a rerun changes
-# nothing. The email is the only input and is never stored in the repo. Money is integer micro-USD (DEV ledger only:
+# Fixed ids; every row is INSERT ... WHERE NOT EXISTS, so a rerun changes nothing. The org's balances are set in
+# the org's own INSERT (credit, less the project's budget), one statement, so no rerun can credit twice even if
+# the file isn't applied atomically; the credit_events rows are the record of it. The email is the only input and is never stored in the repo. Money is integer micro-USD (DEV ledger only:
 # this is not RunPod spend).
 if [ -n "$OWNER" ]; then
   step "6c. DEV test org: $OWNER as its owner"
@@ -435,20 +436,16 @@ now = int(now); credit = 40_000_000; budget = 40_000_000; alloc = 20_000_000; en
 q = lambda v: "'" + str(v).replace("'", "''") + "'"
 e = q(email)
 sql = f"""
-INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms)
-  SELECT {q(org)}, 'DEV test org', 'resold', 0, {now} WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)});
+INSERT INTO orgs (id, name, billing_mode, margin_bps, total_credit, unassigned_credit, created_ms)
+  SELECT {q(org)}, 'DEV test org', 'resold', 0, {credit}, {credit - budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)});
 INSERT INTO users (id, email, name, created_ms)
   SELECT {q(usr)}, {e}, 'DEV owner', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {e});
 INSERT INTO org_members (org_id, user_id, role)
   SELECT {q(org)}, id, 'owner' FROM users WHERE email = {e}
     AND NOT EXISTS (SELECT 1 FROM org_members WHERE org_id = {q(org)} AND user_id = users.id);
-UPDATE orgs SET unassigned_credit = unassigned_credit + {credit}, total_credit = total_credit + {credit}
-  WHERE id = {q(org)} AND NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP');
 INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms)
   SELECT 'cre_' || lower(hex(randomblob(10))), {q(org)}, 'credit', {credit}, 'DEV BOOTSTRAP', {now}
   WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP');
-UPDATE orgs SET unassigned_credit = unassigned_credit - {budget}
-  WHERE id = {q(org)} AND NOT EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)});
 INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms)
   SELECT {q(prj)}, {q(org)}, 'DEV class', {now}, {ends}, {budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)});
 INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms)
@@ -464,7 +461,7 @@ INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated
 open(out, "w").write(sql)
 EOF
     wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/bootstrap.sql" >/dev/null \
-      || die "the DEV test org bootstrap failed (nothing is half-written: every row is idempotent; run again)"
+      || die "the DEV test org bootstrap failed (every row is idempotent and the balances are set once: run again)"
     rm -f "$TMP/bootstrap.sql"
     echo "  bootstrap: org $DEV_ORG_ID, project $DEV_PROJECT_ID, owner $OWNER (sign in again on $ORIGIN)"
   fi
