@@ -2624,8 +2624,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") {",
-  "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);\n    if (false) {",
+  "old": "    if (facts === \"unavailable\") throw REFUSED();",
+  "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);",
   "note": "unavailable made definitive"
  },
  {
@@ -5271,12 +5271,6 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") {",
-  "new": "    if (facts === \"unavailable\") throw REFUSED();\n    if (false) {",
-  "note": "VM mode: the provider unavailable refused, not notReady"
- },
- {
-  "file": "src/enroll.ts",
   "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
   "new": "{}",
   "note": "notReady without Retry-After"
@@ -5292,18 +5286,6 @@
   "old": "t.issued_ms <= at && at < t.expires_ms))",
   "new": "t.issued_ms <= at && true))",
   "note": "container: notReady past the token's window"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "      const still = t !== undefined && t.used_ms === null && t.issued_ms <= at",
-  "new": "      const still = true || t !== undefined && t.used_ms === null && t.issued_ms <= at",
-  "note": "VM: notReady without re-checking the token after the read"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "at < t.expires_ms && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
-  "new": "true && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
-  "note": "VM: notReady for a token expired during the read"
  },
  {
   "file": "src/enroll.ts",
@@ -9243,15 +9225,21 @@
  },
  {
   "file": "src/container.ts",
-  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\") return \"refused\" as const;\n",
+  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\") return \"refused\" as const;\n",
   "new": "",
   "note": "any provider error read as unavailable (a wrong pod retried)"
  },
  {
   "file": "src/container.ts",
-  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\")",
-  "new": "e.kind !== \"transient\")",
+  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\")",
+  "new": "e.kind !== \"transient\" && e.kind !== \"outcome_unknown\")",
   "note": "a rate-limited read refused, not retried"
+ },
+ {
+  "file": "src/container.ts",
+  "old": " && e.kind !== \"outcome_unknown\") return \"refused\"",
+  "new": ") return \"refused\"",
+  "note": "a read with no answer (network failure) refused, not retried"
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",

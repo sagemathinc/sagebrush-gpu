@@ -527,8 +527,8 @@ test("refused, not notReady: the window over, or the launch ended, by the time a
   assert.deepEqual([ended.status, ended.retryAfter], [403, null], "the launch ended during the read");
 });
 
-test("notReady only for a read that failed for now: a transient or rate-limited error retries; any other provider error (an answer naming another pod) is refused, and nothing changes", async () => {
-  for (const [kind, status] of [["transient", 503], ["rate_limited", 503], ["unknown", 403], ["auth", 403]] as const) {
+test("notReady only for a read that failed for now: transient, rate-limited, or no answer (outcome_unknown) retries; any other provider error (an answer naming another pod) is refused, and nothing changes", async () => {
+  for (const [kind, status] of [["transient", 503], ["rate_limited", 503], ["outcome_unknown", 503], ["unknown", 403], ["auth", 403]] as const) {
     w.clock.t = T0;
     const l = await launched();
     rp.statusError = new ProviderError("runpod", kind, kind === "unknown" ? "RunPod answered a pod query with another pod" : kind);

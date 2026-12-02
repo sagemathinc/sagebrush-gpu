@@ -552,11 +552,12 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
   // (no launch left to observe: not this incarnation's, past issued, or no pod id or adapter)
   if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "gone";
   const id = r.provider_machine_id;
-  // (only a read that failed for now is unavailable: a provider error that isn't transient, an answer
+  // (only a read that failed for now is unavailable: transient, rate-limited, or no answer at all
+  // (outcome_unknown: a read's network failure or deadline). Any other provider error, an answer
   // naming another pod for one, is refused, and nothing changes)
   const s = await withDeadline<ProviderMachineStatus | "unavailable" | "refused">(
     () => p.status(id).catch((e: unknown) => {
-      if (e instanceof ProviderError && e.kind !== "transient" && e.kind !== "rate_limited") return "refused" as const;
+      if (e instanceof ProviderError && e.kind !== "transient" && e.kind !== "rate_limited" && e.kind !== "outcome_unknown") return "refused" as const;
       throw e;
     }),
     "unavailable",

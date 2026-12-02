@@ -34,8 +34,8 @@ export const ERROR_STATUS = {
   /** A service we depend on (sign-in's) can't be reached for now; try again. */
   unavailable: 503,
   /**
-   * Enroll only: the request passed every check, but the provider doesn't show the machine
-   * running yet, or can't be read. Sent with Retry-After (ENROLL_RETRY_AFTER_SECONDS); the boot
+   * Enroll only, container mode only: the request passed every check, but the provider doesn't
+   * show the pod running yet, or can't be read for now. Sent with Retry-After (ENROLL_RETRY_AFTER_SECONDS); the boot
    * token is untouched, so the agent retries until it enrolls or is refused (403).
    */
   notReady: 503,

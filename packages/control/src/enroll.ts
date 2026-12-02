@@ -3,10 +3,10 @@
 // r2.1, step 5, SEC clear): the token was made at the intent, and its window opens when control
 // first sees the pod running. Every request ends one of four ways:
 // - refused: one fixed 403, and nothing changes (the token stays usable while it's valid);
-// - not ready: 503 notReady with Retry-After, only once every check up to the fresh provider read
-//   has passed and that read doesn't show the machine running yet, or is unavailable. Nothing
-//   changes; the agent retries (#165). It tells nothing to anyone without the token, the pod's id
-//   and the pinned agent;
+// - not ready (container mode only): 503 notReady with Retry-After, only once every check up to the
+//   fresh provider read has passed, that read doesn't show the pod running yet or failed for now, and
+//   the token is still eligible as the read left it. Nothing changes; the agent retries (#165). It
+//   tells nothing to anyone without the token, the pod's id and the pinned agent;
 // - a definitive failure: one batch first uses the token and marks the launch to terminate
 //   (a second use of a real token, a failing gate report, provider facts that disagree, a
 //   signing failure after the commit), and only then is the provider called. Still the 403;
@@ -200,15 +200,9 @@ export const ENROLL_HANDLERS: Handlers = {
     // 5. a fresh provider read: unavailable is retryable (token untouched); a disagreeing answer is definitive
     const vm = deps.vm;
     const facts = vm ? await withDeadline<InstanceFacts>(() => vm.instanceFacts(providerMachineId), "unavailable") : "unavailable";
-    if (facts === "unavailable") {
-      // (notReady only while the token is still live as the read left it: one that expired, or a
-      // launch that moved on, during the read is refused)
-      const t = (await deps.db.all<TokenRow>(TOKEN_SELECT, [hash]))[0];
-      const at = deps.now();
-      const still = t !== undefined && t.used_ms === null && t.issued_ms <= at && at < t.expires_ms && t.outcome === "issued" && t.machine_state === "starting" &&
-        t.machine_incarnation === t.incarnation && t.provider_machine_id === providerMachineId;
-      throw still ? NOT_READY() : REFUSED();
-    }
+    // (VM mode never answers notReady: the VM adapter's facts are "unavailable" for a refusal and a
+    // failed read alike, so it can't tell one that may pass on a retry; refused, as before)
+    if (facts === "unavailable") throw REFUSED();
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
