@@ -5,8 +5,10 @@
 -- - credential_id and credential_version are set exactly when credential_kind is 'org', both or neither;
 -- - at the intent, the row named is that organization's key for the launch's provider, at that version, checked
 --   ('ok'): never another organization's, another provider's, or a key a check refused;
--- - both are fixed once written. A replaced key keeps its id (0016), so later calls use the current key of the same
---   row; a removed key leaves the launch with none, never ours.
+-- - both are fixed once written. A key is never replaced while a launch pinned to it hasn't ended (the credential
+--   route refuses: machinesRunning), so a live launch's calls open exactly the key it was made with, at that version;
+--   one whose pinned id and version aren't on file has none (unavailable), never another key and never ours. A
+--   removal is break-glass: the owner's choice, warned that the running machines are left unreachable.
 -- Nothing launches on an organization's key before this: admission refused byok until now, so no row needs both.
 
 ALTER TABLE launches ADD COLUMN credential_id TEXT

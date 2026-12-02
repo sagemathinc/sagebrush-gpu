@@ -11542,5 +11542,35 @@
   "old": "WHEN NEW.credential_id IS NOT OLD.credential_id OR NEW.credential_version IS NOT OLD.credential_version",
   "new": "WHEN NEW.credential_id IS NOT OLD.credential_id",
   "note": "a launch's key version changed after the intent"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "    if (e0 && (await pinnedLive(deps.db, e0.id))) throw credentialRefusal(\"machinesRunning\");",
+  "new": "",
+  "note": "a replacement with live launches asks the provider and spends the quota first"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,",
+  "new": "WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND ? IS NOT NULL`,",
+  "note": "a launch pinned meanwhile doesn't stop the swap"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome <> 'terminated'`;",
+  "new": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome NOT IN ('terminate', 'terminated')`;",
+  "note": "a launch still ending doesn't hold its key"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome <> 'terminated'`;",
+  "new": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ?`;",
+  "note": "an ended launch holds its key forever"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");",
+  "new": "throw credentialRefusal(\"busy\");",
+  "note": "a swap lost to a pinned launch answers busy"
  }
 ]

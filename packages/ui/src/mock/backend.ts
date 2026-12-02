@@ -1359,6 +1359,8 @@ export class MockBackend {
       const current = this.#credentialRec(params.orgId, params.provider);
       const matches = expected === null ? current == null : current != null && current.id === expected.id && current.version === expected.version;
       if (!matches) refuse("busy");
+      // (a replace while machines started on this key still run: refused, as the control plane does (0042's pin))
+      if (current != null && this.#credentialView(params.orgId, params.provider).runningMachines > 0) refuse("machinesRunning");
       const check = this.keyCheck(key, params.provider);
       if (check === "rejected") refuse("rejected");
       if (check !== "ok") refuse("checkUnavailable");
