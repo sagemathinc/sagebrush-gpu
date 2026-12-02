@@ -3872,8 +3872,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  const s = await withDeadline<ProviderMachineStatus | \"unavailable\">(() => p.status(id), \"unavailable\");\n  if (s === \"unavailable\") return \"unavailable\";\n  const at = env.clock(); // (control time, after the read)",
-  "new": "  const at = env.clock();\n  const s = await withDeadline<ProviderMachineStatus | \"unavailable\">(() => p.status(id), \"unavailable\");\n  if (s === \"unavailable\") return \"unavailable\";",
+  "old": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock(); // (control time, after the read)",
+  "new": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock() - 1; // (control time, after the read)",
   "note": "first running timed before the read"
  },
  {
@@ -5289,8 +5289,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "(t.expires_ms === null || at < t.expires_ms)",
-  "new": "(t.expires_ms === null || true)",
+  "old": "t.issued_ms <= at && at < t.expires_ms))",
+  "new": "t.issued_ms <= at && true))",
   "note": "container: notReady past the token's window"
  },
  {
@@ -5304,6 +5304,18 @@
   "old": "at < t.expires_ms && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
   "new": "true && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
   "note": "VM: notReady for a token expired during the read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.outcome !== \"creating\" || at < t.created_ms + CREATE_DEADLINE_MS) &&",
+  "new": "true &&",
+  "note": "notReady past the create deadline"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.issued_ms !== null && t.issued_ms <= at && ",
+  "new": "(t.issued_ms !== null && ",
+  "note": "notReady before the token's window begins"
  },
  {
   "file": "src/heartbeat.ts",
@@ -9231,9 +9243,15 @@
  },
  {
   "file": "src/container.ts",
-  "old": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"gone\";",
-  "new": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"unavailable\";",
-  "note": "a launch gone read as the provider unavailable"
+  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\") return \"refused\" as const;\n",
+  "new": "",
+  "note": "any provider error read as unavailable (a wrong pod retried)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\")",
+  "new": "e.kind !== \"transient\")",
+  "note": "a rate-limited read refused, not retried"
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",

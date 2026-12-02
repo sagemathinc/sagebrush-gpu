@@ -22,7 +22,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
-import { terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
+import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
 import { containerRow, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
@@ -321,6 +321,7 @@ interface ContainerTokenRow {
   agent_sha256: string;
   outcome: string;
   watchdog_version: number;
+  created_ms: number;
   machine_state: string;
   machine_incarnation: number;
   policy_json: string;
@@ -328,7 +329,7 @@ interface ContainerTokenRow {
 }
 
 const CONTAINER_TOKEN_SELECT = `SELECT b.token_sha256, b.machine_id, b.incarnation, b.issued_ms, b.expires_ms, b.used_ms,
-       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version,
+       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version, v.created_ms,
        m.state AS machine_state, m.incarnation AS machine_incarnation, p.policy_json, p.final_save_reserve_minutes
      FROM boot_tokens b
      JOIN launches v ON v.machine_id = b.machine_id AND v.incarnation = b.incarnation
@@ -408,11 +409,13 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   const seen = await observeContainer(env, r.machine_id, r.incarnation);
   if (seen === "pending" || seen === "unavailable") {
     // (notReady only while the token is still eligible as the read left it: unused, its launch
-    // still creating or issued for that pod, and its window, once opened, not over)
+    // still creating (before its create deadline) or issued for that pod, and its window, once
+    // opened, begun and not over)
     const t = await read();
     const at = deps.now();
     const still = t !== undefined && t.used_ms === null && state(t) && t.provider_machine_id === r.provider_machine_id &&
-      (t.expires_ms === null || at < t.expires_ms);
+      (t.outcome !== "creating" || at < t.created_ms + CREATE_DEADLINE_MS) &&
+      (t.expires_ms === null || (t.issued_ms !== null && t.issued_ms <= at && at < t.expires_ms));
     throw still ? NOT_READY() : REFUSED();
   }
   if (seen !== "running") throw REFUSED();
