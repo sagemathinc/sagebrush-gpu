@@ -993,8 +993,10 @@ test("checkKey: RunPod refusing the key, on either call, is rejected; any other 
     ["the impossible id deleted", [list, { status: 200, body: {} }], "error"],
   ];
   for (const [what, replies, want] of cases) assert.equal(await adapter(replies).a.checkKey(), want, what);
-  // (a list refused stops there: no delete is sent)
-  const { a, calls } = adapter([{ status: 401, body: { status: 401 } }]);
-  await a.checkKey();
-  assert.equal(calls.length, 1);
+  // (a list refused or malformed stops there: no delete is sent)
+  for (const r of [{ status: 401, body: { status: 401 } }, { status: 200, body: { pods: "x" } }, { status: 200, body: { pagination: {} } }]) {
+    const { a, calls } = adapter([r, { status: 404, body: { status: 404 } }]);
+    assert.equal(await a.checkKey(), r.status === 401 ? "rejected" : "error", JSON.stringify(r));
+    assert.equal(calls.length, 1, JSON.stringify(r));
+  }
 });

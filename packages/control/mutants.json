@@ -11136,7 +11136,7 @@
   "note": "the local stack expects no ports from the mock pods"
  },
  {
-  "file": "src/worker.ts",
+  "file": "src/provider-check.ts",
   "old": "(provider === \"runpod\" ? new RunPodAdapter",
   "new": "(provider !== \"vast\" ? new RunPodAdapter",
   "note": "key check: another provider's key sent to RunPod"
