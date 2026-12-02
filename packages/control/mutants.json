@@ -11034,9 +11034,45 @@
   "note": "pruned newest first"
  },
  {
+  "file": "src/start-route.ts",
+  "old": "export const START_CALLS_PER_USER = 10;",
+  "new": "export const START_CALLS_PER_USER = 9;",
+  "note": "the user bound one lower"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "export const START_CALLS_PER_ORG = 120;",
+  "new": "export const START_CALLS_PER_ORG = 119;",
+  "note": "the organization bound one lower"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "export const START_CALL_WINDOW_MS = 10 * 60_000;",
+  "new": "export const START_CALL_WINDOW_MS = 11 * 60_000;",
+  "note": "a longer window"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "FROM start_calls WHERE org_id = ? AND at_ms > ?) < ?",
+  "new": "FROM start_calls WHERE org_id = ? AND at_ms >= ?) < ?",
+  "note": "an organization's calls exactly a window old still counted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "FROM start_calls WHERE org_id = ? AND at_ms > ?) < ?",
+  "new": "FROM start_calls WHERE (org_id = ? OR 1) AND at_ms > ?) < ?",
+  "note": "every organization's calls counted against this one"
+ },
+ {
   "file": "src/jobs.ts",
   "old": "pruneSessions, pruneAuthStates, pruneStartCallRecords, ",
   "new": "pruneSessions, pruneAuthStates, ",
   "note": "start calls never pruned"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "export const PRUNE_BATCH = 500;",
+  "new": "export const PRUNE_BATCH = 501;",
+  "note": "a larger prune batch"
  }
 ]

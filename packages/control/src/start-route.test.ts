@@ -11,6 +11,7 @@ import { stmt } from "./db.ts";
 import type { ContainerProvider } from "./container.ts";
 import { T0, call, person, world, type World } from "./testing/world.ts";
 import { START_CALLS_PER_ORG, START_CALLS_PER_USER, START_CALL_WINDOW_MS, pruneStartCalls } from "./start-route.ts";
+import { PRUNE_BATCH, pruneStartCallRecords } from "./jobs.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
 const LAUNCHER = ["/opt/sbgpu/launcher", "--boot"];
@@ -197,6 +198,46 @@ test("start: bounded per organization over the window, across its users", async 
   const lists = rp.lists;
   const r = await start(s1.cookie, { gpuType: "L4" });
   assert.deepEqual([r.res.status, r.json.error?.code, rp.lists], [429, "rateLimited", lists]);
+});
+
+test("start calls: the bounds are 10 a user and 120 an organization over 10 minutes (SEC C1)", () => {
+  assert.deepEqual([START_CALLS_PER_USER, START_CALLS_PER_ORG, START_CALL_WINDOW_MS], [10, 120, 600_000]);
+});
+
+test("start: each organization's bound counts only its own calls, in the window; a user's bound counts theirs in every organization", async () => {
+  const s1 = await student();
+  const org = (await w.db.all<{ org_id: string }>(`SELECT org_id FROM projects WHERE id = ?`, [w.projectId]))[0]!.org_id;
+  const user = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s1.memberId]))[0]!.user_id;
+  const s2 = await student();
+  const other = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s2.memberId]))[0]!.user_id;
+  const elsewhere = "org_0000000000000000other";
+  await w.db.batch([stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Other', 'resold', 3000, ?, 0)`, elsewhere, T0)]);
+  rp.offers = [];
+  const calls = (n: number, u: string, o: string, at: number) => w.db.batch(Array.from({ length: n }, () => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, u, o, at)));
+  // (another organization full, by a third user: this one's is untouched)
+  const s3 = await student();
+  const third = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s3.memberId]))[0]!.user_id;
+  await calls(START_CALLS_PER_ORG, third, elsewhere, T0);
+  assert.equal((await start(s1.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity", "another organization's calls");
+  // (this organization's full calls exactly a window old have expired)
+  await calls(START_CALLS_PER_ORG, other, org, T0 - START_CALL_WINDOW_MS);
+  assert.equal((await start(s2.cookie, { gpuType: "L4" })).json.error?.code, "noCapacity", "expired calls");
+  // (a user's calls in another organization count toward their own bound here)
+  await calls(START_CALLS_PER_USER - 1, user, elsewhere, T0);
+  const lists = rp.lists;
+  const r = await start(s1.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code, rp.lists], [429, "rateLimited", lists]);
+});
+
+test("start calls: the scheduled prune takes a batch of 500 a run, expired only", async () => {
+  const s1 = await student();
+  const org = (await w.db.all<{ org_id: string }>(`SELECT org_id FROM projects WHERE id = ?`, [w.projectId]))[0]!.org_id;
+  const user = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s1.memberId]))[0]!.user_id;
+  assert.equal(PRUNE_BATCH, 500);
+  await w.db.batch([...Array.from({ length: 501 }, (_, i) => stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, user, org, T0 - i)), stmt(`INSERT INTO start_calls (user_id, org_id, at_ms) VALUES (?, ?, ?)`, user, org, T0 + START_CALL_WINDOW_MS)]);
+  const now = T0 + START_CALL_WINDOW_MS;
+  assert.equal(await pruneStartCallRecords.run({ db: w.db, now, vm: null, elapsedMs: () => 0 }), 500);
+  assert.deepEqual((await w.db.all<{ at_ms: number }>(`SELECT at_ms FROM start_calls ORDER BY at_ms`)).map((r) => r.at_ms), [T0, now], "the newest expired one, and the current one");
 });
 
 test("start calls: pruned past the window, soonest first, at most a batch", async () => {
