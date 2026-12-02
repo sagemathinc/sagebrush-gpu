@@ -935,3 +935,17 @@ test("the watchdogs keep to their mode; the container search is a range scan of 
   assert.equal((await launch(c)).terminate_reason, "create-deadline");
   assert.deepEqual((await w.db.all(`SELECT * FROM launches WHERE machine_id = ?`, [v])).map((r) => ({ ...(r as object) })), before);
 });
+
+test("byok: a launch on the organization's key, as admitted (version 2), is created and its intent pins exactly that key", async () => {
+  w = await world({ byok: true });
+  memberId = await addMember(w, "b@example.com", "member", { allocation: 0 });
+  allocationId = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
+  const key = w.credential!;
+  // (the key replaced once: the admitted version is 2; a byok organization's margin is 0, as admitted)
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2, nonce = ? WHERE id = ?`, "B".repeat(16), key.id)]);
+  const m = await machine();
+  assert.equal(await launchContainer(env(), req(m, { credentialKind: "org", credential: { id: key.id, version: 2 }, rate: { ...RATE, marginBps: 0 } })), "created");
+  const l = (await w.db.all<Record<string, unknown>>(`SELECT credential_kind, account_kind, account_org_id, credential_id, credential_version FROM launches WHERE machine_id = ?`, [m]))[0];
+  assert.deepEqual({ ...l }, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId, credential_id: key.id, credential_version: 2 });
+  assert.equal(rp.specs.length, 1, "one create");
+});

@@ -11572,5 +11572,11 @@
   "old": "throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");",
   "new": "throw credentialRefusal(\"busy\");",
   "note": "a swap lost to a pinned launch answers busy"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...(l.credential ? { credential: l.credential } : {}),\n",
+  "new": "",
+  "note": "the launch doesn't hand the admitted key to its intent"
  }
 ]
