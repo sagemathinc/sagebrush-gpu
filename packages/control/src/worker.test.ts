@@ -10,10 +10,11 @@ import { RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv } from "./app.ts";
 import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
-import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil } from "./worker.ts";
+import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil, runpodOrgProvider } from "./worker.ts";
 import type { ContainerProvider } from "./container.ts";
 import { PRUNE_BATCH } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
+import { credentialKeys, sealCredential } from "./credential-seal.ts";
 
 // The deploy config, as deployed: the tests take its bindings, vars and asset handling
 // from it (only the assets directory is a fixture, as the UI's build isn't in the repo).
@@ -454,7 +455,13 @@ test("the wiring, end to end: on and usable, a container enroll reaches its toke
       const r = recordingD1(false, true);
       const row = { machine_id: "mch_0a7km2x6veews5590ctj", incarnation: 1, provider_machine_id: null, watchdog_version: 0, outcome: "creating", created_ms: 0, reason: "create-deadline" };
       const d1 = {
-        prepare: (sql: string) => (sql === CONTAINER_WATCHDOG_SELECT ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) } : r.d1.prepare(sql)),
+        prepare: (sql: string) =>
+          sql === CONTAINER_WATCHDOG_SELECT
+            ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) }
+            : /^SELECT provider, account_kind, account_org_id FROM launches/.test(sql)
+              // (the launch's pinned account, for providerFor: ours)
+              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
+              : r.d1.prepare(sql),
         batch: r.d1.batch,
       };
       const env: Record<string, unknown> = { DB: d1, ...BASE_VARS, ...ON };
@@ -527,4 +534,58 @@ test("D1: an upsert skipped by its WHERE changes nothing, and a write gated on c
   // newer: both
   await db.batch([upsert(11, `new-${a}@example.com`), follow(`new-${b}@example.com`)]);
   assert.deepEqual(await rows(), [[`new-${a}@example.com`, 11], [`new-${b}@example.com`, 0]]);
+});
+
+test("BYO: the scheduled watchdog reaches an org launch's pod with that org's own key, opened under this deployment's seal, on and off (never ours)", async () => {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 7)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 250 - i)).toString("base64");
+  const SECRETS = { CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(SECRETS.CREDENTIAL_KEKS, SECRETS.CREDENTIAL_FINGERPRINT_KEY))!;
+  const ORG = "org_0a7km2x6veews5590ctj";
+  const CRED = "crd_0a7km2x6veews5590ctj";
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  // (sealed under the deployment's environment: its app origin)
+  const sealed = await sealCredential(keys, { env: BASE_VARS.APP_ORIGIN, orgId: ORG, provider: "runpod", credentialId: CRED, version: 1 }, KEY);
+  const row = { machine_id: "mch_0a7km2x6veews5590ctj", incarnation: 1, provider_machine_id: null, watchdog_version: 0, outcome: "creating", created_ms: 0, reason: "create-deadline" };
+  const answer = (sql: string): unknown[] => {
+    if (sql === CONTAINER_WATCHDOG_SELECT) return [row];
+    if (sql === CONTAINER_PENDING_SELECT) return [{ one: 1 }];
+    if (/^SELECT provider, account_kind, account_org_id FROM launches/.test(sql)) return [{ provider: "runpod", account_kind: "org", account_org_id: ORG }];
+    if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql)) {
+      return [{ id: CRED, version: 1, sealed: sealed.sealed, nonce: sealed.nonce, kek_version: sealed.kekVersion, status: "ok" }];
+    }
+    return [];
+  };
+  const d1 = {
+    prepare: (sql: string) => ({ bind: () => ({ all: async () => ({ results: answer(sql) }), run: async () => ({ meta: { changes: 0 } }) }) }),
+    batch: async () => [],
+  };
+  for (const launch of ["on", "off"]) {
+    const keysSeen: string[] = [];
+    const orgCalls: string[] = [];
+    const orgProvider = (k: string) => {
+      keysSeen.push(k);
+      // (not a thenable: it's returned from an async function)
+      return new Proxy({}, { get: (_t, name) => (name === "then" ? undefined : async () => { orgCalls.push(String(name)); if (name === "listMachines") return []; throw new Error("not modelled"); }) }) as unknown as ContainerProvider;
+    };
+    const env: Record<string, unknown> = { DB: d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: launch, SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k", ...SECRETS };
+    await withRunPod(async (urls) => {
+      await createWorker({ now: () => 10 ** 12, log: () => {}, jobs: [], orgProvider }).scheduled({ scheduledTime: 0, cron: "" }, env as never, { waitUntil() {} }).catch(() => {});
+      assert.ok(keysSeen.length > 0 && keysSeen.every((k) => k === KEY), `${launch}: the org's key reached its adapter (${keysSeen.length})`);
+      assert.ok(orgCalls.includes("listMachines"), `${launch}: the recovery by name listed on the org's account`);
+      // (our RunPod: only the orphan sweep's own list, never a call about the org's launch)
+      assert.ok(urls.every((u) => /\/v2\/pods\?/.test(u)), `${launch}: ${urls.join(" ")}`);
+    });
+  }
+});
+
+test("BYO: the deployed org adapter is RunPod with exactly the organization's key", async () => {
+  const seen: Array<string | null> = [];
+  const f = (async (_input: string | URL | Request, init?: RequestInit) => {
+    seen.push(new Headers(init?.headers).get("authorization"));
+    return new Response(JSON.stringify({ status: 404 }), { status: 404 });
+  }) as typeof fetch;
+  const a = runpodOrgProvider(f)("rpa_ORGKEY0123456789abcdefghijklmnop");
+  await a.status("podxyz");
+  assert.deepEqual(seen, ["Bearer rpa_ORGKEY0123456789abcdefghijklmnop"]);
 });
