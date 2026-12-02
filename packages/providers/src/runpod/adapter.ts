@@ -21,6 +21,7 @@ import type {
   OfferQuery,
   ProviderAdapter,
   ProviderMachineStatus,
+  SshEndpoint,
   StockLevel,
 } from "../types.ts";
 import { gpuFromRunPod, gpuToRunPod, runpodCountry } from "./catalog.ts";
@@ -155,13 +156,55 @@ function volumeGb(mounts: unknown): number {
 }
 
 /**
- * RunPod settings that differ from our launch shape: Secure Cloud, no SSH endpoint, no template,
- * no global networking. Missing or malformed values are reported too.
+ * The ports every container pod exposes, exactly (drift and control's first-running check hold a
+ * pod to them): the agent host's listener (7780/http, end-to-end encrypted, so RunPod's HTTP proxy
+ * is only a pipe) and the pod's own sshd (22/tcp), started by our agent after enroll with keys only
+ * and only the student's keys. Under the Dec 2 model the pod is its user's; RunPod's own SSH setup
+ * (`startSsh`, which injects the account owner's keys as PUBLIC_KEY) stays off.
+ */
+export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
+
+/** A published SSH endpoint: a hostname or IP and a TCP port; null for anything else. */
+function sshEndpointOf(x: unknown): SshEndpoint | null {
+  if (!isObject(x)) return null;
+  const host = x["host"];
+  const port = x["port"];
+  if (typeof host !== "string" || !sshHostOk(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
+  return { host, port: port as number };
+}
+
+/**
+ * A DNS name, a dotted-quad IPv4 or an IPv6 literal, and nothing else (so never a leading "-", and
+ * never a colon-only string like ":::"): what an ssh line can carry as its host.
+ */
+function sshHostOk(host: string): boolean {
+  if (host.length < 1 || host.length > 253) return false;
+  if (host.includes(":")) {
+    // (not "::", the unspecified address, which nothing listens on)
+    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;
+    try {
+      // WHATWG URL parsing is the IPv6 grammar: it throws on anything else
+      return new URL(`http://[${host}]/`).hostname !== "";
+    } catch {
+      return false;
+    }
+  }
+  const labels = host.split(".");
+  if (labels.every((l) => /^[0-9]+$/.test(l))) {
+    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);
+  }
+  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));
+}
+
+/**
+ * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global
+ * networking, and SSH only as our launch has it. Missing or malformed values are reported too.
  *
- * RunPod reports a basic SSH proxy route for every pod, whatever we ask for. A non-null `proxy`
- * is accepted only with `direct` null, no exposed ports and `startSsh` not true (SEC, Nov 25): the
- * route then reaches no sshd, since our launcher replaces the image's start script. The exact
- * command (drift.ts) and the probe's port-22 checks bind the rest.
+ * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must be absent or false, even with
+ * no route reported. The `direct`
+ * route is accepted when it's a well-formed endpoint (RunPod's mapping of our 22/tcp, to the sshd
+ * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
+ * which accepts only the student's keys. Exposed ports are held exactly by drift.
  */
 function unexpectedSettings(pod: Record<string, unknown>): string[] {
   const out: string[] = [];
@@ -171,15 +214,15 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
   else {
     // A closed object: exactly the two known endpoints. Any other key drifts, whatever its value.
     for (const k of ["proxy", "direct"]) if (!Object.hasOwn(ssh, k)) out.push(`ssh:${k}:${UNREADABLE}`);
-    const ports = pod["ports"];
-    const proxyOk =
-      ssh["direct"] === null && Array.isArray(ports) && ports.length === 0 && (pod["startSsh"] === undefined || pod["startSsh"] === false);
+    const proxyOk = pod["startSsh"] === undefined || pod["startSsh"] === false;
+    // RunPod's own SSH setup on is drift whatever the routes say (it may report no route yet)
+    if (!proxyOk) out.push("startSsh");
     for (const k of Object.keys(ssh)) {
       if (k !== "proxy" && k !== "direct") {
         out.push(`ssh:${k}`);
         continue;
       }
-      if (ssh[k] === null || (k === "proxy" && proxyOk)) continue;
+      if (ssh[k] === null || (k === "proxy" && proxyOk) || (k === "direct" && proxyOk && sshEndpointOf(ssh[k]) !== null)) continue;
       out.push(`ssh:${k}`);
     }
   }
@@ -230,6 +273,7 @@ export function podStatus(pod: unknown, observedAt: string): ProviderMachineStat
     command,
     providerCostPerHour: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? usdToMicros(cost) : null,
     observedAt,
+    sshEndpoint: isObject(pod["ssh"]) ? sshEndpointOf(pod["ssh"]["direct"]) : null,
   };
 }
 
@@ -313,6 +357,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     provider: "runpod",
     selfIdentity: { env: "RUNPOD_POD_ID" },
     bootDelivery: { kind: "env", name: BOOT_TOKEN_ENV },
+    exposedPorts: RUNPOD_CONTAINER_PORTS,
   };
 
   readonly #apiKey: string;
@@ -447,7 +492,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       env: { [BOOT_TOKEN_ENV]: spec.bootToken },
       entrypoint: [...spec.launcher],
       cmd: [],
-      ports: [],
+      ports: [...RUNPOD_CONTAINER_PORTS],
       startSsh: false,
       startJupyter: false,
     };

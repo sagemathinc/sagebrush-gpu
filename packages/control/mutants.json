@@ -3908,12 +3908,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    s.exposedPorts.length === 0 &&",
-  "new": "    true &&",
-  "note": "exposed ports accepted"
- },
- {
-  "file": "src/container.ts",
   "old": "    s.unexpectedSettings.length === 0;",
   "new": "    true;",
   "note": "unexpected settings accepted"
@@ -11116,5 +11110,29 @@
   "old": "  if (!m) return \"gone\";",
   "new": "  if (!m) return \"unavailable\";",
   "note": "a launch with no machine at its incarnation read as unavailable"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&\n",
+  "new": "",
+  "note": "first running ignores ports"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&",
+  "new": "    sameList([...s.exposedPorts], [...(e.ports ?? [])]) &&",
+  "note": "first running's port order matters"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS };",
+  "new": " };",
+  "note": "the release expects no ports"
+ },
+ {
+  "file": "src/dev/local-worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS });",
+  "new": " });",
+  "note": "the local stack expects no ports from the mock pods"
  }
 ]

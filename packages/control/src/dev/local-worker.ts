@@ -6,6 +6,7 @@
 // deployed entry never imports this module, and local-stack.test.ts (its L1 rows) checks that none of it is bundled.
 
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
+import { RUNPOD_CONTAINER_PORTS } from "@sbgpu/providers";
 import { createWorker, type ExpectSource, type ProviderSource, type WorkerEnv } from "../worker.ts";
 import { BridgeProvider } from "./bridge-client.ts";
 import { localConfig } from "./local-origin.ts";
@@ -20,7 +21,8 @@ export function localLauncher(agentSha256: string): readonly string[] {
   return ["sbgpu-local-agent", `SBGPU_AGENT_SHA256='${agentSha256}'`];
 }
 
-const localExpect: ExpectSource = (_config, c) => ({ image: c.image, launcher: localLauncher(c.agentSha256), bootEnv: BOOT_TOKEN_ENV });
+// (the mock RunPod pods expose the deployed launch's ports exactly, so first running holds them the same way)
+export const localExpect: ExpectSource = (_config, c) => ({ image: c.image, launcher: localLauncher(c.agentSha256), bootEnv: BOOT_TOKEN_ENV, ports: RUNPOD_CONTAINER_PORTS });
 
 /** The runner passes the bridge's origin and this run's token as bindings; only this entry reads them. */
 function bridgeProvider(env: WorkerEnv): ProviderSource {
