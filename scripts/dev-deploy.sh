@@ -58,6 +58,8 @@ TMP=""
 TOKEN_ID=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }   # (step 1 extends it to delete the deploy token)
 trap cleanup EXIT
+# (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 if [ "$DRY" = 0 ]; then
   TMP=$(mktemp -d) || die "mktemp"
   chmod 700 "$TMP"
@@ -101,7 +103,12 @@ revoke() {
   else echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours)" >&2; fi
   TOKEN_ID=""
 }
-cleanup() { revoke; [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }
+cleanup() {
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"
+  # (a pasted token has no id here and no expiry from the link: its owner deletes it)
+  [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
+  return 0
+}
 if [ "$DRY" = 1 ]; then
   echo "  would check cf auth whoami (else stop with: run: cf auth login), pick the one account and the $ZONE zone,"
   echo "  then mint $TOKEN_NAME with: $(python3 -I -c 'import json,sys; print(", ".join(n for n,_ in json.loads(sys.argv[1])))' "$PERMS"),"
@@ -146,7 +153,13 @@ ok = re.fullmatch(r"[0-9a-f]{32}", i) and re.fullmatch(r"[A-Za-z0-9_-]{20,200}",
 print(i, v) if ok else print("", "")')
   MINTED=""
   if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-    TOKEN_ID=""
+    # (if a token was made but its reply didn't parse, find it by its unique name and delete it now)
+    TOKEN_ID=$(cfs user tokens list | result | python3 -I -c 'import json,sys
+m=[t.get("id","") for t in json.load(sys.stdin) if t.get("name")==sys.argv[1]]; print(m[0] if len(m)==1 else "")' "$TOKEN_NAME" 2>/dev/null) || TOKEN_ID=""
+    revoke
+    cfs user tokens list | result | python3 -I -c 'import json,sys
+sys.exit(1 if any(t.get("name")==sys.argv[1] for t in json.load(sys.stdin)) else 0)' "$TOKEN_NAME" 2>/dev/null \
+      || echo "  WARNING: a token named $TOKEN_NAME may remain: delete it in Cloudflare -> My Profile -> API Tokens (it expires within 3 hours)" >&2
     # The session can't mint tokens (its OAuth grant lacks API token creation): one pre-filled link, then paste.
     LINK=$(python3 -I -c 'import json,sys,urllib.parse as u
 keys=[{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_r2","type":"edit"},
@@ -157,6 +170,7 @@ print("https://dash.cloudflare.com/profile/api-tokens?" + u.urlencode({"permissi
     echo "  $LINK"
     read -rsp "  paste the token it shows (input hidden): " CLOUDFLARE_API_TOKEN; echo
     [ -n "$CLOUDFLARE_API_TOKEN" ] || die "no token"
+    PASTED=1
   else
     echo "  deploy token $TOKEN_NAME minted (expires $EXPIRES; deleted on exit)"
   fi
