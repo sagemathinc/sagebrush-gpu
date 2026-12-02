@@ -242,6 +242,16 @@ function policyOf(r: { policy_json: string; final_save_reserve_minutes: number }
   return { ...mergePolicy(DEFAULT_POLICY, JSON.parse(r.policy_json) as Partial<ProjectPolicy>), finalSaveReserveMinutes: r.final_save_reserve_minutes };
 }
 
+/**
+ * The machine's relay URL, from the configured app origin only (never the request): wss for an
+ * https origin, which is all configFromEnv accepts; ws only for the local full stack's http
+ * loopback origin, which only its dev entry module can configure.
+ */
+export function relayUrlFor(appOrigin: string, machineId: string): string {
+  const u = new URL(appOrigin);
+  return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
+}
+
 /** The enroll response, both modes. */
 function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): AgentEnrollResponse {
   const policy = policyOf(r);
@@ -250,7 +260,7 @@ function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; po
     agentToken,
     agentTokenExpiresAt: toIso(claims.exp * 1000),
     incarnation: r.incarnation,
-    relayUrl: `wss://${new URL(ctx.deps.config.appOrigin).host}/api/relay/v1/peer?machine=${r.machine_id}`,
+    relayUrl: relayUrlFor(ctx.deps.config.appOrigin, r.machine_id),
     heartbeatSeconds: HEARTBEAT_SECONDS,
     idle: { minutes: policy.idleStopMinutes, gpuUtilThresholdPct: IDLE_GPU_UTIL_PCT },
     maxSessionEndsAt: toIso(at + policy.maxSessionMinutes * 60_000),

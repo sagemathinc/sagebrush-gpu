@@ -10894,5 +10894,83 @@
   "old": "now.incarnation === r.incarnation && now.state !== r.state",
   "new": "now.incarnation === r.incarnation && now.state === \"saving\"",
   "note": "a stop that lost the race to enrollment is swallowed"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers.host !== host) return send(res, 403, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes any Host (DNS rebinding)"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers.origin !== undefined) return send(res, 403, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes a browser's cross-origin request (an Origin header)"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers[\"content-type\"] !== \"application/json\") return send(res, 415, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes a simple text/plain request"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "if (!auth.startsWith(\"Bearer \") || !sameToken(auth.slice(7), token)) return send(res, 401, { ok: false });",
+  "new": "if (!auth.startsWith(\"Bearer \")) return send(res, 401, { ok: false });",
+  "note": "L2: the bridge takes any bearer token"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (size > MAX_BRIDGE_BODY) {",
+  "new": "      if (size > MAX_BRIDGE_BODY * 4) {",
+  "note": "L2: the bridge reads past its body cap"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "  return k.length === keys.length && keys.every((x) => Object.hasOwn(o, x));",
+  "new": "  return keys.every((x) => Object.hasOwn(o, x));",
+  "note": "L2: the bridge's schema takes unknown keys"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "    default:\n      return null;",
+  "new": "    default:\n      return { op: \"listMachines\", args: {} } as BridgeRequest;",
+  "note": "L2: the bridge takes an unknown op"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  if (u.protocol !== \"http:\" || (u.hostname !== \"127.0.0.1\" && u.hostname !== \"[::1]\")) return null;",
+  "new": "  if (u.protocol !== \"http:\") return null;",
+  "note": "L4: a loopback origin may be a name (localhost) or another address"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  if (u.port === \"\" || u.port === \"0\" || u.username !== \"\" || u.password !== \"\") return null;",
+  "new": "  if (u.username !== \"\" || u.password !== \"\") return null;",
+  "note": "L4: a loopback origin may have no explicit port, or port 0"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  return u.origin === s ? s : null;",
+  "new": "  return u.origin;",
+  "note": "L4: a loopback origin may carry a path, query or fragment"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "    if (origin === null) throw new Error(`${BRIDGE_CLIENT_MARKER}: the bridge must be a loopback IP origin with a port`);",
+  "new": "    if (origin === null && o.url === \"\") throw new Error(`${BRIDGE_CLIENT_MARKER}: the bridge must be a loopback IP origin with a port`);",
+  "note": "the bridge client calls a non-loopback bridge"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "return `${u.protocol === \"https:\" ? \"wss\" : \"ws\"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;",
+  "new": "return `ws://${u.host}/api/relay/v1/peer?machine=${machineId}`;",
+  "note": "L4: an https origin's relay URL is ws (not wss)"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, first, e.drift, e.commandShape, rest);",
+  "new": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, null, e.drift, e.commandShape, []);",
+  "note": "a bridged failure loses the machines it left behind"
  }
 ]
