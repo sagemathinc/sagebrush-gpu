@@ -12,6 +12,8 @@
 # the D1 and R2 checks go through wrangler with the deploy token dev-deploy.sh exports (CLOUDFLARE_API_TOKEN, never
 # printed); run alone, they use whatever Cloudflare credentials wrangler finds. Environment:
 #   WRANGLER     the wrangler command (default: npx wrangler)
+#   WRANGLER_CONFIG  a wrangler config file, relative to packages/control (default: wrangler's own lookup);
+#                dev-deploy.sh passes its generated one, which carries the real D1 database id
 #   D1_NAME      the D1 database (default: sbgpu-control)
 #   R2_BUCKET    the DEV bucket (required for the R2 check; the check FAILs if unset)
 #   WORKOS_FILE  the DEV WorkOS secret file (default: /run/secrets/cocalc/workos)
@@ -24,6 +26,8 @@ if [[ ! "$origin" =~ ^https://[a-z0-9.-]+$ ]]; then
 fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
 wrangler="${WRANGLER:-npx wrangler}"
+config=()
+[[ -n "${WRANGLER_CONFIG:-}" ]] && config=(--config "$WRANGLER_CONFIG")
 d1="${D1_NAME:-sbgpu-control}"
 workos_file="${WORKOS_FILE:-/run/secrets/cocalc/workos}"
 failed=0
@@ -44,7 +48,7 @@ else
 fi
 
 # 3. D1: reachable, and migrated (the orgs table exists).
-d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json \
+d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json "${config[@]}" \
   --command "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'orgs'" 2>&1)"
 if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; r=json.loads(sys.stdin.read()); sys.exit(0 if r[0]["results"][0]["n"]==1 else 1)' <<<"$d1out" 2>/dev/null; then
   pass "d1: $d1 reachable and migrated"
@@ -59,13 +63,13 @@ else
   probe="$(mktemp)"; back="$(mktemp)"
   key="smoke/$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
   head -c 64 /dev/urandom >"$probe"
-  if (cd "$here/packages/control" && $wrangler r2 object put "$R2_BUCKET/$key" --file "$probe" --remote >/dev/null 2>&1 \
-      && $wrangler r2 object get "$R2_BUCKET/$key" --file "$back" --remote >/dev/null 2>&1) && cmp -s "$probe" "$back"; then
+  if (cd "$here/packages/control" && $wrangler r2 object put "$R2_BUCKET/$key" --file "$probe" --remote "${config[@]}" >/dev/null 2>&1 \
+      && $wrangler r2 object get "$R2_BUCKET/$key" --file "$back" --remote "${config[@]}" >/dev/null 2>&1) && cmp -s "$probe" "$back"; then
     pass "r2: $R2_BUCKET put/get round trip"
   else
     fail "r2" "$R2_BUCKET put/get did not round-trip"
   fi
-  (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote >/dev/null 2>&1) || true
+  (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote "${config[@]}" >/dev/null 2>&1) || true
   rm -f "$probe" "$back"
 fi
 
