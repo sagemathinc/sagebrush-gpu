@@ -443,8 +443,19 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     if (!r) return false;
     if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;
   }
+  await handOver(env, machineId, incarnation, heldIds);
+  return false;
+}
+
+/**
+ * Hands pod ids the caller holds over to launch_cleanup, so whoever claims the launch later (the
+ * watchdog, at the latest at the create deadline) ends them by id. Only if nothing can be written
+ * are they ended here, each dropped only once its exact status reads terminated. Throws
+ * HeldPodsUnknown with the ids it could neither record nor confirm gone.
+ */
+async function handOver(env: ContainerEnv, machineId: string, incarnation: number, heldIds: readonly string[]): Promise<void> {
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
-  if (held.length === 0) return false;
+  if (held.length === 0) return;
   try {
     await env.db.batch(
       held.map((id) => ({
@@ -452,7 +463,7 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
         params: [machineId, incarnation, id],
       })),
     );
-    return false;
+    return;
   } catch {
     // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
   }
@@ -464,7 +475,6 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     if (s === "unavailable" || s.providerMachineId !== id || s.state !== "terminated") left.push(id);
   }
   if (left.length > 0) throw new HeldPodsUnknown(machineId, incarnation, left);
-  return false;
 }
 
 export interface ContainerLaunch {
@@ -548,13 +558,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       // create deadline, with the valid ids kept as cleanup ids so a renamed pod is ended by its id too)
       const valid = e.machinesLeft.filter((id) => PROVIDER_ID.test(id));
       if (valid.length < e.machinesLeft.length) {
-        if (valid.length > 0) {
-          const kept = await env.db
-            .batch(valid.map((id) => ({ sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, params: [l.machineId, l.incarnation, id] })))
-            .then(() => true, () => false);
-          // (nothing durable: the last chance to end them, as abandonContainer's)
-          if (!kept) for (const id of valid) await withDeadline(() => p.terminate(id), undefined);
-        }
+        await handOver(env, l.machineId, l.incarnation, valid);
         return "unknown";
       }
       return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) ? "abandoned" : "unknown";

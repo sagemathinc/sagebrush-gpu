@@ -1140,3 +1140,30 @@ test("Codex HOLD 1 (r8): a refusal naming a blank id and a valid one: unknown, t
     assert.equal((await launch(m)).outcome, "terminated", order);
   }
 });
+
+test("Codex (r9, via #159): a malformed id beside a renamed pod's valid one, with the cleanup write and the terminate both failing: the id is never lost (HeldPodsUnknown names it)", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.failTerminates = 1;
+  const db = w.db;
+  const failCleanup: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  await assert.rejects(launchContainer({ ...env(), db: failCleanup }, req(m)), (e) => e instanceof HeldPodsUnknown && e.providerMachineIds.includes(known));
+  assert.ok(rp.pods.has(known), "still running, and named in the error for the caller to keep");
+  assert.equal((await launch(m)).outcome, "creating", "the allocation stays held");
+  // with the write working, the renamed pod is kept for the watchdog
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m2])).map((r) => r.provider_machine_id), [known]);
+});
