@@ -18,3 +18,5 @@ Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent a
    ```
 
 If the script stops with "run: cf auth login", do step 1 and run it again.
+
+The script makes its own short-lived Cloudflare token. If the sign-in can't delete it at the end, the script says so with the time it expires by itself (90 minutes after the start); nothing to do.
