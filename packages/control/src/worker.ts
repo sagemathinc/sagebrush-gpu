@@ -15,6 +15,7 @@ import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
 import { runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { runContainerSweep } from "./sweep.ts";
+import type { CredentialCheck } from "./credential-routes.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
@@ -84,6 +85,18 @@ export function runpodProvider(apiKey: unknown, f: typeof fetch): ProviderSource
   return () => {
     if (typeof apiKey !== "string" || apiKey === "") return { unusable: "RUNPOD_API_KEY is unset" };
     return { provider: new RunPodAdapter({ apiKey, fetch: (input, init) => f(input, init) }) };
+  };
+}
+
+/**
+ * The provider check for an organization's own key (BYO), at set time: RunPod's key check (it reads and
+ * probes delete on an id no pod has; it never creates anything). The key goes to RunPod only, as the
+ * bearer of those two requests.
+ */
+export function providerCredentialCheck(f: typeof fetch): CredentialCheck {
+  return {
+    providers: ["runpod"],
+    check: async (provider, key) => (provider === "runpod" ? new RunPodAdapter({ apiKey: key, fetch: (input, init) => f(input, init) }).checkKey() : "error"),
   };
 }
 
@@ -182,8 +195,8 @@ export function createWorker(o: WorkerOptions = {}) {
           const d = containerDepsFrom(config, providerOf(env), expect);
           return "deps" in d ? d.deps : null;
         })(),
-        // (row 3 wires the provider checks; until then no provider's keys are accepted)
-        credentialCheck: null,
+        // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
+        credentialCheck: providerCredentialCheck(fetch),
         // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
         storage: null,
         waitUntil: guardedWaitUntil(ctx, log),
