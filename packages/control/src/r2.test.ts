@@ -65,13 +65,17 @@ test("each purpose's actions exactly: a restore reads and lists; a save and a fi
   assert.deepEqual(await actions("final"), ["GetObject", "HeadObject", "ListObjectsV2", "PutObject", "DeleteObject"]);
 });
 
-test("the expiry is at or before now + ttl, in whole seconds (the record's window always covers it)", async () => {
-  for (const [now, ttlMs, exp] of [[T, 60_999, Math.floor(T / 1000) + 60], [1_800_000_000_999, 1_000, 1_800_000_001], [1_800_000_000_000, 3_600_000, 1_800_003_600]] as const) {
+test("the expiry is the last whole second at or before now + ttl (the record's window always covers it)", async () => {
+  for (const [now, ttlMs, exp] of [
+    [T, 60_999, Math.floor(T / 1000) + 61], [1_800_000_000_999, 1_000, 1_800_000_001], [1_800_000_000_000, 3_600_000, 1_800_003_600],
+    // (late in a second, the credential still reaches the last whole second within the window, not a second short)
+    [1_800_000_000_999, 1_001, 1_800_000_002], [1_800_000_000_999, 1_999, 1_800_000_002], [1_800_000_000_500, 1_499, 1_800_000_001],
+  ] as const) {
     const cred = await r2Storage(C, () => now).mint({ prefix: PREFIX, actions: ["get"], ttlMs });
     const { payload } = await open(cred.sessionToken, C.parentSecretAccessKey, now);
     assert.equal(payload.exp, exp, `${now} + ${ttlMs}`);
     assert.equal(cred.expiresMs, exp * 1000, "the minter reports its signed expiry");
-    assert.ok(payload.exp! * 1000 <= now + ttlMs);
+    assert.ok(payload.exp! * 1000 <= now + ttlMs && payload.exp! * 1000 > now + ttlMs - 1000, "the last whole second within the window");
   }
 });
 

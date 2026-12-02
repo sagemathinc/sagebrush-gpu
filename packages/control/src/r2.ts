@@ -7,7 +7,7 @@
 // - The access key id is the parent's, reused; the secret is the JWT's SHA-256 (lowercase hex); the
 //   session token is base64("jwt/" + JWT). R2 checks the signature, the bucket, the actions, the prefix
 //   and the expiry on every request.
-// - A credential never outlives its record: it expires at the whole second at or before now + ttl, and
+// - A credential never outlives its record: it expires at the last whole second at or before now + ttl, and
 //   storage.ts records now (after the mint) + ttl.
 // - The parent is a bucket-scoped R2 token held as Worker secrets; a credential can't exceed it.
 
@@ -63,19 +63,21 @@ export function r2Storage(c: R2Config, now: () => number): StorageDeps {
       // (never a whole-bucket credential: the prefix is the machine's, non-empty and ending in "/")
       if (typeof r.prefix !== "string" || !r.prefix.endsWith("/") || r.prefix.startsWith("/")) throw new RangeError("an R2 credential needs a member prefix");
       if (r.actions.length === 0) throw new RangeError("an R2 credential needs at least one action");
-      const iat = Math.floor(now() / 1000);
-      const ttlS = Math.floor(r.ttlMs / 1000);
-      if (!(ttlS >= 1)) throw new RangeError("an R2 credential lives at least a second");
+      if (!(r.ttlMs >= 1000)) throw new RangeError("an R2 credential lives at least a second");
+      const at = now();
+      const iat = Math.floor(at / 1000);
+      // (the last whole second within now + ttl: never past the record, and never a second short of it)
+      const exp = Math.floor((at + r.ttlMs) / 1000);
       const jwt = await new SignJWT({ bucket: c.bucket, actions: r.actions.map((a) => R2_ACTIONS[a]), paths: { prefixPaths: [r.prefix], objectPaths: [] } })
         .setProtectedHeader({ alg: "HS256", typ: "JWT" })
         .setSubject(c.accountId)
         .setIssuer(c.parentAccessKeyId)
         .setAudience(new URL(endpoint).host)
         .setIssuedAt(iat)
-        .setExpirationTime(iat + ttlS)
+        .setExpirationTime(exp)
         .sign(key);
       return {
-        expiresMs: (iat + ttlS) * 1000,
+        expiresMs: exp * 1000,
         accessKeyId: c.parentAccessKeyId,
         secretAccessKey: hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jwt))),
         sessionToken: btoa(`jwt/${jwt}`),

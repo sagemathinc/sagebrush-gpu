@@ -11167,18 +11167,6 @@
  },
  {
   "file": "src/r2.ts",
-  "old": "      if (!(ttlS >= 1)) throw",
-  "new": "      if (false) throw",
-  "note": "a sub-second credential minted"
- },
- {
-  "file": "src/r2.ts",
-  "old": "const ttlS = Math.floor(r.ttlMs / 1000);",
-  "new": "const ttlS = Math.ceil(r.ttlMs / 1000);",
-  "note": "a credential outliving its record"
- },
- {
-  "file": "src/r2.ts",
   "old": "  list: \"ListObjectsV2\",",
   "new": "  list: \"DeleteObject\",",
   "note": "list mapped to delete"
@@ -11238,12 +11226,6 @@
   "note": "a blank parent secret accepted"
  },
  {
-  "file": "src/r2.ts",
-  "old": "        expiresMs: (iat + ttlS) * 1000,\n",
-  "new": "",
-  "note": "the minter doesn't report its signed expiry"
- },
- {
   "file": "src/storage.ts",
   "old": "      expiresAt: toIso(Math.min(expiresMs, cred.expiresMs ?? expiresMs)),",
   "new": "      expiresAt: toIso(expiresMs),",
@@ -11254,5 +11236,35 @@
   "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");",
   "new": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");",
   "note": "under a second left: an internal error"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      const exp = Math.floor((at + r.ttlMs) / 1000);",
+  "new": "      const exp = iat + Math.floor(r.ttlMs / 1000);",
+  "note": "late in a second, a credential a second short of its window"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      const exp = Math.floor((at + r.ttlMs) / 1000);",
+  "new": "      const exp = Math.ceil((at + r.ttlMs) / 1000);",
+  "note": "a credential past its record's window"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      if (!(r.ttlMs >= 1000)) throw",
+  "new": "      if (!(r.ttlMs >= 999)) throw",
+  "note": "a credential under a second"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      if (!(r.ttlMs >= 1000)) throw",
+  "new": "      if (r.ttlMs < 1000) throw",
+  "note": "a NaN ttl minted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        expiresMs: exp * 1000,",
+  "new": "        expiresMs: (exp + 1) * 1000,",
+  "note": "the reported expiry past the signed one"
  }
 ]
