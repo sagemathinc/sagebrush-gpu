@@ -542,8 +542,10 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * One observation of a creating or issued container launch: a fresh provider read, verified
- * (the expected pod; when running, the release's image and launcher, the token's variable as the
- * only env name, no ports and no other settings). Running and verified records first running at
+ * (the expected pod; when running, the machine's GPU type, count and data center as admitted, so
+ * the project's locality, the release's image and launcher, the token's variable as the only env
+ * name, no ports and no other settings). A running pod whose data center isn't reported yet is
+ * still pending: its place is never assumed. Running and verified records first running at
  * control time after the read. A pod that exited, or doesn't match, ends the launch.
  */
 export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended" | "gone" | "refused"> {
@@ -573,8 +575,20 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.state !== "running") return "pending";
+  // where and what it runs: as the machine was admitted (its offer, inside the project's policy)
+  const m = (await env.db.all<{ gpu_type: string; gpu_count: number; data_center: string }>(
+    `SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND incarnation = ?`,
+    [machineId, incarnation],
+  ))[0];
+  // (no machine at this incarnation: not this launch's to record)
+  if (!m) return "gone";
   const e = env.expect;
+  // (every fact it reports is checked first: a known mismatch ends the launch even while its data
+  // center isn't reported yet; only a pod matching in everything else waits for its place)
   const ok =
+    (s.dataCenter === null || s.dataCenter === m.data_center) &&
+    s.gpuType === m.gpu_type &&
+    s.gpuCount === m.gpu_count &&
     s.image === e.image &&
     sameList(s.command, e.launcher) &&
     sameList(s.envNames, [e.bootEnv]) &&
@@ -584,6 +598,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     await terminateContainerAttempt(env, r, "provider-facts");
     return "ended";
   }
+  if (s.dataCenter === null) return "pending";
   await recordFirstRunning(env.db, machineId, incarnation, id, at);
   return "running";
 }

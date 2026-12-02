@@ -2845,8 +2845,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "timeout=min(ENROLL_TIMEOUT_MAX_S, (left - 1000) / 1000)",
-  "new": "timeout=min(ENROLL_TIMEOUT_MAX_S, left / 1000)",
+  "old": "min(ENROLL_TIMEOUT_MAX_S, left - 1)",
+  "new": "min(ENROLL_TIMEOUT_MAX_S, left)",
   "note": "PR C: no 1 s margin"
  },
  {
@@ -4387,14 +4387,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
-  "new": "build_opener(urllib.request.ProxyHandler({}))",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(urllib.request.ProxyHandler({}), *bounded_handlers(wd))",
   "note": "local machine: redirects followed"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
-  "new": "build_opener(_NoRedirect)",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(_NoRedirect, *bounded_handlers(wd))",
   "note": "local machine: the environment's proxy used"
  },
  {
@@ -4546,6 +4546,186 @@
   "old": "            if f.endswith(SKIP_SUFFIXES) or os.path.normpath(os.path.join(rel, f)) in SKIP_FILES:",
   "new": "            if f.endswith(SKIP_SUFFIXES):",
   "note": "local machine: local.py shipped in the agent tarball"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.status == 503 and self.code == \"notReady\"",
+  "new": "        return self.status == 503",
+  "note": "enroll retry: any 503 retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.status == 503 and self.code == \"notReady\"",
+  "new": "        return self.code == \"notReady\"",
+  "note": "enroll retry: notReady retried under any status"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "new": "            if not e.not_ready:",
+  "note": "enroll retry: enroll retried past its deadline"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "new": "            if left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "note": "enroll retry: every enroll failure retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            wait = NOT_READY_WAIT_S + jitter()",
+  "new": "            wait = NOT_READY_WAIT_S",
+  "note": "enroll retry: no jitter between retries"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left - 1)))",
+  "new": "            return control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
+  "note": "enroll retry: a request not held to the time left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "CONTAINER_ENROLL_WINDOW_S = 600",
+  "new": "CONTAINER_ENROLL_WINDOW_S = 6000",
+  "note": "enroll retry: the container window past the create deadline"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        enrolled = enroll_retrying(control, enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()),\n                                   container_left_s(), sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()))",
+  "note": "enroll retry: container mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        enrolled = enroll_retrying(control, request, lambda: (deadline - boottime.boottime_ms()) / 1000, sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
+  "note": "enroll retry: VM mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        enrolled = main.enroll_retrying(control, main.enroll_request(boot, passed_report(), None, hostname()),\n                                        main.container_left_s(), sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(main.enroll_request(boot, passed_report(), None, hostname()))",
+  "note": "enroll retry: local mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if left < REQUEST_MIN_MS / 1000:\n            raise last or ControlError(None, \"no time left to enroll\")\n",
+  "new": "",
+  "note": "enroll retry: a request sent after a late wake"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        self.timer.start()\n",
+  "new": "        pass\n",
+  "note": "enroll retry: the watchdog never fires"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "build_opener(_HttpsOnly, *bounded_handlers(wd))",
+  "new": "build_opener(_HttpsOnly)",
+  "note": "enroll retry: https sockets not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "note": "enroll retry: loopback sockets not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "    if wd.expired():\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "new": "    return answer",
+  "note": "enroll retry: an https answer used after the watchdog fired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if wd.expired():\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "new": "    return answer",
+  "note": "enroll retry: a loopback answer used after the watchdog fired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            if self.expired():\n                _shut(s)\n",
+  "new": "            if False:\n                _shut(s)\n",
+  "note": "enroll retry: a socket opened after the deadline left open"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                    self._context = _WatchedContext(self._context, watchdog)",
+  "new": "                    pass",
+  "note": "enroll retry: the TLS socket not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        t.join(max(0.0, self.left()))",
+  "new": "        t.join()",
+  "note": "enroll retry: the name lookup waited for without bound"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            s = self.register(socket.socket(family, kind, proto))",
+  "new": "            s = socket.socket(family, kind, proto)",
+  "note": "enroll retry: a socket connects before it is watched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.fired or self.left() <= 0",
+  "new": "        return self.fired",
+  "note": "enroll retry: only the timer says the deadline passed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            left = self.left()\n            if left <= 0:  # (the deadline",
+  "new": "            left = self.left()\n            if False:  # (the deadline",
+  "note": "enroll retry: a negative time left reaches the connect's settimeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        k[\"do_handshake_on_connect\"] = False\n",
+  "new": "",
+  "note": "enroll retry: the TLS handshake runs before its socket is watched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        tls.settimeout(min(limit, left) if limit is not None else left)\n",
+  "new": "",
+  "note": "enroll retry: the TLS handshake not held to the time left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        if left <= 0:\n            tls.close()\n",
+  "new": "        if False:\n            tls.close()\n",
+  "note": "enroll retry: a negative time left reaches the handshake's settimeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        except Exception as e:  # (as vm_transport",
+  "new": "        except (urllib.error.URLError, OSError) as e:  # (as vm_transport",
+  "note": "enroll retry: an https transport bug escapes as a crash"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        except Exception as e:  # (as vm_transport",
+  "new": "        except (urllib.error.URLError, OSError) as e:  # (as vm_transport",
+  "note": "enroll retry: a loopback transport bug escapes as a crash"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            tls.close()  # (as ssl's own wrap does",
+  "new": "            pass  # (as ssl's own wrap does",
+  "note": "enroll retry: a TLS socket whose handshake failed left open"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            except OSError as e:  # (this family may be unsupported here: the next address is tried)\n                err = e\n                continue\n",
+  "new": "            except OSError as e:  # (this family may be unsupported here: the next address is tried)\n                raise\n",
+  "note": "enroll retry: an address whose socket cannot be made ends the connect"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            except Exception as e:  # (any failure is the lookup's answer, never the thread's)",
+  "new": "            except OSError as e:  # (any failure is the lookup's answer, never the thread's)",
+  "note": "enroll retry: a non-OSError lookup failure lost in its thread"
  },
  {
   "file": "image/Dockerfile",
