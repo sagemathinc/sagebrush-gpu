@@ -5494,5 +5494,305 @@
   "old": " || total > MAX_QUOTED_COST_PER_HOUR) continue;",
   "new": ") continue;",
   "note": "RunPod: no $1,000/h ceiling"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "pod.exits === null && pod.seenMs >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null && pod.seenMs > pod.createdMs + podDelayMs) due.push",
+  "note": "a pod runs only after its delay, not at it"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      envNames: [BOOT_TOKEN_ENV],\n",
+  "new": "      envNames: [BOOT_TOKEN_ENV, \"PATH\"],\n",
+  "note": "a pod shows another env name"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": " : [...pod.spec.launcher],\n",
+  "new": " : [],\n",
+  "note": "a pod doesn't report its launcher"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    if (--pending[i]!.left <= 0) pending.splice(i, 1);\n",
+  "new": "",
+  "note": "a failure knob never wears off"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "          pod.terminated = true;\n",
+  "new": "",
+  "note": "terminate does nothing"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "(f.provider === null || f.provider === provider)",
+  "new": "(true)",
+  "note": "a provider-scoped knob hits every provider"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        mine().set(pod.id, pod);\n        // (this create's",
+  "new": "        // (this create's",
+  "note": "a lost reply's pod isn't kept"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  const total = row[3] * gpuCount;",
+  "new": "  const total = row[3];",
+  "note": "an offer's price ignores the GPU count"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    pending = [];\n  };",
+  "new": "  };",
+  "note": "reset keeps pending failures"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n",
+  "new": "",
+  "note": "onCreate is never called"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (pod && !pod.terminated) {",
+  "new": "        if (pod) {",
+  "note": "onTerminate fires on every terminate"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    // (a hook's failure is the caller's; the provider's outcome stays as it was)\n",
+  "new": "    throw new Error(\"the hook's failure escapes\");\n",
+  "note": "a throwing hook escapes"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "pod.exits === null && pod.seenMs >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null) due.push",
+  "note": "pod_exits taken by a pod that isn't running yet"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "const pod: Pod = { spec: copySpec(spec),",
+  "new": "const pod: Pod = { spec: spec,",
+  "note": "the pod keeps the caller's spec"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "Promise.resolve(r).then(undefined, () => {});",
+  "new": "Promise.resolve(r);",
+  "note": "a rejected async hook is left unhandled"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      checkCount(provider, query.gpuCount);\n",
+  "new": "",
+  "note": "an invalid GPU count lists offers"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": ", command: [], envNames: [], providerCostPerHour: null };",
+  "new": ", command: [] };",
+  "note": "an unknown pod reports the boot env name and a zero price"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "[\"RTX-3090\", \"machine-4242\"",
+  "new": "[\"RTX-3090\", \"Quebec, CA\"",
+  "note": "a Vast offer outside the adapter's data-center form"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const [p, pod] of due) pod.exits = take(\"pod_exits\", p);",
+  "new": "    for (const [p, pod] of due.reverse()) pod.exits = take(\"pod_exits\", p);",
+  "note": "pods settle in the wrong order"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      tick();\n      settle();\n      pending.push",
+  "new": "      pending.push",
+  "note": "arming doesn't settle the pods already running"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "          if (cost > spec.maxProviderCostPerHour) throw new ProviderError(\"vast\", \"unplaceable\"",
+  "new": "          if (cost > spec.maxProviderCostPerHour + 1) throw new ProviderError(\"vast\", \"unplaceable\"",
+  "note": "Vast takes an ask just above the cap"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      providerCostPerHour: pod.costPerHour,",
+  "new": "      providerCostPerHour: pod.spec.maxProviderCostPerHour,",
+  "note": "the cap reported as the price"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (cost === null) throw new ProviderError(provider as ProviderId, \"no_capacity\", \"no such offer (mock)\");\n",
+  "new": "",
+  "note": "a launch with no offer is accepted"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  if (provider === \"runpod\" && (!Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > MAX_GPU_COUNT))",
+  "new": "  if (provider === \"runpod\" && (!Number.isSafeInteger(gpuCount) || gpuCount < 1))",
+  "note": "RunPod lists past 16 GPUs"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  return Number.isSafeInteger(total) && total <= MAX_QUOTED_COST_PER_HOUR ? total : null;",
+  "new": "  return total;",
+  "note": "an unquotable price is offered"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null",
+  "new": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (pod.exits === null",
+  "note": "a terminated pod takes pod_exits"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        REQUEST_CHECKS[provider](spec);\n",
+  "new": "",
+  "note": "the adapters' request checks skipped"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  runpod: (spec) => new RunPodAdapter",
+  "new": "  runpod: (spec) => new VastAdapter",
+  "note": "RunPod launches checked as Vast's"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        const lost = take(\"lost_reply\", provider);\n        const aboveCap = cost > pod.spec.maxProviderCostPerHour;\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        if (lost)",
+  "new": "        const aboveCap = cost > pod.spec.maxProviderCostPerHour;\n        hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });\n        const lost = take(\"lost_reply\", provider);\n        if (lost)",
+  "note": "the hook's armed failure is this create's"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (aboveCap) {",
+  "new": "        if (cost > spec.maxProviderCostPerHour) {",
+  "note": "the caller's spec read after the hook"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (aboveCap) {",
+  "new": "        if (false) {",
+  "note": "RunPod accepts a pod above the cap"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (take(\"no_capacity\", provider)) throw new ProviderError(provider as ProviderId, \"no_capacity\", \"no instances available (mock)\");\n        if (cost === null)",
+  "new": "        if (cost === null)",
+  "note": "an armed capacity failure never taken"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1 && spec.gpuCount <= MAX_GPU_COUNT)) {",
+  "new": "        if (provider === \"runpod\" && !(Number.isSafeInteger(spec.gpuCount) && spec.gpuCount >= 1)) {",
+  "note": "RunPod launches past 16 GPUs"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    const running = pod.exits !== null || pod.seenMs >= pod.createdMs + podDelayMs;",
+  "new": "    const running = now >= pod.createdMs + podDelayMs;",
+  "note": "a pod that ran reads provisioning when the clock steps back"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      command: provider === \"vast\" ? vastCommand(pod.spec.launcher) : [...pod.spec.launcher],",
+  "new": "      command: [...pod.spec.launcher],",
+  "note": "Vast reports any launcher whole"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && !vastReadable(pod.spec.launcher)) {",
+  "new": "        if (false) {",
+  "note": "Vast accepts a launcher it can't report"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  return launcher.reduce((n, a) => n + a.length, 0) <= MAX_COMMAND_CHARS;",
+  "new": "  return launcher.reduce((n, a) => n + a.length, 0) <= MAX_COMMAND_CHARS + 1;",
+  "note": "Vast's command limit off by one"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  if (launcher.length > MAX_ARGS || launcher.some",
+  "new": "  if (launcher.some",
+  "note": "Vast's argument count unlimited"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "          if (cost === null) throw new ProviderError(\"vast\", \"unplaceable\", \"Vast: the offer has no price now\");",
+  "new": "          if (cost === null) throw new ProviderError(\"vast\", \"no_capacity\", \"Vast: the offer has no price now\");",
+  "note": "an unpriceable Vast ask reads no capacity"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      observedAt: new Date(now).toISOString(),",
+  "new": "      observedAt: new Date(0).toISOString(),",
+  "note": "pods observed at the epoch"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      const observedAt = new Date(tick()).toISOString();",
+  "new": "      const observedAt = new Date(0).toISOString();",
+  "note": "offers observed at the epoch"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      const observedAt = new Date(tick()).toISOString();",
+  "new": "      const observedAt = new Date(clock()).toISOString();",
+  "note": "listing offers doesn't move the latest time"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"vast\" && !vastReadable(pod.spec.launcher)) {",
+  "new": "        if (provider === \"vast\" && vastCommand(pod.spec.launcher)[0] === UNREADABLE) {",
+  "note": "a literal <unreadable> argument read as unreadable"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    if ((r !== null && typeof r === \"object\") || typeof r === \"function\") Promise.resolve(r)",
+  "new": "    if (r !== null && typeof r === \"object\") Promise.resolve(r)",
+  "note": "a callable thenable's rejection unhandled"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) pod.seenMs = Math.max(pod.seenMs, t);",
+  "new": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) pod.seenMs = t;",
+  "note": "a pod's seen time steps back with the clock"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "createdMs: now, seenMs: now,",
+  "new": "createdMs: now, seenMs: Number.MAX_SAFE_INTEGER,",
+  "note": "a new pod skips its delay"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"runpod\" && Number.isNaN(runpodDisk(pod.spec.diskGb))) {",
+  "new": "        if (false) {",
+  "note": "RunPod accepts a fractional disk size"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": " || launcher.some((a) => typeof a !== \"string\")) return false;",
+  "new": ") return false;",
+  "note": "a non-string Vast argument read as text"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  return Number.isSafeInteger(diskGb) && diskGb >= 0 ? diskGb : Number.NaN;",
+  "new": "  return Number.isSafeInteger(diskGb) ? diskGb : Number.NaN;",
+  "note": "RunPod accepts a negative disk"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      diskGb: provider === \"runpod\" ? runpodDisk(pod.spec.diskGb) : pod.spec.diskGb,",
+  "new": "      diskGb: pod.spec.diskGb,",
+  "note": "RunPod reports a disk it can't read as given"
  }
 ]

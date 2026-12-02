@@ -2624,7 +2624,7 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
+  "old": "    if (facts === \"unavailable\") throw REFUSED();",
   "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);",
   "note": "unavailable made definitive"
  },
@@ -2654,8 +2654,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    const at = deps.now();",
-  "new": "    const at = now;",
+  "old": "    const at = deps.now();\n    try {",
+  "new": "    const at = now;\n    try {",
   "note": "no fresh time at commit"
  },
  {
@@ -3872,8 +3872,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  const s = await withDeadline<ProviderMachineStatus | \"unavailable\">(() => p.status(id), \"unavailable\");\n  if (s === \"unavailable\") return \"unavailable\";\n  const at = env.clock(); // (control time, after the read)",
-  "new": "  const at = env.clock();\n  const s = await withDeadline<ProviderMachineStatus | \"unavailable\">(() => p.status(id), \"unavailable\");\n  if (s === \"unavailable\") return \"unavailable\";",
+  "old": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock(); // (control time, after the read)",
+  "new": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock() - 1; // (control time, after the read)",
   "note": "first running timed before the read"
  },
  {
@@ -5259,33 +5259,45 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();\n",
-  "new": "",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (false) {",
   "note": "a pod not running yet is refused (403), not notReady"
  },
  {
   "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
-  "new": "  if (seen === \"pending\" || seen === \"unavailable\" || seen === \"gone\") throw NOT_READY();",
-  "note": "a launch gone mid-enroll answered notReady (retried forever)"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
-  "new": "  if (seen === \"pending\") throw NOT_READY();",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (seen === \"pending\") {",
   "note": "a provider unavailable at enroll refused, not notReady"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
-  "new": "    if (facts === \"unavailable\") throw REFUSED();",
-  "note": "VM mode: the provider unavailable refused, not notReady"
  },
  {
   "file": "src/enroll.ts",
   "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
   "new": "{}",
   "note": "notReady without Retry-After"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    const still = t !== undefined && t.used_ms === null && state(t)",
+  "new": "    const still = true || t !== undefined && t.used_ms === null && state(t)",
+  "note": "container: notReady without re-checking the token after the read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "t.issued_ms <= at && at < t.expires_ms))",
+  "new": "t.issued_ms <= at && true))",
+  "note": "container: notReady past the token's window"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.outcome !== \"creating\" || at < t.created_ms + CREATE_DEADLINE_MS) &&",
+  "new": "true &&",
+  "note": "notReady past the create deadline"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.issued_ms !== null && t.issued_ms <= at && ",
+  "new": "(t.issued_ms !== null && ",
+  "note": "notReady before the token's window begins"
  },
  {
   "file": "src/heartbeat.ts",
@@ -9213,9 +9225,21 @@
  },
  {
   "file": "src/container.ts",
-  "old": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"gone\";",
-  "new": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"unavailable\";",
-  "note": "a launch gone read as the provider unavailable"
+  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\") return \"refused\" as const;\n",
+  "new": "",
+  "note": "any provider error read as unavailable (a wrong pod retried)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\")",
+  "new": "e.kind !== \"transient\" && e.kind !== \"outcome_unknown\")",
+  "note": "a rate-limited read refused, not retried"
+ },
+ {
+  "file": "src/container.ts",
+  "old": " && e.kind !== \"outcome_unknown\") return \"refused\"",
+  "new": ") return \"refused\"",
+  "note": "a read with no answer (network failure) refused, not retried"
  },
  {
   "file": "migrations/PROD-CHECKLIST.md",
@@ -9726,18 +9750,6 @@
   "old": "CHECK (length(access_key_id) BETWEEN 1 AND 128)",
   "new": "CHECK (length(access_key_id) BETWEEN 0 AND 128)",
   "note": "an empty access key id recorded"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 0, safetySeconds: 60 })",
-  "note": "no check period"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 60 })",
-  "new": "Object.freeze({ checkIntervalSeconds: 60, safetySeconds: 120 })",
-  "note": "a longer safety period"
  },
  {
   "file": "src/commands.ts",
@@ -10948,5 +10960,125 @@
   "old": "now.incarnation === r.incarnation && now.state !== r.state",
   "new": "now.incarnation === r.incarnation && now.state === \"saving\"",
   "note": "a stop that lost the race to enrollment is swallowed"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers.host !== host) return send(res, 403, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes any Host (DNS rebinding)"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers.origin !== undefined) return send(res, 403, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes a browser's cross-origin request (an Origin header)"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (req.headers[\"content-type\"] !== \"application/json\") return send(res, 415, { ok: false });\n",
+  "new": "",
+  "note": "L2: the bridge takes a simple text/plain request"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "if (!auth.startsWith(\"Bearer \") || !sameToken(auth.slice(7), token)) return send(res, 401, { ok: false });",
+  "new": "if (!auth.startsWith(\"Bearer \")) return send(res, 401, { ok: false });",
+  "note": "L2: the bridge takes any bearer token"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "      if (size > MAX_BRIDGE_BODY) {",
+  "new": "      if (size > MAX_BRIDGE_BODY * 4) {",
+  "note": "L2: the bridge reads past its body cap"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "  return k.length === keys.length && keys.every((x) => Object.hasOwn(o, x));",
+  "new": "  return keys.every((x) => Object.hasOwn(o, x));",
+  "note": "L2: the bridge's schema takes unknown keys"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "    default:\n      return null;",
+  "new": "    default:\n      return { op: \"listMachines\", args: {} } as BridgeRequest;",
+  "note": "L2: the bridge takes an unknown op"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  if (u.protocol !== \"http:\" || (u.hostname !== \"127.0.0.1\" && u.hostname !== \"[::1]\")) return null;",
+  "new": "  if (u.protocol !== \"http:\") return null;",
+  "note": "L4: a loopback origin may be a name (localhost) or another address"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  if (u.port === \"\" || u.port === \"0\" || u.username !== \"\" || u.password !== \"\") return null;",
+  "new": "  if (u.username !== \"\" || u.password !== \"\") return null;",
+  "note": "L4: a loopback origin may have no explicit port, or port 0"
+ },
+ {
+  "file": "src/dev/local-origin.ts",
+  "old": "  return u.origin === s ? s : null;",
+  "new": "  return u.origin;",
+  "note": "L4: a loopback origin may carry a path, query or fragment"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "    if (origin === null) throw new Error(`${BRIDGE_CLIENT_MARKER}: the bridge must be a loopback IP origin with a port`);",
+  "new": "    if (origin === null && o.url === \"\") throw new Error(`${BRIDGE_CLIENT_MARKER}: the bridge must be a loopback IP origin with a port`);",
+  "note": "the bridge client calls a non-loopback bridge"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "return `${u.protocol === \"https:\" ? \"wss\" : \"ws\"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;",
+  "new": "return `ws://${u.host}/api/relay/v1/peer?machine=${machineId}`;",
+  "note": "L4: an https origin's relay URL is ws (not wss)"
+ },
+ {
+  "file": "src/dev/bridge-protocol.ts",
+  "old": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, first, e.drift, e.commandShape, rest);",
+  "new": "  return new ProviderError(e.provider, e.kind, e.message, e.httpStatus, e.retryAfterSeconds, null, e.drift, e.commandShape, []);",
+  "note": "a bridged failure loses the machines it left behind"
+ },
+ {
+  "file": "src/dev/local-worker.ts",
+  "old": "  return [\"sbgpu-local-agent\", `SBGPU_AGENT_SHA256='${agentSha256}'`];",
+  "new": "  return [\"sbgpu-local-agent\"];",
+  "note": "the local launcher carries no agent pin (no local machine would start)"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "    server.listen(0, \"127.0.0.1\", () => resolve());",
+  "new": "    server.listen(0, \"0.0.0.0\", () => resolve());",
+  "note": "L2: the bridge listens on every IPv4 interface"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "    server.listen(0, \"127.0.0.1\", () => resolve());",
+  "new": "    server.listen(0, () => resolve());",
+  "note": "L2: the bridge listens on every interface (no host given)"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "      redirect: \"manual\",",
+  "new": "      redirect: \"error\",",
+  "note": "F1: a redirect mode workerd refuses (no call reaches the bridge)"
+ },
+ {
+  "file": "src/dev/bridge-client.ts",
+  "old": "      redirect: \"manual\",",
+  "new": "      redirect: \"follow\",",
+  "note": "F1: the bridge client follows a redirect"
+ },
+ {
+  "file": "src/dev/bridge-server.ts",
+  "old": "new TextDecoder(\"utf-8\", { fatal: true })",
+  "new": "new TextDecoder(\"utf-8\", { fatal: false })",
+  "note": "F2: the bridge reads malformed UTF-8 (U+FFFD in place of the byte)"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  const on = launchDeps(config, p.provider, expect);",
+  "new": "  const on = containerDepsFrom(config, provider, expect);",
+  "note": "F3: cleanup asks its provider source a second time"
  }
 ]

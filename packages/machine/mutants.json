@@ -2845,8 +2845,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
-  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
+  "old": "timeout=min(ENROLL_TIMEOUT_MAX_S, (left - 1000) / 1000)",
+  "new": "timeout=min(ENROLL_TIMEOUT_MAX_S, left / 1000)",
   "note": "PR C: no 1 s margin"
  },
  {
@@ -4294,6 +4294,264 @@
   "old": "    parse_manifest(manifest_bytes, snapshot_id)\n    client.put(",
   "new": "    client.put(",
   "note": "snapshot: commit writes unparsed bytes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return ipaddress.ip_address(u.hostname).is_loopback",
+  "new": "        return True",
+  "note": "local machine: any host is loopback"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not loopback(url):\n        raise ControlError(None, \"local mode talks to a loopback control plane only\")\n",
+  "new": "",
+  "note": "local machine: the transport refuses nothing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not loopback(control_url):\n        return EXIT_USAGE\n",
+  "new": "",
+  "note": "local machine: run takes any control"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if u.scheme not in schemes or not u.hostname or u.username or u.password:",
+  "new": "    if u.scheme not in schemes or not u.hostname:",
+  "note": "local machine: credentials in the URL accepted"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    if (!pin) {\n",
+  "new": "    if (false) {\n",
+  "note": "local machine: a pod without a pin started"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()], graceMs };",
+  "new": "  return { onCreate, onTerminate: (_p: LocalPodEvent) => Promise.resolve(true), stopAll, running: () => [...running.keys()], graceMs };",
+  "note": "local machine: terminate does nothing"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    return (await Promise.all([...running.values()].map(stop))).every(Boolean);\n",
+  "new": "    return true;\n",
+  "note": "local machine: stopAll stops nothing"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    return (await Promise.all([...running.values()].map(stop))).every(Boolean);\n",
+  "new": "    void Promise.all([...running.values()].map(stop));\n    return true;\n",
+  "note": "local machine: stopAll doesn't wait for the exits"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    if (running.has(k)) {\n",
+  "new": "    if (false) {\n",
+  "note": "local machine: a second create replaces the first"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      if (child.pid === undefined) m.finish();",
+  "new": "      void 0;",
+  "note": "local machine: a child that failed to start stays tracked"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    child.stdin!.on(\"error\", () => {});",
+  "new": "    void 0;",
+  "note": "local machine: a stdin error is unhandled"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    process.kill(-pid, signal);",
+  "new": "    process.kill(pid, signal);",
+  "note": "local machine: the direct child only, not its group"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  return Number.isInteger(pid) && pid > 1 && pid !== process.pid;",
+  "new": "  return Number.isInteger(pid);",
+  "note": "local machine: group 0, 1 or our own signalled"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      detached: true,",
+  "new": "      detached: false,",
+  "note": "local machine: the machine shares the runner's group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not loopback(enrolled[\"relayUrl\"], (\"ws\", \"wss\")):\n        return main.EXIT_REFUSED",
+  "new": "    if False:\n        return main.EXIT_REFUSED",
+  "note": "local machine: any relay taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "new": "build_opener(urllib.request.ProxyHandler({}))",
+  "note": "local machine: redirects followed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "new": "build_opener(_NoRedirect)",
+  "note": "local machine: the environment's proxy used"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    except (ValueError, TypeError):  # (a malformed bracketed host, a non-string)\n        return False\n",
+  "new": "    except ZeroDivisionError:\n        return False\n",
+  "note": "local machine: a malformed URL raises"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        kids = {k for k in children() if isinstance(k, int) and k > 1 and k != me}",
+  "new": "        kids = {k for k in children() if isinstance(k, int)}",
+  "note": "local machine: contain signals 0, 1 or itself"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "CONTAIN_ROUNDS_MAX = 10000",
+  "new": "CONTAIN_ROUNDS_MAX = 1",
+  "note": "local machine: contain stops after one round"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    contain(log=say)\n",
+  "new": "",
+  "note": "local machine: the supervisor doesn't contain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "            child.kill()\n",
+  "new": "            pass\n",
+  "note": "local machine: the supervisor never SIGKILLs the agent"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0",
+  "new": "        return True",
+  "note": "local machine: not a subreaper"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        if len(fields) > 1 and fields[1] == str(me).encode():",
+  "new": "        if len(fields) > 1 and fields[0] == str(me).encode():",
+  "note": "local machine: children read from the wrong field"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not agent:\n        return supervise(argv, token)\n",
+  "new": "",
+  "note": "local machine: no supervisor: the agent runs alone"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    for _ in range(CONTAIN_ROUNDS_MAX):\n        if clock() >= deadline:\n",
+  "new": "    for _ in range(CONTAIN_ROUNDS_MAX):\n        if False:\n",
+  "note": "local machine: containment unbounded in time"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        return main.EXIT_REFUSED\n    stop = []",
+  "new": "    stop = []",
+  "note": "local machine: started without a subreaper"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "export const DEFAULT_GRACE_MS = 40_000;",
+  "new": "export const DEFAULT_GRACE_MS = 30_000;",
+  "note": "local machine: the outer grace shorter than containment"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not set_subreaper():\n",
+  "new": "    if False:\n",
+  "note": "local machine: supervise never becomes a subreaper"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    const tick = () => {\n      if (m.finished) return;\n",
+  "new": "    const tick = () => {\n",
+  "note": "local machine: a signal after the supervisor's exit"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      } else if (killed && Date.now() >= deadline + graceMs) {",
+  "new": "      } else if (false) {",
+  "note": "local machine: a supervisor that outlives SIGKILL waited for forever"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "    send(\"SIGTERM\");\n",
+  "new": "",
+  "note": "local machine: terminate sends no SIGTERM"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "        send(\"SIGKILL\");\n",
+  "new": "",
+  "note": "local machine: no SIGKILL after the grace"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "                reap(k, os.WNOHANG)",
+  "new": "                reap(k, 0)",
+  "note": "local machine: contain waits blocking for a child"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        if killed and clock() - stop[0] >= 2 * grace_s:",
+  "new": "        if False:",
+  "note": "local machine: the supervisor waits forever for an agent past SIGKILL"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        for k in kids:\n            if clock() >= deadline:\n                break  # (checked per child too",
+  "new": "        for k in kids:\n            if False:\n                break  # (checked per child too",
+  "note": "local machine: the deadline checked only between rounds"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not token or len(token.encode(\"utf-8\", \"surrogatepass\")) > TOKEN_MAX or token != token.strip():",
+  "new": "    if not token or len(token) > TOKEN_MAX:",
+  "note": "local machine: the token limit in characters, padding taken"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  const key = (pod: LocalPodEvent) => `${pod.provider}/${pod.providerMachineId}`;",
+  "new": "  const key = (pod: LocalPodEvent) => pod.providerMachineId;",
+  "note": "local machine: pod ids collide across providers"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      m.finish(); // (first: the supervisor contained",
+  "new": "      void 0; // (first: the supervisor contained",
+  "note": "local machine: the exit logged before the machine is finished"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "        return m.finish(false);",
+  "new": "        return m.finish();",
+  "note": "local machine: a give-up reported as gone"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  const graceMs = opts.spawn ? (opts.graceMs ?? DEFAULT_GRACE_MS) : Math.max(opts.graceMs ?? DEFAULT_GRACE_MS, DEFAULT_GRACE_MS);",
+  "new": "  const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;",
+  "note": "local machine: a real machine's grace shortened"
+ },
+ {
+  "file": "scripts/build-tarball.py",
+  "old": "            if f.endswith(SKIP_SUFFIXES) or os.path.normpath(os.path.join(rel, f)) in SKIP_FILES:",
+  "new": "            if f.endswith(SKIP_SUFFIXES):",
+  "note": "local machine: local.py shipped in the agent tarball"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
+  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
+  "note": "PR C: no 1 s margin"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",

@@ -3,10 +3,10 @@
 // r2.1, step 5, SEC clear): the token was made at the intent, and its window opens when control
 // first sees the pod running. Every request ends one of four ways:
 // - refused: one fixed 403, and nothing changes (the token stays usable while it's valid);
-// - not ready: 503 notReady with Retry-After, only once every check up to the fresh provider read
-//   has passed and that read doesn't show the machine running yet, or is unavailable. Nothing
-//   changes; the agent retries (#165). It tells nothing to anyone without the token, the pod's id
-//   and the pinned agent;
+// - not ready (container mode only): 503 notReady with Retry-After, only once every check up to the
+//   fresh provider read has passed, that read doesn't show the pod running yet or failed for now, and
+//   the token is still eligible as the read left it. Nothing changes; the agent retries (#165). It
+//   tells nothing to anyone without the token, the pod's id and the pinned agent;
 // - a definitive failure: one batch first uses the token and marks the launch to terminate
 //   (a second use of a real token, a failing gate report, provider facts that disagree, a
 //   signing failure after the commit), and only then is the provider called. Still the 403;
@@ -22,7 +22,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
-import { terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
+import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
 import { containerRow, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
@@ -200,7 +200,9 @@ export const ENROLL_HANDLERS: Handlers = {
     // 5. a fresh provider read: unavailable is retryable (token untouched); a disagreeing answer is definitive
     const vm = deps.vm;
     const facts = vm ? await withDeadline<InstanceFacts>(() => vm.instanceFacts(providerMachineId), "unavailable") : "unavailable";
-    if (facts === "unavailable") throw NOT_READY();
+    // (VM mode never answers notReady: the VM adapter's facts are "unavailable" for a refusal and a
+    // failed read alike, so it can't tell one that may pass on a retry; refused, as before)
+    if (facts === "unavailable") throw REFUSED();
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
@@ -247,6 +249,16 @@ function policyOf(r: { policy_json: string; final_save_reserve_minutes: number }
   return { ...mergePolicy(DEFAULT_POLICY, JSON.parse(r.policy_json) as Partial<ProjectPolicy>), finalSaveReserveMinutes: r.final_save_reserve_minutes };
 }
 
+/**
+ * The machine's relay URL, from the configured app origin only (never the request): wss for an
+ * https origin, which is all configFromEnv accepts; ws only for the local full stack's http
+ * loopback origin, which only its dev entry module can configure.
+ */
+export function relayUrlFor(appOrigin: string, machineId: string): string {
+  const u = new URL(appOrigin);
+  return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
+}
+
 /** The enroll response, both modes. */
 function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): AgentEnrollResponse {
   const policy = policyOf(r);
@@ -255,7 +267,7 @@ function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; po
     agentToken,
     agentTokenExpiresAt: toIso(claims.exp * 1000),
     incarnation: r.incarnation,
-    relayUrl: `wss://${new URL(ctx.deps.config.appOrigin).host}/api/relay/v1/peer?machine=${r.machine_id}`,
+    relayUrl: relayUrlFor(ctx.deps.config.appOrigin, r.machine_id),
     heartbeatSeconds: HEARTBEAT_SECONDS,
     idle: { minutes: policy.idleStopMinutes, gpuUtilThresholdPct: IDLE_GPU_UTIL_PCT },
     maxSessionEndsAt: toIso(at + policy.maxSessionMinutes * 60_000),
@@ -313,6 +325,7 @@ interface ContainerTokenRow {
   agent_sha256: string;
   outcome: string;
   watchdog_version: number;
+  created_ms: number;
   machine_state: string;
   machine_incarnation: number;
   policy_json: string;
@@ -320,7 +333,7 @@ interface ContainerTokenRow {
 }
 
 const CONTAINER_TOKEN_SELECT = `SELECT b.token_sha256, b.machine_id, b.incarnation, b.issued_ms, b.expires_ms, b.used_ms,
-       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version,
+       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version, v.created_ms,
        m.state AS machine_state, m.incarnation AS machine_incarnation, p.policy_json, p.final_save_reserve_minutes
      FROM boot_tokens b
      JOIN launches v ON v.machine_id = b.machine_id AND v.incarnation = b.incarnation
@@ -398,7 +411,17 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   // yet, or unavailable, is notReady (the token untouched); a pod that disagrees or exited was
   // ended by the read (its token revoked first), and a launch gone meanwhile is refused
   const seen = await observeContainer(env, r.machine_id, r.incarnation);
-  if (seen === "pending" || seen === "unavailable") throw NOT_READY();
+  if (seen === "pending" || seen === "unavailable") {
+    // (notReady only while the token is still eligible as the read left it: unused, its launch
+    // still creating (before its create deadline) or issued for that pod, and its window, once
+    // opened, begun and not over)
+    const t = await read();
+    const at = deps.now();
+    const still = t !== undefined && t.used_ms === null && state(t) && t.provider_machine_id === r.provider_machine_id &&
+      (t.outcome !== "creating" || at < t.created_ms + CREATE_DEADLINE_MS) &&
+      (t.expires_ms === null || (t.issued_ms !== null && t.issued_ms <= at && at < t.expires_ms));
+    throw still ? NOT_READY() : REFUSED();
+  }
   if (seen !== "running") throw REFUSED();
   // 6. the window and the state again, as the read left them (the token used meanwhile is a second use)
   const t = await read();
