@@ -4900,5 +4900,65 @@
   "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
   "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
   "note": "storage: a final credential with delete refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "            if pid in OWNED:\n                continue\n",
+  "new": "",
+  "note": "owned children: the reaper takes an owned child's exit status"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        with LOCK:  # (registered before reap() can look: it takes the same lock)\n            super().__init__(*a, **k)\n            OWNED.add(self.pid)\n",
+  "new": "        super().__init__(*a, **k)\n        OWNED.add(self.pid)\n",
+  "note": "owned children: registered outside the reaper's lock"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        code = super().wait(timeout)\n        release(self.pid)\n",
+  "new": "        code = super().wait(timeout)\n",
+  "note": "owned children: never released after the owner's wait"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        if live is not None:\n            OWNED.intersection_update(live)\n",
+  "new": "",
+  "note": "owned children: a pid gone from /proc kept registered"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def ensure_member(run=owned.run,",
+  "new": "def ensure_member(run=subprocess.run,",
+  "note": "owned children: useradd through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def start_daemon(member, token, popen=owned.Popen,",
+  "new": "def start_daemon(member, token, popen=subprocess.Popen,",
+  "note": "owned children: the member service through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                owned.reap()\n",
+  "new": "                os.waitpid(-1, os.WNOHANG)\n",
+  "note": "owned children: PID 1 back to waitpid(-1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "def gpu_info(run=owned.run):",
+  "new": "def gpu_info(run=subprocess.run):",
+  "note": "owned children: nvidia-smi through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/terminal.py",
+  "old": "self.proc = owned.Popen(",
+  "new": "self.proc = subprocess.Popen(",
+  "note": "owned children: a terminal's leader through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/proctree.py",
+  "old": "r = owned.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "new": "r = subprocess.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "note": "owned children: ps through a plain subprocess.run"
  }
 ]
