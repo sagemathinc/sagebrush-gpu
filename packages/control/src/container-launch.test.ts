@@ -315,15 +315,15 @@ test("BYO: every call about an org launch (observe, terminate, abandon, the reco
   const row = (await containerRow(w.db, m, 1))!;
   assert.equal(await terminateContainerAttempt(f.orgEnv(), row, "abort"), true);
   assert.deepEqual(f.org.terminated, [row.provider_machine_id], "terminated on the org's account");
-  // abandon, with a held id
+  // abandon a creating launch, with the id it holds: ended on the org's account
   const m2 = await f.machine();
-  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "created");
-  const id2 = (await containerRow(w.db, m2, 1))!.provider_machine_id!;
-  await abandonContainer(f.orgEnv(), m2, 1, "create-failed", [id2]);
-  assert.ok(f.org.terminated.includes(id2), "abandoned on the org's account");
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "unknown");
+  const lost2 = [...f.org.pods.keys()].pop()!;
+  await abandonContainer(f.orgEnv(), m2, 1, "create-failed", [lost2]);
+  assert.ok(f.org.terminated.includes(lost2), "abandoned on the org's account");
   // a lost create: the recovery by name lists the org's account
   const m3 = await f.machine();
-  f.org.mode = "lost";
   assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m3)), "unknown");
   f.org.mode = "ok";
   w.clock.t = T0 + CREATE_DEADLINE_MS + 1;

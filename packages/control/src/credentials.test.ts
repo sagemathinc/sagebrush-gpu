@@ -640,3 +640,26 @@ test("enroll's container env carries the org adapter and the store's secrets und
   assert.deepEqual(e.credentialSecrets, { env: "https://gpu.example.com", CREDENTIAL_KEKS: "k1:x", CREDENTIAL_FINGERPRINT_KEY: "y" });
   assert.equal(containerEnvFor({ ...base, config, container: null } as never), null);
 });
+
+test("providerFor: each incarnation of a machine uses the account its own launch pinned", async () => {
+  const s = secrets();
+  const { db, orgId, userId } = await setup();
+  const plat = await launchIn(db, orgId, "platform");
+  // (incarnation 2 of the same machine, on the organization's account)
+  await db.batch([
+    stmt(
+      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
+       VALUES (?, 2, 'container', 'runpod', ?, 'org', 'org', ?, 'creating', ?, ?)`,
+      plat.machineId, "a".repeat(64), orgId, T0, T0,
+    ),
+  ]);
+  await insert(db, "provider_credentials", await row(s, orgId, userId));
+  const OURS = { name: "ours" } as unknown as ContainerProvider;
+  const ORG = { name: "org" } as unknown as ContainerProvider;
+  const env: ContainerEnv = {
+    installation: "test", db, clock: () => T0, provider: OURS, expect: { image: "", launcher: [], bootEnv: "B" },
+    randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: () => ORG, credentialSecrets: s,
+  };
+  assert.equal(await providerFor(env, plat.machineId, 1), OURS);
+  assert.equal(await providerFor(env, plat.machineId, 2), ORG);
+});
