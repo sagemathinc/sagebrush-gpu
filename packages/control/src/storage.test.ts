@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { STORAGE_CREDENTIAL_TTL_MS, newId, signToken, storagePrefix, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
-import { RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
+import { endSavingStmts } from "./commands.ts";
+import { FINAL_MINT_SLACK_MS, RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -115,13 +116,13 @@ test("a slow mint (two minutes): recorded and answered from when it returned, so
   assert.deepEqual((await mints()).map((x) => [x.minted_ms, x.expires_ms]), [[T0 + 120_000, T0 + 120_000 + STORAGE_CREDENTIAL_TTL_MS]]);
 });
 
-test("refusals, nothing minted or recorded: a final save (not yet), another incarnation, a state without the purpose, a bad body", async () => {
+test("refusals, nothing minted or recorded: a final save while running, another incarnation, a state without the purpose, a bad body", async () => {
   const m = await machine();
   const refusedWith = async (token: string, body: unknown, status: number, code: string, label: string) => {
     const r = await ask(token, body);
     assert.deepEqual([r.status, r.json.error?.code], [status, code], label);
   };
-  await refusedWith(m.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "no final save before a stop yet");
+  await refusedWith(m.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "a final save while running");
   await refusedWith(m.token, { incarnation: 2, purpose: "save" }, 409, "invalidState", "another incarnation");
   for (const body of [{}, { incarnation: 1 }, { incarnation: 1, purpose: "delete" }, { incarnation: 1, purpose: "save", prefix: "p/" }, { incarnation: 0, purpose: "save" }, []]) {
     await refusedWith(m.token, body, 400, "badRequest", JSON.stringify(body));
@@ -130,7 +131,7 @@ test("refusals, nothing minted or recorded: a final save (not yet), another inca
   const saving = await machine("saving");
   await refusedWith(saving.token, { incarnation: 1, purpose: "save" }, 409, "invalidState", "saving: save");
   await refusedWith(saving.token, { incarnation: 1, purpose: "restore" }, 409, "invalidState", "saving: restore");
-  await refusedWith(saving.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "saving: no final save before a stop yet");
+  await refusedWith(saving.token, { incarnation: 1, purpose: "final" }, 409, "invalidState", "saving with no recorded stop");
   // (a stop's mark ends the agent token itself)
   const stopped = await machine();
   await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, stopped.id)]);
@@ -301,4 +302,70 @@ test("schema (0036): a mint record is never changed or removed, lives at most an
   await assert.rejects(w.db.batch([stmt(`INSERT OR REPLACE INTO storage_mints (rowid, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (1, ?, 1, 'save', 'k2', ?, ?)`, m.id, T0, T0 + 1)]), /a kept row is never replaced/);
   const cols = (await w.db.all<{ name: string }>(`SELECT name FROM pragma_table_info('storage_mints')`)).map((c) => c.name);
   assert.deepEqual(cols, ["machine_id", "incarnation", "purpose", "access_key_id", "minted_ms", "expires_ms"]);
+});
+
+// ---------------------------------------------------------------- the final save (design r1 C; SEC R1, R2)
+
+async function savingAfterStop(atMs = T0, skipSave = 0, estimate = 0) {
+  const m = await machine("saving");
+  await w.db.batch([
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, ?, ?, ?)`, m.id, skipSave, skipSave, atMs),
+    stmt(`UPDATE machines SET save_estimate_seconds = ? WHERE id = ?`, estimate, m.id),
+  ]);
+  return m;
+}
+
+test("final: minted only while saving after a stop, living until the stop's deadline (its time plus the 10-minute reserve) and never past it", async () => {
+  const m = await savingAfterStop();
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put"], new Date(T0 + 600_000).toISOString()]);
+  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId), actions: ["get", "head", "list", "put"], ttlMs: 600_000 });
+  // (asked again within the renewal window: the same deadline, never stretched)
+  w.clock.t = T0 + 9 * 60_000;
+  const again = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([again.status, again.json.expiresAt], [200, new Date(T0 + 600_000).toISOString()]);
+  assert.equal(asked.at(-1)!.ttlMs, 60_000);
+  // (at or past the deadline: refused, nothing minted)
+  w.clock.t = T0 + 600_000;
+  const late = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
+  assert.equal(minted, 2);
+  assert.deepEqual((await mints()).map((x) => [x.purpose, x.expires_ms]), [["final", T0 + 600_000], ["final", T0 + 600_000]]);
+});
+
+test("final: a mint answering past the deadline by more than the slack is refused and never recorded; within it, answered as it is", async () => {
+  let delay = FINAL_MINT_SLACK_MS;
+  await setup(storage({ during: async () => {
+    w.clock.t += delay;
+  } }));
+  const m = await savingAfterStop();
+  w.clock.t = T0 + 9 * 60_000;
+  const ok = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([ok.status, ok.json.expiresAt], [200, new Date(T0 + 600_000 + FINAL_MINT_SLACK_MS).toISOString()], JSON.stringify(ok.json));
+  const other = await savingAfterStop();
+  delay = FINAL_MINT_SLACK_MS + 1;
+  w.clock.t = T0 + 9 * 60_000;
+  const late = await ask(other.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
+  assert.deepEqual((await mints()).map((x) => [x.machine_id, x.expires_ms]), [[m.id, T0 + 600_000 + FINAL_MINT_SLACK_MS]]);
+});
+
+test("final: the machine's save estimate when longer than the reserve, at most an hour; a stop that skips the save is refused", async () => {
+  const long = await savingAfterStop(T0, 0, 1200);
+  assert.equal((await ask(long.token, { incarnation: 1, purpose: "final" })).json.expiresAt, new Date(T0 + 1_200_000).toISOString());
+  const capped = await savingAfterStop(T0, 0, 86_400);
+  assert.equal((await ask(capped.token, { incarnation: 1, purpose: "final" })).json.expiresAt, new Date(T0 + 3_600_000).toISOString());
+  const skipped = await savingAfterStop(T0, 1);
+  const r = await ask(skipped.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
+  assert.equal(minted, 2);
+});
+
+test("final: once the saving is cut short (a manager's skip, or the end of saving), no final credential is minted", async () => {
+  const m = await savingAfterStop();
+  await w.db.batch(endSavingStmts(m.id, 1, T0));
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.notEqual(r.status, 200);
+  assert.equal(minted, 0);
 });
