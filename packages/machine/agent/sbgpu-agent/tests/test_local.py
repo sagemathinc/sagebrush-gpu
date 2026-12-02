@@ -173,6 +173,37 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(str(e.exception), "network: deadline")
         self.assertLess(time.monotonic() - start, 1.5)
 
+    def test_an_answer_that_completes_after_the_watchdog_fired_is_refused(self):
+        # (deterministic: the read ends complete but the deadline passed meanwhile; only the fired check catches it)
+        made, Real = [], local.Watchdog
+
+        class Recorded(Real):
+            def __init__(self, *a, **k):
+                Real.__init__(self, *a, **k)
+                made.append(self)
+
+        class Answer:
+            status = 200
+
+            def read(self, n):
+                made[0].fire()
+                return b"{}"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def open(self, req, timeout):
+                return Answer()
+        with unittest.mock.patch.object(local, "Watchdog", Recorded), \
+                unittest.mock.patch.object(local.urllib.request, "build_opener", lambda *h: Opener()):
+            with self.assertRaises(ControlError) as e:
+                local.loopback_transport("POST", "http://127.0.0.1:1/v1/agent/enroll", {}, b"{}", 5)
+        self.assertEqual(str(e.exception), "network: deadline")
+
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("\n")), local.EXIT_USAGE)
