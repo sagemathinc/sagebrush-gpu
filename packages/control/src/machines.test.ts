@@ -834,6 +834,18 @@ test("stop: a start that enrolls between the stop's read and its write is stoppe
   }
 });
 
+test("the deadline job selects only machines saving: a full batch of stop records on running machines never starves one", async () => {
+  const a = await person(w, "a@example.com", "member");
+  for (let i = 0; i < SAVE_DEADLINE_BATCH; i++) {
+    const id = await machine(a.memberId);
+    await w.db.batch([stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0 - 1000)]);
+  }
+  const saving = await machine(a.memberId);
+  await stop(a.cookie, saving);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
+  assert.equal(await stateOf(saving), "stopping");
+});
+
 test("the deadline job, a full batch due: the soonest deadline goes first, whenever its stop was asked", async () => {
   const a = await person(w, "a@example.com", "member");
   const long: string[] = [];
