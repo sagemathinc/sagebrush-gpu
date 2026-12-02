@@ -94,14 +94,15 @@ def passed_report():
 
 
 def run(control_url, provider_machine_id, agent_sha256, token, transport=loopback_transport, cwd=None,
-        max_beats=None, sleep=None, relay_sleep=asyncio.sleep, hostname=socket.gethostname):
+        max_beats=None, sleep=None, relay_sleep=asyncio.sleep, hostname=socket.gethostname, enroll_sleep=time.sleep):
     if not loopback(control_url):
         return EXIT_USAGE
     boot = {"controlUrl": control_url, "mode": "container", "bootToken": token,
             "providerMachineId": provider_machine_id, "agentSha256": agent_sha256}
     control = Control(control_url, transport)
     try:
-        enrolled = control.enroll(main.enroll_request(boot, passed_report(), None, hostname()))
+        enrolled = main.enroll_retrying(control, main.enroll_request(boot, passed_report(), None, hostname()),
+                                        main.container_left_s(), sleep=enroll_sleep)  # (container mode's policy)
     except ControlError:
         return main.EXIT_REFUSED
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):

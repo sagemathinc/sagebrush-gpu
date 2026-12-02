@@ -105,6 +105,19 @@ class LocalTest(unittest.TestCase):
             self.assertEqual(local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=rec), 3, relay)
         self.assertTrue(local.loopback("ws://127.0.0.1:9/peer", ("ws", "wss")))
 
+    def test_enroll_retries_not_ready_like_container_mode(self):
+        answers = [(503, {"error": {"code": "notReady"}}), (403, {"error": {"code": "forbidden"}})]
+        calls, waits = [], []
+
+        def transport(method, url, headers, body, timeout):
+            calls.append(url)
+            status, payload = answers.pop(0)
+            return status, json.dumps(payload).encode()
+        rc = local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=transport, enroll_sleep=waits.append)
+        self.assertEqual(rc, 3)  # (the 403 after it is final)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(waits), 1)
+
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("\n")), local.EXIT_USAGE)

@@ -2845,8 +2845,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "timeout=min(ENROLL_TIMEOUT_MAX_S, (left - 1000) / 1000)",
-  "new": "timeout=min(ENROLL_TIMEOUT_MAX_S, left / 1000)",
+  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
+  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
   "note": "PR C: no 1 s margin"
  },
  {
@@ -4548,12 +4548,6 @@
   "note": "local machine: local.py shipped in the agent tarball"
  },
  {
-  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
-  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
-  "note": "PR C: no 1 s margin"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
   "old": "        return self.status == 503 and self.code == \"notReady\"",
   "new": "        return self.status == 503",
@@ -4606,5 +4600,11 @@
   "old": "        enrolled = enroll_retrying(control, request, lambda: (deadline - boottime.boottime_ms()) / 1000, sleep=enroll_sleep)",
   "new": "        enrolled = control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
   "note": "enroll retry: VM mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        enrolled = main.enroll_retrying(control, main.enroll_request(boot, passed_report(), None, hostname()),\n                                        main.container_left_s(), sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(main.enroll_request(boot, passed_report(), None, hostname()))",
+  "note": "enroll retry: local mode doesn't retry"
  }
 ]
