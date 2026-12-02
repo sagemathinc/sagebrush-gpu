@@ -23,7 +23,7 @@ import type { Stmt } from "./db.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
 import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
-import { containerRow, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
+import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
 export const HEARTBEAT_SECONDS = 30;
@@ -345,7 +345,10 @@ function containerEnv(ctx: Ctx): ContainerEnv | null {
   const c = ctx.deps.container;
   if (!c) return null;
   const { deps } = ctx;
-  return { db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0 };
+  return {
+    db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0,
+    orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),
+  };
 }
 
 /**

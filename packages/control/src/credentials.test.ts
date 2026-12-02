@@ -10,6 +10,7 @@ import { T0 } from "./testing/world.ts";
 import { credentialFingerprint, credentialKeys, openSealed, sealCredential, type CredentialSealContext } from "./credential-seal.ts";
 import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { credentialForLaunch, credentialForOrg } from "./billing.ts";
+import { providerFor, type ContainerEnv, type ContainerProvider } from "./container.ts";
 
 const b64key = () => randomBytes(32).toString("base64");
 const NUL = String.fromCharCode(0);
@@ -538,4 +539,71 @@ test("resolver: a launch's stored account or provider it doesn't know fails clos
   assert.deepEqual(await credentialForLaunch(odd({ provider: "aws", account_kind: "platform" }), "m", 1), { use: "none", reason: "unknown-provider" });
   assert.deepEqual(await credentialForLaunch(odd({ credential_status: "none" }), "m", 1), { use: "none", reason: "credential-paused" });
   assert.equal((await credentialForLaunch(odd({}), "m", 1)).use, "org");
+});
+
+// ---------------------------------------------------------------- the provider for a launch (BYO 2)
+
+test("providerFor: ours for a platform launch; the org's own key, opened per call, for an org launch; never ours instead", async () => {
+  const s = secrets();
+  const { db, orgId, userId } = await setup();
+  const mine = await launchIn(db, orgId, "org");
+  const plat = await launchIn(db, orgId, "platform");
+  const OURS = { name: "ours" } as unknown as ContainerProvider;
+  const ORG = { name: "org" } as unknown as ContainerProvider;
+  const keys: string[] = [];
+  const env = (o: Partial<ContainerEnv> = {}): ContainerEnv => ({
+    installation: "test", db, clock: () => T0, provider: OURS, expect: { image: "", launcher: [], bootEnv: "B" },
+    randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0,
+    orgProvider: (k) => { keys.push(k); return ORG; }, credentialSecrets: s, ...o,
+  });
+  assert.equal(await providerFor(env(), plat.machineId, 1), OURS);
+  // no credential yet: nothing, not ours
+  assert.equal(await providerFor(env(), mine.machineId, 1), null);
+  const r = await row(s, orgId, userId);
+  await insert(db, "provider_credentials", r);
+  assert.equal(await providerFor(env(), mine.machineId, 1), ORG);
+  assert.deepEqual(keys, [KEY], "the org's key, opened for this call");
+  // a platform launch never opens an org key
+  keys.length = 0;
+  await providerFor(env(), plat.machineId, 1);
+  assert.deepEqual(keys, []);
+  // without the org adapter or the store's secrets: nothing (and never ours)
+  assert.equal(await providerFor(env({ orgProvider: undefined }), mine.machineId, 1), null);
+  assert.equal(await providerFor(env({ credentialSecrets: undefined }), mine.machineId, 1), null);
+  assert.equal(await providerFor(env({ credentialSecrets: secrets() }), mine.machineId, 1), null, "another store's KEKs don't open it");
+  // a paused credential: nothing
+  await db.batch([stmt(`UPDATE provider_credentials SET status = 'rejected' WHERE id = ?`, r.id)]);
+  assert.equal(await providerFor(env(), mine.machineId, 1), null);
+  // an unknown launch: nothing
+  assert.equal(await providerFor(env(), mine.machineId, 2), null);
+  assert.equal(await providerFor(env(), newId("machine"), 1), null);
+});
+
+test("providerFor: the opened key must be the credential the launch resolved to (a replacement between the two reads is refused)", async () => {
+  const s = secrets();
+  const { db, orgId, userId } = await setup();
+  const mine = await launchIn(db, orgId, "org");
+  const r = await row(s, orgId, userId);
+  await insert(db, "provider_credentials", r);
+  const ORG = { name: "org" } as unknown as ContainerProvider;
+  // the resolver reads credential r; by the time the key is opened, the row is a different credential
+  const swapped = await row(s, orgId, userId, { key: "rpa_OTHERKEY0123456789abcdefghijklmno" });
+  let reads = 0;
+  const racing: Db = {
+    ...db,
+    all: async <T,>(sql: string, p?: SqlValue[]) => {
+      if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql) && reads++ === 0) {
+        await db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, r.id)]);
+        await insert(db, "provider_credentials", swapped);
+      }
+      return db.all<T>(sql, p);
+    },
+  };
+  const keys: string[] = [];
+  const env: ContainerEnv = {
+    installation: "test", db: racing, clock: () => T0, provider: null, expect: { image: "", launcher: [], bootEnv: "B" },
+    randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: (k) => { keys.push(k); return ORG; }, credentialSecrets: s,
+  };
+  assert.equal(await providerFor(env, mine.machineId, 1), null);
+  assert.deepEqual(keys, [], "no adapter is built on the other credential's key");
 });

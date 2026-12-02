@@ -11140,5 +11140,23 @@
   "old": "(provider === \"runpod\" ? new RunPodAdapter",
   "new": "(provider !== \"vast\" ? new RunPodAdapter",
   "note": "key check: another provider's key sent to RunPod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!opened.ok || opened.credentialId !== choice.credentialId) return null;",
+  "new": "  if (!opened.ok) return null;",
+  "note": "BYO: a key opened for another credential than the launch resolved"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (choice.use === \"ours\") return env.provider;",
+  "new": "  if (choice.use !== \"org\") return env.provider;",
+  "note": "BYO: an unresolved launch falls back to our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (choice.use !== \"org\" || !env.orgProvider || !env.credentialSecrets) return null;",
+  "new": "  if (!env.orgProvider || !env.credentialSecrets) return env.provider;",
+  "note": "BYO: no org adapter falls back to ours"
  }
 ]
