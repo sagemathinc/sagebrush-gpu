@@ -295,6 +295,156 @@ class EnrollRetrying(unittest.TestCase):
                     wd.create_connection(("x", 9), 20)
         self.assertEqual(seen, [True])
 
+    def test_a_socket_registered_when_the_clock_says_expired_is_shut_at_once(self):
+        # (SEC B #169 H1 at fc612db: the clock decides too, not only whether the timer has run)
+        import socket
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        now = [0.0]
+        wd = control.Watchdog(5.0, clock=lambda: now[0])  # (the timer is never started)
+        now[0] = 6.0
+        self.assertTrue(wd.expired())
+        self.assertFalse(wd.fired)
+        wd.register(b)
+        a.settimeout(2)
+        self.assertEqual(a.recv(10), b"")  # (EOF at once, not a timeout)
+
+    def test_a_deadline_passing_just_before_the_connect_timeout_is_set_is_a_timeout(self):
+        # (SEC B #169 at fc612db: the time left can turn negative after the check; settimeout would raise ValueError)
+        import socket
+        now = [0.0]
+        made = []
+
+        class Late(control.Watchdog):
+            def register(self, s):
+                made.append(s)
+                out = control.Watchdog.register(self, s)
+                now[0] = 6.0  # (registered in time; the deadline passes right after)
+                return out
+        wd = Late(5.0, clock=lambda: now[0],
+                  resolve=lambda *a: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9))])
+        with self.assertRaises(socket.timeout):
+            wd.create_connection(("x", 9), 20)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0].fileno(), -1)  # (closed, not leaked)
+
+    def test_a_stalled_tls_handshake_ends_at_the_deadline_after_a_slow_connect(self):
+        # (Codex #169 at fc612db: the wrap detaches the raw socket before the handshake, and the raw socket's timeout
+        # was set before the connect; the TLS socket is watched before its handshake and held to what is left)
+        import socket
+        import ssl
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)  # (accepted by the kernel, never answered: the handshake stalls)
+        real = control.Watchdog
+
+        class SlowConnect(real):
+            def create_connection(self, *a, **k):
+                s = real.create_connection(self, *a, **k)
+                time.sleep(0.6)  # (the connect takes 0.6 s of the 1 s)
+                return s
+        url = "https://127.0.0.1:%d/v1/agent/heartbeat" % srv.getsockname()[1]
+        start = time.monotonic()
+        with unittest.mock.patch.object(control, "Watchdog", SlowConnect), \
+                unittest.mock.patch.object(ssl, "_create_default_https_context", ssl._create_unverified_context):
+            with self.assertRaises(ControlError) as e:
+                control.https_transport("POST", url, {}, b"{}", 1.0)
+        self.assertEqual(str(e.exception), "network: deadline")
+        self.assertLess(time.monotonic() - start, 1.4)  # (1.6 s when the handshake had its own full second)
+
+    def test_the_tls_socket_is_watched_then_held_to_the_time_left_then_handshakes(self):
+        import socket
+        now = [0.0]
+        steps = []
+
+        class TLS:
+            def gettimeout(self):
+                return 20.0
+
+            def settimeout(self, t):
+                if t < 0:
+                    raise ValueError("Timeout value out of range")
+                steps.append(("timeout", t))
+
+            def do_handshake(self):
+                steps.append("handshake")
+
+            def close(self):
+                steps.append("close")
+
+        class Context:
+            check_hostname = True
+
+            def wrap_socket(self, sock, **k):
+                steps.append(("wrap", k.get("do_handshake_on_connect")))
+                return TLS()
+
+        class Wd(control.Watchdog):
+            def register(self, s):
+                steps.append("watched")
+                return s
+        wd = Wd(5.0, clock=lambda: now[0])
+        ctx = control._WatchedContext(Context(), wd)
+        self.assertTrue(ctx.check_hostname)  # (everything else is the context's own)
+        now[0] = 3.0
+        ctx.wrap_socket(object(), server_hostname="h")
+        self.assertEqual(steps, [("wrap", False), "watched", ("timeout", 2.0), "handshake"])
+        del steps[:]
+        now[0] = 6.0  # (past the deadline: no handshake, no ValueError)
+        with self.assertRaises(socket.timeout):
+            ctx.wrap_socket(object(), server_hostname="h")
+        self.assertEqual(steps, [("wrap", False), "watched", "close"])
+
+    def test_a_deadline_crossed_at_any_point_is_a_network_deadline_never_a_crash(self):
+        # (SEC A #169 H2 at fc612db: the clock crosses the deadline at each successive reading in turn)
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        self.addCleanup(srv.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def serve():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    srv.accept()[0].close()  # (no answer: the request fails as a network error when not crossed)
+                except OSError:
+                    pass
+        threading.Thread(target=serve, daemon=True).start()
+        url = "https://127.0.0.1:%d/v1/agent/enroll" % srv.getsockname()[1]
+        crossed_at_some_point = False
+        for k in range(1, 16):
+            calls = [0]
+
+            def clock(k=k):
+                calls[0] += 1
+                return 0.0 if calls[0] <= k else 6.0
+            with self.assertRaises(ControlError) as e:  # (never ValueError or another exception)
+                control.https_transport("POST", url, {}, b"{}", 5, clock=clock)
+            if calls[0] > k:
+                crossed_at_some_point = True
+                self.assertEqual(str(e.exception), "network: deadline", k)
+        self.assertTrue(crossed_at_some_point)
+
+    def test_anything_else_escaping_the_opener_is_a_network_failure(self):
+        # (SEC A #169 H2, defence in depth: both transports, as vm_transport)
+        from sbgpu_agent import local
+
+        class Opener:
+            def open(self, req, timeout):
+                raise ValueError("Timeout value out of range")
+        with unittest.mock.patch.object(control.urllib.request, "build_opener", lambda *h: Opener()):
+            for call in (lambda: control.https_transport("POST", "https://control.example.com/v1/x", {}, b"{}", 5),
+                         lambda: local.loopback_transport("POST", "http://127.0.0.1:1/v1/x", {}, b"{}", 5)):
+                with self.assertRaises(ControlError) as e:
+                    call()
+                self.assertEqual(str(e.exception), "network: ValueError")
+
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)
         self.assertIsNone(r.code)

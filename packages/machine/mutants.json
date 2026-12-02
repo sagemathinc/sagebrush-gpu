@@ -4645,14 +4645,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "            if self.fired:\n                _shut(s)\n",
-  "new": "",
+  "old": "            if self.expired():\n                _shut(s)\n",
+  "new": "            if False:\n                _shut(s)\n",
   "note": "enroll retry: a socket opened after the deadline left open"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "                watchdog.register(self.sock)  # (the socket in use: for https, the TLS one, which detached the raw)\n",
-  "new": "",
+  "old": "                    self._context = _WatchedContext(self._context, watchdog)",
+  "new": "                    pass",
   "note": "enroll retry: the TLS socket not under the watchdog"
  },
  {
@@ -4672,5 +4672,41 @@
   "old": "        return self.fired or self.left() <= 0",
   "new": "        return self.fired",
   "note": "enroll retry: only the timer says the deadline passed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            left = self.left()\n            if left <= 0:  # (the deadline",
+  "new": "            left = self.left()\n            if False:  # (the deadline",
+  "note": "enroll retry: a negative time left reaches the connect's settimeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        k[\"do_handshake_on_connect\"] = False\n",
+  "new": "",
+  "note": "enroll retry: the TLS handshake runs before its socket is watched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        tls.settimeout(min(limit, left) if limit is not None else left)\n",
+  "new": "",
+  "note": "enroll retry: the TLS handshake not held to the time left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        if left <= 0:\n            tls.close()\n",
+  "new": "        if False:\n            tls.close()\n",
+  "note": "enroll retry: a negative time left reaches the handshake's settimeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        except Exception as e:  # (as vm_transport",
+  "new": "        except (urllib.error.URLError, OSError) as e:  # (as vm_transport",
+  "note": "enroll retry: an https transport bug escapes as a crash"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        except Exception as e:  # (as vm_transport",
+  "new": "        except (urllib.error.URLError, OSError) as e:  # (as vm_transport",
+  "note": "enroll retry: a loopback transport bug escapes as a crash"
  }
 ]

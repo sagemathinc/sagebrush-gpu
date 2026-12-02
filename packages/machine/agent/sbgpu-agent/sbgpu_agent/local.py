@@ -27,7 +27,6 @@ Exit codes as the agent's: 0 stopped as asked, 3 refused, 2 a usage error."""
 
 import asyncio
 import ctypes
-import http.client
 import ipaddress
 import os
 import signal
@@ -89,7 +88,7 @@ def loopback_transport(method, url, headers, body, timeout):
                 answer = r.status, r.read(RESPONSE_MAX + 1)
         except urllib.error.HTTPError as e:
             answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
             raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
     if wd.expired():
         raise ControlError(None, "network: deadline")

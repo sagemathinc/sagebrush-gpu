@@ -85,8 +85,12 @@ class Watchdog:
             if self.expired():
                 raise socket.timeout("deadline")
             s = self.register(socket.socket(family, kind, proto))
+            left = self.left()
+            if left <= 0:  # (the deadline can pass after the check above; settimeout would refuse a negative)
+                s.close()
+                raise socket.timeout("deadline")
             limit = timeout if isinstance(timeout, (int, float)) else None
-            s.settimeout(min(limit, self.left()) if limit is not None else self.left())
+            s.settimeout(min(limit, left) if limit is not None else left)
             try:
                 if source_address:
                     s.bind(source_address)
@@ -98,10 +102,10 @@ class Watchdog:
         raise err or OSError("no address for %s" % host)
 
     def register(self, s):
-        """`s` shut down at the deadline (at once if it has passed)."""
+        """`s` shut down at the deadline (at once if it has passed, by the timer or by the clock)."""
         with self.lock:
             self.socks.append(s)
-            if self.fired:
+            if self.expired():
                 _shut(s)
         return s
 
@@ -127,6 +131,30 @@ def _shut(s):
         pass  # (already closed)
 
 
+class _WatchedContext:
+    """An ssl context whose wrap_socket hands the TLS socket to the watchdog before the handshake (the wrap detaches
+    the raw socket, so shutting that one would no longer stop a stalled handshake) and holds the handshake to what is
+    left; everything else is the context's own."""
+
+    def __init__(self, context, watchdog):
+        self._context, self._watchdog = context, watchdog
+
+    def __getattr__(self, name):
+        return getattr(self._context, name)
+
+    def wrap_socket(self, sock, **k):
+        k["do_handshake_on_connect"] = False
+        tls = self._watchdog.register(self._context.wrap_socket(sock, **k))
+        left = self._watchdog.left()
+        if left <= 0:
+            tls.close()
+            raise socket.timeout("deadline")
+        limit = tls.gettimeout()
+        tls.settimeout(min(limit, left) if limit is not None else left)
+        tls.do_handshake()
+        return tls
+
+
 def bounded_handlers(watchdog):
     """urllib handlers whose connections open their sockets through `watchdog` (http and https); each carries it as
     `.watchdog`."""
@@ -134,11 +162,9 @@ def bounded_handlers(watchdog):
         class Conn(base):
             def __init__(self, *a, **k):
                 base.__init__(self, *a, **k)
-                self._create_connection = watchdog.create_connection  # (the raw socket: connect, the TLS handshake)
-
-            def connect(self):
-                base.connect(self)
-                watchdog.register(self.sock)  # (the socket in use: for https, the TLS one, which detached the raw)
+                self._create_connection = watchdog.create_connection  # (the raw socket: lookup and connect)
+                if getattr(self, "_context", None) is not None:
+                    self._context = _WatchedContext(self._context, watchdog)  # (the TLS handshake)
         return Conn
 
     class Http(urllib.request.HTTPHandler):
@@ -168,7 +194,7 @@ def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
                 answer = r.status, r.read(RESPONSE_MAX + 1)
         except urllib.error.HTTPError as e:
             answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
             raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
     if wd.expired():
         raise ControlError(None, "network: deadline")
