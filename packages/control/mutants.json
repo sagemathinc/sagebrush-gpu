@@ -11143,20 +11143,32 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (!opened.ok || opened.credentialId !== choice.credentialId) return null;",
-  "new": "  if (!opened.ok) return null;",
-  "note": "BYO: a key opened for another credential than the launch resolved"
+  "old": "  if (l.account_kind === \"platform\") return env.provider;",
+  "new": "  if (l.account_kind !== \"org\") return env.provider;",
+  "note": "BYO: an org launch, or an unknown account, on our provider"
  },
  {
   "file": "src/container.ts",
-  "old": "  if (choice.use === \"ours\") return env.provider;",
-  "new": "  if (choice.use !== \"org\") return env.provider;",
-  "note": "BYO: an unresolved launch falls back to our provider"
- },
- {
-  "file": "src/container.ts",
-  "old": "  if (choice.use !== \"org\" || !env.orgProvider || !env.credentialSecrets) return null;",
-  "new": "  if (!env.orgProvider || !env.credentialSecrets) return env.provider;",
+  "old": "  if (l.account_kind !== \"org\" || l.account_org_id === null || !env.orgProvider || !env.credentialSecrets) return null;",
+  "new": "  if (l.account_kind !== \"org\" || l.account_org_id === null || !env.orgProvider || !env.credentialSecrets) return env.provider;",
   "note": "BYO: no org adapter falls back to ours"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!l || l.provider !== \"runpod\") return null;",
+  "new": "  if (!l) return null;",
+  "note": "BYO: a launch on another provider gets RunPod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"runpod\", env.clock(), { anyStatus: true });",
+  "new": "\"runpod\", env.clock());",
+  "note": "BYO: a paused key cuts off the pods it made"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
+  "new": "  if (!usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
+  "note": "anyStatus ignored"
  }
 ]

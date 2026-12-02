@@ -43,8 +43,8 @@ export function storeKeys(s: CredentialSecrets): Promise<CredentialKeys | null> 
   return credentialKeys(s.CREDENTIAL_KEKS, s.CREDENTIAL_FINGERPRINT_KEY);
 }
 
-/** `orgId`'s key for `provider`, in the clear, for one provider call. */
-export async function openCredential(db: Db, s: CredentialSecrets, orgId: string, provider: string, nowMs: number): Promise<OpenedCredential> {
+/** `orgId`'s key for `provider`, in the clear, for one provider call (a usable one only, unless `anyStatus`). */
+export async function openCredential(db: Db, s: CredentialSecrets, orgId: string, provider: string, nowMs: number, o: { anyStatus?: boolean } = {}): Promise<OpenedCredential> {
   const keys = await storeKeys(s);
   if (!keys) return { ok: false, reason: "unavailable" };
   const rows = await db.all<Row>(
@@ -53,7 +53,8 @@ export async function openCredential(db: Db, s: CredentialSecrets, orgId: string
   );
   const r = rows[0];
   if (!r) return { ok: false, reason: "no-credential" };
-  if (!usableCredentialStatus(r.status)) return { ok: false, reason: "paused" };
+  // (anyStatus: for the pods a launch already made on this key, which a paused status never cuts off)
+  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: "paused" };
   const ctx = { env: s.env, orgId, provider, credentialId: r.id, version: r.version };
   const key = await openSealed(keys, ctx, { sealed: r.sealed, nonce: r.nonce, kekVersion: r.kek_version });
   const exact = [orgId, provider, r.id, r.version, r.kek_version];

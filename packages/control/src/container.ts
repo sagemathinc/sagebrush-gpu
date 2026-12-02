@@ -25,7 +25,6 @@ import type { LaunchSpec, ProviderMachineStatus } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
-import { credentialForLaunch } from "./billing.ts";
 import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { closeAccrual } from "./ledger.ts";
 import { failStartStmts } from "./start.ts";
@@ -86,19 +85,23 @@ export interface ContainerEnv {
 }
 
 /**
- * The provider for a call about this launch: the account it pinned at its intent (billing.ts), never
- * the organization's current mode. Ours is `env.provider`. An organization's is its own key, opened
- * for this call only (credentials.ts) and only if it's still the credential the launch resolves to;
- * the key goes into the adapter and nowhere else. Anything else is null: the caller treats it as
- * unavailable, and never falls back to ours.
+ * The provider for a call about this launch: the account it pinned at its intent (launches.account_kind,
+ * account_org_id), never the organization's current mode. Ours is `env.provider`. An organization's is
+ * its own RunPod key, opened for this call only (credentials.ts) whatever the key's status now: a key
+ * that turned rejected stops new launches (admission) but never cuts off the pods it already made. No
+ * key on file, or no org adapter here: null, which the caller treats as unavailable. Never ours instead.
+ * (When the launch's credential_id lands, the opened key must also be that credential.)
  */
 export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number): Promise<ContainerProvider | null> {
-  const choice = await credentialForLaunch(env.db, machineId, incarnation);
-  if (choice.use === "ours") return env.provider;
-  if (choice.use !== "org" || !env.orgProvider || !env.credentialSecrets) return null;
-  const opened = await openCredential(env.db, env.credentialSecrets, choice.orgId, choice.provider, env.clock());
-  if (!opened.ok || opened.credentialId !== choice.credentialId) return null;
-  return env.orgProvider(opened.key);
+  const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null }>(
+    `SELECT provider, account_kind, account_org_id FROM launches WHERE machine_id = ? AND incarnation = ?`,
+    [machineId, incarnation],
+  ))[0];
+  if (!l || l.provider !== "runpod") return null;
+  if (l.account_kind === "platform") return env.provider;
+  if (l.account_kind !== "org" || l.account_org_id === null || !env.orgProvider || !env.credentialSecrets) return null;
+  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), { anyStatus: true });
+  return opened.ok ? env.orgProvider(opened.key) : null;
 }
 
 /** The connect window: enroll within this of first running, or the pod is ended. */

@@ -557,7 +557,7 @@ test("providerFor: ours for a platform launch; the org's own key, opened per cal
     orgProvider: (k) => { keys.push(k); return ORG; }, credentialSecrets: s, ...o,
   });
   assert.equal(await providerFor(env(), plat.machineId, 1), OURS);
-  // no credential yet: nothing, not ours
+  // no key on file: nothing, not ours
   assert.equal(await providerFor(env(), mine.machineId, 1), null);
   const r = await row(s, orgId, userId);
   await insert(db, "provider_credentials", r);
@@ -571,39 +571,32 @@ test("providerFor: ours for a platform launch; the org's own key, opened per cal
   assert.equal(await providerFor(env({ orgProvider: undefined }), mine.machineId, 1), null);
   assert.equal(await providerFor(env({ credentialSecrets: undefined }), mine.machineId, 1), null);
   assert.equal(await providerFor(env({ credentialSecrets: secrets() }), mine.machineId, 1), null, "another store's KEKs don't open it");
-  // a paused credential: nothing
-  await db.batch([stmt(`UPDATE provider_credentials SET status = 'rejected' WHERE id = ?`, r.id)]);
+  // a key that turned rejected, revoked or error still reaches the pods it made (it stops new launches only)
+  for (const status of ["rejected", "revoked", "error"]) {
+    await db.batch([stmt(`UPDATE provider_credentials SET status = ? WHERE id = ?`, status, r.id)]);
+    keys.length = 0;
+    assert.equal(await providerFor(env(), mine.machineId, 1), ORG, status);
+    assert.deepEqual(keys, [KEY], status);
+  }
+  // ... while a new call for the organization still refuses it
+  assert.deepEqual(await openCredential(db, s, orgId, "runpod", T0), { ok: false, reason: "paused" });
+  // the key removed: nothing
+  await db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, r.id)]);
   assert.equal(await providerFor(env(), mine.machineId, 1), null);
   // an unknown launch: nothing
   assert.equal(await providerFor(env(), mine.machineId, 2), null);
   assert.equal(await providerFor(env(), newId("machine"), 1), null);
 });
 
-test("providerFor: the opened key must be the credential the launch resolved to (a replacement between the two reads is refused)", async () => {
-  const s = secrets();
-  const { db, orgId, userId } = await setup();
-  const mine = await launchIn(db, orgId, "org");
-  const r = await row(s, orgId, userId);
-  await insert(db, "provider_credentials", r);
-  const ORG = { name: "org" } as unknown as ContainerProvider;
-  // the resolver reads credential r; by the time the key is opened, the row is a different credential
-  const swapped = await row(s, orgId, userId, { key: "rpa_OTHERKEY0123456789abcdefghijklmno" });
-  let reads = 0;
-  const racing: Db = {
-    ...db,
-    all: async <T,>(sql: string, p?: SqlValue[]) => {
-      if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql) && reads++ === 0) {
-        await db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, r.id)]);
-        await insert(db, "provider_credentials", swapped);
-      }
-      return db.all<T>(sql, p);
-    },
-  };
-  const keys: string[] = [];
-  const env: ContainerEnv = {
-    installation: "test", db: racing, clock: () => T0, provider: null, expect: { image: "", launcher: [], bootEnv: "B" },
-    randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: (k) => { keys.push(k); return ORG; }, credentialSecrets: s,
-  };
-  assert.equal(await providerFor(env, mine.machineId, 1), null);
-  assert.deepEqual(keys, [], "no adapter is built on the other credential's key");
+test("providerFor: a launch row it doesn't know (another provider, an unknown account) gets nothing, never ours", async () => {
+  const OURS = { name: "ours" } as unknown as ContainerProvider;
+  const base = { provider: "runpod", account_kind: "platform", account_org_id: null as string | null };
+  for (const odd of [{ provider: "vast" }, { provider: "shadeform" }, { account_kind: "Platform" }, { account_kind: null }, { account_kind: "org", account_org_id: null }]) {
+    const db = { all: async <T,>() => [{ ...base, ...odd }] as T[], run: async () => {}, batch: async () => [] } as unknown as Db;
+    const env: ContainerEnv = {
+      installation: "test", db, clock: () => T0, provider: OURS, expect: { image: "", launcher: [], bootEnv: "B" },
+      randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: () => OURS, credentialSecrets: secrets(),
+    };
+    assert.equal(await providerFor(env, "m", 1), null, JSON.stringify(odd));
+  }
 });
