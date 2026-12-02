@@ -3727,14 +3727,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "                    if gate._in_handoff or gate._provisioned:\n",
-  "new": "                    if gate._in_handoff:\n",
+  "old": "                    if gate._in_handoff or gate._provisioned or gate._closing:\n",
+  "new": "                    if gate._in_handoff or gate._closing:\n",
   "note": "provisioning: a handoff after provisioning admitted"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "            if self._in_handoff or not self._provisioned:\n",
-  "new": "            if self._in_handoff:\n",
+  "old": "            if self._in_handoff or not self._provisioned or self._closing:\n",
+  "new": "            if self._in_handoff or self._closing:\n",
   "note": "provisioning: a member session before provisioning admitted"
  },
  {
