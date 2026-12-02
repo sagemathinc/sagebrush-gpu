@@ -649,7 +649,10 @@ export interface AgentEnrollResponse {
   maxSessionEndsAt: IsoTime;
   setupScript: string | null;
   workspace: { restore: boolean };
-  /** The project's host machine id (host.ts): one per project; null until control assigns it (the agent then runs no host). */
+  /**
+   * This machine's host machine id (host.ts): one per machine, the same across its incarnations, never
+   * another machine's or member's; null when control assigns none (the agent then makes a fresh one per pod).
+   */
   hostMachineId: string | null;
   /** The member's own fleet the host pairs with (host.ts); null when they have none set. */
   fleet: Fleet | null;

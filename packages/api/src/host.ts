@@ -1,11 +1,13 @@
-// The agent host on a container machine (the agent-host launch contract v1): the project's host
+// The agent host on a container machine (the agent-host launch contract v1): the machine's host
 // machine id and the member's own fleet, given to the agent in its enroll answer; the pairing code the
 // host shows until the member approves the pod in their fleet (POST /v1/agent/pairing); and each user's
 // own fleet setting. A pod joins its student's fleet only: the saved work is readable by that student's
 // devices alone, never an instructor's.
 //
-// - One host machine id per project, kept by control (32 lowercase hex, random at the project's
-//   first): the same across incarnations and members, so a project's pod is one host to the fleet.
+// - A host machine id belongs to one machine (a member's machine in a project: the unit of saved work,
+//   one repo, one writer), the same across that machine's incarnations and never shared with another
+//   machine or member: 32 lowercase hex, random when control assigns it. null: control assigns none, and
+//   the agent makes a fresh one for each pod.
 // - The fleet is the member's own: its fingerprint and its service's origin (https). With none set
 //   (null), the agent runs the host unpaired, and it serves nothing.
 // - A pairing code lives at most an hour; the member sees it on their own machine (staff see only that
@@ -15,7 +17,7 @@
 
 import { isIsoTime, type IsoTime } from "./time.ts";
 
-/** A project's host machine id: 32 lowercase hex. */
+/** A machine's host machine id: 32 lowercase hex. */
 export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;
 /** A pairing code as the host shows it: two groups of four uppercase letters or digits. */
 export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
