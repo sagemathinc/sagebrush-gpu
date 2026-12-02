@@ -6,7 +6,7 @@ import { ProviderError } from "../errors.ts";
 import { failureName, type Fetch, type HttpRequest } from "../http.ts";
 import type { LaunchSpec } from "../types.ts";
 import { expectedSpec, specDrift } from "../drift.ts";
-import { ERROR_PREFIX_BYTES, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, RUNPOD_MIN_CUDA, UNREADABLE } from "./adapter.ts";
+import { ERROR_PREFIX_BYTES, KEY_CHECK_POD_ID, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, RUNPOD_MIN_CUDA, UNREADABLE } from "./adapter.ts";
 import { gpuFromRunPod, gpuToRunPod, RUNPOD_GPUS, runpodCountry } from "./catalog.ts";
 import { MAX_REPLY_BYTES as VAST_MAX_REPLY_BYTES } from "../vast/adapter.ts";
 import { MAX_REPLY_BYTES as HYPERSTACK_MAX_REPLY_BYTES } from "../hyperstack/adapter.ts";
@@ -965,5 +965,38 @@ test("an ssh host is a DNS name, a dotted-quad IPv4 or an IPv6 literal, nothing 
   for (const bad of bads) {
     assert.equal(at(bad).sshEndpoint, null, bad);
     assert.deepEqual(at(bad).unexpectedSettings, ["ssh:direct"], bad);
+  }
+});
+
+// ---------------------------------------------------------------- key check (BYO)
+
+test("checkKey: a key that lists and may delete is ok; it reads, then deletes an id no pod has, and creates nothing", async () => {
+  const { a, calls } = adapter([{ status: 200, body: { pods: [], pagination: { hasNextPage: false, nextCursor: null } } }, { status: 404, body: { title: "Not Found", status: 404, detail: "pod not found" } }]);
+  assert.equal(await a.checkKey(), "ok");
+  assert.deepEqual(calls.map((c) => [c.init.method, c.url]), [["GET", `https://api.runpod.io/v2/pods?limit=1`], ["DELETE", `https://api.runpod.io/v2/pods/${KEY_CHECK_POD_ID}`]]);
+  assert.match(KEY_CHECK_POD_ID, /-/, "never a RunPod-issued id (theirs have no hyphen)");
+});
+
+test("checkKey: RunPod refusing the key, on either call, is rejected; any other answer is error, never ok", async () => {
+  const list = { status: 200, body: { pods: [], pagination: { hasNextPage: false, nextCursor: null } } };
+  const cases: Array<[string, Reply[], string]> = [
+    ["401 on list", [{ status: 401, body: { status: 401 } }], "rejected"],
+    ["403 on list", [{ status: 403, body: { status: 403 } }], "rejected"],
+    ["401 on delete", [list, { status: 401, body: { status: 401 } }], "rejected"],
+    ["403 on delete (a read-only key)", [list, { status: 403, body: { status: 403 } }], "rejected"],
+    ["500 on list", [{ status: 500 }], "error"],
+    ["429 on list", [{ status: 429 }], "error"],
+    ["a malformed list", [{ status: 200, body: { pods: "x" } }], "error"],
+    ["not JSON", [{ status: 200, body: "<html>" }], "error"],
+    ["500 on delete", [list, { status: 500 }], "error"],
+    ["400 on delete", [list, { status: 400, body: { detail: "bad id" } }], "error"],
+    ["the impossible id deleted", [list, { status: 200, body: {} }], "error"],
+  ];
+  for (const [what, replies, want] of cases) assert.equal(await adapter(replies).a.checkKey(), want, what);
+  // (a list refused or malformed stops there: no delete is sent)
+  for (const r of [{ status: 401, body: { status: 401 } }, { status: 200, body: { pods: "x" } }, { status: 200, body: { pagination: {} } }]) {
+    const { a, calls } = adapter([r, { status: 404, body: { status: 404 } }]);
+    assert.equal(await a.checkKey(), r.status === 401 ? "rejected" : "error", JSON.stringify(r));
+    assert.equal(calls.length, 1, JSON.stringify(r));
   }
 });
