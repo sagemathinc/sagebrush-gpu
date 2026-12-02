@@ -499,3 +499,25 @@ test("VM enroll is unchanged: a VM-mode body never reaches the container path", 
   assert.equal(rp.statusCalls, calls);
   await untouched(l, "creating", "vm body");
 });
+
+test("refused, not notReady: the window over, or the launch ended, by the time a pending or unavailable read answers", async () => {
+  const { observeContainer } = await import("./container.ts");
+  w.clock.t = T0;
+  const l = await launched();
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "running", "the window opens");
+  w.clock.t = T0 + 1000 + CONNECT_WINDOW_MS;
+  rp.override = { state: "provisioning" };
+  const late = await enroll(body(l));
+  rp.override = {};
+  assert.deepEqual([late.status, late.retryAfter], [403, null], "at the window's end");
+  w.clock.t = T0;
+  const m = await launched();
+  rp.statusFails = true;
+  rp.during = async () => {
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'create-deadline', next_ms = ? WHERE machine_id = ?`, T0, m.machineId)]);
+  };
+  const ended = await enroll(body(m));
+  rp.statusFails = false;
+  assert.deepEqual([ended.status, ended.retryAfter], [403, null], "the launch ended during the read");
+});

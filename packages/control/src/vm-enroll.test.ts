@@ -544,3 +544,17 @@ test("race: two failing gates for one token: both marks land on the same launch,
   assert.deepEqual(w.alerts, ["vm-enroll: gate-failed", "vm-enroll: gate-failed"]);
   await noUsedTokenOnIssued();
 });
+
+test("refused, not notReady: the token expiring, or its launch ending, during an unavailable provider read", async () => {
+  for (const change of ["expires", "ends"] as const) {
+    w.clock.t = T0;
+    const l = await issued();
+    vm.facts.delete(l.pid); // ("unavailable")
+    vm.during = async () => {
+      if (change === "expires") w.clock.t = T0 + 120_000;
+      else await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, l.machineId)]);
+    };
+    const r = await enroll(body(l));
+    assert.deepEqual([r.status, r.retryAfter], [403, null], change);
+  }
+});

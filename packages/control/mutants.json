@@ -2624,8 +2624,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
-  "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);",
+  "old": "    if (facts === \"unavailable\") {",
+  "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);\n    if (false) {",
   "note": "unavailable made definitive"
  },
  {
@@ -2654,8 +2654,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    const at = deps.now();",
-  "new": "    const at = now;",
+  "old": "    const at = deps.now();\n    try {",
+  "new": "    const at = now;\n    try {",
   "note": "no fresh time at commit"
  },
  {
@@ -5259,26 +5259,20 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();\n",
-  "new": "",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (false) {",
   "note": "a pod not running yet is refused (403), not notReady"
  },
  {
   "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
-  "new": "  if (seen === \"pending\" || seen === \"unavailable\" || seen === \"gone\") throw NOT_READY();",
-  "note": "a launch gone mid-enroll answered notReady (retried forever)"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
-  "new": "  if (seen === \"pending\") throw NOT_READY();",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (seen === \"pending\") {",
   "note": "a provider unavailable at enroll refused, not notReady"
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
-  "new": "    if (facts === \"unavailable\") throw REFUSED();",
+  "old": "    if (facts === \"unavailable\") {",
+  "new": "    if (facts === \"unavailable\") throw REFUSED();\n    if (false) {",
   "note": "VM mode: the provider unavailable refused, not notReady"
  },
  {
@@ -5286,6 +5280,30 @@
   "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
   "new": "{}",
   "note": "notReady without Retry-After"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    const still = t !== undefined && t.used_ms === null && state(t)",
+  "new": "    const still = true || t !== undefined && t.used_ms === null && state(t)",
+  "note": "container: notReady without re-checking the token after the read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.expires_ms === null || at < t.expires_ms)",
+  "new": "(t.expires_ms === null || true)",
+  "note": "container: notReady past the token's window"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "      const still = t !== undefined && t.used_ms === null && t.issued_ms <= at",
+  "new": "      const still = true || t !== undefined && t.used_ms === null && t.issued_ms <= at",
+  "note": "VM: notReady without re-checking the token after the read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "at < t.expires_ms && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
+  "new": "true && t.outcome === \"issued\" && t.machine_state === \"starting\" &&\n",
+  "note": "VM: notReady for a token expired during the read"
  },
  {
   "file": "src/heartbeat.ts",

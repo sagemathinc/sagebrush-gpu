@@ -200,7 +200,15 @@ export const ENROLL_HANDLERS: Handlers = {
     // 5. a fresh provider read: unavailable is retryable (token untouched); a disagreeing answer is definitive
     const vm = deps.vm;
     const facts = vm ? await withDeadline<InstanceFacts>(() => vm.instanceFacts(providerMachineId), "unavailable") : "unavailable";
-    if (facts === "unavailable") throw NOT_READY();
+    if (facts === "unavailable") {
+      // (notReady only while the token is still live as the read left it: one that expired, or a
+      // launch that moved on, during the read is refused)
+      const t = (await deps.db.all<TokenRow>(TOKEN_SELECT, [hash]))[0];
+      const at = deps.now();
+      const still = t !== undefined && t.used_ms === null && t.issued_ms <= at && at < t.expires_ms && t.outcome === "issued" && t.machine_state === "starting" &&
+        t.machine_incarnation === t.incarnation && t.provider_machine_id === providerMachineId;
+      throw still ? NOT_READY() : REFUSED();
+    }
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
@@ -398,7 +406,15 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   // yet, or unavailable, is notReady (the token untouched); a pod that disagrees or exited was
   // ended by the read (its token revoked first), and a launch gone meanwhile is refused
   const seen = await observeContainer(env, r.machine_id, r.incarnation);
-  if (seen === "pending" || seen === "unavailable") throw NOT_READY();
+  if (seen === "pending" || seen === "unavailable") {
+    // (notReady only while the token is still eligible as the read left it: unused, its launch
+    // still creating or issued for that pod, and its window, once opened, not over)
+    const t = await read();
+    const at = deps.now();
+    const still = t !== undefined && t.used_ms === null && state(t) && t.provider_machine_id === r.provider_machine_id &&
+      (t.expires_ms === null || at < t.expires_ms);
+    throw still ? NOT_READY() : REFUSED();
+  }
   if (seen !== "running") throw REFUSED();
   // 6. the window and the state again, as the read left them (the token used meanwhile is a second use)
   const t = await read();
