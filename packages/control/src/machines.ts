@@ -5,15 +5,18 @@
 // A member sees and stops only their own machines; assistants and above any in the project
 // (listMachines needs all=1 for that). save=false (skip the final save) needs manager.
 //
-// A stop (container mode, the only launch path) marks the machine's live launch to terminate
-// (member-stop), in one batch with the machine leaving running (stopMachineStmt, #102) and the
-// record of who asked: the container watchdog then revokes and ends the pod. A machine admitted
-// but with no launch intent yet is failed at once (while there's still none). A machine already ending or
-// ended answers as it is. There is no save before the stop yet (the agent has no save protocol):
-// work not saved by then is lost.
+// A stop (container mode, the only launch path) of an enrolled machine that's running saves first
+// (design r1 C): the machine moves to saving, its agent gets a stop-after-save, and the stop request is
+// recorded, in one guarded batch. Its launch is marked to end (member-stop) when the agent reports that
+// save, done or failed, or at the final-save deadline (commands.ts), whichever comes first; the container
+// watchdog then revokes and ends the pod. A stop that skips the save (manager), or of a launch not yet
+// enrolled, marks the live launch at once, in one batch with the machine leaving running
+// (stopMachineStmt, #102) and the record of who asked. A machine admitted but with no launch intent yet
+// is failed at once (while there's still none). A machine already saving, ending or ended answers as it is.
 
 import {
   BPS_PER_UNIT,
+  newId,
   parseSaveMachineRequest,
   checkedAdd,
   isProviderId,
@@ -27,7 +30,7 @@ import {
   type StopReason,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { queueSave } from "./commands.ts";
+import { endSavingStmts, queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -65,6 +68,8 @@ export interface StopRow {
   enrolled: number;
   by_staff: number | null;
   skip_save: number | null;
+  /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
+  final_save: "done" | "failed" | null;
   save_state: "idle" | "saving" | "failed" | null;
   save_last_ms: number | null;
   save_bytes_done: number | null;
@@ -93,6 +98,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
+       (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') AS final_save,
        h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
@@ -157,8 +163,8 @@ export function machineView(r: Row): Machine {
     state: r.state,
     incarnation: r.incarnation,
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
-    // (no save precedes a stop yet: one that ended once it had a session, with no confirmed save after its stop request, is incomplete)
-    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null,
+    // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
+    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",
@@ -249,12 +255,45 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
   }
   if (r.launch_mode !== "container") throw new HttpError("invalidState", "this machine can't be stopped here yet");
+  // (the default, an enrolled machine running: it saves first. It moves to saving, its agent gets a
+  // stop-after-save, and the stop is recorded, in one guarded batch; the launch is marked to end when the
+  // agent reports the save, or at the final-save deadline: commands.ts)
+  if (!skipSave && r.state === "running" && r.outcome === "enrolled") {
+    try {
+      await db.batch([
+        stmt(
+          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running'
+             AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled')`,
+          r.id, r.incarnation, r.id, r.incarnation,
+        ),
+        stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
+        stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, ?, 'stop-after-save', ?)`, newId("command"), r.id, r.incarnation, nowMs),
+        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, 0, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs),
+      ]);
+      return true;
+    } catch (e) {
+      // (it moved on first: another stop, or a mark; answered as it is)
+      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
+      throw e;
+    }
+  }
+  // (already saving before its stop: the stop is in hand, unless this one skips the save, which cuts it
+  // short at once: the launch marked, the machine stopping, its final credential refused from then on
+  // (it needs the machine saving). The stop-after-save stays open, so the view says the save is incomplete.)
+  if (r.state === "saving") {
+    if (!skipSave) return false;
+    await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));
+    return true;
+  }
+  // (the mark holds only while the machine is in the state read: one that moved on meanwhile, enrolled (now
+  // running) or a member's stop (now saving), is stopped as it now is, re-read; a mark that came first ends it already)
   try {
     await db.batch([
       stmt(
         `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
-         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')`,
-        nowMs, r.id, r.incarnation,
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
+        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
       stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
       stopMachineStmt(r.id, r.incarnation),
@@ -262,9 +301,11 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     ]);
     return true;
   } catch (e) {
-    // (another mark came first: it is ending already)
-    if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
-    throw e;
+    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    const now = await stopRowOf(db, r.id);
+    return now !== null && now.incarnation === r.incarnation && now.state !== r.state
+      ? stopOne(db, now, nowMs, byStaff, skipSave)
+      : false;
   }
 }
 
@@ -322,11 +363,12 @@ export const MACHINE_HANDLERS: Handlers = {
     const projectId = ctx.params.projectId as string;
     // (only the live machines a stop can mark, so the rest never fill a batch: a start with no launch yet,
     // or a container launch in a markable outcome; VMs, and a machine admitted before launches existed that
-    // is past starting, are left out)
+    // is past starting, are left out, and so is one already saving before its stop unless this skips the save)
     const rows = await db.all<StopRow>(
       `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))) ORDER BY m.id LIMIT ?`,
-      [projectId, STOP_ALL_BATCH],
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')))
+         AND (m.state <> 'saving' OR ? = 1) ORDER BY m.id LIMIT ?`,
+      [projectId, skip ? 1 : 0, STOP_ALL_BATCH],
     );
     const stopping: string[] = [];
     const t = now();
