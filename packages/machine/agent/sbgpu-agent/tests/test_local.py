@@ -148,6 +148,31 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertLess(time.monotonic() - start, 2.2)
 
+    def test_slow_headers_are_bounded_too(self):
+        # (SEC T1: a status line and headers trickling in, a byte every 0.3 s; the request ends at its 1 s bound)
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}":
+                    time.sleep(0.3)
+                    try:
+                        conn.sendall(bytes([byte]))
+                    except OSError:
+                        return
+        threading.Thread(target=serve, daemon=True).start()
+        start = time.monotonic()
+        with self.assertRaises(ControlError) as e:
+            local.loopback_transport("POST", "http://127.0.0.1:%d/v1/agent/enroll" % srv.getsockname()[1], {}, b"{}", 1)
+        self.assertEqual(str(e.exception), "network: deadline")
+        self.assertLess(time.monotonic() - start, 1.5)
+
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("\n")), local.EXIT_USAGE)

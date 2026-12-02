@@ -4387,14 +4387,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
-  "new": "build_opener(urllib.request.ProxyHandler({}))",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(urllib.request.ProxyHandler({}), *bounded_handlers(wd))",
   "note": "local machine: redirects followed"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
-  "new": "build_opener(_NoRedirect)",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(_NoRedirect, *bounded_handlers(wd))",
   "note": "local machine: the environment's proxy used"
  },
  {
@@ -4615,8 +4615,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "        left = deadline - clock()\n        if left <= 0:\n            raise ControlError(None, \"network: deadline\")\n",
-  "new": "        left = 1.0\n",
+  "old": "        if deadline - clock() <= 0:\n            raise ControlError(None, \"network: deadline\")\n        chunk",
+  "new": "        chunk",
   "note": "enroll retry: a response read past its deadline"
  },
  {
@@ -4627,9 +4627,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "        if sock is not None:\n            sock.settimeout(left)\n",
-  "new": "",
-  "note": "enroll retry: each read keeps the whole timeout"
+  "old": "        self.timer.start()\n",
+  "new": "        pass\n",
+  "note": "enroll retry: the watchdog never fires"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
@@ -4639,14 +4639,44 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "            return r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)",
-  "new": "            return r.status, r.read(RESPONSE_MAX + 1)",
+  "old": "                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)",
+  "new": "                answer = r.status, r.read(RESPONSE_MAX + 1)",
   "note": "enroll retry: the https transport unbounded as a whole"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "            return r.status, read_within(r, RESPONSE_MAX + 1, deadline)",
-  "new": "            return r.status, r.read(RESPONSE_MAX + 1)",
+  "old": "                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline)",
+  "new": "                answer = r.status, r.read(RESPONSE_MAX + 1)",
   "note": "enroll retry: the loopback transport unbounded as a whole"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "build_opener(_HttpsOnly, *bounded_handlers(wd))",
+  "new": "build_opener(_HttpsOnly)",
+  "note": "enroll retry: https sockets not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))",
+  "new": "build_opener(urllib.request.ProxyHandler({}), _NoRedirect)",
+  "note": "enroll retry: loopback sockets not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "    if wd.fired:\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "new": "    return answer",
+  "note": "enroll retry: an https answer used after the watchdog fired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if wd.fired:\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "new": "    return answer",
+  "note": "enroll retry: a loopback answer used after the watchdog fired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            if self.fired:\n                _shut(s)\n",
+  "new": "",
+  "note": "enroll retry: a socket opened after the deadline left open"
  }
 ]

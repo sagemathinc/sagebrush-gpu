@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 import unittest.mock
 
@@ -129,29 +130,18 @@ class EnrollRetrying(unittest.TestCase):
         # (Codex review at fe3cb53: the whole exchange is bounded, not each read)
         now = [0.0]
 
-        class Sock:
-            timeouts = []
-
-            def settimeout(self, t):
-                self.timeouts.append(round(t, 3))
-
-        class Raw:
-            _sock = Sock()
-
-        class Fp:
-            raw = Raw()
-
         class Trickle:
-            fp = Fp()
             pieces = [b"aaaa"] * 4
+            reads = 0
 
             def read(self, n):
+                Trickle.reads += 1
                 now[0] += 0.7
                 return self.pieces.pop(0) if self.pieces else b""
         with self.assertRaises(ControlError) as e:
             control.read_within(Trickle(), 100, 1.2, clock=lambda: now[0])
         self.assertEqual((e.exception.status, str(e.exception)), (None, "network: deadline"))
-        self.assertEqual(Sock.timeouts, [1.2, 0.5])  # (each read gets only what is left)
+        self.assertEqual(Trickle.reads, 2)  # (checked before every read: no third read past the deadline)
         now[0] = 0.0
         quick = Trickle()
         quick.pieces = [b"ok"]
@@ -187,6 +177,24 @@ class EnrollRetrying(unittest.TestCase):
                 control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 1.2,
                                         clock=lambda: now[0])
         self.assertEqual(str(e.exception), "network: deadline")
+
+    def test_the_watchdog_shuts_every_socket_at_the_deadline(self):
+        import socket
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        wd = control.Watchdog(time.monotonic() + 0.2)
+        wd.socks.append(a)
+        start = time.monotonic()
+        with wd:
+            self.assertEqual(a.recv(10), b"")  # (blocked in recv until the deadline shut the socket)
+        self.assertTrue(wd.fired)
+        self.assertLess(time.monotonic() - start, 2)
+        late = control.Watchdog(time.monotonic() + 5)
+        late.fire()
+        with unittest.mock.patch.object(control.socket, "create_connection", lambda *a, **k: b):
+            late.create_connection(("x", 1))  # (a socket opened after the deadline is shut at once)
+        self.assertEqual(a.recv(10), b"")
 
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)

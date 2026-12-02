@@ -1,7 +1,10 @@
 """The agent's client for the control plane's /v1/agent/* endpoints (@sbgpu/api routes.ts): JSON over https only,
 bounded responses, explicit timeouts.  The transport is injectable so tests run without a network."""
 
+import http.client
 import json
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,19 +38,74 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(newurl, code, "the control plane doesn't redirect", headers, fp)
 
 
+class Watchdog:
+    """Bounds one request as a whole: every socket it opens is shut down once `deadline` (on time.monotonic) passes,
+    so no phase of it (connect, TLS, the status line and headers, the body) runs past it; a blocked read returns at
+    once.  `fired` says the deadline passed, and then nothing the request returned is used."""
+
+    def __init__(self, deadline, clock=time.monotonic):
+        self.socks, self.fired, self.lock = [], False, threading.Lock()
+        self.timer = threading.Timer(max(0.0, deadline - clock()), self.fire)
+        self.timer.daemon = True
+
+    def create_connection(self, *a, **k):
+        s = socket.create_connection(*a, **k)
+        with self.lock:
+            self.socks.append(s)
+            if self.fired:
+                _shut(s)
+        return s
+
+    def fire(self):
+        with self.lock:
+            self.fired = True
+            for s in self.socks:
+                _shut(s)
+
+    def __enter__(self):
+        self.timer.start()
+        return self
+
+    def __exit__(self, *a):
+        self.timer.cancel()
+        return False
+
+
+def _shut(s):
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # (already closed)
+
+
+def bounded_handlers(watchdog):
+    """urllib handlers whose connections open their sockets through `watchdog` (http and https)."""
+    def connection(base):
+        class Conn(base):
+            def __init__(self, *a, **k):
+                base.__init__(self, *a, **k)
+                self._create_connection = watchdog.create_connection
+        return Conn
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connection(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(connection(http.client.HTTPSConnection), req, context=self._context)
+    return Http(), Https()
+
+
 def read_within(r, limit, deadline, clock=time.monotonic):
     """Up to `limit` bytes of a response's body, or ControlError("network: deadline") once `deadline` (on `clock`)
-    passes: each read's socket timeout is what is left, so the whole exchange is bounded, not only each read, and a
-    body that trickles in is never accepted late."""
-    sock = getattr(getattr(getattr(r, "fp", None), "raw", None), "_sock", None)
+    passes, checked before every read, zero-length ones included, and after the last: a body that trickles in is never
+    accepted late.  (The transports' Watchdog ends a read blocked at the deadline.)"""
     read1 = getattr(r, "read1", None) or r.read
     chunks, n = [], 0
     while n < limit:
-        left = deadline - clock()
-        if left <= 0:
+        if deadline - clock() <= 0:
             raise ControlError(None, "network: deadline")
-        if sock is not None:
-            sock.settimeout(left)
         chunk = read1(min(65536, limit - n))  # (at most one socket read: a buffered read(n) waits for all n)
         if not chunk:
             break
@@ -64,13 +122,17 @@ def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
         raise ControlError(None, "the control URL must be https")
     deadline = clock() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    try:
-        with urllib.request.build_opener(_HttpsOnly).open(req, timeout=timeout) as r:
-            return r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)
-    except urllib.error.HTTPError as e:
-        return e.code, read_within(e, RESPONSE_MAX + 1, deadline, clock) if e.fp else b""
-    except (urllib.error.URLError, OSError) as e:
-        raise ControlError(None, "network: %s" % type(e).__name__)
+    with Watchdog(deadline, clock) as wd:
+        try:
+            with urllib.request.build_opener(_HttpsOnly, *bounded_handlers(wd)).open(req, timeout=timeout) as r:
+                answer = r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)
+        except urllib.error.HTTPError as e:
+            answer = e.code, read_within(e, RESPONSE_MAX + 1, deadline, clock) if e.fp else b""
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise ControlError(None, "network: deadline" if wd.fired else "network: %s" % type(e).__name__)
+    if wd.fired:
+        raise ControlError(None, "network: deadline")
+    return answer
 
 
 class Control:
