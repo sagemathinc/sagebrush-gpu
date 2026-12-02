@@ -5776,9 +5776,45 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;",
-  "new": "const SSH_HOST = /^.{1,253}$/;",
-  "note": "an SSH host with spaces accepted"
+  "old": "    if (!proxyOk) out.push(\"startSsh\");\n",
+  "new": "",
+  "note": "RunPod's SSH on with no route reported accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "typeof host !== \"string\" || !sshHostOk(host) ||",
+  "new": "typeof host !== \"string\" ||",
+  "note": "any SSH host string accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;\n",
+  "new": "    if (!/^[0-9A-Fa-f:.]+$/.test(host)) return false;\n",
+  "note": "a colon-only SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return new URL(`http://[${host}]/`).hostname !== \"\";",
+  "new": "      return true;",
+  "note": "any hex-and-colon SSH host accepted as IPv6"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
+  "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
+  "note": "an SSH host label with a leading hyphen or empty accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (host.length < 1 || host.length > 253) return false;",
+  "new": "  if (host.length < 1) return false;",
+  "note": "an SSH host past 253 bytes accepted"
  },
  {
   "file": "src/runpod/adapter.ts",

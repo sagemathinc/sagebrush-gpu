@@ -169,17 +169,39 @@ function sshEndpointOf(x: unknown): SshEndpoint | null {
   if (!isObject(x)) return null;
   const host = x["host"];
   const port = x["port"];
-  if (typeof host !== "string" || !SSH_HOST.test(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
+  if (typeof host !== "string" || !sshHostOk(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
   return { host, port: port as number };
 }
-// (a DNS name or an IPv4/IPv6 literal: letters, digits, dots, hyphens and colons only, as an ssh line can carry it)
-const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;
+
+/**
+ * A DNS name, a dotted-quad IPv4 or an IPv6 literal, and nothing else (so never a leading "-", and
+ * never a colon-only string like ":::"): what an ssh line can carry as its host.
+ */
+function sshHostOk(host: string): boolean {
+  if (host.length < 1 || host.length > 253) return false;
+  if (host.includes(":")) {
+    // (not "::", the unspecified address, which nothing listens on)
+    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;
+    try {
+      // WHATWG URL parsing is the IPv6 grammar: it throws on anything else
+      return new URL(`http://[${host}]/`).hostname !== "";
+    } catch {
+      return false;
+    }
+  }
+  const labels = host.split(".");
+  if (labels.every((l) => /^[0-9]+$/.test(l))) {
+    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);
+  }
+  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));
+}
 
 /**
  * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global
  * networking, and SSH only as our launch has it. Missing or malformed values are reported too.
  *
- * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must not be true. The `direct`
+ * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must be absent or false, even with
+ * no route reported. The `direct`
  * route is accepted when it's a well-formed endpoint (RunPod's mapping of our 22/tcp, to the sshd
  * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
  * which accepts only the student's keys. Exposed ports are held exactly by drift.
@@ -193,6 +215,8 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
     // A closed object: exactly the two known endpoints. Any other key drifts, whatever its value.
     for (const k of ["proxy", "direct"]) if (!Object.hasOwn(ssh, k)) out.push(`ssh:${k}:${UNREADABLE}`);
     const proxyOk = pod["startSsh"] === undefined || pod["startSsh"] === false;
+    // RunPod's own SSH setup on is drift whatever the routes say (it may report no route yet)
+    if (!proxyOk) out.push("startSsh");
     for (const k of Object.keys(ssh)) {
       if (k !== "proxy" && k !== "direct") {
         out.push(`ssh:${k}`);

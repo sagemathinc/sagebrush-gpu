@@ -345,7 +345,8 @@ test("a rejected pod's error says where it drifted, in fixed words, never with R
     [{ cloud: "COMMUNITY_MARKER" }, ["unexpectedSettings:cloud:other"]],
     [{ ssh: undefined }, ["unexpectedSettings:ssh:unreadable"]],
     [{ ssh: { proxy: null } }, ["unexpectedSettings:ssh:direct:unreadable"]],
-    [{ ssh: { proxy: "1.2.3.4:22", direct: null, MARKER: null }, startSsh: true }, ["unexpectedSettings:ssh:proxy", "unexpectedSettings:ssh:other"]],
+    [{ ssh: { proxy: "1.2.3.4:22", direct: null, MARKER: null }, startSsh: true }, ["unexpectedSettings:startSsh", "unexpectedSettings:ssh:proxy", "unexpectedSettings:ssh:other"]],
+    [{ ssh: { proxy: null, direct: null }, startSsh: true }, ["unexpectedSettings:startSsh"]],
     [{ ssh: { proxy: null, direct: null, MARKER: "x" } }, ["unexpectedSettings:ssh:other"]],
     [{ template: "tmpl_MARKER" }, ["unexpectedSettings:template:other"]],
     [{ globalNetworking: { enabled: true } }, ["unexpectedSettings:globalNetworking:enabled"]],
@@ -595,7 +596,7 @@ test("status refuses an answer about another pod", async () => {
 
 test("unexpected settings are named", () => {
   const s = podStatus({ ...POD, cloud: "COMMUNITY", ssh: { proxy: {}, direct: null }, startSsh: true, template: "t1", globalNetworking: { enabled: true } }, "t");
-  assert.deepEqual(s.unexpectedSettings, ["cloud:COMMUNITY", "ssh:proxy", "template:t1", "globalNetworking:enabled"]);
+  assert.deepEqual(s.unexpectedSettings, ["cloud:COMMUNITY", "startSsh", "ssh:proxy", "template:t1", "globalNetworking:enabled"]);
   assert.deepEqual(podStatus({ id: "p" }, "t").unexpectedSettings, [
     `cloud:${UNREADABLE}`, `ssh:${UNREADABLE}`, `template:${UNREADABLE}`, `globalNetworking:${UNREADABLE}`,
   ]);
@@ -607,11 +608,15 @@ test("unexpected settings are named", () => {
   const proxy = { direct: null, proxy: { host: "h" } };
   assert.deepEqual(podStatus({ ...POD, ssh: proxy }, "t").unexpectedSettings, []);
   assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: false }, "t").unexpectedSettings, []);
-  assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: true }, "t").unexpectedSettings, ["ssh:proxy"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: null }, "t").unexpectedSettings, ["ssh:proxy"]);
+  assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: true }, "t").unexpectedSettings, ["startSsh", "ssh:proxy"]);
+  assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: null }, "t").unexpectedSettings, ["startSsh", "ssh:proxy"]);
   const direct = { proxy: { host: "h" }, direct: { host: "203.0.113.7", port: 40022, username: "root", command: "ssh" } };
   assert.deepEqual(podStatus({ ...POD, ssh: direct }, "t").unexpectedSettings, []);
-  assert.deepEqual(podStatus({ ...POD, ssh: direct, startSsh: true }, "t").unexpectedSettings, ["ssh:proxy", "ssh:direct"]);
+  assert.deepEqual(podStatus({ ...POD, ssh: direct, startSsh: true }, "t").unexpectedSettings, ["startSsh", "ssh:proxy", "ssh:direct"]);
+  // RunPod's SSH on is drift even before it reports a route (Codex, #182)
+  for (const on of [true, null, "false", 1]) {
+    assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: null }, startSsh: on }, "t").unexpectedSettings, ["startSsh"], String(on));
+  }
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: { host: "h", port: 70000 } } }, "t").unexpectedSettings, ["ssh:direct"]);
   // (the proxy route is never used, so only startSsh gates it; a direct route must be a well-formed endpoint)
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: "y" } }, "t").unexpectedSettings, ["ssh:direct"]);
@@ -774,6 +779,8 @@ test("RunPod's reply as run5 saw it (entrypoint echoed, cmd omitted, args a disp
     ["a port", { ports: ["22/tcp"] }],
     ["direct SSH", { ssh: { proxy: { host: "h" }, direct: { host: "1.2.3.4" } } }],
     ["SSH started", { startSsh: true }],
+    ["SSH started with no route yet", { ssh: { proxy: null, direct: null }, startSsh: true }],
+    ["a direct route whose host is colons only", { ssh: { proxy: { host: "h" }, direct: { host: ":::", port: 22 } } }],
     ["an extra ssh key, even null", { ssh: { proxy: { host: "h" }, direct: null, web: null } }],
   ] as const) {
     const b = adapter([{ status: 201, body: { ...reply, ...change } }]);
@@ -930,4 +937,18 @@ test("the pod's published sshd: RunPod's direct mapping of 22/tcp, as host and p
     assert.equal(podStatus({ ...POD, ssh: { proxy: null, direct: bad } }, "t").sshEndpoint, null, JSON.stringify(bad));
   }
   assert.equal(podStatus({ ...POD, ssh: undefined }, "t").sshEndpoint, null);
+});
+
+test("an ssh host is a DNS name, a dotted-quad IPv4 or an IPv6 literal, nothing else (Codex, #182)", () => {
+  const at = (host: string) => podStatus({ ...POD, ssh: { proxy: null, direct: { host, port: 22 } } }, "t");
+  for (const good of ["203.0.113.7", "ssh.example.com", "a", "pod-1.eu.example", "2001:db8::1", "::1", "::ffff:192.0.2.1", "x".repeat(63)]) {
+    assert.deepEqual(at(good).sshEndpoint, { host: good, port: 22 }, good);
+    assert.deepEqual(at(good).unexpectedSettings, [], good);
+  }
+  const bads = [":::", ":", "::", "::::", "-oProxyCommand", "a.-b", "a-.b", "a..b", ".a", "a.", "256.1.1.1", "1.2.3", "1.2.3.4.5", "0001.2.3.4",
+    "2001:db8::1::2", "2001:db8:::1", "g::1", "1:2:3:4:5:6:7:8:9", "x".repeat(64), `${"a.".repeat(126)}ab`, "a_b", "[::1]"];
+  for (const bad of bads) {
+    assert.equal(at(bad).sshEndpoint, null, bad);
+    assert.deepEqual(at(bad).unexpectedSettings, ["ssh:direct"], bad);
+  }
 });
