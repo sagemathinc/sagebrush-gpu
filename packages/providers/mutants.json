@@ -5873,7 +5873,7 @@
  {
   "file": "src/runpod/adapter.ts",
   "old": "    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);\n",
-  "new": "",
+  "new": "    if (have === null) {}\n",
   "note": "an unreadable host CUDA version accepted"
  },
  {
