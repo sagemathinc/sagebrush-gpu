@@ -4,17 +4,19 @@
 #   scripts/dev-deploy.sh --dry-run     # prints every step, does nothing (no network, no files)
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #
-# The one manual input is a Cloudflare API token (see docs/DEV-DEPLOY-RUNBOOK.md for its permissions). It is
-# read without echo into this process's environment only: never an argument, a file in the repo, or a log.
+# Before it: `cf auth login` (Cloudflare OAuth, in a browser). After it: `cf auth logout`. There is no other manual
+# input: step 1 mints a short-lived, minimally scoped deploy token from that session, holds it in this process's
+# environment only (never an argument, a file or a log), and deletes it on exit. See scripts/DEV-DEPLOY-RUNBOOK.md.
 #
 # Steps, each failing closed:
 #   0. preflight: tools, a clean checkout that contains the pinned migrations commit, the secret files present
-#   1. Cloudflare: verify the token, pick the account
+#   1. Cloudflare: the signed-in cf session (else "run: cf auth login"), the account, a 3-hour deploy token
 #   2. D1: create sbgpu-control if it's missing
 #   3. migrations: the SEC-carried gpu-d1 r8 scripts (verified copy), list mode, then APPLY=1
 #   4. build the UI assets
 #   5. deploy the Worker with a generated config (the real database id, the DEV vars, the custom domain route)
 #   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated)
+#   6b. WorkOS: the DEV callback is an allowed redirect (added with the API if it isn't)
 #   7. smoke checks, PASS/FAIL each
 #
 # The Cloudflare token is in the environment only of the steps that need it (wrangler, the pinned cf, curl through
@@ -53,8 +55,11 @@ cd "$ROOT" || die "cd $ROOT"
 CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }
+TOKEN_ID=""
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }   # (step 1 extends it to delete the deploy token)
 trap cleanup EXIT
+# (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 if [ "$DRY" = 0 ]; then
   TMP=$(mktemp -d) || die "mktemp"
   chmod 700 "$TMP"
@@ -73,29 +78,106 @@ echo "  deploying commit $HEAD_SHA (contains the migrations pin ${GPU_D1_PIN:0:9
 for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
 echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read yet)"
 
-# ---------------------------------------------------------------- 1. Cloudflare token and account
-step "1. Cloudflare token and account"
+# ---------------------------------------------------------------- 1. Cloudflare session, account, deploy token
+step "1. Cloudflare: the signed-in cf session, the account, a short-lived deploy token"
+# William signs in with `cf auth login` (OAuth, in his browser) before the run and `cf auth logout` after. wrangler
+# and the SEC-pinned migration cf take an API token from the environment, so this step mints one from that session:
+# exactly the permissions below, on this account and the sagebrush.space zone only, expiring in 3 hours, held in
+# this process's environment only, and deleted on exit (the expiry covers a run that dies before its trap).
+# CLOUDFLARE_API_TOKEN already in the environment skips the minting (and is never deleted here).
+TOKEN_NAME="sbgpu-dev-deploy-$(date -u +%Y%m%dT%H%M%SZ)"
+TOKEN_ID=""
+ZONE=sagebrush.space
+# (API permission group name, scope) pairs; "Write" is the dashboard's "Edit"
+PERMS='[["Workers Scripts Write","com.cloudflare.api.account"],["D1 Write","com.cloudflare.api.account"],
+["Workers R2 Storage Write","com.cloudflare.api.account"],["Account Settings Read","com.cloudflare.api.account"],
+["Workers Routes Write","com.cloudflare.api.account.zone"],["DNS Write","com.cloudflare.api.account.zone"],
+["User Details Read","com.cloudflare.api.user"]]'
+# (the session's own cf, never with a token in its environment, so it acts as the signed-in user)
+cfs() { env -u CLOUDFLARE_API_TOKEN cf "$@" </dev/null 2>/dev/null; }
+# (cf prints the API result as JSON on stdout; this takes the result whether or not it's wrapped)
+result() { python3 -I -c 'import json,sys; r=json.load(sys.stdin); r=r["result"] if isinstance(r,dict) and "result" in r else r; print(json.dumps(r))'; }
+revoke() {
+  [ -n "$TOKEN_ID" ] || return 0
+  if cfs user tokens delete --token-id "$TOKEN_ID" --force >/dev/null; then echo "  deploy token $TOKEN_NAME deleted"
+  else echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours)" >&2; fi
+  TOKEN_ID=""
+}
+cleanup() {
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"
+  # (a pasted token has no id here and no expiry from the link: its owner deletes it)
+  [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
+  return 0
+}
 if [ "$DRY" = 1 ]; then
-  echo "  would read CLOUDFLARE_API_TOKEN without echo (unless already set in env), verify it, and pick the account"
-else
-  if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-    read -rsp "  paste the Cloudflare API token (input hidden): " CLOUDFLARE_API_TOKEN; echo
-  fi
-  [ -n "$CLOUDFLARE_API_TOKEN" ] || die "no token"
+  echo "  would check cf auth whoami (else stop with: run: cf auth login), pick the one account and the $ZONE zone,"
+  echo "  then mint $TOKEN_NAME with: $(python3 -I -c 'import json,sys; print(", ".join(n for n,_ in json.loads(sys.argv[1])))' "$PERMS"),"
+  echo "  expiring in 3 hours, kept in this process's environment only, deleted on exit"
+elif [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "  CLOUDFLARE_API_TOKEN is set in the environment: using it (value not shown), no token minted"
   export CLOUDFLARE_API_TOKEN
-  # (the header goes to curl from a 0600 file, never on the command line)
-  AUTH="$TMP/auth"; umask 077; printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" > "$AUTH"
-  cfapi() { curl -fsS -H @"$AUTH" "https://api.cloudflare.com/client/v4$1"; }
-  cfapi /user/tokens/verify | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r.get("success") and r["result"]["status"]=="active" else 1)' \
-    || die "the token doesn't verify as active"
-  echo "  token: active"
+else
+  command -v cf >/dev/null || die "no cf CLI on PATH: install it (npm i -g cf), then run: cf auth login"
+  [ "$(cfs auth whoami | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("authenticated") is True)' 2>/dev/null)" = True ] \
+    || die "not signed in to Cloudflare: run: cf auth login"
   if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-    CLOUDFLARE_ACCOUNT_ID=$(cfapi /accounts | python3 -c 'import json,sys; a=json.load(sys.stdin)["result"]; print(a[0]["id"] if len(a)==1 else "")') || die "listing accounts"
-    [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || die "the token sees zero or several accounts: set CLOUDFLARE_ACCOUNT_ID and run again"
+    CLOUDFLARE_ACCOUNT_ID=$(cfs accounts list | result | python3 -I -c 'import json,sys; a=json.load(sys.stdin); print(a[0]["id"] if len(a)==1 else "")') || die "listing accounts"
+    [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || die "the session sees zero or several accounts: set CLOUDFLARE_ACCOUNT_ID and run again"
   fi
   export CLOUDFLARE_ACCOUNT_ID
-  rm -f "$AUTH"   # (the token stays only in this process's environment, for wrangler and cf)
-  echo "  account: $CLOUDFLARE_ACCOUNT_ID"
+  echo "  signed in; account: $CLOUDFLARE_ACCOUNT_ID"
+  ZONE_ID=$(cfs zones list --name "$ZONE" | result | python3 -I -c 'import json,sys; z=json.load(sys.stdin); print(z[0]["id"] if len(z)==1 else "")') || ZONE_ID=""
+  [ -n "$ZONE_ID" ] || die "the session doesn't see the zone $ZONE"
+  USER_ID=$(cfs user get | result | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])') || die "reading the signed-in user"
+  POLICIES=$(cfs user tokens permission-groups list | result | python3 -I -c '
+import json, sys
+groups, perms = json.load(sys.stdin), json.loads(sys.argv[1])
+acct, zone, user = sys.argv[2:5]
+res = {"com.cloudflare.api.account": {f"com.cloudflare.api.account.{acct}": "*"},
+       "com.cloudflare.api.account.zone": {f"com.cloudflare.api.account.zone.{zone}": "*"},
+       "com.cloudflare.api.user": {f"com.cloudflare.api.user.{user}": "*"}}
+by = {}
+for name, scope in perms:
+    m = [g["id"] for g in groups if g.get("name") == name and scope in (g.get("scopes") or [])]
+    if len(m) != 1: raise SystemExit(f"permission group {name} ({scope}): {len(m)} matches")
+    by.setdefault(scope, []).append({"id": m[0]})
+print(json.dumps([{"effect": "allow", "resources": res[s], "permission_groups": g} for s, g in by.items()]))
+' "$PERMS" "$CLOUDFLARE_ACCOUNT_ID" "$ZONE_ID" "$USER_ID") || die "resolving the deploy token's permission groups"
+  EXPIRES=$(python3 -I -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+  # (the token's value goes from cf's stdout through a pipe into this shell's memory: never a file, argument or log)
+  CLOUDFLARE_API_TOKEN=""
+  MINTED=$(cfs user tokens create --name "$TOKEN_NAME" --expires-on "$EXPIRES" --policies "$POLICIES") && \
+    read -r TOKEN_ID CLOUDFLARE_API_TOKEN < <(printf '%s' "$MINTED" | result | python3 -I -c 'import json,re,sys
+t=json.load(sys.stdin); i, v = t.get("id",""), t.get("value","")
+ok = re.fullmatch(r"[0-9a-f]{32}", i) and re.fullmatch(r"[A-Za-z0-9_-]{20,200}", v)
+print(i, v) if ok else print("", "")')
+  MINTED=""
+  if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+    # (if a token was made but its reply didn't parse, find it by its unique name and delete it now)
+    TOKEN_ID=$(cfs user tokens list | result | python3 -I -c 'import json,sys
+m=[t.get("id","") for t in json.load(sys.stdin) if t.get("name")==sys.argv[1]]; print(m[0] if len(m)==1 else "")' "$TOKEN_NAME" 2>/dev/null) || TOKEN_ID=""
+    revoke
+    cfs user tokens list | result | python3 -I -c 'import json,sys
+sys.exit(1 if any(t.get("name")==sys.argv[1] for t in json.load(sys.stdin)) else 0)' "$TOKEN_NAME" 2>/dev/null \
+      || echo "  WARNING: a token named $TOKEN_NAME may remain: delete it in Cloudflare -> My Profile -> API Tokens (it expires within 3 hours)" >&2
+    # The session can't mint tokens (its OAuth grant lacks API token creation): one pre-filled link, then paste.
+    LINK=$(python3 -I -c 'import json,sys,urllib.parse as u
+keys=[{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_r2","type":"edit"},
+{"key":"account_settings","type":"read"},{"key":"workers_routes","type":"edit"},{"key":"dns","type":"edit"},{"key":"user_details","type":"read"}]
+print("https://dash.cloudflare.com/profile/api-tokens?" + u.urlencode({"permissionGroupKeys": json.dumps(keys, separators=(",",":")),
+  "name": sys.argv[1], "accountId": sys.argv[2], "zoneId": sys.argv[3]}))' "$TOKEN_NAME" "$CLOUDFLARE_ACCOUNT_ID" "$ZONE_ID")
+    echo "  This Cloudflare sign-in can't create the deploy token itself. Open this link, click Continue to summary, then Create Token:"
+    echo "  $LINK"
+    read -rsp "  paste the token it shows (input hidden): " CLOUDFLARE_API_TOKEN; echo
+    [ -n "$CLOUDFLARE_API_TOKEN" ] || die "no token"
+    PASTED=1
+  else
+    echo "  deploy token $TOKEN_NAME minted (expires $EXPIRES; deleted on exit)"
+  fi
+  export CLOUDFLARE_API_TOKEN
+  # (a new token can take a few seconds to be accepted everywhere)
+  for i in 1 2 3 4 5 6; do cf user tokens verify </dev/null >/dev/null 2>&1 && break; [ "$i" = 6 ] && die "the deploy token doesn't verify as active"; sleep 5; done
+  echo "  deploy token: active"
 fi
 
 # ---------------------------------------------------------------- 2. D1
@@ -194,9 +276,9 @@ else
   if [ -n "$R2_BUCKET" ]; then echo "  R2: binding the existing bucket $R2_BUCKET as STORAGE_BUCKET"; else echo "  R2: no single sagebrush-gpu-dev* bucket visible to this token: not bound (set R2_BUCKET to bind one)"; fi
   gen_config || die "generating the deploy config"
   if ! wrangler deploy --config "$(basename "$GEN")"; then
-    echo "  If the error is about the custom domain or DNS (the token lacks Zone permissions, or a record named" >&2
+    echo "  If the error is about the custom domain or DNS (most often a DNS record named" >&2
     echo "  gpu-dev already exists): in Cloudflare -> sagebrush.space -> DNS, remove any existing gpu-dev record," >&2
-    echo "  check the token has Zone / Workers Routes: Edit and Zone / DNS: Edit for sagebrush.space, and run again." >&2
+    echo "  then run again (the deploy token has Zone / Workers Routes: Edit and Zone / DNS: Edit for sagebrush.space)." >&2
     die "wrangler deploy"
   fi
 fi
@@ -265,6 +347,38 @@ EOF
   fi
   rm -f "$TMP/secrets.json"
   echo "  Stripe secrets: SKIPPED (not needed for the E2E: billing pages answer unavailable without them)"
+fi
+
+# ---------------------------------------------------------------- 6b. WorkOS DEV redirect
+step "6b. WorkOS: $ORIGIN/v1/auth/callback is an allowed redirect of the DEV (staging) environment"
+CALLBACK="$ORIGIN/v1/auth/callback"
+# (WorkOS's authorize answers an unregistered redirect with a redirect to AuthKit's redirect-uri-invalid page)
+redirect_ok() {
+  local loc
+  loc=$(curl -sS -o /dev/null -w '%{redirect_url}' "https://api.workos.com/user_management/authorize?$(python3 -I -c 'import sys,urllib.parse as u
+print(u.urlencode({"client_id": sys.argv[1], "redirect_uri": sys.argv[2], "response_type": "code", "provider": "authkit", "state": "dev-deploy-probe"}))' "$WORKOS_CLIENT_ID" "$CALLBACK")") || return 2
+  case "$loc" in *redirect-uri-invalid*) return 1 ;; "") return 2 ;; *) return 0 ;; esac
+}
+if [ "$DRY" = 1 ]; then
+  echo "  would probe WorkOS's authorize with this callback; if it's not allowed, add it with the API"
+  echo "  (POST /user_management/redirect_uris, WORKOS_API_KEY from $SECRETS/workos through a 0600 header file), then probe again"
+else
+  redirect_ok; rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "  allowed already"
+  else
+    umask 077
+    python3 -I -c 'import sys
+for l in open(sys.argv[1]):
+    k,_,v=l.strip().partition("=")
+    if k=="WORKOS_API_KEY": print("Authorization: Bearer " + v.strip())' "$SECRETS/workos" > "$TMP/workos-auth" || die "reading WORKOS_API_KEY"
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H @"$TMP/workos-auth" -H 'Content-Type: application/json' \
+      --data "{\"uri\": \"$CALLBACK\"}" https://api.workos.com/user_management/redirect_uris)
+    rm -f "$TMP/workos-auth"
+    echo "  WorkOS redirect_uris create: HTTP $code (201 added, 422 already there)"
+    redirect_ok || { echo "  ACTION: WorkOS dashboard -> Staging -> Redirects -> add $CALLBACK, then run this script again" >&2; die "WorkOS doesn't allow $CALLBACK yet"; }
+    echo "  allowed now"
+  fi
 fi
 
 # ---------------------------------------------------------------- 7. smoke
