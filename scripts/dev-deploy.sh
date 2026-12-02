@@ -407,10 +407,9 @@ fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
   # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
-  # id: this wrapper, in the 0700 temp dir and holding no secret, gives it the generated config)
-  printf '#!/bin/sh\nexec npx --yes "wrangler@%s" "$@" --config wrangler.dev-deploy.json\n' "$WRANGLER_VERSION" > "$TMP/wrangler" && chmod 700 "$TMP/wrangler" \
-    || die "writing the smoke's wrangler wrapper"
-  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="$TMP/wrangler" "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
+  # id: WRANGLER_CONFIG points its D1 and R2 calls at the generated config; set here, so an inherited value never counts)
+  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
+    "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0
 check() { if "$2"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAILS=$((FAILS + 1)); fi; }
