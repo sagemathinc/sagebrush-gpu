@@ -64,7 +64,7 @@ class Watchdog:
         def run():
             try:
                 out["infos"] = self.resolve(host, port, 0, socket.SOCK_STREAM)
-            except OSError as e:
+            except Exception as e:  # (any failure is the lookup's answer, never the thread's)
                 out["error"] = e
         t = threading.Thread(target=run, daemon=True)
         t.start()
@@ -84,7 +84,11 @@ class Watchdog:
         for family, kind, proto, _, addr in self.lookup(host, port):
             if self.expired():
                 raise socket.timeout("deadline")
-            s = self.register(socket.socket(family, kind, proto))
+            try:
+                s = self.register(socket.socket(family, kind, proto))
+            except OSError as e:  # (this family may be unsupported here: the next address is tried)
+                err = e
+                continue
             left = self.left()
             if left <= 0:  # (the deadline can pass after the check above; settimeout would refuse a negative)
                 s.close()
@@ -193,11 +197,13 @@ def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
     deadline = clock() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     with Watchdog(deadline, clock) as wd:
-        try:
-            with urllib.request.build_opener(_HttpsOnly, *bounded_handlers(wd)).open(req, timeout=timeout) as r:
-                answer = r.status, r.read(RESPONSE_MAX + 1)
-        except urllib.error.HTTPError as e:
-            answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        try:  # (the error branch reads a body too: it is under the same mapping)
+            try:
+                with urllib.request.build_opener(_HttpsOnly, *bounded_handlers(wd)).open(req, timeout=timeout) as r:
+                    answer = r.status, r.read(RESPONSE_MAX + 1)
+            except urllib.error.HTTPError as e:
+                with e:  # (closed once read)
+                    answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
             raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
     if wd.expired():

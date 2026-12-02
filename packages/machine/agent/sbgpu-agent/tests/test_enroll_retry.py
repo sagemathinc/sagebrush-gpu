@@ -1,12 +1,14 @@
 """Enroll's one retryable answer, 503 notReady (the machine isn't running yet as the provider sees it): retried every
 5-6 s while time is left, in both modes; every other refusal stays final.  Fakes only: no network, no real sleep."""
 
+import http.client
 import json
 import os
 import re
 import sys
 import time
 import unittest
+import urllib.error
 import urllib.request
 import unittest.mock
 
@@ -450,6 +452,90 @@ class EnrollRetrying(unittest.TestCase):
                 with self.assertRaises(ControlError) as e:
                     call()
                 self.assertEqual(str(e.exception), "network: ValueError")
+
+    def test_an_error_answer_whose_body_stalls_is_a_network_deadline(self):
+        # (Codex review at 22ebf60: the error branch's body read was outside the mapping; IncompleteRead escaped)
+        import socket
+        import threading
+        from sbgpu_agent import local
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n{\"error\"")
+                release.wait(5)  # (the rest of the chunk never comes)
+        threading.Thread(target=serve, daemon=True).start()
+        start = time.monotonic()
+        with self.assertRaises(ControlError) as e:
+            local.loopback_transport("POST", "http://127.0.0.1:%d/v1/agent/heartbeat" % srv.getsockname()[1],
+                                     {}, b"{}", 0.5)
+        self.assertEqual(str(e.exception), "network: deadline")
+        self.assertLess(time.monotonic() - start, 1.5)
+
+        import io
+
+        class Body(io.BytesIO):
+            def read(self, n=-1):
+                raise http.client.IncompleteRead(b"")
+
+        class Opener:
+            def open(self, req, timeout):
+                raise urllib.error.HTTPError(req.full_url, 503, "unavailable", {}, Body())
+        with unittest.mock.patch.object(control.urllib.request, "build_opener", lambda *h: Opener()):
+            for call in (lambda: control.https_transport("POST", "https://control.example.com/v1/x", {}, b"{}", 5),
+                         lambda: local.loopback_transport("POST", "http://127.0.0.1:1/v1/x", {}, b"{}", 5)):
+                with self.assertRaises(ControlError) as e:
+                    call()
+                self.assertEqual(str(e.exception), "network: IncompleteRead")
+
+    def test_an_address_whose_socket_cannot_be_made_falls_back_to_the_next(self):
+        # (Codex review at 22ebf60: as socket.create_connection, an unsupported family is skipped, not final)
+        import errno
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        real = socket.socket
+
+        def make(family=socket.AF_INET, *a, **k):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+            return real(family, *a, **k)
+        wd = control.Watchdog(time.monotonic() + 5, resolve=lambda *a: [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", srv.getsockname()[1], 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", srv.getsockname())])
+        with unittest.mock.patch.object(control.socket, "socket", make):
+            with wd:
+                s = wd.create_connection(("control.example.com", srv.getsockname()[1]), 5)
+        self.addCleanup(s.close)
+        self.assertEqual(s.getpeername(), srv.getsockname())
+
+    def test_any_lookup_failure_is_the_lookups_answer(self):
+        # (Codex review at 22ebf60: a non-OSError from the resolver surfaced as KeyError, and hit the thread's hook)
+        import threading
+        real = control.Watchdog
+        hooked = []
+
+        def bad(*a):
+            raise UnicodeError("label too long")
+
+        class BadLookup(real):
+            def __init__(self, deadline, clock=time.monotonic):
+                real.__init__(self, deadline, clock, resolve=bad)
+        with unittest.mock.patch.object(control, "Watchdog", BadLookup), \
+                unittest.mock.patch.object(threading, "excepthook", lambda args: hooked.append(args)):
+            with self.assertRaises(ControlError) as e:
+                control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 5)
+        self.assertEqual(str(e.exception), "network: UnicodeError")
+        self.assertEqual(hooked, [])
 
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)

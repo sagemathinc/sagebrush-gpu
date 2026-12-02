@@ -81,13 +81,15 @@ def loopback_transport(method, url, headers, body, timeout):
     deadline = time.monotonic() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     with Watchdog(deadline) as wd:
-        try:
-            # (no proxy from the environment: the request goes straight to this computer)
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))
-            with opener.open(req, timeout=timeout) as r:
-                answer = r.status, r.read(RESPONSE_MAX + 1)
-        except urllib.error.HTTPError as e:
-            answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        try:  # (the error branch reads a body too: it is under the same mapping)
+            try:
+                # (no proxy from the environment: the request goes straight to this computer)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))
+                with opener.open(req, timeout=timeout) as r:
+                    answer = r.status, r.read(RESPONSE_MAX + 1)
+            except urllib.error.HTTPError as e:
+                with e:  # (closed once read)
+                    answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
             raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
     if wd.expired():

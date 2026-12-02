@@ -4714,5 +4714,17 @@
   "old": "            tls.close()  # (as ssl's own wrap does",
   "new": "            pass  # (as ssl's own wrap does",
   "note": "enroll retry: a TLS socket whose handshake failed left open"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            except OSError as e:  # (this family may be unsupported here: the next address is tried)\n                err = e\n                continue\n",
+  "new": "            except OSError as e:  # (this family may be unsupported here: the next address is tried)\n                raise\n",
+  "note": "enroll retry: an address whose socket cannot be made ends the connect"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            except Exception as e:  # (any failure is the lookup's answer, never the thread's)",
+  "new": "            except OSError as e:  # (any failure is the lookup's answer, never the thread's)",
+  "note": "enroll retry: a non-OSError lookup failure lost in its thread"
  }
 ]
