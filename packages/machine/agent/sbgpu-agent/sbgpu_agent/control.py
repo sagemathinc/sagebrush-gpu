@@ -149,9 +149,13 @@ class _WatchedContext:
         if left <= 0:
             tls.close()
             raise socket.timeout("deadline")
-        limit = tls.gettimeout()
-        tls.settimeout(min(limit, left) if limit is not None else left)
-        tls.do_handshake()
+        try:
+            limit = tls.gettimeout()
+            tls.settimeout(min(limit, left) if limit is not None else left)
+            tls.do_handshake()
+        except BaseException:
+            tls.close()  # (as ssl's own wrap does when its handshake fails)
+            raise
         return tls
 
 

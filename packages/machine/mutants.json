@@ -4708,5 +4708,11 @@
   "old": "        except Exception as e:  # (as vm_transport",
   "new": "        except (urllib.error.URLError, OSError) as e:  # (as vm_transport",
   "note": "enroll retry: a loopback transport bug escapes as a crash"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            tls.close()  # (as ssl's own wrap does",
+  "new": "            pass  # (as ssl's own wrap does",
+  "note": "enroll retry: a TLS socket whose handshake failed left open"
  }
 ]

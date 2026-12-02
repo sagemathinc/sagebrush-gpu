@@ -396,6 +396,12 @@ class EnrollRetrying(unittest.TestCase):
         with self.assertRaises(socket.timeout):
             ctx.wrap_socket(object(), server_hostname="h")
         self.assertEqual(steps, [("wrap", False), "watched", "close"])
+        del steps[:]
+        now[0] = 3.0
+        TLS.do_handshake = lambda self: (_ for _ in ()).throw(OSError("shut by the watchdog"))
+        with self.assertRaises(OSError):
+            ctx.wrap_socket(object(), server_hostname="h")
+        self.assertEqual(steps, [("wrap", False), "watched", ("timeout", 2.0), "close"])  # (a failed one is closed)
 
     def test_a_deadline_crossed_at_any_point_is_a_network_deadline_never_a_crash(self):
         # (SEC A #169 H2 at fc612db: the clock crosses the deadline at each successive reading in turn)
