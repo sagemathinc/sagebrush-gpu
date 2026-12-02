@@ -252,26 +252,42 @@ test("intent: an organization's launch creates on its own key only while that ke
   const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
   const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
   const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
-  const [userId, credId] = [newId("user"), newId("credential")];
+  const [userId, credId, orgId, projectId] = [newId("user"), newId("credential"), newId("org"), newId("project")];
   const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
-  const sealed = await sealCredential(keys, { env: "test", orgId: w.orgId, provider: "runpod", credentialId: credId, version: 1 }, KEY);
+  const sealed = await sealCredential(keys, { env: "test", orgId, provider: "runpod", credentialId: credId, version: 1 }, KEY);
+  // (a byok organization of its own, with a project and a member: only a byok organization holds a key)
   await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'B', 'byok', 0, ?)`, orgId, T0),
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, margin_bps_override, budget, created_ms) VALUES (?, ?, 'P', ?, ?, NULL, 0, ?)`, projectId, orgId, T0, T0 + 86_400_000, T0),
     stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, userId, `${userId}@example.com`, T0),
     stmt(
       `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms) VALUES (?, ?, 'runpod', 1, ?, ?, ?, ?, 'rejected', ?, ?, ?)`,
-      credId, w.orgId, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), T0, userId, T0,
+      credId, orgId, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), T0, userId, T0,
     ),
   ]);
+  const member = await addMember(w, "b@example.com", "member", { projectId });
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [member]))[0]!.id;
+  const byokMachine = async () => {
+    const id = newId("machine");
+    await w.db.batch([
+      stmt(
+        `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+         VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'A40', 1, 'EU-SE-1', 'starting', 1, ?)`,
+        id, projectId, alloc, member, T0,
+      ),
+    ]);
+    return id;
+  };
   const org = new FakeRunPod();
   const opened: string[] = [];
   const orgEnv = (): ContainerEnv => ({ ...env(), orgProvider: (k) => { opened.push(k); return org; }, credentialSecrets: secrets });
   // the key was paused between admission and the create: no create anywhere, the launch abandoned
-  const m = await machine();
+  const m = await byokMachine();
   assert.equal(await launchContainer(orgEnv(), req(m, { credentialKind: "org" })), "abandoned");
   assert.deepEqual([rp.specs.length, org.specs.length], [0, 0]);
   // usable again: the pod is created on the organization's key, never on ours
   await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, credId)]);
-  const m2 = await machine();
+  const m2 = await byokMachine();
   assert.equal(await launchContainer(orgEnv(), req(m2, { credentialKind: "org" })), "created");
   assert.deepEqual([rp.specs.length, org.specs.length], [0, 1]);
   assert.ok(opened.length > 0 && opened.every((k) => k === KEY), "only the organization's key reached its adapter");
