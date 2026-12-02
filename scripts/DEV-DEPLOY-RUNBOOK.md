@@ -11,6 +11,7 @@ Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent a
    scripts/dev-deploy.sh
    ```
    To see what it would do without changing anything, run `scripts/dev-deploy.sh --dry-run` first.
+   **First time only:** add `--owner <the email you sign in to Sagebrush with>`. That makes you the owner of a DEV test org with a class project (safe to repeat). Then sign in again on https://gpu-dev.sagebrush.space.
 3. **Read the last 5 lines.** Each is PASS or FAIL, then `SMOKE PASS` or `SMOKE FAIL`. On any FAIL, send the whole output to gpu4 or gpu2; it contains no secrets.
 4. **Sign out:**
    ```
