@@ -2,8 +2,10 @@
 process only: nothing here signals or reaps anything else."""
 
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -29,6 +31,22 @@ def ended(pid, timeout=5.0):
             return
         time.sleep(0.01)
     raise AssertionError("pid %d didn't end" % pid)
+
+
+def alive(test, pid, expected, timeout=3.0):
+    """Whether pid is a live (non-zombie) process, waited for up to `timeout` to match `expected`."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as f:
+                st = f.read()
+            now = st[st.rfind(b")") + 2:].split()[0] != b"Z"
+        except OSError:
+            now = False
+        if now == expected or time.monotonic() > end:
+            test.assertEqual(now, expected, pid)
+            return
+        time.sleep(0.02)
 
 
 @unittest.skipUnless(LINUX, "the reaper reads /proc")
@@ -93,9 +111,62 @@ class ReaperTest(unittest.TestCase):
         p.returncode = 0
 
     def test_run_kills_and_raises_at_its_timeout(self):
+        t0 = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
             owned.run(["sleep", "30"], timeout=0.2)
+        self.assertLess(time.monotonic() - t0, 2.0)
         self.assertEqual([pid for pid in owned.OWNED if os.path.exists("/proc/%d" % pid)], [])
+
+    def test_a_timeout_ends_a_descendant_that_holds_the_pipe(self):
+        # (Codex auto-review on #205 at e5daaf2, finding 2: a grandchild holding stdout made the timeout late and the
+        # drain unbounded; the whole process group is killed, so the grandchild ends and the run returns at once)
+        with tempfile.TemporaryDirectory() as d:
+            pidfile = os.path.join(d, "pid")
+            t0 = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                owned.run(["sh", "-c", 'sleep 30 & echo $! > "$1"; wait', "sh", pidfile], capture_output=True,
+                          timeout=0.3)
+            self.assertLess(time.monotonic() - t0, 0.3 + owned.DRAIN_S + 0.5)
+            with open(pidfile) as f:
+                grandchild = int(f.read())
+        alive(self, grandchild, False)
+
+    def test_a_descendant_that_left_the_session_bounds_the_drain(self):
+        # (one that escaped the group with setsid keeps the pipe open: the drain gives up after DRAIN_S and closes the
+        # pipes, never an unbounded wait)
+        with tempfile.TemporaryDirectory() as d:
+            pidfile = os.path.join(d, "pid")
+            t0 = time.monotonic()
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    owned.run(["sh", "-c", 'setsid sleep 30 & echo $! > "$1"; wait', "sh", pidfile],
+                              capture_output=True, timeout=0.3)
+                self.assertLess(time.monotonic() - t0, 0.3 + owned.DRAIN_S + 1.0)
+            finally:
+                with open(pidfile) as f:
+                    escaped = int(f.read())
+                try:
+                    os.kill(escaped, signal.SIGKILL)  # (this test's own child, by its recorded pid)
+                except ProcessLookupError:
+                    pass
+
+    def test_a_stale_release_leaves_a_reused_pids_new_owner_registered(self):
+        # (Codex auto-review on #205 at e5daaf2, finding 1: an old handle's second wait or poll after the kernel
+        # reused its pid must not drop the new owner's entry, or the reaper would take the new child's status)
+        old = owned.Popen(["sh", "-c", "exit 0"])
+        self.assertEqual(old.wait(5), 0)
+        new_owner = object()
+        with owned.LOCK:
+            owned.OWNED[old.pid] = new_owner  # (the pid, reused for a new owned child)
+        try:
+            self.assertEqual(old.wait(), 0)
+            self.assertEqual(old.poll(), 0)
+            owned.release(old.pid, old)
+            self.assertIs(owned.OWNED.get(old.pid), new_owner)
+            owned.release(old.pid, new_owner)
+            self.assertNotIn(old.pid, owned.OWNED)
+        finally:
+            owned.release(old.pid, new_owner)
 
     def test_run_captures_output(self):
         r = owned.run(["sh", "-c", "echo out; echo err >&2; exit 4"], capture_output=True, text=True, timeout=10)

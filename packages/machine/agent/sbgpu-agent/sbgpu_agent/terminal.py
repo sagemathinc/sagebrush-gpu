@@ -318,7 +318,7 @@ class Session:
         if pid == 0:
             return False
         self.proc.returncode = 0  # (reaped here: Popen mustn't wait for it again)
-        owned.release(self.leader)
+        owned.release(self.leader, self.proc)
         code, sig = exit_status(status) if status is not None else (None, None)
         self.exit = {"code": code, "signal": sig}
         if self.pidfd is not None:

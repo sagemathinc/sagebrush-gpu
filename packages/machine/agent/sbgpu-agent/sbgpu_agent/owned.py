@@ -4,14 +4,18 @@ In container mode the agent is PID 1 and collects orphans that ended (DESIGN.md 
 waitpid(-1) there would also take the exit status of a child the agent is waiting on (useradd, the member service,
 ps, a terminal's leader): its owner would then read 0, and a failure would pass as success.  So every such child is
 started through Popen or run below, which register its pid under LOCK before anyone can reap it, and reap()
-collects only ended children that aren't registered.  An owner's own wait releases the pid."""
+collects only ended children that aren't registered.  An owner's own wait releases the pid, and only its own entry:
+the registry maps each pid to the handle that owns it, so a stale release by an earlier owner of a reused pid
+leaves the new owner's registration alone."""
 
 import os
+import signal
 import subprocess
 import threading
 
 LOCK = threading.RLock()
-OWNED = set()
+OWNED = {}  # (pid -> the handle that owns it)
+DRAIN_S = 1.0  # (after a timeout's kill: at most this long for the pipes to close)
 
 
 class Popen(subprocess.Popen):
@@ -20,41 +24,60 @@ class Popen(subprocess.Popen):
     def __init__(self, *a, **k):
         with LOCK:  # (registered before reap() can look: it takes the same lock)
             super().__init__(*a, **k)
-            OWNED.add(self.pid)
+            OWNED[self.pid] = self
 
     def poll(self):
         code = super().poll()
         if code is not None:
-            release(self.pid)
+            release(self.pid, self)
         return code
 
     def wait(self, timeout=None):
         code = super().wait(timeout)
-        release(self.pid)
+        release(self.pid, self)
         return code
 
 
+def _end(p):
+    """A run that timed out or failed: SIGKILL its whole process group (it runs in its own session, so a descendant
+    holding a pipe dies too), then drain the pipes for at most DRAIN_S and close them; never an unbounded wait on a
+    pipe.  The child itself is then reaped (it was killed, so that wait is short)."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        p.kill()
+    try:
+        p.communicate(timeout=DRAIN_S)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        for f in (p.stdin, p.stdout, p.stderr):
+            if f is not None:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+
+
 def run(argv, input=None, capture_output=False, timeout=None, **kw):
-    """subprocess.run's common form (no check=), through Popen above."""
+    """subprocess.run's common form (no check=), through Popen above, in a session of its own so a timeout ends the
+    whole tree."""
     if capture_output:
         kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    kw.setdefault("start_new_session", True)
     with Popen(argv, stdin=kw.pop("stdin", subprocess.PIPE if input is not None else None), **kw) as p:
         try:
             out, err = p.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
-            raise
         except BaseException:
-            p.kill()
+            _end(p)
             raise
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
-def release(pid):
-    """Its owner has read pid's exit status (or will never): the reaper may collect that pid again."""
+def release(pid, owner):
+    """`owner` has read pid's exit status (or never will): the reaper may collect that pid again.  Only owner's own
+    entry is removed; a later owner of the same (reused) pid keeps its registration."""
     with LOCK:
-        OWNED.discard(pid)
+        if OWNED.get(pid) is owner:
+            del OWNED[pid]
 
 
 def _ended_children(proc):
@@ -85,7 +108,8 @@ def reap(proc="/proc", waitpid=os.waitpid):
     with LOCK:
         ended, live = _ended_children(proc)
         if live is not None:
-            OWNED.intersection_update(live)
+            for pid in [pid for pid in OWNED if pid not in live]:
+                del OWNED[pid]
         for pid in ended:
             if pid in OWNED:
                 continue

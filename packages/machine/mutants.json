@@ -4909,20 +4909,20 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
-  "old": "        with LOCK:  # (registered before reap() can look: it takes the same lock)\n            super().__init__(*a, **k)\n            OWNED.add(self.pid)\n",
-  "new": "        super().__init__(*a, **k)\n        OWNED.add(self.pid)\n",
+  "old": "        with LOCK:  # (registered before reap() can look: it takes the same lock)\n            super().__init__(*a, **k)\n            OWNED[self.pid] = self\n",
+  "new": "        super().__init__(*a, **k)\n        OWNED[self.pid] = self\n",
   "note": "owned children: registered outside the reaper's lock"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
-  "old": "        code = super().wait(timeout)\n        release(self.pid)\n",
+  "old": "        code = super().wait(timeout)\n        release(self.pid, self)\n",
   "new": "        code = super().wait(timeout)\n",
   "note": "owned children: never released after the owner's wait"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
-  "old": "        if live is not None:\n            OWNED.intersection_update(live)\n",
-  "new": "",
+  "old": "            for pid in [pid for pid in OWNED if pid not in live]:\n                del OWNED[pid]\n",
+  "new": "            pass\n",
   "note": "owned children: a pid gone from /proc kept registered"
  },
  {
@@ -4960,5 +4960,29 @@
   "old": "r = owned.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
   "new": "r = subprocess.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
   "note": "owned children: ps through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        if OWNED.get(pid) is owner:\n            del OWNED[pid]\n",
+  "new": "        OWNED.pop(pid, None)\n",
+  "note": "owned children: a stale release drops a reused pid's new owner"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        os.killpg(p.pid, signal.SIGKILL)\n",
+  "new": "        p.kill()\n",
+  "note": "owned children: a timeout kills the child, not its group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        p.communicate(timeout=DRAIN_S)\n",
+  "new": "        p.communicate()\n",
+  "note": "owned children: an unbounded drain after a timeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    kw.setdefault(\"start_new_session\", True)\n",
+  "new": "",
+  "note": "owned children: run not in a session of its own"
  }
 ]
