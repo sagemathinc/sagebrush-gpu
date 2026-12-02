@@ -15,7 +15,7 @@ import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
 import { ProviderError } from "./errors.ts";
 import { nameFields } from "./machine-name.ts";
 import { MAX_GPU_COUNT, MAX_QUOTED_COST_PER_HOUR } from "./availability.ts";
-import { RunPodAdapter } from "./runpod/adapter.ts";
+import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "./runpod/adapter.ts";
 import { MAX_ARGS, MAX_COMMAND_CHARS, UNREADABLE, VastAdapter } from "./vast/adapter.ts";
 import type { LaunchSpec, Offer, OfferQuery, ProviderId, ProviderMachineStatus } from "./types.ts";
 
@@ -231,12 +231,14 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       image: pod.spec.image,
       diskGb: provider === "runpod" ? runpodDisk(pod.spec.diskGb) : pod.spec.diskGb,
       volumeGb: 0,
-      exposedPorts: [],
+      // (a RunPod pod exposes exactly the launch's ports, and publishes its sshd once running)
+      exposedPorts: provider === "runpod" ? [...RUNPOD_CONTAINER_PORTS] : [],
       command: provider === "vast" ? vastCommand(pod.spec.launcher) : [...pod.spec.launcher],
       envNames: [BOOT_TOKEN_ENV],
       unexpectedSettings: [],
       providerCostPerHour: pod.costPerHour,
       observedAt: new Date(now).toISOString(),
+      sshEndpoint: provider === "runpod" && state === "running" ? { host: "ssh.mock.invalid", port: 20_000 + Number(pod.id.slice(-4)) } : null,
     };
   };
 

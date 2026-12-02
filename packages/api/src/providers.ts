@@ -91,4 +91,16 @@ export interface ProviderMachineStatus {
   unexpectedSettings: string[];
   providerCostPerHour: Micros | null;
   observedAt: IsoTime;
+  /**
+   * Where the machine's own sshd is reachable from outside (the provider's published mapping of
+   * 22/tcp), for the student's ssh line; null or absent while none is published or the adapter
+   * doesn't report one. Never a provider's proxy route.
+   */
+  sshEndpoint?: SshEndpoint | null;
+}
+
+/** A host and TCP port, as published by a provider for a machine's sshd. */
+export interface SshEndpoint {
+  host: string;
+  port: number;
 }

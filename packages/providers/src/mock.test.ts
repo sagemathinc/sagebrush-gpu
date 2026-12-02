@@ -39,7 +39,7 @@ test("a pod provisions, then runs after podDelayMs, reporting exactly what it wa
   const r = await m.container.runpod.status(id);
   assert.equal(r.state, "running");
   assert.equal(r.machineId, s.machineId);
-  assert.deepEqual([r.image, r.command, r.envNames, r.exposedPorts, r.unexpectedSettings], [s.image, [...s.launcher], [BOOT_TOKEN_ENV], [], []]);
+  assert.deepEqual([r.image, r.command, r.envNames, r.exposedPorts, r.unexpectedSettings], [s.image, [...s.launcher], [BOOT_TOKEN_ENV], ["7780/http", "22/tcp"], []]);
   assert.equal(r.parsedName?.incarnation, 1);
 });
 
@@ -463,4 +463,19 @@ test("Codex HOLD r8 (#152): RunPod reads back a disk size that isn't a whole non
   assert.equal((await m.container.vast.listMachines()).length, 1, "listing still works");
   await m.container.vast.terminate("mock-vast-0001");
   assert.equal((await m.container.vast.status("mock-vast-0001")).state, "terminated");
+});
+
+test("a RunPod pod exposes the launch's two ports and publishes its sshd once running; a Vast pod neither", async () => {
+  const t = { now: 0 };
+  const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+  const r = (await m.container.runpod.launch(spec())).providerMachineId;
+  const v = (await m.container.vast.launch(vspec())).providerMachineId;
+  assert.equal((await m.container.runpod.status(r)).sshEndpoint, null, "not while provisioning");
+  t.now = 10;
+  const rs = await m.container.runpod.status(r);
+  assert.deepEqual([rs.exposedPorts, rs.sshEndpoint], [["7780/http", "22/tcp"], { host: "ssh.mock.invalid", port: 20_001 }]);
+  const vs = await m.container.vast.status(v);
+  assert.deepEqual([vs.exposedPorts, vs.sshEndpoint], [[], null]);
+  await m.container.runpod.terminate(r);
+  assert.equal((await m.container.runpod.status(r)).sshEndpoint, null, "not once terminated");
 });
