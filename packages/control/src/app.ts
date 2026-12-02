@@ -41,6 +41,7 @@ import { TEAM_HANDLERS } from "./teams.ts";
 import { PROJECT_HANDLERS } from "./projects.ts";
 import { MACHINE_HANDLERS } from "./machines.ts";
 import { STORAGE_HANDLERS, type StorageDeps } from "./storage.ts";
+import { HOST_HANDLERS } from "./host.ts";
 import { SNAPSHOT_HANDLERS } from "./snapshots.ts";
 import { SPEND_HANDLERS } from "./spend.ts";
 import { normalizeEmail } from "./validate.ts";
@@ -368,7 +369,7 @@ const AUTH_HANDLERS: Handlers = {
   },
 };
 
-export const HANDLERS: Handlers = { ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
+export const HANDLERS: Handlers = { ...HOST_HANDLERS, ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
 
 // ---------------------------------------------------------------- dispatch
 

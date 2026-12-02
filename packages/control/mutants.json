@@ -5145,7 +5145,7 @@
  },
  {
   "file": "src/credentials.ts",
-  "old": "  if (!usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
+  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
   "new": "",
   "note": "paused key opened"
  },
@@ -9639,12 +9639,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      actions,\n      expiresAt: toIso(expiresMs),",
-  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      expiresAt: toIso(expiresMs),",
-  "note": "the answered actions not the purpose's"
- },
- {
-  "file": "src/storage.ts",
   "old": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://127.0.0.1:9000\",",
   "new": "export function mockStorage(randomBytes: (n: number) => Uint8Array, endpoint = \"http://0.0.0.0:9000\",",
   "note": "local mode's endpoint not loopback"
@@ -9720,12 +9714,6 @@
   "old": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;",
   "new": "const LIVE_MINT = `SELECT 1 FROM storage_mints WHERE machine_id = ? AND ? IS NOT NULL AND purpose = ? AND expires_ms > ?`;",
   "note": "the renewal bound across incarnations"
- },
- {
-  "file": "src/worker.ts",
-  "old": "        storage: null,",
-  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
-  "note": "storage wired in the Worker before its proof rows"
  },
  {
   "file": "src/storage.ts",
@@ -10074,12 +10062,6 @@
   "old": "    if (cursor !== null && !CURSOR.test(cursor)) throw new HttpError(\"badRequest\", \"bad cursor\");",
   "new": "",
   "note": "cursor unchecked"
- },
- {
-  "file": "src/machines.ts",
-  "old": "    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });",
-  "new": "    return json(200, { items: page.map(machineView), next: null });",
-  "note": "no next page"
  },
  {
   "file": "src/machines.ts",
@@ -10692,12 +10674,6 @@
   "note": "the answered expiry past the credential's"
  },
  {
-  "file": "src/storage.ts",
-  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
-  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs });",
-  "note": "every credential minted with a save's actions"
- },
- {
   "file": "src/commands.ts",
   "old": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
   "new": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
@@ -10810,18 +10786,6 @@
   "old": "      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);",
   "new": "      ttlMs = STORAGE_FINAL_TTL_MAX_MS;",
   "note": "the final credential past the deadline"
- },
- {
-  "file": "src/storage.ts",
-  "old": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");\n",
-  "new": "",
-  "note": "a final credential minted past the deadline"
- },
- {
-  "file": "src/storage.ts",
-  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
-  "new": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
-  "note": "the minted life not the final window"
  },
  {
   "file": "src/storage.ts",
@@ -11071,8 +11035,8 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "  const on = launchDeps(config, p.provider, expect);",
-  "new": "  const on = containerDepsFrom(config, provider, expect);",
+  "old": "  const on = launchDeps(config, p.provider, expect, orgProvider);",
+  "new": "  const on = containerDepsFrom(config, provider, expect, orgProvider);",
   "note": "F3: cleanup asks its provider source a second time"
  },
  {
@@ -11140,6 +11104,366 @@
   "old": "(provider === \"runpod\" ? new RunPodAdapter",
   "new": "(provider !== \"vast\" ? new RunPodAdapter",
   "note": "key check: another provider's key sent to RunPod"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "next: more ? page.at(-1)!.id : null });",
+  "new": "next: null });",
+  "note": "no next page"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "`SELECT b.user_id FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?`",
+  "new": "`SELECT b.user_id FROM members b WHERE b.status = 'active' LIMIT 1`",
+  "note": "C2: a pod gets another member's fleet and keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: await sshKeysOf(db, u.user_id) };",
+  "new": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: [] };",
+  "note": "C2: a pod never gets its member's keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (r.incarnation !== c.inc) throw new HttpError(\"invalidState\", \"not this machine's current incarnation\");\n",
+  "new": "",
+  "note": "C4: a pairing for another incarnation"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t))",
+  "note": "C4: a pairing code past the hour"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires <= t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: an expired pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t && expires < t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: the hour's last millisecond refused"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " AND m.state IN ('starting', 'running', 'saving'))",
+  "new": ")",
+  "note": "C4: a pairing in any state"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (out[0]?.changes !== 1) throw new HttpError(\"invalidState\", \"not starting, running or saving at this incarnation\");\n",
+  "new": "",
+  "note": "C4: a refused write answered ok"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "code === null ? t : null, t, c.mch, c.inc,",
+  "new": "null, t, c.mch, c.inc,",
+  "note": "paired never recorded"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "      await db.batch([stmt(`DELETE FROM user_fleets WHERE user_id = ?`, userId)]);",
+  "new": "",
+  "note": "a fleet can't be cleared"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_FLEET();",
+  "new": "    if (!body) return json(200, { fleet: null });",
+  "note": "a malformed fleet answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_KEYS();",
+  "new": "    if (!body) return json(200, { keys: [] });",
+  "note": "malformed keys answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!r) throw BAD_PAIRING();",
+  "new": "    if (!r) return json(200, OK);",
+  "note": "a malformed pairing answered ok"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      own && r.pairing_code !== null",
+  "new": "      r.pairing_code !== null",
+  "note": "C1: staff see the pairing code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")\n",
+  "new": "\n",
+  "note": "a stopped machine shows its code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    paired: r.paired_ms !== null,",
+  "new": "    paired: false,",
+  "note": "never paired"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  return (await memberOf(ctx.deps.db, r.project_id, ctx.userId as string)) === r.member_id;",
+  "new": "  return true;",
+  "note": "C1: every caller is the machine's own member"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "machineView(r, r.member_id === self, ctx.deps.now())",
+  "new": "machineView(r, true, ctx.deps.now())",
+  "note": "C1: staff's list shows every code"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    fleet: host.fleet,\n    sshPublicKeys: host.sshPublicKeys,",
+  "new": "    fleet: null,\n    sshPublicKeys: [],",
+  "note": "the enroll answer carries no fleet or keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END",
+  "new": "ELSE excluded.paired_ms END",
+  "note": "paired again moves the first time"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return Array.isArray(keys) ? keys.filter(isSshPublicKey) : [];",
+  "new": "  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === \"string\") : [];",
+  "note": "a stored multi-line key reaches a pod"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": "",
+  "note": "an expired pairing code shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.pairing_expires_ms > nowMs",
+  "new": " && r.pairing_expires_ms >= nowMs",
+  "note": "a code shown at its expiry"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a save's ownership read after its commit"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a stop's ownership read after its commit"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?",
+  "new": "FROM machines m JOIN members b ON b.project_id = m.project_id WHERE m.id = ? ORDER BY b.rowid",
+  "note": "a pod given the project's first member's settings"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "new": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "note": "a pairing written after the launch left enrolled"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "length(code) = 9 AND length(CAST(code AS BLOB)) = 9 AND",
+  "new": "length(code) = 9 AND",
+  "note": "a pairing code with a NUL and more after it stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "    AND length(host_fingerprint) = length(CAST(host_fingerprint AS BLOB)) AND",
+  "new": "    AND",
+  "note": "a host fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(fingerprint) = length(CAST(fingerprint AS BLOB)) AND fingerprint NOT GLOB",
+  "new": "AND fingerprint NOT GLOB",
+  "note": "a fleet fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(service_origin) = length(CAST(service_origin AS BLOB))\n",
+  "new": "\n",
+  "note": "a service origin with a NUL stored"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      actions,\n      // (the earlier",
+  "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      // (the earlier",
+  "note": "the answered actions not the purpose's"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");\n",
+  "new": "",
+  "note": "a final credential minted past the deadline"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "          return r2 ? r2Storage(r2, now) : null;",
+  "new": "          return r2 ? null : null;",
+  "note": "R2 configured but no storage wired"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "  if (typeof a !== \"string\" || !ACCOUNT.test(a)) return null;\n",
+  "new": "",
+  "note": "any account id accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "  if (typeof b !== \"string\" || !BUCKET.test(b)) return null;\n",
+  "new": "",
+  "note": "any bucket accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": " || !r.prefix.endsWith(\"/\")",
+  "new": "",
+  "note": "a prefix without its trailing slash accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": " || r.prefix.startsWith(\"/\")",
+  "new": "",
+  "note": "a leading-slash prefix accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      if (r.actions.length === 0) throw new RangeError(\"an R2 credential needs at least one action\");\n",
+  "new": "",
+  "note": "an actionless credential minted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "  list: \"ListObjectsV2\",",
+  "new": "  list: \"DeleteObject\",",
+  "note": "list mapped to delete"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "  put: \"PutObject\",",
+  "new": "  put: \"*\",",
+  "note": "put mapped to every action"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "paths: { prefixPaths: [r.prefix], objectPaths: [] }",
+  "new": "paths: { prefixPaths: [\"\"], objectPaths: [] }",
+  "note": "a whole-bucket credential"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        .setAudience(new URL(endpoint).host)\n",
+  "new": "",
+  "note": "no audience"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        .setSubject(c.accountId)\n",
+  "new": "",
+  "note": "no account subject"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        .setIssuer(c.parentAccessKeyId)\n",
+  "new": "",
+  "note": "no issuer"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        secretAccessKey: hex(await crypto.subtle.digest(\"SHA-256\", new TextEncoder().encode(jwt))),",
+  "new": "        secretAccessKey: c.parentSecretAccessKey,",
+  "note": "the parent secret handed out"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        sessionToken: btoa(`jwt/${jwt}`),",
+  "new": "        sessionToken: btoa(jwt),",
+  "note": "a session token without its jwt/ marker"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "const SECRET = /^[\\x21-\\x7e]{1,256}$/;",
+  "new": "const SECRET = /^[\\x20-\\x7e]{1,256}$/;",
+  "note": "a blank parent secret accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");",
+  "new": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");",
+  "note": "under a second left: an internal error"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      if (!(r.ttlMs >= 1000)) throw",
+  "new": "      if (!(r.ttlMs >= 999)) throw",
+  "note": "a credential under a second"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "      if (!(r.ttlMs >= 1000)) throw",
+  "new": "      if (r.ttlMs < 1000) throw",
+  "note": "a NaN ttl minted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "        expiresMs: exp * 1000,",
+  "new": "        expiresMs: (exp + 1) * 1000,",
+  "note": "the reported expiry past the signed one"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "const KEY = /^[A-Za-z0-9_-]{1,128}$/;",
+  "new": "const KEY = /^[A-Za-z0-9_.-]{1,128}$/;",
+  "note": "a parent key id the agent refuses (a period) accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "Math.min(at + r.ttlMs, r.notAfterMs ?? Infinity)",
+  "new": "(at + r.ttlMs)",
+  "note": "a final credential signed past its deadline when the mint runs late"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs, ...(purpose === \"final\" ? { notAfterMs: deadlineMs } : {}) });",
+  "new": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
+  "note": "the minter never told a final save's deadline"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if (credExpiresMs - deps.now() < 1000)",
+  "note": "a credential signed past the deadline answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 0)",
+  "note": "a credential with under a second to live answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1001)",
+  "note": "a credential with exactly a second to live refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      expiresAt: toIso(credExpiresMs),",
+  "new": "      expiresAt: toIso(expiresMs),",
+  "note": "an answer advertising past the credential's own expiry"
  },
  {
   "file": "src/container.ts",

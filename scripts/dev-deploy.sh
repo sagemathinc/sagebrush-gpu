@@ -36,6 +36,7 @@ esac
 DOMAIN=gpu-dev.sagebrush.space
 ORIGIN="https://$DOMAIN"
 DBNAME=sbgpu-control
+DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never created here); R2_BUCKET overrides it
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
@@ -82,7 +83,7 @@ echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read 
 step "1. Cloudflare: the signed-in cf session, the account, a short-lived deploy token"
 # William signs in with `cf auth login` (OAuth, in his browser) before the run and `cf auth logout` after. wrangler
 # and the SEC-pinned migration cf take an API token from the environment, so this step mints one from that session:
-# exactly the permissions below, on this account and the sagebrush.space zone only, expiring in 3 hours, held in
+# exactly the permissions below, on this account and the sagebrush.space zone only, expiring in 90 minutes (a whole run takes about 30), held in
 # this process's environment only, and deleted on exit (the expiry covers a run that dies before its trap).
 # CLOUDFLARE_API_TOKEN already in the environment skips the minting (and is never deleted here).
 TOKEN_NAME="sbgpu-dev-deploy-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -103,7 +104,8 @@ revoke() {
   local err
   if err=$(env -u CLOUDFLARE_API_TOKEN cf user tokens delete "$TOKEN_ID" --force </dev/null 2>&1 >/dev/null); then echo "  deploy token $TOKEN_NAME deleted"
   else
-    echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours): $(printf '%s' "$err" | grep -v '^\s*$' | tail -n 1 | cut -c1-300)" >&2
+    # (a cf sign-in may be allowed to create tokens but not delete them: the token then just expires)
+    echo "  deploy token $TOKEN_NAME: not deleted (cf: $(printf '%s' "$err" | grep -v '^\s*$' | tail -n 1 | cut -c1-200)); it expires by itself at ${EXPIRES:-its expiry}"
   fi
   TOKEN_ID=""
 }
@@ -116,7 +118,7 @@ cleanup() {
 if [ "$DRY" = 1 ]; then
   echo "  would check cf auth whoami (else stop with: run: cf auth login), pick the one account and the $ZONE zone,"
   echo "  then mint $TOKEN_NAME with: $(python3 -I -c 'import json,sys; print(", ".join(n for n,_ in json.loads(sys.argv[1])))' "$PERMS"),"
-  echo "  expiring in 3 hours, kept in this process's environment only, deleted on exit"
+  echo "  expiring in 90 minutes, kept in this process's environment only, deleted on exit if the sign-in allows it"
 elif [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
   echo "  CLOUDFLARE_API_TOKEN is set in the environment: using it (value not shown), no token minted"
   export CLOUDFLARE_API_TOKEN
@@ -147,7 +149,7 @@ for name, scope in perms:
     by.setdefault(scope, []).append({"id": m[0]})
 print(json.dumps([{"effect": "allow", "resources": res[s], "permission_groups": g} for s, g in by.items()]))
 ' "$PERMS" "$CLOUDFLARE_ACCOUNT_ID" "$ZONE_ID" "$USER_ID") || die "resolving the deploy token's permission groups"
-  EXPIRES=$(python3 -I -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+  EXPIRES=$(python3 -I -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
   # (the token's value goes from cf's stdout through a pipe into this shell's memory: never a file, argument or log)
   CLOUDFLARE_API_TOKEN=""
   MINTED=$(cfs user tokens create --name "$TOKEN_NAME" --expires-on "$EXPIRES" --policies "$POLICIES") && \
@@ -163,7 +165,7 @@ m=[t.get("id","") for t in json.load(sys.stdin) if t.get("name")==sys.argv[1]]; 
     revoke
     cfs user tokens list | result | python3 -I -c 'import json,sys
 sys.exit(1 if any(t.get("name")==sys.argv[1] for t in json.load(sys.stdin)) else 0)' "$TOKEN_NAME" 2>/dev/null \
-      || echo "  WARNING: a token named $TOKEN_NAME may remain: delete it in Cloudflare -> My Profile -> API Tokens (it expires within 3 hours)" >&2
+      || echo "  WARNING: a token named $TOKEN_NAME may remain: delete it in Cloudflare -> My Profile -> API Tokens (it expires by itself at $EXPIRES)" >&2
     # The session can't mint tokens (its OAuth grant lacks API token creation): one pre-filled link, then paste.
     LINK=$(python3 -I -c 'import json,sys,urllib.parse as u
 keys=[{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_r2","type":"edit"},
@@ -176,7 +178,7 @@ print("https://dash.cloudflare.com/profile/api-tokens?" + u.urlencode({"permissi
     [ -n "$CLOUDFLARE_API_TOKEN" ] || die "no token"
     PASTED=1
   else
-    echo "  deploy token $TOKEN_NAME minted (expires $EXPIRES; deleted on exit)"
+    echo "  deploy token $TOKEN_NAME minted (expires by itself at $EXPIRES; deleted on exit if the sign-in allows it)"
   fi
   export CLOUDFLARE_API_TOKEN
   # (a new token can take a few seconds to be accepted everywhere)
@@ -271,14 +273,15 @@ EOF
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
   echo "  SBGPU_INSTALLATION=$INSTALLATION, SBGPU_CONTAINER_LAUNCH=off, WORKOS_CLIENT_ID from $SECRETS/workos, ISSUER/JWKS_URL from its discovery document),"
-  echo "  R2: bind the existing DEV bucket (R2_BUCKET, else the one sagebrush-gpu-dev* bucket wrangler r2 bucket list shows) as STORAGE_BUCKET"
+  echo "  R2: check the existing DEV bucket ${R2_BUCKET:-$DEV_R2_BUCKET} (wrangler r2 bucket info) and bind it as STORAGE_BUCKET"
   echo "  route $DOMAIN (custom domain), then: wrangler deploy --config $(basename "$GEN") (wrangler@$WRANGLER_VERSION)"
 else
-  # the DEV bucket (an existing one, never created here): R2_BUCKET from env, else the one bucket named sagebrush-gpu-dev*
-  if [ -z "${R2_BUCKET:-}" ]; then
-    R2_BUCKET=$(wrangler r2 bucket list 2>/dev/null | python3 -c 'import re,sys; m=sorted(set(re.findall(r"\bsagebrush-gpu-dev[a-z0-9-]*", sys.stdin.read()))); print(m[0] if len(m)==1 else "")') || R2_BUCKET=""
+  # the DEV bucket: fixed (R2_BUCKET overrides it), never created here; it must exist and be readable with the deploy token
+  R2_BUCKET=${R2_BUCKET:-$DEV_R2_BUCKET}
+  if ! r2err=$(wrangler r2 bucket info "$R2_BUCKET" 2>&1 >/dev/null); then
+    die "the R2 bucket $R2_BUCKET isn't readable with the deploy token (wrangler: $(printf '%s' "$r2err" | grep -v '^\s*$' | tail -n 1 | cut -c1-200))"
   fi
-  if [ -n "$R2_BUCKET" ]; then echo "  R2: binding the existing bucket $R2_BUCKET as STORAGE_BUCKET"; else echo "  R2: no single sagebrush-gpu-dev* bucket visible to this token: not bound (set R2_BUCKET to bind one)"; fi
+  echo "  R2: binding the existing bucket $R2_BUCKET as STORAGE_BUCKET"
   gen_config || die "generating the deploy config"
   if ! wrangler deploy --config "$(basename "$GEN")"; then
     echo "  If the error is about the custom domain or DNS (most often a DNS record named" >&2
@@ -350,6 +353,12 @@ EOF
   if [ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$TMP/secrets.json")" != 0 ]; then
     wrangler secret bulk "$TMP/secrets.json" --config "$(basename "$GEN")" >/dev/null || die "wrangler secret bulk"
   fi
+  # (read back: every secret the Worker needs is set, by name; values are never read)
+  NOW=$(wrangler secret list --config "$(basename "$GEN")" --format json | python3 -c 'import json,sys; print(" ".join(s["name"] for s in json.load(sys.stdin)))') \
+    || die "listing the Worker's secret names after setting them"
+  MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$NOW" "$NAMES")
+  [ -z "$MISSING" ] || die "secrets still missing after wrangler secret bulk: $MISSING"
+  echo "  secrets: all $(echo $NAMES | wc -w) set ($NAMES)"
   rm -f "$TMP/secrets.json"
   echo "  Stripe secrets: SKIPPED (not needed for the E2E: billing pages answer unavailable without them)"
 fi
