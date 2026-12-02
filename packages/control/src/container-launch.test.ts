@@ -322,6 +322,14 @@ test("BYO: every call about an org launch (observe, terminate, abandon, the reco
   const lost2 = [...f.org.pods.keys()].pop()!;
   await abandonContainer(f.orgEnv(), m2, 1, "create-failed", [lost2]);
   assert.ok(f.org.terminated.includes(lost2), "abandoned on the org's account");
+  // abandon's last chance (no write lands, so nothing durable): the held pod is still ended on the org's account
+  const m4 = await f.machine();
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m4)), "unknown");
+  const lost4 = [...f.org.pods.keys()].pop()!;
+  const noWrites = { ...f.orgEnv(), db: { ...w.db, batch: async () => { throw new Error("d1 down"); } } } as ContainerEnv;
+  await abandonContainer(noWrites, m4, 1, "create-failed", [lost4]).catch(() => {});
+  assert.ok(f.org.terminated.includes(lost4), "the last chance ends it on the org's account");
   // a lost create: the recovery by name lists the org's account
   const m3 = await f.machine();
   assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m3)), "unknown");
