@@ -238,7 +238,11 @@ test("intent: the launch's account is pinned: ours is the platform's; an organiz
   const acct = async (x: string) => (await w.db.all<{ credential_kind: string; account_kind: string; account_org_id: string | null }>(`SELECT credential_kind, account_kind, account_org_id FROM launches WHERE machine_id = ?`, [x])).map((r) => [r.credential_kind, r.account_kind, r.account_org_id]);
   assert.deepEqual(await acct(m), [["ours", "platform", null]]);
   const m2 = await machine();
-  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "created");
+  const before = rp.specs.length;
+  // (an organization's launch never runs on our account: with no key of its own opened for it, it's abandoned and
+  // our provider is never called; BYO 2, providerFor)
+  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "abandoned");
+  assert.equal(rp.specs.length, before, "our provider never created an org launch's pod");
   assert.deepEqual(await acct(m2), [["org", "org", w.orgId]]);
 });
 

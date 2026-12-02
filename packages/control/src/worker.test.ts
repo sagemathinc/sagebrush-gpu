@@ -454,7 +454,13 @@ test("the wiring, end to end: on and usable, a container enroll reaches its toke
       const r = recordingD1(false, true);
       const row = { machine_id: "mch_0a7km2x6veews5590ctj", incarnation: 1, provider_machine_id: null, watchdog_version: 0, outcome: "creating", created_ms: 0, reason: "create-deadline" };
       const d1 = {
-        prepare: (sql: string) => (sql === CONTAINER_WATCHDOG_SELECT ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) } : r.d1.prepare(sql)),
+        prepare: (sql: string) =>
+          sql === CONTAINER_WATCHDOG_SELECT
+            ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) }
+            : /SELECT l\.provider, l\.account_kind, l\.account_org_id/.test(sql)
+              // (the launch's pinned account, for providerFor: ours)
+              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null, credential_id: null, credential_version: null, credential_status: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
+              : r.d1.prepare(sql),
         batch: r.d1.batch,
       };
       const env: Record<string, unknown> = { DB: d1, ...BASE_VARS, ...ON };
