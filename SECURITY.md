@@ -26,7 +26,7 @@ A machine (pod or VM) that we provision for a user belongs to that user, who may
 What we protect is off the machine:
 
 - **Other users' data:** storage credentials are scoped server-side, per member.
-- **Provider keys:** an org- or account-wide provider key never reaches a machine. A key scoped to that machine alone would be acceptable under this model, but today the machine's admission check is stricter: it refuses to admit the member while any provider key is still present on the machine.
+- **Provider keys:** an org- or account-wide provider key never reaches a machine. A key scoped to that machine alone would be acceptable under this model, but today the machine's admission check is stricter: the member is admitted only after the provider's injected pod key (RUNPOD_API_KEY) is confirmed gone from the agent's environment and from the files where the provider writes it.
 - **The control plane:** a machine's token acts only as that machine.
 - **Spend:** limits are enforced in control, never on the machine.
 - **The correctness of users' data.**
