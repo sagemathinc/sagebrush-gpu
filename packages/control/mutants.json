@@ -4701,12 +4701,6 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "    container: (() => {\n      const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);\n      return \"deps\" in d ? d.deps : null;\n    })(),",
-  "new": "    container: null,",
-  "note": "requests never get the container dependencies"
- },
- {
-  "file": "src/worker.ts",
   "old": "            const n = await runContainerWatchdog({\n              db,\n              installation: config.installation,",
   "new": "            const n = await runContainerWatchdog({\n              db,\n              installation: null,",
   "note": "the scheduled watchdog without the installation"
@@ -9684,12 +9678,6 @@
   "note": "the renewal bound across incarnations"
  },
  {
-  "file": "src/worker.ts",
-  "old": "    storage: null,",
-  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
-  "note": "storage wired in the Worker before its proof rows"
- },
- {
   "file": "src/storage.ts",
   "old": "      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
   "new": "      ...cred,\n      accessKeyId: cred.accessKeyId,\n      secretAccessKey: cred.secretAccessKey,",
@@ -10873,8 +10861,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "      if (valid.length === 0) return \"unknown\";\n",
-  "new": "",
+  "old": "      if (valid.length < e.machinesLeft.length) {",
+  "new": "      if (valid.length === 0) {",
   "note": "a refusal naming a malformed id ends the launch"
  },
  {
@@ -10888,6 +10876,24 @@
   "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
   "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
   "note": "a changed demo policy is overwritten"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        if (valid.length > 0) {\n          const kept",
+  "new": "        if (false) {\n          const kept",
+  "note": "a malformed id's valid neighbour is never kept for cleanup"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    container: (() => {\n      const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);\n      return \"deps\" in d ? d.deps : null;\n    })(),",
+  "new": "    container: null,",
+  "note": "requests never get the container dependencies"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    storage: null,",
+  "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
+  "note": "storage wired in the Worker before its proof rows"
  },
  {
   "file": "src/start-route.ts",
