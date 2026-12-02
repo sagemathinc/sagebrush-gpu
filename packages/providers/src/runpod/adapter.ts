@@ -172,8 +172,9 @@ function sshEndpointOf(x: unknown): SshEndpoint | null {
   if (typeof host !== "string" || !SSH_HOST.test(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
   return { host, port: port as number };
 }
-// (a DNS name or an IPv4/IPv6 literal: letters, digits, dots, hyphens and colons only, as an ssh line can carry it)
-const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;
+// (a DNS name or an IPv4/IPv6 literal: letters, digits, dots, hyphens and colons only, as an ssh line can carry it;
+// never a leading "-", so the host can't read as an option wherever it's rendered alone)
+const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;
 
 /**
  * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global

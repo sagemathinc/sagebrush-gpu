@@ -5776,7 +5776,7 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;",
+  "old": "const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;",
   "new": "const SSH_HOST = /^.{1,253}$/;",
   "note": "an SSH host with spaces accepted"
  },
@@ -5809,5 +5809,11 @@
   "old": "provider === \"runpod\" && state === \"running\" ? {",
   "new": "provider === \"runpod\" ? {",
   "note": "the mock publishes sshd before running"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "const SSH_HOST = /^[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}$/;",
+  "new": "const SSH_HOST = /^[A-Za-z0-9.:-]{1,253}$/;",
+  "note": "an SSH host may start with a dash"
  }
 ]

@@ -11143,8 +11143,8 @@
  },
  {
   "file": "migrations/0040_launch_ssh_endpoint.sql",
-  "old": " AND ssh_host NOT GLOB '*[^A-Za-z0-9.:-]*'));",
-  "new": "));",
+  "old": " AND ssh_host NOT GLOB '*[^A-Za-z0-9.:-]*' AND substr(ssh_host, 1, 1) <> '-'));",
+  "new": " AND substr(ssh_host, 1, 1) <> '-'));",
   "note": "an ssh host with any characters"
  },
  {
@@ -11152,5 +11152,11 @@
   "old": "ssh_port BETWEEN 1 AND 65535));",
   "new": "ssh_port BETWEEN 0 AND 65536));",
   "note": "an ssh port out of range"
+ },
+ {
+  "file": "migrations/0040_launch_ssh_endpoint.sql",
+  "old": " AND substr(ssh_host, 1, 1) <> '-'));",
+  "new": "));",
+  "note": "a stored ssh host may start with a dash"
  }
 ]

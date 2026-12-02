@@ -670,7 +670,7 @@ test("first running records where the pod's sshd is published; a later read with
   assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, "replaced");
   rp.override = {};
   // (the columns refuse what an ssh line can't carry, whatever writes them)
-  for (const [host, port] of [["a b", 22], ["", 22], ["h", 0], ["h", 65536], ["h", 22.5]] as const) {
+  for (const [host, port] of [["a b", 22], ["", 22], ["-oProxyCommand=x", 22], ["h", 0], ["h", 65536], ["h", 22.5]] as const) {
     await assert.rejects(w.db.run(`UPDATE launches SET ssh_host = ?, ssh_port = ? WHERE machine_id = ?`, [host, port, l.machineId]), JSON.stringify([host, port]));
   }
   // a pod that never reports one records nothing

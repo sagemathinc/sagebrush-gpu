@@ -926,7 +926,7 @@ test("Y05 r2 F4: a RunPod rate past control's $1,000/h ceiling is no offer, per 
 test("the pod's published sshd: RunPod's direct mapping of 22/tcp, as host and port; null without one", () => {
   assert.deepEqual(podStatus(POD, "t").sshEndpoint, { host: "203.0.113.7", port: 40022 });
   assert.equal(podStatus({ ...POD, ssh: { proxy: { host: "ssh.runpod.io", port: 22 }, direct: null } }, "t").sshEndpoint, null, "never the proxy");
-  for (const bad of [{ host: "h" }, { host: "h", port: "22" }, { host: "", port: 22 }, { host: "a b", port: 22 }, { host: "h", port: 1.5 }, "h:22", null]) {
+  for (const bad of [{ host: "h" }, { host: "h", port: "22" }, { host: "", port: 22 }, { host: "a b", port: 22 }, { host: "-oProxyCommand=x", port: 22 }, { host: "h", port: 1.5 }, "h:22", null]) {
     assert.equal(podStatus({ ...POD, ssh: { proxy: null, direct: bad } }, "t").sshEndpoint, null, JSON.stringify(bad));
   }
   assert.equal(podStatus({ ...POD, ssh: undefined }, "t").sshEndpoint, null);
