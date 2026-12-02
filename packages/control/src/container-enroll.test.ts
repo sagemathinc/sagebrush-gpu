@@ -636,3 +636,19 @@ test("notReady stops at the create deadline (before the watchdog claims the laun
   rp.override = {};
   assert.deepEqual([early.status, early.retryAfter], [403, null], "before the window's start");
 });
+
+test("the answer's settings (the member's fleet and keys) are read before the commit: a failed read leaves the token unused, and a retry enrolls", async () => {
+  const l = await launched();
+  const real = w.deps.db;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (sql.includes("FROM user_fleets") || sql.includes("JOIN members b ON b.id = m.member_id")) throw new Error("injected");
+    return real.all<T>(sql, p);
+  } };
+  try {
+    assert.equal((await enroll(body(l))).status, 500);
+  } finally {
+    w.deps.db = real;
+  }
+  await untouched(l, "issued", "a failed settings read");
+  assert.equal((await enroll(body(l))).status, 200, "then it enrolls");
+});

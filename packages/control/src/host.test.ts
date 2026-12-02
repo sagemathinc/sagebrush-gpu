@@ -159,6 +159,28 @@ test("C4: a machine that starts stopping between the token's check and the write
   assert.deepEqual(await w.db.all(`SELECT 1 FROM machine_pairings WHERE machine_id = ?`, [m.id]), []);
 });
 
+test("paired with no code before it (the host restarted on its own pod) is recorded; paired again keeps the first time", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  assert.deepEqual(await pair(m.token, { incarnation: 1, paired: true }), { status: 200, json: { ok: true } });
+  const first = w.clock.t;
+  w.clock.t += 5000;
+  assert.deepEqual(await pair(m.token, { incarnation: 1, paired: true }), { status: 200, json: { ok: true } }, "a resend");
+  assert.deepEqual((await w.db.all<Record<string, unknown>>(`SELECT code, paired_ms FROM machine_pairings WHERE machine_id = ?`, [m.id])).map((r) => ({ ...r })), [{ code: null, paired_ms: first }]);
+  // (a new code after paired unpairs it; paired after that is a new time)
+  assert.equal((await pair(m.token, codeBody())).status, 200);
+  assert.equal((await pair(m.token, { incarnation: 1, paired: true })).status, 200);
+  assert.deepEqual((await w.db.all<{ paired_ms: number }>(`SELECT paired_ms FROM machine_pairings WHERE machine_id = ?`, [m.id]))[0]!.paired_ms, w.clock.t);
+});
+
+test("stored SSH keys are checked again on read: only one-line keys reach a pod, whoever wrote the row", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const user = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [a.memberId]))[0]!.user_id;
+  await w.db.batch([stmt(`INSERT INTO user_ssh_keys (user_id, keys_json, updated_ms) VALUES (?, ?, ?)`, user, JSON.stringify([ED, `${ED}\nssh-rsa AAAA`, `command="x" ${ED}`, 5]), T0)]);
+  assert.deepEqual((await hostOf(w.db, m.id)).sshPublicKeys, [ED]);
+});
+
 test("C1: the pairing code is shown to the machine's own member only; staff see paired only", async () => {
   const s = await person(w, "s@example.com", "member");
   const roles = await Promise.all((["assistant", "manager", "owner"] as const).map((r, i) => person(w, `${r}${i}@example.com`, r)));

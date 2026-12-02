@@ -10083,8 +10083,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });",
-  "new": "    return json(200, { items: page.map(machineView), next: null });",
+  "old": "next: more ? page.at(-1)!.id : null });",
+  "new": "next: null });",
   "note": "no next page"
  },
  {
@@ -11230,5 +11230,17 @@
   "old": "    fleet: host.fleet,\n    sshPublicKeys: host.sshPublicKeys,",
   "new": "    fleet: null,\n    sshPublicKeys: [],",
   "note": "the enroll answer carries no fleet or keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END",
+  "new": "ELSE excluded.paired_ms END",
+  "note": "paired again moves the first time"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return Array.isArray(keys) ? keys.filter(isSshPublicKey) : [];",
+  "new": "  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === \"string\") : [];",
+  "note": "a stored multi-line key reaches a pod"
  }
 ]

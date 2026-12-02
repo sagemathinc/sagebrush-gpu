@@ -205,6 +205,8 @@ export const ENROLL_HANDLERS: Handlers = {
     // failed read alike, so it can't tell one that may pass on a retry; refused, as before)
     if (facts === "unavailable") throw REFUSED();
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
+    // (the answer's settings, read before the commit: a failure here leaves the token unused)
+    const host = await hostOf(deps.db, r.machine_id);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
     try {
@@ -241,7 +243,7 @@ export const ENROLL_HANDLERS: Handlers = {
       const enrolled = (await deps.db.all<TokenRow>(TOKEN_SELECT, [hash]))[0] ?? r;
       return definitiveFailure(ctx, enrolled, "sign-failed", null);
     }
-    return json(200, await enrolledBody(ctx, r, agentToken, claims, at));
+    return json(200, enrolledBody(ctx, r, agentToken, claims, at, host));
   },
 };
 
@@ -260,11 +262,16 @@ export function relayUrlFor(appOrigin: string, machineId: string): string {
   return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
 }
 
-/** The enroll response, both modes. */
-async function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): Promise<AgentEnrollResponse> {
+/** The enroll response, both modes; `host` is the machine's own member's fleet and SSH keys (host.ts), read before the commit. */
+function enrolledBody(
+  ctx: Ctx,
+  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number },
+  agentToken: string,
+  claims: AgentClaims,
+  at: number,
+  host: Awaited<ReturnType<typeof hostOf>>,
+): AgentEnrollResponse {
   const policy = policyOf(r);
-  // (the machine's own member's fleet and SSH keys: host.ts)
-  const host = await hostOf(ctx.deps.db, r.machine_id);
   return {
     machineId: r.machine_id,
     agentToken,
@@ -438,6 +445,8 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   if (!state(t) || t.outcome !== "issued" || t.provider_machine_id !== r.provider_machine_id) throw REFUSED();
   if (t.issued_ms === null || t.expires_ms === null || !(t.issued_ms <= now && now < t.expires_ms)) throw REFUSED();
   const providerMachineId = t.provider_machine_id as string;
+  // (the answer's settings, read before the commit: a failure here leaves the token unused)
+  const host = await hostOf(deps.db, t.machine_id);
   // 7. the enroll batch, eligibility bound again at a fresh time; all or nothing
   const at = deps.now();
   const policy = policyOf(t);
@@ -474,5 +483,5 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   } catch {
     return containerFailure(ctx, env, (await read()) ?? t, "sign-failed");
   }
-  return json(200, await enrolledBody(ctx, t, agentToken, claims, at));
+  return json(200, enrolledBody(ctx, t, agentToken, claims, at, host));
 }

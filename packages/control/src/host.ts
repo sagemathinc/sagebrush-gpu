@@ -9,7 +9,7 @@
 //   saving, with an expiry within the hour (C4). The code is shown to the machine's own member only (C1;
 //   machines.ts).
 
-import { PAIRING_TTL_MAX_MS, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
+import { PAIRING_TTL_MAX_MS, isSshPublicKey, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -27,7 +27,8 @@ export async function sshKeysOf(db: Db, userId: string): Promise<string[]> {
   const r = (await db.all<{ keys_json: string }>(`SELECT keys_json FROM user_ssh_keys WHERE user_id = ?`, [userId]))[0];
   if (!r) return [];
   const keys = JSON.parse(r.keys_json) as unknown;
-  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
+  // (checked again on read, so only a one-line key ever reaches authorized_keys, whoever wrote the row: SEC's N1)
+  return Array.isArray(keys) ? keys.filter(isSshPublicKey) : [];
 }
 
 /** The fleet and SSH keys a machine's pod gets: its own member's (the member's user), whoever asks. */
@@ -110,7 +111,9 @@ export const HOST_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))
          ON CONFLICT (machine_id, incarnation) DO UPDATE SET code = excluded.code, host_fingerprint = excluded.host_fingerprint,
-           expires_ms = excluded.expires_ms, paired_ms = excluded.paired_ms, updated_ms = excluded.updated_ms`,
+           expires_ms = excluded.expires_ms, updated_ms = excluded.updated_ms,
+           -- (paired again keeps the first time: a resend after a lost answer changes nothing)
+           paired_ms = CASE WHEN excluded.paired_ms IS NULL THEN NULL ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END`,
         c.mch, c.inc, code, fingerprint, expires, code === null ? t : null, t, c.mch, c.inc,
       ),
     ]);
