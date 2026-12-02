@@ -48,7 +48,7 @@ else
 fi
 
 # 3. D1: reachable, and migrated (the orgs table exists).
-d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json "${config[@]}" \
+d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json ${config[@]+"${config[@]}"} \
   --command "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'orgs'" 2>&1)"
 if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; r=json.loads(sys.stdin.read()); sys.exit(0 if r[0]["results"][0]["n"]==1 else 1)' <<<"$d1out" 2>/dev/null; then
   pass "d1: $d1 reachable and migrated"
@@ -63,13 +63,13 @@ else
   probe="$(mktemp)"; back="$(mktemp)"
   key="smoke/$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
   head -c 64 /dev/urandom >"$probe"
-  if (cd "$here/packages/control" && $wrangler r2 object put "$R2_BUCKET/$key" --file "$probe" --remote "${config[@]}" >/dev/null 2>&1 \
-      && $wrangler r2 object get "$R2_BUCKET/$key" --file "$back" --remote "${config[@]}" >/dev/null 2>&1) && cmp -s "$probe" "$back"; then
+  if (cd "$here/packages/control" && $wrangler r2 object put "$R2_BUCKET/$key" --file "$probe" --remote ${config[@]+"${config[@]}"} >/dev/null 2>&1 \
+      && $wrangler r2 object get "$R2_BUCKET/$key" --file "$back" --remote ${config[@]+"${config[@]}"} >/dev/null 2>&1) && cmp -s "$probe" "$back"; then
     pass "r2: $R2_BUCKET put/get round trip"
   else
     fail "r2" "$R2_BUCKET put/get did not round-trip"
   fi
-  (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote "${config[@]}" >/dev/null 2>&1) || true
+  (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote ${config[@]+"${config[@]}"} >/dev/null 2>&1) || true
   rm -f "$probe" "$back"
 fi
 
