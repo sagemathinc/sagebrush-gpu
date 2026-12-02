@@ -24,6 +24,8 @@ import type {
   AgentEnrollResponse,
   AgentHeartbeatRequest,
   AgentHeartbeatResponse,
+  AgentProvisionRequest,
+  AgentProvisionResponse,
   AgentSaveStatusRequest,
   AgentWorkspaceTokenResponse,
   Allocation,
@@ -176,6 +178,7 @@ export interface Endpoints {
   agentWorkspaceToken: { method: "POST"; path: "/v1/agent/workspace-token"; params: {}; query: {}; body: { incarnation: number }; response: AgentWorkspaceTokenResponse };
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
   agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
+  agentProvision: { method: "POST"; path: "/v1/agent/provision"; params: {}; query: {}; body: AgentProvisionRequest; response: AgentProvisionResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
 
   // operators
@@ -308,6 +311,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentWorkspaceToken: { method: "POST", path: "/v1/agent/workspace-token", access: { auth: "agent" } },
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
   agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore's reads only; none can delete" },
+  agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },
 
   getOrphanReport: {
