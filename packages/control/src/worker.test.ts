@@ -457,9 +457,9 @@ test("the wiring, end to end: on and usable, a container enroll reaches its toke
         prepare: (sql: string) =>
           sql === CONTAINER_WATCHDOG_SELECT
             ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) }
-            : /SELECT l\.provider, l\.account_kind, l\.account_org_id/.test(sql)
+            : /^SELECT provider, account_kind, account_org_id FROM launches/.test(sql)
               // (the launch's pinned account, for providerFor: ours)
-              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null, credential_id: null, credential_version: null, credential_status: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
+              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
               : r.d1.prepare(sql),
         batch: r.d1.batch,
       };
