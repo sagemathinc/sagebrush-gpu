@@ -8,7 +8,7 @@ import { machineName, nameFields } from "@sbgpu/providers";
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
 
 import { stmt } from "./db.ts";
-import { CONNECT_WINDOW_MS, launchContainer, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { CONNECT_WINDOW_MS, launchContainer, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { CREATE_DEADLINE_MS } from "./vm.ts";
 import { ERADICATION_CHECKS, HEARTBEAT_SECONDS } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
@@ -503,6 +503,73 @@ test("VM enroll is unchanged: a VM-mode body never reaches the container path", 
   assert.equal(r.status, 403);
   assert.equal(rp.statusCalls, calls);
   await untouched(l, "creating", "vm body");
+});
+
+test("first running checks where and what: a pod in another data center, of another GPU type or count, ends the launch; one whose data center isn't reported yet is pending", async () => {
+  const { observeContainer } = await import("./container.ts");
+  for (const [what, override] of [
+    ["data center (another country)", { dataCenter: "US-TX-3" }],
+    ["GPU type", { gpuType: "L4" }],
+    ["GPU count", { gpuCount: 2 }],
+  ] as const) {
+    w.clock.t = T0;
+    const l = await launched();
+    rp.override = override;
+    w.clock.t = T0 + 1000;
+    assert.equal(await observeContainer(env(), l.machineId, 1), "ended", what);
+    rp.override = {};
+    assert.equal((await state(l.machineId)).launch.outcome !== "issued", true, `${what}: never enrolls`);
+    assert.equal((await enroll(body(l))).status, 403, `${what}: enroll refused`);
+  }
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { dataCenter: null };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "pending", "no data center yet");
+  const early = await enroll(body(l));
+  assert.deepEqual([early.status, (early.out.error as { code: string }).code, early.retryAfter], [503, "notReady", String(ENROLL_RETRY_AFTER_SECONDS)], "not before its place is known: notReady, retry later");
+  rp.override = {};
+  assert.equal(await observeContainer(env(), l.machineId, 1), "running", "once reported, as admitted");
+});
+
+test("a pod whose data center is never reported stays pending, and the create deadline ends it (create-deadline)", async () => {
+  const { observeContainer } = await import("./container.ts");
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { dataCenter: null };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "pending");
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog(env()), 1);
+  rp.override = {};
+  const s = await state(l.machineId);
+  assert.deepEqual([s.launch.outcome, s.launch.terminate_reason], ["terminated", "create-deadline"]);
+  assert.ok(rp.terminated.includes(l.pid), "the pod is ended");
+});
+
+test("Codex HOLD (#167): a known mismatch ends the launch even while the data center isn't reported; a machine at another incarnation isn't this launch's", async () => {
+  const { observeContainer } = await import("./container.ts");
+  for (const [what, override] of [
+    ["GPU type", { dataCenter: null, gpuType: "L4" }],
+    ["GPU count", { dataCenter: null, gpuCount: 2 }],
+    ["an exposed port", { dataCenter: null, exposedPorts: [22] }],
+  ] as const) {
+    w.clock.t = T0;
+    const l = await launched();
+    rp.override = override as Partial<ProviderMachineStatus>;
+    w.clock.t = T0 + 1000;
+    assert.equal(await observeContainer(env(), l.machineId, 1), "ended", what);
+    rp.override = {};
+    const s = await state(l.machineId);
+    assert.deepEqual([s.launch.outcome === "creating", s.token.used_ms === null], [false, false], `${what}: ended, token revoked`);
+  }
+  // the machine row moved to another incarnation: the launch at incarnation 1 reads nothing to record
+  w.clock.t = T0;
+  const l = await launched();
+  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, l.machineId)]);
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "gone");
+  assert.equal((await state(l.machineId)).launch.first_running_ms, null, "no first running recorded");
 });
 
 test("refused, not notReady: the window over, or the launch ended, by the time a pending or unavailable read answers", async () => {

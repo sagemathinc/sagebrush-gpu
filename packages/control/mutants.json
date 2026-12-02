@@ -11080,5 +11080,41 @@
   "old": "  const on = launchDeps(config, p.provider, expect);",
   "new": "  const on = containerDepsFrom(config, provider, expect);",
   "note": "F3: cleanup asks its provider source a second time"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    (s.dataCenter === null || s.dataCenter === m.data_center) &&\n",
+  "new": "",
+  "note": "first running in any data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    s.gpuType === m.gpu_type &&\n",
+  "new": "",
+  "note": "first running with any GPU type"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    s.gpuCount === m.gpu_count &&\n",
+  "new": "",
+  "note": "first running with any GPU count"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (s.dataCenter === null) return \"pending\";\n",
+  "new": "",
+  "note": "a pod with no data center reported is taken as placed"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "`SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND incarnation = ?`,\n    [machineId, incarnation],",
+  "new": "`SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND ? > 0`,\n    [machineId, incarnation],",
+  "note": "the machine read at any incarnation"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!m) return \"gone\";",
+  "new": "  if (!m) return \"unavailable\";",
+  "note": "a launch with no machine at its incarnation read as unavailable"
  }
 ]
