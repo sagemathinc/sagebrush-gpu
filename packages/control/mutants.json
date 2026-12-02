@@ -10909,7 +10909,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    s.dataCenter === m.data_center &&\n",
+  "old": "    (s.dataCenter === null || s.dataCenter === m.data_center) &&\n",
   "new": "",
   "note": "first running in any data center"
  },
@@ -10930,5 +10930,11 @@
   "old": "  if (s.dataCenter === null) return \"pending\";\n",
   "new": "",
   "note": "a pod with no data center reported is taken as placed"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "`SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND incarnation = ?`,\n    [machineId, incarnation],",
+  "new": "`SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND ? > 0`,\n    [machineId, incarnation],",
+  "note": "the machine read at any incarnation"
  }
 ]

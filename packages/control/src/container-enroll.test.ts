@@ -519,3 +519,28 @@ test("a pod whose data center is never reported stays pending, and the create de
   assert.deepEqual([s.launch.outcome, s.launch.terminate_reason], ["terminated", "create-deadline"]);
   assert.ok(rp.terminated.includes(l.pid), "the pod is ended");
 });
+
+test("Codex HOLD (#167): a known mismatch ends the launch even while the data center isn't reported; a machine at another incarnation isn't this launch's", async () => {
+  const { observeContainer } = await import("./container.ts");
+  for (const [what, override] of [
+    ["GPU type", { dataCenter: null, gpuType: "L4" }],
+    ["GPU count", { dataCenter: null, gpuCount: 2 }],
+    ["an exposed port", { dataCenter: null, exposedPorts: [22] }],
+  ] as const) {
+    w.clock.t = T0;
+    const l = await launched();
+    rp.override = override as Partial<ProviderMachineStatus>;
+    w.clock.t = T0 + 1000;
+    assert.equal(await observeContainer(env(), l.machineId, 1), "ended", what);
+    rp.override = {};
+    const s = await state(l.machineId);
+    assert.deepEqual([s.launch.outcome === "creating", s.token.used_ms === null], [false, false], `${what}: ended, token revoked`);
+  }
+  // the machine row moved to another incarnation: the launch at incarnation 1 reads nothing to record
+  w.clock.t = T0;
+  const l = await launched();
+  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, l.machineId)]);
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "unavailable");
+  assert.equal((await state(l.machineId)).launch.first_running_ms, null, "no first running recorded");
+});

@@ -571,10 +571,11 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     [machineId, incarnation],
   ))[0];
   if (!m) return "unavailable";
-  if (s.dataCenter === null) return "pending";
   const e = env.expect;
+  // (every fact it reports is checked first: a known mismatch ends the launch even while its data
+  // center isn't reported yet; only a pod matching in everything else waits for its place)
   const ok =
-    s.dataCenter === m.data_center &&
+    (s.dataCenter === null || s.dataCenter === m.data_center) &&
     s.gpuType === m.gpu_type &&
     s.gpuCount === m.gpu_count &&
     s.image === e.image &&
@@ -586,6 +587,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     await terminateContainerAttempt(env, r, "provider-facts");
     return "ended";
   }
+  if (s.dataCenter === null) return "pending";
   await recordFirstRunning(env.db, machineId, incarnation, id, at);
   return "running";
 }
