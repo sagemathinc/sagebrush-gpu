@@ -4726,5 +4726,65 @@
   "old": "            except Exception as e:  # (any failure is the lookup's answer, never the thread's)",
   "new": "            except OSError as e:  # (any failure is the lookup's answer, never the thread's)",
   "note": "enroll retry: a non-OSError lookup failure lost in its thread"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "            exchange(staging, home)  # (the commit point)\n",
+  "new": "            pass  # (the commit point)\n",
+  "note": "restore: a record without the swap"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "            os.chown(p, uid, gid, follow_symlinks=False)  # (lchown: never the link's target, V1)\n",
+  "new": "            os.chown(p, uid, gid)  # (lchown: never the link's target, V1)\n",
+  "note": "restore: a link chowned through to its target"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "            data = snapshot.get_blob(reader.ready(), sha)",
+  "new": "            data = reader.ready().get(snapshot.blob_key(sha), limit=snapshot.CHUNK)[0]",
+  "note": "restore: a chunk written before its hash is checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "        if written != f[\"size\"]:\n",
+  "new": "        if False:\n",
+  "note": "restore: a file short of its size accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "    if st.f_bavail * st.f_frsize < m[\"totals\"][\"bytes\"] + RESERVE_BYTES:\n",
+  "new": "    if False:\n",
+  "note": "restore: no room check"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "        if not published:\n            shutil.rmtree(staging, ignore_errors=True)\n",
+  "new": "        if False:\n            shutil.rmtree(staging, ignore_errors=True)\n",
+  "note": "restore: a failed staging tree left behind"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "            os.chmod(p, d[\"mode\"])\n",
+  "new": "            pass\n",
+  "note": "restore: directory modes not restored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "        os.utime(fd, (f[\"mtime\"], f[\"mtime\"]))\n",
+  "new": "",
+  "note": "restore: mtimes not restored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "        answer = self.control.storage_credentials(self.incarnation, \"restore\")\n",
+  "new": "        answer = self.control.storage_credentials(self.incarnation, \"final\")\n",
+  "note": "restore: another purpose's credential"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/restore.py",
+  "old": "        if sid is None:\n            return {\"snapshotId\": None, \"etag\": None}\n",
+  "new": "        if sid is None:\n            raise RestoreError(\"unreadable\")\n",
+  "note": "restore: no HEAD treated as a failure"
  }
 ]
