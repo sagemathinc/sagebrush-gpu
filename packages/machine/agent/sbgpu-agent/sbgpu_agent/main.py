@@ -345,14 +345,20 @@ def vm_failed(word, err=None):
 def enroll_retrying(control, request, left_s, sleep=time.sleep, jitter=random.random):
     """control.enroll, retried while control answers 503 notReady (the machine isn't running yet as the provider sees
     it) and `left_s()` (seconds) leaves room for the wait and another request; any other failure is raised at once.
-    Each request's timeout is held to what is left."""
+    The time left is checked again just before every request (a wait may wake late), and each request's timeout is
+    held to what is left."""
+    last = None
     while True:
+        left = left_s()
+        if left < REQUEST_MIN_MS / 1000:
+            raise last or ControlError(None, "no time left to enroll")
         try:
-            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)))
+            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left - 1)))
         except ControlError as e:
             wait = NOT_READY_WAIT_S + jitter()  # (5 to 6 s: machines launched together don't retry in step)
             if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:
                 raise
+            last = e
             sleep(wait)
 
 

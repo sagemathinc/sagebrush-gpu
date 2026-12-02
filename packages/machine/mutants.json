@@ -2845,8 +2845,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
-  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
+  "old": "min(ENROLL_TIMEOUT_MAX_S, left - 1)",
+  "new": "min(ENROLL_TIMEOUT_MAX_S, left)",
   "note": "PR C: no 1 s margin"
  },
  {
@@ -4579,7 +4579,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)))",
+  "old": "            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left - 1)))",
   "new": "            return control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
   "note": "enroll retry: a request not held to the time left"
  },
@@ -4606,5 +4606,11 @@
   "old": "        enrolled = main.enroll_retrying(control, main.enroll_request(boot, passed_report(), None, hostname()),\n                                        main.container_left_s(), sleep=enroll_sleep)",
   "new": "        enrolled = control.enroll(main.enroll_request(boot, passed_report(), None, hostname()))",
   "note": "enroll retry: local mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if left < REQUEST_MIN_MS / 1000:\n            raise last or ControlError(None, \"no time left to enroll\")\n",
+  "new": "",
+  "note": "enroll retry: a request sent after a late wake"
  }
 ]

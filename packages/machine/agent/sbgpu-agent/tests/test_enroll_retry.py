@@ -69,6 +69,26 @@ class EnrollRetrying(unittest.TestCase):
         self.assertEqual(len(clock.sleeps), 5)  # (30 s: five waits of 5.5 s leave 2.5 s; a sixth would leave less than 2)
         self.assertEqual(len(t.timeouts), 6)
 
+    def test_a_late_wake_sends_nothing_past_the_deadline(self):
+        # (Codex #169 F1: 9 s left, a 5.5 s wait that wakes 10 s later; no second request, the notReady is raised)
+        t, now = Answers(NOT_READY, ENROLLED), [9.0]
+        c = Control("https://control.example.com", t)
+
+        def late(s):
+            now[0] -= 10
+        with self.assertRaises(ControlError) as e:
+            main.enroll_retrying(c, {"bootToken": "b"}, lambda: now[0], sleep=late, jitter=lambda: 0.5)
+        self.assertTrue(e.exception.not_ready)
+        self.assertEqual(len(t.timeouts), 1)
+
+    def test_no_time_left_sends_nothing(self):
+        t = Answers(ENROLLED)
+        with self.assertRaises(ControlError) as e:
+            main.enroll_retrying(Control("https://control.example.com", t), {"bootToken": "b"}, lambda: 1.5,
+                                 sleep=lambda s: None)
+        self.assertIsNone(e.exception.status)
+        self.assertEqual(t.timeouts, [])
+
     def test_each_request_is_held_to_the_time_left(self):
         _, t, _ = self.run_with([NOT_READY, ENROLLED], 9)
         self.assertEqual(t.timeouts, [8, 2.5])  # (9 - 1, then 9 - 5.5 - 1)
