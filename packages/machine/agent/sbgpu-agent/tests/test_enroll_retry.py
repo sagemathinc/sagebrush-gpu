@@ -181,12 +181,13 @@ class EnrollRetrying(unittest.TestCase):
         c, d = socket.socketpair()
         self.addCleanup(c.close)
         self.addCleanup(d.close)
-        late = control.Watchdog(time.monotonic() + 5)
+        late = control.Watchdog(time.monotonic() + 5, resolve=lambda *a: self.fail("no lookup after the deadline"))
         late.fire()
-        with unittest.mock.patch.object(control.socket, "create_connection", lambda *a, **k: d):
-            late.create_connection(("x", 1))  # (a socket opened after the deadline is shut at once)
+        late.register(d)  # (a socket registered after the deadline is shut at once)
         c.settimeout(2)
         self.assertEqual(c.recv(10), b"")
+        with self.assertRaises(socket.timeout):
+            late.create_connection(("x", 1))  # (and nothing new is opened)
 
     def test_https_is_bounded_as_a_whole_over_real_tls(self):
         # (SEC #169 H1: the TLS wrap detaches the raw socket; the watchdog must shut the one in use)
@@ -196,8 +197,8 @@ class EnrollRetrying(unittest.TestCase):
         import subprocess
         import tempfile
         import threading
-        if not shutil.which("openssl"):
-            self.skipTest("no openssl to make a throwaway certificate")
+        # (never skipped: a runner without openssl must fail here, not pass without the only guard on SEC H1)
+        self.assertIsNotNone(shutil.which("openssl"), "openssl is needed to make a throwaway certificate")
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
@@ -232,6 +233,67 @@ class EnrollRetrying(unittest.TestCase):
                     control.https_transport("POST", url, {}, b"{}", 1.0)
             self.assertEqual(str(e.exception), "network: deadline")
             self.assertLess(time.monotonic() - start, 2.0, reply[:20])
+
+    def test_an_answer_completing_after_the_deadline_is_refused_even_before_the_timer_runs(self):
+        # (Codex F2.3: the clock is checked too, not only whether the timer has fired)
+        now = [0.0]
+
+        class Answer:
+            status = 200
+
+            def read(self, n):
+                now[0] = 6.0  # (the deadline is 5; the timer, on real time, has not run)
+                return b"{}"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def open(self, req, timeout):
+                return Answer()
+        with unittest.mock.patch.object(control.urllib.request, "build_opener", lambda *h: Opener()):
+            with self.assertRaises(ControlError) as e:
+                control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 5,
+                                        clock=lambda: now[0])
+        self.assertEqual(str(e.exception), "network: deadline")
+
+    def test_a_slow_lookup_is_cut_at_the_deadline(self):
+        # (Codex F2.2: getaddrinfo has no timeout; the watchdog waits only for what is left)
+        import socket
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(*a):
+            release.wait(5)
+            return []
+        wd = control.Watchdog(time.monotonic() + 0.05, resolve=slow)
+        start = time.monotonic()
+        with wd:
+            with self.assertRaises(socket.timeout):
+                wd.create_connection(("control.example.com", 443), 20)
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_a_socket_is_watched_before_it_connects(self):
+        # (Codex F2.2: a connect blocked when the deadline passes is cut, not left to its own timeout)
+        import socket
+        seen = []
+        real = socket.socket
+
+        class Recording(real):
+            def connect(self, addr):
+                seen.append(self in wd.socks)
+                raise OSError("refused")
+        wd = control.Watchdog(time.monotonic() + 5,
+                              resolve=lambda *a: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9))])
+        with unittest.mock.patch.object(control.socket, "socket", Recording):
+            with wd:
+                with self.assertRaises(OSError):
+                    wd.create_connection(("x", 9), 20)
+        self.assertEqual(seen, [True])
 
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)

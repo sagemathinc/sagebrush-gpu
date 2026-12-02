@@ -4633,13 +4633,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "    if wd.fired:\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "old": "    if wd.expired():\n        raise ControlError(None, \"network: deadline\")\n    return answer",
   "new": "    return answer",
   "note": "enroll retry: an https answer used after the watchdog fired"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "    if wd.fired:\n        raise ControlError(None, \"network: deadline\")\n    return answer",
+  "old": "    if wd.expired():\n        raise ControlError(None, \"network: deadline\")\n    return answer",
   "new": "    return answer",
   "note": "enroll retry: a loopback answer used after the watchdog fired"
  },
@@ -4654,5 +4654,23 @@
   "old": "                watchdog.register(self.sock)  # (the socket in use: for https, the TLS one, which detached the raw)\n",
   "new": "",
   "note": "enroll retry: the TLS socket not under the watchdog"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        t.join(max(0.0, self.left()))",
+  "new": "        t.join()",
+  "note": "enroll retry: the name lookup waited for without bound"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            s = self.register(socket.socket(family, kind, proto))",
+  "new": "            s = socket.socket(family, kind, proto)",
+  "note": "enroll retry: a socket connects before it is watched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.fired or self.left() <= 0",
+  "new": "        return self.fired",
+  "note": "enroll retry: only the timer says the deadline passed"
  }
 ]

@@ -90,8 +90,8 @@ def loopback_transport(method, url, headers, body, timeout):
         except urllib.error.HTTPError as e:
             answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-            raise ControlError(None, "network: deadline" if wd.fired else "network: %s" % type(e).__name__)
-    if wd.fired:
+            raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
+    if wd.expired():
         raise ControlError(None, "network: deadline")
     return answer
 

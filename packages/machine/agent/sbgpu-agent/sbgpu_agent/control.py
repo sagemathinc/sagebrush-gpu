@@ -39,17 +39,63 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
 
 
 class Watchdog:
-    """Bounds one request as a whole: every socket it opens is shut down once `deadline` (on time.monotonic) passes,
-    so no phase of it (connect, TLS, the status line and headers, the body) runs past it; a blocked read returns at
-    once.  `fired` says the deadline passed, and then nothing the request returned is used."""
+    """Bounds one request as a whole: the name lookup waits only for what is left, every socket is registered before it
+    connects and shut down once `deadline` (on `clock`) passes, so no phase (lookup, connect, TLS, the status line and
+    headers, the body) runs past it; a blocked connect or read returns at once.  `expired()` says the deadline passed
+    (the timer fired, or the clock says so), and then nothing the request returned is used."""
 
-    def __init__(self, deadline, clock=time.monotonic):
+    def __init__(self, deadline, clock=time.monotonic, resolve=socket.getaddrinfo):
+        self.deadline, self.clock, self.resolve = deadline, clock, resolve
         self.socks, self.fired, self.lock = [], False, threading.Lock()
         self.timer = threading.Timer(max(0.0, deadline - clock()), self.fire)
         self.timer.daemon = True
 
-    def create_connection(self, *a, **k):
-        return self.register(socket.create_connection(*a, **k))
+    def left(self):
+        return self.deadline - self.clock()
+
+    def expired(self):
+        return self.fired or self.left() <= 0
+
+    def lookup(self, host, port):
+        """getaddrinfo, waited for no longer than what is left (it has no timeout of its own; a lookup that outlives
+        the deadline is left to finish in its daemon thread, and its answer is dropped)."""
+        out = {}
+
+        def run():
+            try:
+                out["infos"] = self.resolve(host, port, 0, socket.SOCK_STREAM)
+            except OSError as e:
+                out["error"] = e
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(max(0.0, self.left()))
+        if t.is_alive() or self.expired():
+            raise socket.timeout("deadline")
+        if "error" in out:
+            raise out["error"]
+        return out["infos"]
+
+    def create_connection(self, address, timeout=None, source_address=None, **_):
+        """socket.create_connection's job, under the deadline: each socket is registered before it connects."""
+        if self.expired():
+            raise socket.timeout("deadline")
+        host, port = address
+        err = None
+        for family, kind, proto, _, addr in self.lookup(host, port):
+            if self.expired():
+                raise socket.timeout("deadline")
+            s = self.register(socket.socket(family, kind, proto))
+            limit = timeout if isinstance(timeout, (int, float)) else None
+            s.settimeout(min(limit, self.left()) if limit is not None else self.left())
+            try:
+                if source_address:
+                    s.bind(source_address)
+                s.connect(addr)
+                return s
+            except OSError as e:
+                err = e
+                s.close()
+        raise err or OSError("no address for %s" % host)
 
     def register(self, s):
         """`s` shut down at the deadline (at once if it has passed)."""
@@ -123,8 +169,8 @@ def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
         except urllib.error.HTTPError as e:
             answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-            raise ControlError(None, "network: deadline" if wd.fired else "network: %s" % type(e).__name__)
-    if wd.fired:
+            raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
+    if wd.expired():
         raise ControlError(None, "network: deadline")
     return answer
 
