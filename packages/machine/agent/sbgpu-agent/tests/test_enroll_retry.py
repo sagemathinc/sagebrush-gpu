@@ -188,6 +188,51 @@ class EnrollRetrying(unittest.TestCase):
         c.settimeout(2)
         self.assertEqual(c.recv(10), b"")
 
+    def test_https_is_bounded_as_a_whole_over_real_tls(self):
+        # (SEC #169 H1: the TLS wrap detaches the raw socket; the watchdog must shut the one in use)
+        import shutil
+        import socket
+        import ssl
+        import subprocess
+        import tempfile
+        import threading
+        if not shutil.which("openssl"):
+            self.skipTest("no openssl to make a throwaway certificate")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                        "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", d + "/k.pem", "-out", d + "/c.pem"],
+                       check=True, capture_output=True)
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.load_cert_chain(d + "/c.pem", d + "/k.pem")
+        for reply in (b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + b"x" * 40,  # (the body trickles)
+                      b"HTTP/1.1 200 OK\r\nX-Slow: " + b"y" * 40 + b"\r\nContent-Length: 0\r\n\r\n"):  # (the headers)
+            srv = socket.socket()
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            self.addCleanup(srv.close)
+
+            def serve(srv=srv, reply=reply):
+                conn, _ = srv.accept()
+                try:
+                    with server_ctx.wrap_socket(conn, server_side=True) as tls:
+                        tls.recv(65536)
+                        head = reply.index(b"\r\n") + 2
+                        tls.sendall(reply[:head])
+                        for i in range(head, len(reply)):
+                            time.sleep(0.3)
+                            tls.sendall(reply[i:i + 1])
+                except OSError:
+                    return
+            threading.Thread(target=serve, daemon=True).start()
+            url = "https://127.0.0.1:%d/v1/agent/heartbeat" % srv.getsockname()[1]
+            start = time.monotonic()
+            with unittest.mock.patch.object(ssl, "_create_default_https_context", ssl._create_unverified_context):
+                with self.assertRaises(ControlError) as e:
+                    control.https_transport("POST", url, {}, b"{}", 1.0)
+            self.assertEqual(str(e.exception), "network: deadline")
+            self.assertLess(time.monotonic() - start, 2.0, reply[:20])
+
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)
         self.assertIsNone(r.code)

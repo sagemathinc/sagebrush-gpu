@@ -4648,5 +4648,11 @@
   "old": "            if self.fired:\n                _shut(s)\n",
   "new": "",
   "note": "enroll retry: a socket opened after the deadline left open"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                watchdog.register(self.sock)  # (the socket in use: for https, the TLS one, which detached the raw)\n",
+  "new": "",
+  "note": "enroll retry: the TLS socket not under the watchdog"
  }
 ]

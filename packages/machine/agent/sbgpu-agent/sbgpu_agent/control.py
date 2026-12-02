@@ -49,7 +49,10 @@ class Watchdog:
         self.timer.daemon = True
 
     def create_connection(self, *a, **k):
-        s = socket.create_connection(*a, **k)
+        return self.register(socket.create_connection(*a, **k))
+
+    def register(self, s):
+        """`s` shut down at the deadline (at once if it has passed)."""
         with self.lock:
             self.socks.append(s)
             if self.fired:
@@ -85,7 +88,11 @@ def bounded_handlers(watchdog):
         class Conn(base):
             def __init__(self, *a, **k):
                 base.__init__(self, *a, **k)
-                self._create_connection = watchdog.create_connection
+                self._create_connection = watchdog.create_connection  # (the raw socket: connect, the TLS handshake)
+
+            def connect(self):
+                base.connect(self)
+                watchdog.register(self.sock)  # (the socket in use: for https, the TLS one, which detached the raw)
         return Conn
 
     class Http(urllib.request.HTTPHandler):
