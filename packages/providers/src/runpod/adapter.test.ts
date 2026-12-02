@@ -613,8 +613,9 @@ test("unexpected settings are named", () => {
   assert.deepEqual(podStatus({ ...POD, ssh: direct }, "t").unexpectedSettings, []);
   assert.deepEqual(podStatus({ ...POD, ssh: direct, startSsh: true }, "t").unexpectedSettings, ["ssh:proxy", "ssh:direct"]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: { host: "h", port: 70000 } } }, "t").unexpectedSettings, ["ssh:direct"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: "y" } }, "t").unexpectedSettings, ["ssh:proxy", "ssh:direct"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x" } }, "t").unexpectedSettings, [`ssh:direct:${UNREADABLE}`, "ssh:proxy"]);
+  // (the proxy route is never used, so only startSsh gates it; a direct route must be a well-formed endpoint)
+  assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: "y" } }, "t").unexpectedSettings, ["ssh:direct"]);
+  assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x" } }, "t").unexpectedSettings, [`ssh:direct:${UNREADABLE}`]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: null, web: "w" } }, "t").unexpectedSettings, ["ssh:web"]);
   // A closed object (SEC H2): any key besides proxy and direct drifts, even null.
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: null, other: null } }, "t").unexpectedSettings, ["ssh:other"]);
@@ -696,11 +697,12 @@ test("podStatus reads the fixture pod", () => {
     diskGb: 40,
     volumeGb: 0,
     envNames: ["SBGPU_BOOT_TOKEN"],
-    exposedPorts: [],
+    exposedPorts: ["7780/http", "22/tcp"],
     unexpectedSettings: [],
     command: ["/bin/sh", "-c", "launcher-script"],
     providerCostPerHour: 690_000,
     observedAt: "t",
+    sshEndpoint: { host: "203.0.113.7", port: 40022 },
   });
 });
 
