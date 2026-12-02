@@ -42,7 +42,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sbgpu_agent import eradication, main  # noqa: E402
-from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError  # noqa: E402
+from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, read_within  # noqa: E402
 
 EXIT_USAGE = 2
 TOKEN_MAX = 512
@@ -74,16 +74,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def loopback_transport(method, url, headers, body, timeout):
-    """(status, body) of one request to a loopback control plane; anything else is refused before any connection."""
+    """(status, body) of one request to a loopback control plane; anything else is refused before any connection.
+    Bounded as a whole by `timeout`, as https_transport is."""
     if not loopback(url):
         raise ControlError(None, "local mode talks to a loopback control plane only")
+    deadline = time.monotonic() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         # (no proxy from the environment: the request goes straight to this computer)
         with urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open(req, timeout=timeout) as r:
-            return r.status, r.read(RESPONSE_MAX + 1)
+            return r.status, read_within(r, RESPONSE_MAX + 1, deadline)
     except urllib.error.HTTPError as e:
-        return e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        return e.code, read_within(e, RESPONSE_MAX + 1, deadline) if e.fp else b""
     except (urllib.error.URLError, OSError) as e:
         raise ControlError(None, "network: %s" % type(e).__name__)
 

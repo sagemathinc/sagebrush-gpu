@@ -14,7 +14,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sbgpu_agent import eradication, local  # noqa: E402
+from sbgpu_agent import eradication, local, main  # noqa: E402
 from sbgpu_agent.control import ControlError  # noqa: E402
 
 F = 2 ** 30  # (fake pids past Linux's pid_max: no process has them)
@@ -117,6 +117,36 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(rc, 3)  # (the 403 after it is final)
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(waits), 1)
+
+    def test_a_trickling_enroll_answer_past_the_deadline_is_refused(self):
+        # (Codex review at fe3cb53: 2.2 s left, a 200 whose body comes in 4 pieces 0.7 s apart; exit 3, no serving)
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        body = json.dumps({"agentToken": "t", "incarnation": 1, "relayUrl": "ws://127.0.0.1:9/peer"}).encode()
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body))
+                step = -(-len(body) // 4)
+                for i in range(0, len(body), step):
+                    time.sleep(0.7)
+                    try:
+                        conn.sendall(body[i:i + step])
+                    except OSError:
+                        return
+        threading.Thread(target=serve, daemon=True).start()
+        url = "http://127.0.0.1:%d" % srv.getsockname()[1]
+        start = time.monotonic()
+        with unittest.mock.patch.object(main, "CONTAINER_ENROLL_WINDOW_S", 2.2), \
+                unittest.mock.patch.object(main, "serve", side_effect=AssertionError("entered the serving loop")):
+            rc = local.run(url, "pod-1", SHA, TOKEN)
+        self.assertEqual(rc, 3)
+        self.assertLess(time.monotonic() - start, 2.2)
 
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)

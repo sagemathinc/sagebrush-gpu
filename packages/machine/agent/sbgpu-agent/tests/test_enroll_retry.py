@@ -6,9 +6,11 @@ import os
 import re
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sbgpu_agent import main  # noqa: E402
+from sbgpu_agent import control  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
 
 NOT_READY = (503, {"error": {"code": "notReady"}})
@@ -122,6 +124,69 @@ class EnrollRetrying(unittest.TestCase):
             m = re.search(r"export const ENROLL_RETRY_AFTER_SECONDS = (\d+);", f.read())
         self.assertIsNotNone(m)
         self.assertEqual(main.NOT_READY_WAIT_S, int(m.group(1)))
+
+    def test_a_body_that_trickles_in_is_not_accepted_late(self):
+        # (Codex review at fe3cb53: the whole exchange is bounded, not each read)
+        now = [0.0]
+
+        class Sock:
+            timeouts = []
+
+            def settimeout(self, t):
+                self.timeouts.append(round(t, 3))
+
+        class Raw:
+            _sock = Sock()
+
+        class Fp:
+            raw = Raw()
+
+        class Trickle:
+            fp = Fp()
+            pieces = [b"aaaa"] * 4
+
+            def read(self, n):
+                now[0] += 0.7
+                return self.pieces.pop(0) if self.pieces else b""
+        with self.assertRaises(ControlError) as e:
+            control.read_within(Trickle(), 100, 1.2, clock=lambda: now[0])
+        self.assertEqual((e.exception.status, str(e.exception)), (None, "network: deadline"))
+        self.assertEqual(Sock.timeouts, [1.2, 0.5])  # (each read gets only what is left)
+        now[0] = 0.0
+        quick = Trickle()
+        quick.pieces = [b"ok"]
+        self.assertEqual(control.read_within(quick, 100, 1.2, clock=lambda: now[0] * 0), b"ok")
+        late = Trickle()
+        late.pieces = [b"ab"]  # (fills the limit in one read that ends at 0.7 s, past a 0.5 s deadline)
+        now[0] = 0.0
+        with self.assertRaises(ControlError):
+            control.read_within(late, 2, 0.5, clock=lambda: now[0])
+
+    def test_the_https_transport_reads_within_its_timeout(self):
+        now = [0.0]
+
+        class Slow:
+            status = 200
+            pieces = [b"{}"] * 3
+
+            def read1(self, n):
+                now[0] += 0.7
+                return self.pieces.pop(0) if self.pieces else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def open(self, req, timeout):
+                return Slow()
+        with unittest.mock.patch.object(control.urllib.request, "build_opener", lambda *h: Opener()):
+            with self.assertRaises(ControlError) as e:
+                control.https_transport("POST", "https://control.example.com/v1/agent/enroll", {}, b"{}", 1.2,
+                                        clock=lambda: now[0])
+        self.assertEqual(str(e.exception), "network: deadline")
 
     def test_the_error_code_is_kept_and_bounded(self):
         r, _, _ = self.run_with([(403, {"error": {"code": "x" * 65}})], 120)

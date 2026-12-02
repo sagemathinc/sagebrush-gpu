@@ -2,6 +2,7 @@
 bounded responses, explicit timeouts.  The transport is injectable so tests run without a network."""
 
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -34,16 +35,40 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(newurl, code, "the control plane doesn't redirect", headers, fp)
 
 
-def https_transport(method, url, headers, body, timeout):
-    """(status, body bytes) for one request; https only, no redirects followed."""
+def read_within(r, limit, deadline, clock=time.monotonic):
+    """Up to `limit` bytes of a response's body, or ControlError("network: deadline") once `deadline` (on `clock`)
+    passes: each read's socket timeout is what is left, so the whole exchange is bounded, not only each read, and a
+    body that trickles in is never accepted late."""
+    sock = getattr(getattr(getattr(r, "fp", None), "raw", None), "_sock", None)
+    read1 = getattr(r, "read1", None) or r.read
+    chunks, n = [], 0
+    while n < limit:
+        left = deadline - clock()
+        if left <= 0:
+            raise ControlError(None, "network: deadline")
+        if sock is not None:
+            sock.settimeout(left)
+        chunk = read1(min(65536, limit - n))  # (at most one socket read: a buffered read(n) waits for all n)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        n += len(chunk)
+    if deadline - clock() <= 0:
+        raise ControlError(None, "network: deadline")
+    return b"".join(chunks)
+
+
+def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
+    """(status, body bytes) for one request; https only, no redirects followed; bounded as a whole by `timeout`."""
     if not url.startswith("https://"):
         raise ControlError(None, "the control URL must be https")
+    deadline = clock() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with urllib.request.build_opener(_HttpsOnly).open(req, timeout=timeout) as r:
-            return r.status, r.read(RESPONSE_MAX + 1)
+            return r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)
     except urllib.error.HTTPError as e:
-        return e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        return e.code, read_within(e, RESPONSE_MAX + 1, deadline, clock) if e.fp else b""
     except (urllib.error.URLError, OSError) as e:
         raise ControlError(None, "network: %s" % type(e).__name__)
 

@@ -4612,5 +4612,41 @@
   "old": "        if left < REQUEST_MIN_MS / 1000:\n            raise last or ControlError(None, \"no time left to enroll\")\n",
   "new": "",
   "note": "enroll retry: a request sent after a late wake"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        left = deadline - clock()\n        if left <= 0:\n            raise ControlError(None, \"network: deadline\")\n",
+  "new": "        left = 1.0\n",
+  "note": "enroll retry: a response read past its deadline"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "    if deadline - clock() <= 0:\n        raise ControlError(None, \"network: deadline\")\n    return b\"\".join(chunks)",
+  "new": "    return b\"\".join(chunks)",
+  "note": "enroll retry: a body completed past the deadline accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        if sock is not None:\n            sock.settimeout(left)\n",
+  "new": "",
+  "note": "enroll retry: each read keeps the whole timeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "    read1 = getattr(r, \"read1\", None) or r.read",
+  "new": "    read1 = r.read",
+  "note": "enroll retry: a buffered read waits for the whole body"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            return r.status, read_within(r, RESPONSE_MAX + 1, deadline, clock)",
+  "new": "            return r.status, r.read(RESPONSE_MAX + 1)",
+  "note": "enroll retry: the https transport unbounded as a whole"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "            return r.status, read_within(r, RESPONSE_MAX + 1, deadline)",
+  "new": "            return r.status, r.read(RESPONSE_MAX + 1)",
+  "note": "enroll retry: the loopback transport unbounded as a whole"
  }
 ]
