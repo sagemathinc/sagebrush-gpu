@@ -21,7 +21,7 @@ import { BridgeProvider, BRIDGE_CLIENT_MARKER } from "./bridge-client.ts";
 import { MAX_BRIDGE_BODY } from "./bridge-protocol.ts";
 import { startBridge, type StartedBridge } from "./bridge-server.ts";
 import { LOCAL_ORIGIN_MARKER, localConfig, parseLoopbackOrigin } from "./local-origin.ts";
-import { localLauncher } from "./local-worker.ts";
+import { localExpect, localLauncher } from "./local-worker.ts";
 
 const spec = (machineId = newId("machine")): LaunchSpec => ({
   machineId,
@@ -222,4 +222,17 @@ test("the bridge client refuses a non-loopback bridge or a malformed token befor
     assert.throws(() => new BridgeProvider({ url, token, fetch }), new RegExp(BRIDGE_CLIENT_MARKER), url);
   }
   assert.throws(() => new BridgeProvider({ url: "http://127.0.0.1:1234", token: "short", fetch }), new RegExp(BRIDGE_CLIENT_MARKER));
+});
+
+test("a bridged mock pod passes first running's port check: it exposes exactly the ports the local expectation holds it to", async () => {
+  const { client, advance } = await started();
+  const { providerMachineId } = await client.launch(spec());
+  advance(1000);
+  const running = await client.status(providerMachineId);
+  assert.equal(running.state, "running");
+  const e = localExpect(localConfig({ APP_ORIGIN: "http://127.0.0.1:8787", MACHINE_DOMAIN: "machines.localhost" } as never), { image: "x", agentUrl: "https://example.invalid/a.tgz", agentSha256: "0".repeat(64) } as never);
+  assert.ok(!("unusable" in e));
+  // (observeContainer's comparison: the pod's ports and the expectation's, each sorted, exactly equal)
+  assert.deepEqual([...running.exposedPorts].sort(), [...((e as { ports?: readonly string[] }).ports ?? [])].sort());
+  assert.deepEqual([...running.exposedPorts].sort(), ["22/tcp", "7780/http"]);
 });

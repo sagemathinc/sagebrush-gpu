@@ -109,12 +109,6 @@ export function parsePutFleetRequest(x: unknown): FleetSetting | null {
   return isFleet(x.fleet) ? { fleet: { fingerprint: x.fleet.fingerprint, serviceOrigin: x.fleet.serviceOrigin } } : null;
 }
 
-/** Where a machine's sshd is reached (the provider's public host and port for its 22/tcp). */
-export interface SshEndpoint {
-  host: string;
-  port: number;
-}
-
 /** A user's SSH public keys: at most this many. */
 export const SSH_PUBLIC_KEYS_MAX = 16;
 /** One key's line: at most this many characters (a 16384-bit RSA key fits; 16 of them fit a request body's 64 KiB). */

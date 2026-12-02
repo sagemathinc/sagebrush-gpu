@@ -1,0 +1,33 @@
+name: image
+# Builds the machine image (packages/machine/image) and runs its smoke test inside it.  Nothing is pushed: where the
+# image is published, and its digest pinned for launches, is a later step.
+on:
+  pull_request:
+    paths: ["packages/machine/image/**", ".github/workflows/image.yml"]
+  push:
+    branches: [main]
+    paths: ["packages/machine/image/**", ".github/workflows/image.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: the committed CA bundle is Mozilla's, as pinned
+        run: echo "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285  packages/machine/image/apt/cacert.pem" | sha256sum -c -
+      - name: build
+        run: |
+          set -o pipefail
+          docker build --pull --progress=plain -t sbgpu-machine:ci packages/machine/image 2>&1 | tee build.log
+      - name: no live archive was contacted
+        run: |
+          if grep -nE '(archive|security|ports)\.ubuntu\.com' build.log; then echo "the build reached a live archive"; exit 1; fi
+          grep -qF 'https://snapshot.ubuntu.com/ubuntu/20261126T000000Z noble' build.log
+      - name: smoke
+        run: docker run --rm --entrypoint /bin/sh sbgpu-machine:ci /opt/sbgpu/smoke.sh
+      - name: size (the launch disk floor)
+        run: |
+          docker image inspect sbgpu-machine:ci --format 'image bytes: {{.Size}}'
+          docker run --rm --entrypoint /bin/sh sbgpu-machine:ci -c 'du -sxb / 2>/dev/null | cut -f1 | sed "s/^/root fs bytes: /"; df -B1 /'

@@ -25,6 +25,8 @@ import type {
   AgentEnrollResponse,
   AgentHeartbeatRequest,
   AgentHeartbeatResponse,
+  AgentProvisionRequest,
+  AgentProvisionResponse,
   AgentSaveStatusRequest,
   AgentWorkspaceTokenResponse,
   Allocation,
@@ -182,6 +184,7 @@ export interface Endpoints {
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
   agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
   agentPairing: { method: "POST"; path: "/v1/agent/pairing"; params: {}; query: {}; body: AgentPairingRequest; response: Ok };
+  agentProvision: { method: "POST"; path: "/v1/agent/provision"; params: {}; query: {}; body: AgentProvisionRequest; response: AgentProvisionResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
 
   // operators
@@ -319,6 +322,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
   agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore's reads only; none can delete" },
   agentPairing: { method: "POST", path: "/v1/agent/pairing", access: { auth: "agent" }, note: "host.ts: the host's pairing code (at most an hour) until the agent reports the pod paired; that incarnation only, while starting, running or saving" },
+  agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },
 
   getOrphanReport: {

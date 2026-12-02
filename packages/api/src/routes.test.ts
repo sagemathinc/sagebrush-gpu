@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ROUTES, buildPath, matchRoute, type EndpointName } from "./routes.ts";
+import { ROUTES, buildPath, matchRoute, type EndpointName, type Endpoints } from "./routes.ts";
 import { newId } from "./ids.ts";
 
 const NAMES = Object.keys(ROUTES) as EndpointName[];
@@ -137,4 +137,17 @@ test("the snapshot routes: a member's own areas, on the project", () => {
   assert.match(ROUTES.saveMachine.note ?? "", /an optional name/);
   assert.match(ROUTES.startMachine.note ?? "", /startDuringRestore/);
   assert.match(ROUTES.restartMachine.note ?? "", /startDuringRestore/);
+});
+
+test("the provision route: POST /v1/agent/provision, on the agent token", () => {
+  assert.equal(ROUTES.agentProvision.method, "POST");
+  assert.equal(ROUTES.agentProvision.path, "/v1/agent/provision");
+  assert.deepEqual(ROUTES.agentProvision.access, { auth: "agent" });
+  // the endpoint's own body type, not only AgentProvisionRequest, refuses a report with no handoff named (Codex #113:
+  // tsc -b fails if a widened body type makes this compile)
+  type Body = Endpoints["agentProvision"]["body"];
+  const ask: Body = { incarnation: 1, handoff: null, report: null };
+  // @ts-expect-error a report needs a numbered handoff
+  const bad: Body = { incarnation: 1, handoff: null, report: { outcome: "enrolled", remoteId: "rA_9" } };
+  assert.ok(ask && bad);
 });

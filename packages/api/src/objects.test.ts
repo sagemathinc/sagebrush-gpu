@@ -21,6 +21,13 @@ import {
   isStartFailure,
   AGENT_ERADICATION_CHECKS,
   AGENT_ABORT_REASONS,
+  AGENT_PROVISION_FAILURES,
+  AGENT_PROVISION_HANDOFFS,
+  PROVISION_TOKEN_MAX_BYTES,
+  REMOTE_ID_PATTERN,
+  parseProvisionResponse,
+  parseProvisionRequest,
+  type AgentProvisionRequest,
 } from "./objects.ts";
 
 test("project role order", () => {
@@ -140,6 +147,80 @@ test("the container agent's eradication checks and abort reasons are exactly the
   // own lists are pinned to these by the machine package's agent test)
   assert.deepEqual([...AGENT_ERADICATION_CHECKS], ["env", "processes", "files", "ssh"]);
   assert.deepEqual([...AGENT_ABORT_REASONS], ["env-not-clean", "extra-process", "key-file", "ssh-access", "other"]);
+});
+
+test("provisioning: the failure outcomes, the handoff cap and the remote id's shape", () => {
+  assert.deepEqual([...AGENT_PROVISION_FAILURES], ["refused", "unknown", "token-used"]);
+  assert.equal(AGENT_PROVISION_HANDOFFS, 3);
+  assert.equal(PROVISION_TOKEN_MAX_BYTES, 4096);
+  for (const ok of ["r1", "rABC_9-x", "r" + "a".repeat(127)]) assert.ok(REMOTE_ID_PATTERN.test(ok), ok);
+  for (const bad of ["", "r", "x1", "r1 2", "r" + "a".repeat(128), "r1\n", "R1", "xr1", "../r1", " r1", "r1.2", "r.."]) {
+    assert.ok(!REMOTE_ID_PATTERN.test(bad), bad);
+  }
+});
+
+test("provisioning: the response is exactly a token for a handoff in range, or the enrolled ack", () => {
+  const tok = "t".repeat(PROVISION_TOKEN_MAX_BYTES);
+  for (const remoteId of ["rABC_9-x", "r" + "a".repeat(127)]) {
+    assert.deepEqual(parseProvisionResponse({ kind: "enrolled", remoteId }), { kind: "enrolled", remoteId });
+  }
+  for (const handoff of [1, 2, 3]) assert.deepEqual(parseProvisionResponse({ kind: "token", token: "x", handoff }), { kind: "token", token: "x", handoff });
+  assert.deepEqual(parseProvisionResponse({ kind: "token", token: tok, handoff: 1 }), { kind: "token", token: tok, handoff: 1 });
+  // (the cap counts UTF-8 bytes: 2048 two-byte characters are exactly 4096 bytes, accepted; one byte more is not)
+  const multi = "é".repeat(2048);
+  assert.deepEqual(parseProvisionResponse({ kind: "token", token: multi, handoff: 1 }), { kind: "token", token: multi, handoff: 1 });
+  assert.equal(parseProvisionResponse({ kind: "token", token: multi + "t", handoff: 1 }), null);
+  for (const bad of [
+    null, [], "x", {}, { kind: "other" }, { kind: "acknowledged" },
+    { kind: "enrolled" }, { kind: "enrolled", remoteId: "x1" }, { kind: "enrolled", remoteId: "r1", token: "x" }, { kind: "enrolled", remoteId: "r1", handoff: 1 },
+    { kind: "token", token: "x" }, { kind: "token", handoff: 1 }, { token: "x", handoff: 1 },
+    { kind: "token", token: "x", handoff: 1, extra: 1 },
+    { kind: "token", token: "x", handoff: 0 }, { kind: "token", token: "x", handoff: 4 }, { kind: "token", token: "x", handoff: 1.5 },
+    { kind: "token", token: "x", handoff: "1" }, { kind: "token", token: "", handoff: 1 }, { kind: "token", token: 7, handoff: 1 },
+    { kind: "token", token: tok + "t", handoff: 1 }, { kind: "token", token: "é".repeat(2049), handoff: 1 },
+  ]) {
+    assert.equal(parseProvisionResponse(bad), null, JSON.stringify(bad)?.slice(0, 80));
+  }
+});
+
+test("provisioning: the request names its handoff, and is exactly one of the reports", () => {
+  const ok: [unknown, unknown][] = [
+    [{ incarnation: 1, handoff: null, report: null }, null],
+    [{ incarnation: 2, handoff: 3, report: null }, null],
+    [{ incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "rABC_9-x" } }, { outcome: "enrolled", remoteId: "rABC_9-x" }],
+    [{ incarnation: 1, handoff: 2, report: { outcome: "enrolled", remoteId: "r" + "a".repeat(127) } }, { outcome: "enrolled", remoteId: "r" + "a".repeat(127) }],
+    // (the final ack, on the last handoff the cap allows: Codex #113)
+    [{ incarnation: 1, handoff: 3, report: { outcome: "enrolled", remoteId: "rA_9" } }, { outcome: "enrolled", remoteId: "rA_9" }],
+    [{ incarnation: 1, handoff: 3, report: { outcome: "refused" } }, { outcome: "refused" }],
+    ...(["refused", "unknown", "token-used"] as const).map((outcome) => [{ incarnation: 1, handoff: 2, report: { outcome } }, { outcome }] as [unknown, unknown]),
+  ];
+  for (const [req, report] of ok) {
+    const r = req as { incarnation: number; handoff: number | null };
+    assert.deepEqual(parseProvisionRequest(req), { incarnation: r.incarnation, handoff: r.handoff, report }, JSON.stringify(req));
+  }
+  for (const bad of [
+    null, [], {}, { incarnation: 1, report: null }, { handoff: null, report: null }, { incarnation: 1, handoff: null },
+    { incarnation: 1, handoff: null, report: null, extra: 1 },
+    { incarnation: 0, handoff: null, report: null }, { incarnation: 1.5, handoff: null, report: null },
+    { incarnation: 2 ** 53 + 2, handoff: null, report: null }, { incarnation: "1", handoff: null, report: null },
+    { incarnation: 1, handoff: 0, report: null }, { incarnation: 1, handoff: 4, report: null }, { incarnation: 1, handoff: 1.5, report: null },
+    { incarnation: 1, handoff: null, report: { outcome: "refused" } }, { incarnation: 1, handoff: null, report: { outcome: "enrolled", remoteId: "r1" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "other" } }, { incarnation: 1, handoff: 1, report: { outcome: "refused", why: "x" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "enrolled" } }, { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "xr1" } },
+    { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1", extra: 1 } }, { incarnation: 1, handoff: 1, report: [] },
+    { incarnation: 1, handoff: 1, report: "refused" },
+  ]) {
+    assert.equal(parseProvisionRequest(bad), null, JSON.stringify(bad));
+  }
+});
+
+test("provisioning: the request type itself requires a numbered handoff with any report", () => {
+  const ask: AgentProvisionRequest = { incarnation: 1, handoff: null, report: null };
+  const ack: AgentProvisionRequest = { incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "r1" } };
+  // @ts-expect-error a report with no handoff named is not an AgentProvisionRequest (tsc -b fails if this compiles)
+  const bad: AgentProvisionRequest = { incarnation: 1, handoff: null, report: { outcome: "refused" } };
+  assert.equal(parseProvisionRequest(bad), null);
+  assert.ok(parseProvisionRequest(ask) && parseProvisionRequest(ack));
 });
 
 test("enroll's notReady asks for a retry after 5 seconds (#165)", () => {
