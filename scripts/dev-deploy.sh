@@ -99,8 +99,12 @@ cfs() { env -u CLOUDFLARE_API_TOKEN cf "$@" </dev/null 2>/dev/null; }
 result() { python3 -I -c 'import json,sys; r=json.load(sys.stdin); r=r["result"] if isinstance(r,dict) and "result" in r else r; print(json.dumps(r))'; }
 revoke() {
   [ -n "$TOKEN_ID" ] || return 0
-  if cfs user tokens delete --token-id "$TOKEN_ID" --force >/dev/null; then echo "  deploy token $TOKEN_NAME deleted"
-  else echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours)" >&2; fi
+  # (the token id is cf's positional argument; cf's own error line is shown on failure: it never holds the value)
+  local err
+  if err=$(env -u CLOUDFLARE_API_TOKEN cf user tokens delete "$TOKEN_ID" --force </dev/null 2>&1 >/dev/null); then echo "  deploy token $TOKEN_NAME deleted"
+  else
+    echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours): $(printf '%s' "$err" | grep -v '^\s*$' | tail -n 1 | cut -c1-300)" >&2
+  fi
   TOKEN_ID=""
 }
 cleanup() {
@@ -220,7 +224,8 @@ fi
 step "4. build the UI assets (packages/ui -> dist/web)"
 # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
 act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm --dir packages/ui run build || die "UI build"
+# (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
+act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
 [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 
 # ---------------------------------------------------------------- 5. config and deploy
@@ -392,7 +397,11 @@ if [ "$DRY" = 1 ]; then
 fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
-  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
+  # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
+  # id: this wrapper, in the 0700 temp dir and holding no secret, gives it the generated config)
+  printf '#!/bin/sh\nexec npx --yes "wrangler@%s" "$@" --config wrangler.dev-deploy.json\n' "$WRANGLER_VERSION" > "$TMP/wrangler" && chmod 700 "$TMP/wrangler" \
+    || die "writing the smoke's wrangler wrapper"
+  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="$TMP/wrangler" "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0
 check() { if "$2"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAILS=$((FAILS + 1)); fi; }
@@ -402,7 +411,7 @@ app_page() { curl -fsS "$ORIGIN/" | grep -qi "<html"; }
 api_401() { [ "$(curl -sS -o "$TMP/me" -w '%{http_code}' "$ORIGIN/v1/me")" = 401 ] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))["error"]["code"]' "$TMP/me" >/dev/null; }
 d1_ok() {
   local n
-  n=$(wrangler d1 execute "$DBNAME" --remote --json --command "SELECT count(*) AS n FROM d1_migrations" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || return 1
+  n=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT count(*) AS n FROM d1_migrations" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || return 1
   [ "$n" = "$(wc -l < "$TMP/gpu-d1/SUMS.dev")" ]
 }
 workos_redirect() {
