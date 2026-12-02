@@ -570,6 +570,7 @@ test("Codex HOLD (#167): a known mismatch ends the launch even while the data ce
   w.clock.t = T0 + 1000;
   assert.equal(await observeContainer(env(), l.machineId, 1), "gone");
   assert.equal((await state(l.machineId)).launch.first_running_ms, null, "no first running recorded");
+});
 
 test("refused, not notReady: the window over, or the launch ended, by the time a pending or unavailable read answers", async () => {
   const { observeContainer } = await import("./container.ts");
