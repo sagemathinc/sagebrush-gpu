@@ -273,18 +273,24 @@ class Control:
         AgentProvisionResponse's alternatives (parseProvisionResponse): {"kind": "token", "token", "handoff"} or
         {"kind": "enrolled", "remoteId"}; anything else is a ControlError."""
         r = self.post("/v1/agent/provision", {"incarnation": incarnation, "handoff": handoff, "report": report})
+        # (a malformed 200 is a final answer, not a transport failure: status 200, which retryable() doesn't retry)
         kind = r.get("kind")
         if kind == "enrolled":
             rid = r.get("remoteId")
             if sorted(r) != ["kind", "remoteId"] or not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):
-                raise ControlError(None, "provision: malformed answer")
+                raise ControlError(200, "provision: malformed answer")
             return r
         token, n = r.get("token"), r.get("handoff")
+        if type(n) is float and n.is_integer():
+            n = int(n)  # (JSON's 1.0 and 1e0 are the number 1, as the contract's parser reads them)
+        try:
+            size = len(token.encode("utf-8")) if isinstance(token, str) else None
+        except UnicodeEncodeError:
+            size = None  # (a lone surrogate: no daemon could be handed it)
         if (kind != "token" or sorted(r) != ["handoff", "kind", "token"] or type(n) is not int
-                or not 1 <= n <= PROVISION_HANDOFFS or not isinstance(token, str) or not token
-                or len(token.encode("utf-8")) > PROVISION_TOKEN_MAX_BYTES):
-            raise ControlError(None, "provision: malformed answer")
-        return r
+                or not 1 <= n <= PROVISION_HANDOFFS or not size or size > PROVISION_TOKEN_MAX_BYTES):
+            raise ControlError(200, "provision: malformed answer")
+        return {"kind": "token", "token": token, "handoff": n}
 
     def save_status(self, request):
         return self.post("/v1/agent/save-status", request)

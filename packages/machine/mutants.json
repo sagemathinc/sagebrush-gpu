@@ -4783,8 +4783,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
-  "old": "                or len(token.encode(\"utf-8\")) > PROVISION_TOKEN_MAX_BYTES):",
-  "new": "                or len(token) > PROVISION_TOKEN_MAX_BYTES):",
+  "old": "            size = len(token.encode(\"utf-8\")) if isinstance(token, str) else None",
+  "new": "            size = len(token) if isinstance(token, str) else None",
   "note": "provision call: the token cap in characters, not bytes"
  },
  {
@@ -4825,8 +4825,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "            if self.gate.closing:\n                raise Stopping()\n            daemon, remote_id",
-  "new": "            daemon, remote_id",
+  "old": "            if self.gate.closing:\n                raise Stopping()\n            if self.provision is None:",
+  "new": "            if self.provision is None:",
   "note": "lifecycle: provisioning after a stop during the restore"
  },
  {
@@ -4846,5 +4846,29 @@
   "old": "            if self.gate.closing:\n                raise Stopping()  # (a stop came before the start began",
   "new": "            if False:\n                raise Stopping()  # (a stop came before the start began",
   "note": "lifecycle: a start after the stop began"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):\n            return None",
+  "new": "        if False:\n            return None",
+  "note": "lifecycle: a save with a member process left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                 provision=None, stop_daemon=prov.stop,",
+  "new": "                 provision=prov.provision, stop_daemon=prov.stop,",
+  "note": "lifecycle: a member service by default"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                raise ControlError(200, \"provision: malformed answer\")\n            return r",
+  "new": "                raise ControlError(None, \"provision: malformed answer\")\n            return r",
+  "note": "provision call: a malformed ack retried as a transport failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        if type(n) is float and n.is_integer():\n            n = int(n)",
+  "new": "        if False:\n            n = int(n)",
+  "note": "provision call: an integer-valued number refused"
  }
 ]

@@ -44,7 +44,7 @@ class ProvisionCallTest(unittest.TestCase):
         for bad in [{"kind": "token", "token": "t" * 4097, "handoff": 1}, {"kind": "token", "token": "é" * 2049, "handoff": 1},
                     {"kind": "token", "token": "", "handoff": 1}, {"kind": "token", "token": "t", "handoff": 4},
                     {"kind": "token", "token": "t", "handoff": 0}, {"kind": "token", "token": "t", "handoff": True},
-                    {"kind": "token", "token": "t", "handoff": 1.0}, {"kind": "token", "token": "t"},
+                    {"kind": "token", "token": "t"},
                     {"kind": "token", "token": "t", "handoff": 1, "remoteId": "r1"}, {"kind": "enrolled", "remoteId": "x1"},
                     {"kind": "enrolled", "remoteId": "r1", "token": "t"}, {"kind": "enrolled", "remoteId": "r1\n"},
                     {"kind": "other"}, {}]:
@@ -53,6 +53,28 @@ class ProvisionCallTest(unittest.TestCase):
         with self.assertRaises(ControlError) as e:
             control([(409, {"error": {"code": "invalidState"}})]).provision(1, 1, None)
         self.assertEqual(e.exception.status, 409)
+
+    def test_a_malformed_answer_is_final_not_retried(self):
+        # (Codex auto-review 5: a 200 with a bad body isn't a transport failure)
+        with self.assertRaises(ControlError) as e:
+            control([(200, {"kind": "enrolled", "remoteId": "bad"})]).provision(1, 1, {"outcome": "enrolled", "remoteId": "rA_9"})
+        self.assertEqual(e.exception.status, 200)
+        self.assertFalse(prov.retryable(e.exception))
+
+    def test_numbers_and_strings_as_the_contract_parses_them(self):
+        # (Codex auto-review 6: JSON's 1.0 and 1e0 are the number 1; a lone surrogate is a ControlError, not a crash)
+        for raw in (b'{"kind":"token","token":"t","handoff":1.0}', b'{"kind":"token","token":"t","handoff":1e0}'):
+            c = Control("https://control.example.com", lambda m, u, h, b, t, raw=raw: (200, raw))
+            c.token = "agent-tok"
+            self.assertEqual(c.provision(1, None, None), {"kind": "token", "token": "t", "handoff": 1})
+        c = Control("https://control.example.com", lambda m, u, h, b, t: (200, b'{"kind":"token","token":"\\ud800","handoff":1}'))
+        c.token = "agent-tok"
+        with self.assertRaises(ControlError):
+            c.provision(1, None, None)
+        c = Control("https://control.example.com", lambda m, u, h, b, t: (200, b'{"kind":"token","token":"t","handoff":1.5}'))
+        c.token = "agent-tok"
+        with self.assertRaises(ControlError):
+            c.provision(1, None, None)
 
 
 class Member:
@@ -156,6 +178,33 @@ class StopTest(unittest.TestCase):
         lc = life([], order, save=lambda m, r: saved.append(r))
         self.assertIsNone(lc.stop())
         self.assertEqual((order, saved), ([], []))
+
+    def test_no_save_while_a_process_of_the_member_is_left(self):
+        # (Codex auto-review 4: the sweep must report none left, else the save could race a writer)
+        saved = []
+        lc = self.started([], lambda member, record: saved.append(record))
+        lc.sweep = lambda uid, processes=None: False
+        self.assertIsNone(lc.stop())
+        self.assertEqual(saved, [])
+
+    def test_a_failed_start_with_a_restore_record_still_sweeps_before_saving(self):
+        swept, saved = [], []
+        lc = life([], [], save=lambda m, r: saved.append(r),
+                  provision=lambda *a, **k: (_ for _ in ()).throw(prov.ProvisionError("member-process")))
+        lc.sweep = lambda uid, processes=None: swept.append(uid) or False
+        with self.assertRaises(prov.ProvisionError):
+            lc.start()
+        self.assertIsNone(lc.stop())
+        self.assertEqual((swept, saved), ([1000], []))
+
+    def test_by_default_there_is_no_member_service(self):
+        # (the agent host's launcher plugs in later; --provisioned is the fallback and needs control's handler)
+        order = []
+        lc = Lifecycle(control([]), 1, restore=lambda m: order.append("restore") or {"snapshotId": None, "etag": None},
+                       ensure_member=lambda: Member(), processes=lambda uid: [])
+        lc.start()
+        self.assertEqual((order, lc.daemon), (["restore"], None))
+        self.assertEqual(lc.control.transport.sent, [])  # (no provision call)
 
     def test_the_final_save_is_claimed_once_and_only_after_begin_stop(self):
         gate = prov.MemberGate()

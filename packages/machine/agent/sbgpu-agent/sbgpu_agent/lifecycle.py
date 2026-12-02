@@ -20,14 +20,17 @@ class Stopping(Exception):
 class Lifecycle:
     """`control` is the enrolled Control; `restore(member)` returns the restore record ({snapshotId, etag}, both None
     for no saved snapshot) or raises, and `save(member, record)` makes the final save.  Both are injectable: storage
-    parts 3 and 4 provide them; until then restore records nothing and saves stay off."""
+    parts 3 and 4 provide them; until then restore records nothing and saves stay off.  `provision` is the member
+    service: none by default (the agent host's launcher plugs in here; provision.provision, `sagebrush remote
+    --provisioned`, is the Dec 8 fallback and needs control's provision handler)."""
 
     def __init__(self, control, incarnation, restore=None, save=None, ensure_member=prov.ensure_member,
-                 provision=prov.provision, stop_daemon=prov.stop, processes=prov.member_processes):
+                 provision=None, stop_daemon=prov.stop, processes=prov.member_processes, sweep=prov.sweep_member):
         self.control, self.incarnation = control, incarnation
         self.restore, self.save = restore, save
         self.ensure_member, self.provision, self.stop_daemon, self.processes = (ensure_member, provision, stop_daemon,
                                                                                processes)
+        self.sweep = sweep
         self.gate = prov.MemberGate()
         self.member = None
         self.record = None  # (the restore's record, set only once it has published; None means saves stay off)
@@ -54,6 +57,8 @@ class Lifecycle:
                 self.record = self.restore(self.member)
             if self.gate.closing:
                 raise Stopping()
+            if self.provision is None:
+                return  # (no member service configured: the member and the restore only)
             daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
                                                processes=self.processes)
             if self.gate.closing:  # (the stop came while the service was coming up: it never serves)
@@ -96,6 +101,8 @@ class Lifecycle:
             return None  # (a start still running: saving beside it could save a home being written)
         if self.daemon is not None and self.member is not None:
             self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
+        if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):
+            return None  # (a process of the member's is still there: saving beside a writer could save a torn home)
         if not self.gate.claim_final_save():
             return None
         if self.save is None or self.record is None:
