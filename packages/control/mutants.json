@@ -10873,8 +10873,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "      if (valid.length === 0) return \"unknown\";\n",
-  "new": "",
+  "old": "      if (valid.length < e.machinesLeft.length) {",
+  "new": "      if (valid.length === 0) {",
   "note": "a refusal naming a malformed id ends the launch"
  },
  {
@@ -10888,5 +10888,11 @@
   "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
   "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
   "note": "a changed demo policy is overwritten"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        if (valid.length > 0) {\n          const kept",
+  "new": "        if (false) {\n          const kept",
+  "note": "a malformed id's valid neighbour is never kept for cleanup"
  }
 ]

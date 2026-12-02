@@ -543,10 +543,20 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // a pod the adapter refused (it didn't match the spec), or several a lost create's recovery found:
     // ours, and billed, so each is ended by its id (Codex audit G03-1)
     if (e instanceof ProviderError && e.providerMachineId !== null) {
-      // (an id that isn't a provider id ends nothing: the valid ones are ended by their ids; with none
-      // valid, what was created is unknown, and the watchdog finds any pod by its name at the deadline)
+      // (an id that isn't a provider id ends nothing, and may stand for a pod only its name finds: the
+      // launch stays creating, its allocation held, and the watchdog ends every pod by its name at the
+      // create deadline, with the valid ids kept as cleanup ids so a renamed pod is ended by its id too)
       const valid = e.machinesLeft.filter((id) => PROVIDER_ID.test(id));
-      if (valid.length === 0) return "unknown";
+      if (valid.length < e.machinesLeft.length) {
+        if (valid.length > 0) {
+          const kept = await env.db
+            .batch(valid.map((id) => ({ sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, params: [l.machineId, l.incarnation, id] })))
+            .then(() => true, () => false);
+          // (nothing durable: the last chance to end them, as abandonContainer's)
+          if (!kept) for (const id of valid) await withDeadline(() => p.terminate(id), undefined);
+        }
+        return "unknown";
+      }
       return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod

@@ -1111,11 +1111,32 @@ test("Codex HOLD 1 (r7): a refusal naming a malformed id beside a valid one ends
       const ids = order === "blank-first" ? [" ", made] : [made, " "];
       throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, ids[0]!, null, null, ids.slice(1));
     };
-    assert.equal(await launchContainer(env(), req(m)), "abandoned", order);
-    assert.ok(rp.terminated.includes(made), `${order}: the valid id is ended`);
-    // the launch never reads terminated while that pod runs
+    assert.equal(await launchContainer(env(), req(m)), "unknown", order);
+    assert.equal((await launch(m)).outcome, "creating", `${order}: the allocation stays held`);
+    // the watchdog ends the renamed pod by its kept id at the deadline
     w.clock.t += CREATE_DEADLINE_MS;
     await runContainerWatchdog(env());
-    if ((await launch(m)).outcome === "terminated") assert.ok(!rp.pods.has(made), `${order}: terminated only with the pod gone`);
+    assert.ok(rp.terminated.includes(made) && !rp.pods.has(made), `${order}: the valid id is ended`);
+  }
+});
+
+test("Codex HOLD 1 (r8): a refusal naming a blank id and a valid one: unknown, the allocation held; at the deadline the watchdog ends both pods (the valid by id, the other by name)", async () => {
+  for (const order of ["blank-first", "valid-first"] as const) {
+    const m = await machine();
+    let known = "";
+    let named = "";
+    rp.launch = async (spec) => {
+      known = rp.pod("renamed"); // (renamed: only its id ends it)
+      named = rp.pod(spec.machineId, "running", spec.name); // (reported with a blank id: only its name finds it)
+      const ids = order === "blank-first" ? [" ", known] : [known, " "];
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, ids[0]!, null, null, ids.slice(1));
+    };
+    assert.equal(await launchContainer(env(), req(m)), "unknown", order);
+    assert.equal((await launch(m)).outcome, "creating", order);
+    assert.equal((await token(m)).used_ms, null, order);
+    w.clock.t += CREATE_DEADLINE_MS;
+    await runContainerWatchdog(env());
+    assert.ok(!rp.pods.has(known) && !rp.pods.has(named), `${order}: both pods ended`);
+    assert.equal((await launch(m)).outcome, "terminated", order);
   }
 });
