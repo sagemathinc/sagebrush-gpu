@@ -85,7 +85,7 @@ test("H1: an insert meeting a kept row's unique key is refused, money rows inclu
   const cases: Array<[string, string, RegExp]> = [
     ["ledger_entries", `INSERT OR REPLACE INTO ledger_entries (id, org_id, project_id, allocation_id, kind, period_start_ms, seconds, margin_bps, provider_cost, margin, total, note, created_ms)
       VALUES ('${entry}', '${w.orgId}', '${w.projectId}', '${alloc}', 'adjustment', ${T0}, 0, 0, 500, 0, 500, 'refund', ${T0})`, /a kept row is never replaced \(ledger_entries_id: id\)/],
-    ["credit_events", `REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('${credit}', '${w.orgId}', 'credit', 5000, 'PO 1', ${T0})`, /credit_events_id: id/],
+    ["credit_events", `REPLACE INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES ('${credit}', '${w.orgId}', 'credit', 5000, 'PO 1', ${T0})`, /credit_events_id: id|a credit reference is used once per organization/],
     ["members", `INSERT OR REPLACE INTO members (id, project_id, email, role, status, created_ms) VALUES ('${newId("member")}', '${w.projectId}', 'kept@example.com', 'owner', 'invited', ${T0})`, /members_project_id_email: project_id, email/],
     ["members", `INSERT OR REPLACE INTO members (id, project_id, email, role, status, created_ms) VALUES ('${member}', '${w.projectId}', 'other@example.com', 'owner', 'invited', ${T0})`, /members_id: id|members_project_id_email/],
     ["teams", `INSERT OR REPLACE INTO teams (id, project_id, name, created_ms) VALUES ('${newId("team")}', '${w.projectId}', 'BLUE', ${T0})`, /teams_live_name: project_id, lower\(name\)/],

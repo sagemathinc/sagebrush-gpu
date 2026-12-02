@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ACCRUING_STATES,
+  ENROLL_RETRY_AFTER_SECONDS,
   QUOTE_REFUSALS,
   OFFER_MISSES,
   BILLING_MODES,
@@ -136,7 +137,7 @@ test("offer misses in the order a quote checks them, and the team GPU cap defaul
 });
 
 test("start failures: the two reasons a machine never starts, and nothing else", () => {
-  assert.deepEqual([...START_FAILURES], ["createDeadline", "podExited"]);
+  assert.deepEqual([...START_FAILURES], ["createDeadline", "podExited", "providerRefused", "setupFailed"]);
   for (const r of START_FAILURES) assert.equal(isStartFailure(r), true, r);
   for (const bad of ["create-deadline", "pod-exited", "provider", "", null, undefined, 1]) assert.equal(isStartFailure(bad), false, String(bad));
 });
@@ -217,4 +218,8 @@ test("provisioning: the request type itself requires a numbered handoff with any
   const bad: AgentProvisionRequest = { incarnation: 1, handoff: null, report: { outcome: "refused" } };
   assert.equal(parseProvisionRequest(bad), null);
   assert.ok(parseProvisionRequest(ask) && parseProvisionRequest(ack));
+});
+
+test("enroll's notReady asks for a retry after 5 seconds (#165)", () => {
+  assert.equal(ENROLL_RETRY_AFTER_SECONDS, 5);
 });

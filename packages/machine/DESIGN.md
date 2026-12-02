@@ -191,6 +191,34 @@ A training run with no terminal attached keeps the GPU busy, so the machine isn'
 
 `SaveStatus`: `{state: "idle"|"saving"|"failed", lastSavedAt|null, progress: {bytesDone, bytesTotal}|null, error|null, snapshotId|null}`.
 
+### 3.4 One member's `sagebrush remote --provisioned` (classroom GPU, item 2)
+
+Each machine serves one member, through `sagebrush remote --provisioned` (the remote-compute stack: notebooks, sync, the Native Python kernel, save-to-cloud). The agent (`sbgpu_agent/provision.py`):
+1. **The member's user.** It makes the member's ordinary user, `student` (never uid or gid 0), and `/run/user/<uid>` (0700, theirs).
+2. **The token.** It gets the one provisioned token from control (`POST /v1/agent/provision`, the contract's handoffs), as bytes.
+3. **The daemon.** It starts `sagebrush remote --provisioned --token-fd N` as that user (their uid and gid, no supplementary groups) in an environment built from nothing.
+   - The token goes into a pipe whose read end only the daemon inherits. It is never in argv, the environment, a file or a log, and the agent zeroes its own copy once the pipe has it.
+   - **No other process of the member's uid during the handoff.** The daemon is an ordinary process of that uid, so another one could open `/proc/<daemon>/fd/<N>` and read the token. From the daemon's start until its token is spent (enrolled: a provisioned token is single use), nothing else of that uid may exist. Only root makes one, and the agent opens no member session (terminals, Jupyter) before provisioning is done. The agent also checks it, from `/proc` (any of the real, effective, saved and filesystem uids):
+     - before the handoff, any process of the uid refuses it;
+     - after enrollment, any outside the daemon's own session stops the daemon and fails the handoff (`member-process`).
+4. **The remote id.** It reads the daemon's one `{"event":"enrolled","remote_id"}` line (bounded in lines, bytes and time) and reports the remote id to control. The ack is idempotent on control's side, so a lost one is retried against the same daemon. If it never lands, the daemon is stopped before the error goes up. The daemon's later output is read and dropped, so a full pipe never blocks it.
+5. **Supervision.** It supervises the daemon:
+   - A refused, unknown or spent token (exit 10, 11 or 13) is reported with the contract's word (`refused`, `unknown`, `token-used`) on the next token request, which mints a fresh handoff, at most 3 in all.
+   - The third failure is reported the same way (control refuses a mint past the limit), and then control replaces the machine.
+   - Any other early exit, an unexpected exit code included, is final.
+   - On any failure the daemon is stopped, with everything it started. The stop sends SIGTERM to its process group, then SIGKILL to the whole group while the leader is still unreaped (so the group's id can't be reused). It then kills every process of the member's uid until none is left, which catches any that left the group or the session (setsid), and only then reaps the leader. This machine has one member, and nothing else of theirs runs during a handoff or after a planned stop's drain. The real sweep is refused for the agent's own uid. A leader that exits proves nothing about its children.
+   - The daemon's exit is seen even if a child it left holds its stdout open: waiting for its line also checks, every 0.2 s, whether the daemon itself has exited.
+   - Output is waited on with poll, not select, so any descriptor number works.
+   - The reader thread for the daemon's later output starts before the ack, inside the cleanup: if it can't start, the daemon is stopped and nothing is acked.
+   - The enrolled ack is retried only on a transport failure or the control plane's 5xx or 429. A 400, 401, 403 or 409 is final after one call.
+   - **The gate.** `MemberGate` is the life cycle's lock between provisioning and the member's sessions: provisioning runs inside `handoff()`, and anything that starts a process of the member's uid (a terminal, Jupyter, status, drain) calls `admit()` first. `admit()` refuses until a handoff has succeeded, and `handoff()` refuses once one has, so the two never overlap. The member-process check also runs again before every handoff, after its token is fetched; a refused handoff's token is zeroed unused.
+
+**Before a planned stop**, the agent runs `sagebrush remote drain` as the member. Drain and stop together fit the final-save reserve $R$ for the last reported dirty bytes (the ledger's own formula, pinned by a test). Drain's budget is $S = R - 3g$, where $g$ is the stop's grace. The drain child is cut at $S + g$, and the stop takes at most $2g$ more. The agent then stops the daemon: SIGTERM, then SIGKILL. `dirtyBytes` in the heartbeat is pending sync plus what pending saves still have to send, from `sagebrush remote status --json`. Each of those reads holds at most its bound plus one byte, however much the member's state makes the command write. Every helper is cleaned up at once, success and a nonzero exit included. Once it has exited, or is cut for writing too much, running late or failing, and while it is still unreaped, its process group is killed and whatever of its session left the group is swept. Only then is it reaped.
+
+That covers descendants that left the helper's process group but not its session. A descendant that starts a session of its own (setsid) is outside that cleanup: it may remain until the uid-wide sweep at the daemon's or the machine's stop. This is accepted for two reasons:
+- the helper is the trusted, pinned `sagebrush` running with the member's own authority, already admitted on the machine;
+- a uid-wide sweep can't run after each helper while the daemon is live, because it would kill the daemon. Drain's stop of the daemon happens whatever the helper did.
+
 ## 4. The relay
 
 The relay is part of the control Worker: the Worker's routes (`src/relay/routes.ts`) hand each connection to the machine's Durable Object, `MachineRelay` (`src/relay/relay.ts`), one per machine. It is adapted from Sagebrush's relay, our own code, noted as such in its header, with no dependency on that repository. From the original it keeps: one peer leg (the agent) and its page legs, generation-prefixed text frames, the strict control grammar, per-receiver windows proved by receipts, per-leg rates, dead-leg alarms, and peer replacement. What's different here is authentication (SEC ruling, Nov 24), the per-machine bounds (LIMITS ruling, Nov 24), and no byte leases.
@@ -267,6 +295,41 @@ The agent's implementation is `sbgpu_agent/terminal.py` and `terminal_output.py`
 Jupyter runs on the machine on loopback only, with a random token known to the agent. The browser reaches it on **its own origin per machine** (`https://m-<mch>.<machine-domain>/`), in a new tab, never on the UI's origin, so a notebook's output can't call the API with the member's session. The UI asks `POST /v1/machines/{id}/jupyter-link` for a URL carrying a 60 s single-use code; the relay swaps it for an HttpOnly, Secure, SameSite=Lax cookie scoped to that host, then proxies HTTP requests and WebSockets over the agent's leg (channel `jupyter`: request and response heads, bodies chunked, base64, under the channel's caps). This proxying is new code, built after the terminal. Until it exists, the fallback is the provider's own Jupyter proxy, where one exists.
 
 ## 5. Workspaces: the storage gateway and `ws-sync`
+
+**For the first pilot this section is superseded by the storage data plane (design r2, SEC DESIGN CLEAR S1-S6).**
+The agent talks to R2 itself, with credentials scoped to one member's prefix. There is no gateway Worker, and these
+sections are rewritten as the data plane's PRs land. What's built so far:
+
+- **The client** (`sbgpu_agent/s3.py`): S3 SigV4 signed with hashlib and hmac (pinned to AWS's published examples),
+  path-style requests, https only (http only to a loopback host, in local mode), bounded answers.
+- **The credentials** come from `POST /v1/agent/storage-credentials {incarnation, purpose}`. They are checked before
+  use:
+  - exactly the response's fields;
+  - the purpose asked for, with its actions;
+  - a member's prefix exactly;
+  - an expiry within the purpose's lifetime.
+  They live in memory only, and their repr shows the access key id alone.
+- **The keys** are only `HEAD`, `b/<sha256>` and `s/<snapshot id>.json` under the prefix, as control's own key builders
+  make them. A listing is only of `b/` or `s/`, and a listed key outside them is refused. There is no delete.
+- **The failures** are save-status's fixed words: `credentials`, `network`, `conflict` (a failed `If-Match` or
+  `If-None-Match`), `too-large` and `unreadable`.
+- **The snapshot format** (`sbgpu_agent/snapshot.py`):
+  - blobs `b/<sha256>`, one chunk of at most 32 MiB each, checked against their hash on every read, and deduplicated only within the member's own prefix;
+  - an immutable manifest `s/<snapshot id>.json`, written once (`If-None-Match: *`);
+  - `HEAD` moved last, with `If-Match` on the ETag it had when the save began (or `If-None-Match` for a first save). A second writer gets `conflict`, and its snapshot is not live.
+
+  A manifest read back is untrusted (SEC S2), so `parse_manifest` refuses anything not exactly the format, before anything is fetched or written:
+  - every path must be relative, normalized and strict UTF-8: no `..`, no absolute path, no NUL, no backslash, no empty or `.` component, no duplicate, nothing under a listed file or link (link targets strict UTF-8 too);
+  - no key twice in any object, and `createdAt` in ASCII digits;
+  - modes are permission bits only;
+  - every hash must be 64 lowercase hex, and every file's chunk count must fit its size;
+  - entries, bytes and the manifest itself must be within the caps;
+  - the totals must add up, and the manifest must carry the id it was fetched under.
+
+  `build_manifest` checks its own output the same way, and `commit` parses the bytes before writing anything, so a save never writes what a restore would refuse.
+- **The stub** (`sbgpu_agent/s3stub.py`), for tests and local mode only:
+  - in tests it checks every signature, the payload's sha256 and the credential's scope;
+  - in local mode (control's `mockStorage`) it accepts any signed request, on `python3 -I -S .../s3stub.py --port 9000`.
 
 ### 5.1 Layout in R2 (content-addressed)
 

@@ -1,0 +1,380 @@
+// The machine reads and stops (the machine routes, design r2; SEC and LIMITS clear):
+// GET /v1/projects/:projectId/machines, GET /v1/machines/:machineId, POST .../stop and
+// POST /v1/projects/:projectId/stop-all, and "Save now" (POST .../save: commands.ts's queueSave).
+//
+// A member sees and stops only their own machines; assistants and above any in the project
+// (listMachines needs all=1 for that). save=false (skip the final save) needs manager.
+//
+// A stop (container mode, the only launch path) of an enrolled machine that's running saves first
+// (design r1 C): the machine moves to saving, its agent gets a stop-after-save, and the stop request is
+// recorded, in one guarded batch. Its launch is marked to end (member-stop) when the agent reports that
+// save, done or failed, or at the final-save deadline (commands.ts), whichever comes first; the container
+// watchdog then revokes and ends the pod. A stop that skips the save (manager), or of a launch not yet
+// enrolled, marks the live launch at once, in one batch with the machine leaving running
+// (stopMachineStmt, #102) and the record of who asked. A machine admitted but with no launch intent yet
+// is failed at once (while there's still none). A machine already saving, ending or ended answers as it is.
+
+import {
+  BPS_PER_UNIT,
+  newId,
+  parseSaveMachineRequest,
+  checkedAdd,
+  isProviderId,
+  projectRoleAtLeast,
+  toIso,
+  type Machine,
+  type MachineState,
+  type PriceSplit,
+  type ProjectRole,
+  type StartFailure,
+  type StopReason,
+} from "@sbgpu/api";
+import type { Ctx, Handlers } from "./app.ts";
+import { endSavingStmts, queueSave } from "./commands.ts";
+import { stopMachineStmt } from "./container.ts";
+import { stmt, type Db } from "./db.ts";
+import { HttpError, json } from "./http.ts";
+import { exactSum } from "./projects.ts";
+
+/** Machines a page, at most. */
+export const MACHINES_PAGE_SIZE = 100;
+/** Machines stop-all stops a request, at most (the rest: call again). */
+export const STOP_ALL_BATCH = 100;
+
+const LIVE: readonly MachineState[] = ["starting", "running", "saving", "stopping"];
+
+/** A machine as a stop reads it: everything but its ledger sums. */
+export interface StopRow {
+  id: string;
+  project_id: string;
+  member_id: string;
+  allocation_id: string;
+  gpu_type: string;
+  gpu_count: number;
+  provider: string;
+  data_center: string;
+  state: MachineState;
+  incarnation: number;
+  created_ms: number;
+  rate: number | null;
+  margin_bps: number | null;
+  launch_mode: "vm" | "container" | null;
+  outcome: string | null;
+  terminate_reason: string | null;
+  first_running_ms: number | null;
+  first_active_ms: number | null;
+  max_end_ms: number | null;
+  terminated_ms: number | null;
+  enrolled: number;
+  by_staff: number | null;
+  skip_save: number | null;
+  /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
+  final_save: "done" | "failed" | null;
+  save_state: "idle" | "saving" | "failed" | null;
+  save_last_ms: number | null;
+  save_bytes_done: number | null;
+  save_bytes_total: number | null;
+  save_error: string | null;
+  save_snapshot_id: string | null;
+}
+
+/** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
+export interface Row extends StopRow {
+  spent_provider: number;
+  spent_margin: number;
+  spent_total: number;
+}
+
+// the machine, its current incarnation's launch, heartbeat and stop request, its rate (admitted,
+// else its latest placement's), and for a view its ledger total: visibility and a stop never read the
+// ledger, so no ledger sum can fail them
+const select = (spent: boolean) => `SELECT m.id, m.project_id, m.member_id, m.allocation_id, m.gpu_type, m.gpu_count, m.provider, m.data_center, m.state,
+       m.incarnation, m.created_ms,
+       COALESCE(m.admitted_cost_per_hour, (SELECT a.provider_cost_per_hour FROM machine_accruals a WHERE a.machine_id = m.id ORDER BY a.incarnation DESC LIMIT 1)) AS rate,
+       COALESCE(m.admitted_margin_bps, (SELECT a.margin_bps FROM machine_accruals a WHERE a.machine_id = m.id ORDER BY a.incarnation DESC LIMIT 1)) AS margin_bps,
+${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,
+       (SELECT COALESCE(SUM(e.margin), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_margin,
+       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,` : ""}
+       l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
+       (l.outcome = 'enrolled') AS enrolled,
+       s.by_staff, s.skip_save,
+       (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') AS final_save,
+       h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
+     FROM machines m
+     LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
+     LEFT JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation
+     LEFT JOIN machine_heartbeats h ON h.machine_id = m.id AND h.incarnation = m.incarnation`;
+const SELECT = select(true);
+const STOP_SELECT = select(false);
+
+const ZERO: PriceSplit = { providerCost: 0, margin: 0, total: 0 };
+
+/** Why it stopped, from its launch's terminate reason (and who asked, for a person's stop). */
+export function stopReasonOf(r: Pick<Row, "terminate_reason" | "by_staff">): StopReason | null {
+  if (r.terminate_reason === null) return null;
+  switch (r.terminate_reason) {
+    case "member-stop":
+      return r.by_staff === 1 ? "manager" : "user";
+    case "idle-stop":
+      return "idle";
+    case "max-session":
+      return "maxSession";
+    case "hard-stop":
+      return "budget";
+    case "provider-facts":
+    case "provider-unavailable":
+    case "pod-exited":
+      return "provider";
+    default:
+      return "watchdog";
+  }
+}
+
+/** Whether its launch ever had a session: a container's hard lifetime is set at enroll, a VM's ACTIVE facts once it ran. */
+const hadSession = (r: Pick<Row, "max_end_ms" | "first_active_ms">) => r.max_end_ms !== null || r.first_active_ms !== null;
+
+/**
+ * Why it never started: only for a machine that failed before it enrolled (a pod the provider reported
+ * running, then exited before its agent enrolled, never started).
+ */
+export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason">): StartFailure | null {
+  if (r.state !== "failed" || hadSession(r)) return null;
+  if (r.terminate_reason === "create-deadline") return "createDeadline";
+  if (r.terminate_reason === "pod-exited") return "podExited";
+  return null;
+}
+
+export function machineView(r: Row): Machine {
+  const running = r.state === "running" || r.state === "saving";
+  // (started once it had a session: a pod the provider ran that exited before enrolling never started)
+  const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
+  const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    memberId: r.member_id,
+    allocationId: r.allocation_id,
+    gpuType: r.gpu_type,
+    gpuCount: r.gpu_count,
+    provider: isProviderId(r.provider) ? r.provider : "runpod",
+    dataCenter: r.data_center,
+    // (a rate is already per hour: split it as it is, never through seconds, which could pass the safe range)
+    pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : hourlySplit(r.rate, r.margin_bps),
+    state: r.state,
+    incarnation: r.incarnation,
+    stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
+    // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
+    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
+    startFailure: startFailureOf(r),
+    save: {
+      state: r.save_state ?? "idle",
+      lastSavedAt: r.save_last_ms === null ? null : toIso(r.save_last_ms),
+      progress: r.save_bytes_done === null || r.save_bytes_total === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },
+      error: r.save_error,
+      snapshotId: r.save_snapshot_id,
+    },
+    spent: { providerCost: exactSum(r.spent_provider), margin: exactSum(r.spent_margin), total: exactSum(r.spent_total) },
+    createdAt: toIso(r.created_ms),
+    startedAt: started === null ? null : toIso(started),
+    stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,
+    maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,
+    terminalAvailable: r.state === "running" && r.enrolled === 1,
+    jupyterAvailable: r.state === "running" && r.enrolled === 1,
+    error: null,
+  };
+}
+
+async function rowOf(db: Db, machineId: string): Promise<Row | null> {
+  return (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
+}
+
+async function stopRowOf(db: Db, machineId: string): Promise<StopRow | null> {
+  return (await db.all<StopRow>(`${STOP_SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
+}
+
+/** The caller's active member id in the project, or null. */
+async function memberOf(db: Db, projectId: string, userId: string): Promise<string | null> {
+  const r = await db.all<{ id: string }>(`SELECT id FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, userId]);
+  return r[0]?.id ?? null;
+}
+
+/**
+ * A rate's split: priceSplit's, rounded half-up the same way, but with the margin's product in BigInt, so
+ * any stored rate whose total is a safe integer splits exactly (priceSplit's product can pass the safe range first).
+ */
+export function hourlySplit(rate: number, marginBps: number): PriceSplit {
+  const unit = BigInt(BPS_PER_UNIT);
+  const margin = Number((BigInt(rate) * BigInt(marginBps) * 2n + unit) / (2n * unit));
+  return { providerCost: rate, margin, total: checkedAdd(rate, margin) };
+}
+
+const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, "assistant");
+
+/** The machine, if the caller may see it: their own, or any in the project for staff (others: notFound, as if absent). */
+async function visible(ctx: Ctx): Promise<StopRow> {
+  const { db } = ctx.deps;
+  const r = await stopRowOf(db, ctx.params.machineId as string);
+  if (!r || r.state === "deleted") throw new HttpError("notFound", "no such machine");
+  if (!isStaff(ctx) && r.member_id !== (await memberOf(db, r.project_id, ctx.userId as string))) throw new HttpError("notFound", "no such machine");
+  return r;
+}
+
+function saveFlag(ctx: Ctx): boolean {
+  const s = ctx.body.save;
+  if (s === undefined) return true;
+  if (typeof s !== "boolean") throw new HttpError("badRequest", "save must be true or false");
+  if (!s && !projectRoleAtLeast(ctx.projectRole as ProjectRole, "manager")) throw new HttpError("forbidden", "only a manager may stop a machine without its final save");
+  return s;
+}
+
+/**
+ * Stop one machine (its current incarnation). True if this call asked for the stop (a mark, or a
+ * start that never launched failed); false if it was already ending or ended (nothing written).
+ */
+export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+  if (!LIVE.includes(r.state) || r.outcome === "terminate" || r.outcome === "terminated") return false;
+  if (r.outcome === null) {
+    // admitted, but no launch intent yet: it never launches (its liability is released), only while
+    // there's still no intent; one recorded meanwhile is stopped as a launch, re-read
+    // (a machine running or saving with no launch row predates launches: like a VM, it can't be stopped here)
+    if (r.state === "running" || r.state === "saving") throw new HttpError("invalidState", "this machine can't be stopped here yet");
+    if (r.state !== "starting") return false;
+    // (nor one starting that's already accruing with no launch row: it predates launches too, and failing
+    // it would leave its accrual open)
+    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [r.id])).length > 0) {
+      throw new HttpError("invalidState", "this machine can't be stopped here yet");
+    }
+    const abandoned = await db.run(
+      `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'starting'
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = ? AND l.incarnation = ?)
+         AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = ? AND a.end_ms IS NULL)`,
+      [r.id, r.incarnation, r.id, r.incarnation, r.id],
+    );
+    if (abandoned.changes === 1) return true;
+    const now = await stopRowOf(db, r.id);
+    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
+  }
+  if (r.launch_mode !== "container") throw new HttpError("invalidState", "this machine can't be stopped here yet");
+  // (the default, an enrolled machine running: it saves first. It moves to saving, its agent gets a
+  // stop-after-save, and the stop is recorded, in one guarded batch; the launch is marked to end when the
+  // agent reports the save, or at the final-save deadline: commands.ts)
+  if (!skipSave && r.state === "running" && r.outcome === "enrolled") {
+    try {
+      await db.batch([
+        stmt(
+          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running'
+             AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled')`,
+          r.id, r.incarnation, r.id, r.incarnation,
+        ),
+        stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
+        stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, ?, 'stop-after-save', ?)`, newId("command"), r.id, r.incarnation, nowMs),
+        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, 0, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs),
+      ]);
+      return true;
+    } catch (e) {
+      // (it moved on first: another stop, or a mark; answered as it is)
+      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
+      throw e;
+    }
+  }
+  // (already saving before its stop: the stop is in hand, unless this one skips the save, which cuts it
+  // short at once: the launch marked, the machine stopping, its final credential refused from then on
+  // (it needs the machine saving). The stop-after-save stays open, so the view says the save is incomplete.)
+  if (r.state === "saving") {
+    if (!skipSave) return false;
+    await db.batch(endSavingStmts(r.id, r.incarnation, nowMs));
+    return true;
+  }
+  // (the mark holds only while the machine is in the state read: one that moved on meanwhile, enrolled (now
+  // running) or a member's stop (now saving), is stopped as it now is, re-read; a mark that came first ends it already)
+  try {
+    await db.batch([
+      stmt(
+        `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
+        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
+      ),
+      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
+      stopMachineStmt(r.id, r.incarnation),
+      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),
+    ]);
+    return true;
+  } catch (e) {
+    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    const now = await stopRowOf(db, r.id);
+    return now !== null && now.incarnation === r.incarnation && now.state !== r.state
+      ? stopOne(db, now, nowMs, byStaff, skipSave)
+      : false;
+  }
+}
+
+const CURSOR = /^mch_[0-9a-z]{20}$/;
+
+export const MACHINE_HANDLERS: Handlers = {
+  async listMachines(ctx: Ctx) {
+    const { db } = ctx.deps;
+    const projectId = ctx.params.projectId as string;
+    const all = ctx.query.get("all");
+    if (all !== null && all !== "1") throw new HttpError("badRequest", "all must be 1");
+    if (all === "1" && !isStaff(ctx)) throw new HttpError("forbidden", "only staff may list every machine");
+    const cursor = ctx.query.get("cursor");
+    if (cursor !== null && !CURSOR.test(cursor)) throw new HttpError("badRequest", "bad cursor");
+    const mine = all === "1" ? null : await memberOf(db, projectId, ctx.userId as string);
+    if (all !== "1" && mine === null) return json(200, { items: [], next: null });
+    // (the page's machines with their ledger sums; whether there's a next page by id alone, so a machine
+    // past the page never fails this one)
+    const where = `m.project_id = ? AND m.state <> 'deleted'${mine === null ? "" : " AND m.member_id = ?"} AND m.id > ?`;
+    const by = (after: string) => (mine === null ? [projectId, after] : [projectId, mine, after]);
+    const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? ""), MACHINES_PAGE_SIZE]);
+    const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;
+    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });
+  },
+
+  async getMachine(ctx: Ctx) {
+    const r = await visible(ctx);
+    const full = await rowOf(ctx.deps.db, r.id);
+    if (!full) throw new HttpError("notFound", "no such machine");
+    return json(200, machineView(full));
+  },
+
+  async saveMachine(ctx: Ctx) {
+    const { db, now } = ctx.deps;
+    // (visibility first, as for a stop: a machine the caller can't see is notFound, whatever the body)
+    const r = await visible(ctx);
+    const body = parseSaveMachineRequest(ctx.body);
+    if (!body) throw new HttpError("badRequest", "the body is {} or { name }, a snapshot name");
+    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
+    return json(200, machineView((await rowOf(db, r.id))!));
+  },
+
+  async stopMachine(ctx: Ctx) {
+    const { db, now } = ctx.deps;
+    // (visibility first: a machine the caller can't see is notFound, whatever the body asks)
+    const r = await visible(ctx);
+    const skip = !saveFlag(ctx);
+    await stopOne(db, r, now(), isStaff(ctx), skip);
+    return json(200, machineView((await rowOf(db, r.id))!));
+  },
+
+  async stopAllMachines(ctx: Ctx) {
+    const { db, now } = ctx.deps;
+    const skip = !saveFlag(ctx);
+    const projectId = ctx.params.projectId as string;
+    // (only the live machines a stop can mark, so the rest never fill a batch: a start with no launch yet,
+    // or a container launch in a markable outcome; VMs, and a machine admitted before launches existed that
+    // is past starting, are left out, and so is one already saving before its stop unless this skips the save)
+    const rows = await db.all<StopRow>(
+      `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')))
+         AND (m.state <> 'saving' OR ? = 1) ORDER BY m.id LIMIT ?`,
+      [projectId, skip ? 1 : 0, STOP_ALL_BATCH],
+    );
+    const stopping: string[] = [];
+    const t = now();
+    for (const r of rows) {
+      if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);
+    }
+    return json(200, { stopping });
+  },
+};

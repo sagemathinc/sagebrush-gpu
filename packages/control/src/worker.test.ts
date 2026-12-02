@@ -10,7 +10,8 @@ import { RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv } from "./app.ts";
 import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
-import { CONTAINER_PENDING_SELECT, backgroundFailureLine, containerDeps, createWorker, guardedWaitUntil } from "./worker.ts";
+import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil } from "./worker.ts";
+import type { ContainerProvider } from "./container.ts";
 import { PRUNE_BATCH } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
 
@@ -250,6 +251,19 @@ const RELEASE = {
   SBGPU_AGENT_URL: "https://cdn.example.com/agent/sbgpu-agent.tar.gz",
   SBGPU_AGENT_SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 };
+
+test("cleanupDepsFrom asks its provider source once, and keeps the release's image and launcher on that provider", () => {
+  const full = configFromEnv({ ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod" });
+  const provider = {} as ContainerProvider;
+  let asked = 0;
+  // (usable the first time, then not: a second ask would lose the launch deps)
+  const d = cleanupDepsFrom(full, () => (asked++ === 0 ? { provider } : { unusable: "gone" }));
+  assert.equal(asked, 1);
+  assert.ok("deps" in d);
+  assert.equal(d.deps.provider, provider);
+  assert.equal(d.deps.expect.image, RELEASE.SBGPU_CONTAINER_IMAGE);
+  assert.ok(d.deps.expect.launcher.length > 0);
+});
 
 test("containerDeps: off by default; on but unusable without the installation or the key; usable: our RunPod adapter, the release's image and launcher", () => {
   assert.deepEqual(containerDeps(configFromEnv(BASE_VARS), "k", fetch), { off: true });

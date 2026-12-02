@@ -1512,8 +1512,8 @@
  },
  {
   "file": "src/objects.ts",
-  "old": "export const START_FAILURES = [\"createDeadline\", \"podExited\"] as const;",
-  "new": "export const START_FAILURES = [\"createDeadline\"] as const;"
+  "old": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"providerRefused\", \"setupFailed\"] as const;",
+  "new": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"providerRefused\"] as const;"
  },
  {
   "file": "src/objects.ts",
@@ -1531,30 +1531,6 @@
   "old": "\"key-file\", \"ssh-access\", \"other\"] as const;",
   "new": "\"key-file\", \"other\"] as const;",
   "note": "abort reasons: ssh-access dropped"
- },
- {
-  "file": "src/objects.ts",
-  "old": "export const AGENT_PROVISION_HANDOFFS = 3;",
-  "new": "export const AGENT_PROVISION_HANDOFFS = 4;",
-  "note": "provision: a fourth handoff"
- },
- {
-  "file": "src/objects.ts",
-  "old": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\", \"token-used\"] as const;",
-  "new": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\"] as const;",
-  "note": "provision: token-used not a failure outcome"
- },
- {
-  "file": "src/objects.ts",
-  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
-  "new": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,128}$/;",
-  "note": "provision: a 129-byte remote id"
- },
- {
-  "file": "src/objects.ts",
-  "old": "export const PROVISION_TOKEN_MAX_BYTES = 4096;",
-  "new": "export const PROVISION_TOKEN_MAX_BYTES = 4097;",
-  "note": "provision: the token cap"
  },
  {
   "file": "src/objects.ts",
@@ -1603,6 +1579,401 @@
   "old": "  \"maxGpusPerTeam\",\n  \"idleStopMinutes\",",
   "new": "  \"idleStopMinutes\",",
   "note": "team GPU cap an unknown field"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"providerRefused\", \"setupFailed\"] as const;",
+  "new": "export const START_FAILURES = [\"createDeadline\", \"podExited\", \"setupFailed\"] as const;"
+ },
+ {
+  "file": "src/authz.ts",
+  "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
+  "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
+  "note": "G04: a manager manages managers"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"put\"] as const),",
+  "note": "a restore can write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as never),",
+  "note": "a save can delete"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n});",
+  "note": "a final save can't write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "save: Object.freeze([\"running\"] as const),\n  final",
+  "new": "save: Object.freeze([\"running\", \"saving\"] as const),\n  final",
+  "note": "a periodic save while saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "final: Object.freeze([\"saving\"] as const),\n});",
+  "new": "final: Object.freeze([\"running\", \"saving\"] as const),\n});",
+  "note": "a final save's credential while running"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"running\"] as const),\n  save",
+  "new": "restore: Object.freeze([\"running\", \"saving\"] as const),\n  save",
+  "note": "a restore while saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_CREDENTIAL_TTL_MS = 15 * 60_000;",
+  "new": "export const STORAGE_CREDENTIAL_TTL_MS = 60 * 60_000;",
+  "note": "a 1 h ordinary lifetime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_FINAL_TTL_MAX_MS = 60 * 60_000;",
+  "new": "export const STORAGE_FINAL_TTL_MAX_MS = 120 * 60_000;",
+  "note": "the final save's cap doubled"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (own.length !== 2) return false;",
+  "new": "  if (own.length > 3) return false;",
+  "note": "extra request fields accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "&& x.incarnation >= 1",
+  "new": "&& x.incarnation >= 0",
+  "note": "incarnation 0 accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "Number.isSafeInteger(x.incarnation)",
+  "new": "Number.isFinite(x.incarnation)",
+  "note": "a fractional or unsafe incarnation accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "(STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);",
+  "new": "typeof x.purpose === \"string\";",
+  "note": "any purpose accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `p/${projectId}/m/${memberId}/`;",
+  "new": "return `p/${projectId}/m/${memberId}`;",
+  "note": "the prefix without its trailing /"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if (!isId(\"project\", projectId) || !isId(\"member\", memberId))",
+  "new": "if (!isId(\"project\", projectId))",
+  "note": "a prefix for any member string"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\/$/;",
+  "new": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\//;",
+  "note": "a prefix with more after it accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
+  "new": "  return true;",
+  "note": "the prefix's ids not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const SHA256 = /^[0-9a-f]{64}$/;",
+  "new": "const SHA256 = /^[0-9a-f]{64}/;",
+  "note": "a blob name with more after the hash"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (typeof sha256 !== \"string\" || !SHA256.test(sha256)) throw",
+  "new": "  if (false) throw",
+  "note": "any blob name"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isStoragePrefix(prefix)) throw",
+  "new": "  if (false) throw",
+  "note": "keys under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isId(\"snapshot\", snapshotId)) throw",
+  "new": "  if (false) throw",
+  "note": "any manifest name"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentStorageCredentials: { method: \"POST\", path: \"/v1/agent/storage-credentials\", access: { auth: \"agent\" },",
+  "new": "  agentStorageCredentials: { method: \"POST\", path: \"/v1/agent/storage-credentials\", access: { auth: \"public\" },",
+  "note": "the storage credentials route public"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "path: \"/v1/agent/storage-credentials\", access",
+  "new": "path: \"/v1/agent/storage-credential\", access",
+  "note": "the storage credentials route's path"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "note": "a restore can list"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}b/${sha256}`;",
+  "new": "return `${prefix}b/${sha256}`;",
+  "note": "blobKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}s/${snapshotId}.json`;",
+  "new": "return `${prefix}s/${snapshotId}.json`;",
+  "note": "manifestKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `${under(prefix)}HEAD`;",
+  "new": "return `${prefix}HEAD`;",
+  "note": "headKey under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (typeof sha256 !== \"string\" || !SHA256.test(sha256)) throw",
+  "new": "  if (!SHA256.test(sha256)) throw",
+  "note": "a blob name that isn't a string, coerced"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "  save: ([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "note": "an unfrozen table entry: save: Object.freeze([\"get\", \"h"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "new": "  final: ([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
+  "note": "an unfrozen table entry: final: Object.freeze([\"get\", \""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  restore: Object.freeze([\"running\"] as const),",
+  "new": "  restore: ([\"running\"] as const),",
+  "note": "an unfrozen table entry: restore: Object.freeze([\"runni"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"running\"] as const),",
+  "new": "  save: ([\"running\"] as const),",
+  "note": "an unfrozen table entry: save: Object.freeze([\"running\""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"saving\"] as const),",
+  "new": "  final: ([\"saving\"] as const),",
+  "note": "an unfrozen table entry: final: Object.freeze([\"saving\""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  restore: Object.freeze([\"get\", \"head\"] as const),",
+  "new": "  restore: ([\"get\", \"head\"] as const),",
+  "note": "an unfrozen table entry: restore: Object.freeze([\"get\","
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const own = Reflect.ownKeys(x);",
+  "new": "const own = Object.keys(x);",
+  "note": "a hidden extra key accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
+  "new": "  return isId(\"project\", project);",
+  "note": "a prefix's member id not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_PURPOSES = Object.freeze([\"restore\", \"save\", \"final\"] as const);",
+  "new": "export const STORAGE_PURPOSES = [\"restore\", \"save\", \"final\"] as const;",
+  "note": "the purposes can grow at runtime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_ACTIONS = Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const);",
+  "new": "export const STORAGE_ACTIONS = [\"get\", \"head\", \"list\", \"put\"] as const;",
+  "note": "the actions can grow at runtime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const SHA256 = /^[0-9a-f]{64}$/;",
+  "new": "const SHA256 = /^[a-f]{64}$/;",
+  "note": "a digest's digits refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const own = Reflect.ownKeys(x);",
+  "new": "const own = Object.getOwnPropertyNames(x);",
+  "note": "a symbol key accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return d !== undefined && d.enumerable === true && \"value\" in d;",
+  "new": "return d !== undefined && d.enumerable === true;",
+  "note": "an accessor's value taken"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_",
+  "new": "const PREFIX = /p\\/prj_",
+  "note": "a prefix unanchored at its start"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "d.enumerable === true && ",
+  "new": "",
+  "note": "a hidden expected field taken"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return d !== undefined && d.enumerable",
+  "new": "return d!.enumerable",
+  "note": "a missing field's descriptor read (throws)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/",
+  "new": "const PREFIX = /^p\\/prj_[0-9]{20}\\/",
+  "note": "a project id with letters refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "\\/m\\/mbr_[0-9a-z]{20}\\/$/",
+  "new": "\\/m\\/mbr_[0-9]{20}\\/$/",
+  "note": "a member id with letters refused"
+ },
+ {
+  "file": "src/index.ts",
+  "old": "export * from \"./storage.ts\";\n",
+  "new": "",
+  "note": "the storage contract not exported"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isPlainObject(x)) return false;\n  // (two own keys",
+  "new": "  if (!isPlainObject(x)) return false;\n  void (x as Record<string, unknown>).purpose;\n  // (two own keys",
+  "note": "a field read before its descriptor is checked"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "    if (FORMULA_START.has(text.charAt(0)) || FORMULA_START.has(first)) text = \"'\" + text;",
+  "new": "    if (FORMULA_START.has(text.charAt(0))) text = \"'\" + text;",
+  "note": "a formula after leading spaces not neutralised"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "return `${micros < 0 ? \"-\" : \"\"}${whole}",
+  "new": "return `${whole}",
+  "note": "usdDecimal drops the sign"
+ },
+ {
+  "file": "src/money.ts",
+  "old": ".padStart(6, \"0\").replace(/0+$/, \"\")",
+  "new": ".padStart(6, \"0\")",
+  "note": "usdDecimal keeps trailing zeros"
+ },
+ {
+  "file": "src/money.ts",
+  "old": ".padStart(6, \"0\").replace(/0+$/, \"\")",
+  "new": ".padStart(5, \"0\").replace(/0+$/, \"\")",
+  "note": "usdDecimal pads too little"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  if (!isMicros(micros)) throw new RangeError(`not micros: ${micros}`);\n  const abs = Math.abs(micros);",
+  "new": "  const abs = Math.abs(micros);",
+  "note": "usdDecimal takes a non-integer"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "!/^-?(0|[1-9][0-9]*)$/.test(text) || ",
+  "new": "",
+  "note": "exactSum takes any string"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  if (n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER)) throw",
+  "new": "  if (n > BigInt(Number.MAX_SAFE_INTEGER)) throw",
+  "note": "exactSum takes a sum below the safe range"
+ },
+ {
+  "file": "src/money.ts",
+  "old": "  if (n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER)) throw",
+  "new": "  if (n < -BigInt(Number.MAX_SAFE_INTEGER)) throw",
+  "note": "exactSum takes a sum above the safe range"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "  if (typeof text !== \"string\" || !DECIMAL.test(text)) throw new RangeError(`not a canonical decimal: ${String(text)}`);\n  return { decimal: text };",
+  "new": "  return { decimal: text };",
+  "note": "csvDecimal takes any text"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "    if (typeof value.decimal !== \"string\" || !DECIMAL.test(value.decimal)) throw new RangeError(`not a canonical decimal: ${String(value.decimal)}`);\n",
+  "new": "",
+  "note": "a hand-made decimal written unchecked"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "const DECIMAL = /^-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
+  "new": "const DECIMAL = /^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$/;",
+  "note": "a fraction's trailing zero taken"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "const DECIMAL = /^-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
+  "new": "const DECIMAL = /^-?[0-9]+(\\.[0-9]*[1-9])?$/;",
+  "note": "leading zeros taken"
+ },
+ {
+  "file": "src/csv.ts",
+  "old": "const DECIMAL = /^-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
+  "new": "const DECIMAL = /-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$/;",
+  "note": "the decimal unanchored at the start"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const AGENT_PROVISION_HANDOFFS = 3;",
+  "new": "export const AGENT_PROVISION_HANDOFFS = 4;",
+  "note": "provision: a fourth handoff"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\", \"token-used\"] as const;",
+  "new": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\"] as const;",
+  "note": "provision: token-used not a failure outcome"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,128}$/;",
+  "note": "provision: a 129-byte remote id"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const PROVISION_TOKEN_MAX_BYTES = 4096;",
+  "new": "export const PROVISION_TOKEN_MAX_BYTES = 4097;",
+  "note": "provision: the token cap"
  },
  {
   "file": "src/objects.ts",
@@ -1699,12 +2070,6 @@
   "old": "  if (o.kind !== \"token\" || keys !== \"handoff,kind,token\") return null;",
   "new": "  if (o.kind !== \"token\") return null;",
   "note": "provision: a token answer with missing or extra keys"
- },
- {
-  "file": "src/authz.ts",
-  "old": "  return PROJECT_ROLES.filter((r) => mayManage(actor, r));",
-  "new": "  return PROJECT_ROLES.filter((r) => r !== \"owner\" || actor === \"owner\");",
-  "note": "G04: a manager manages managers"
  },
  {
   "file": "src/objects.ts",

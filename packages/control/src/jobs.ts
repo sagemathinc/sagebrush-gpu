@@ -7,6 +7,7 @@ import { runHeartbeatWatchdog } from "./heartbeat.ts";
 import { runContainerLifetime } from "./container.ts";
 import { runContainerHardStop } from "./hard-stop.ts";
 import { failStaleStarts } from "./start.ts";
+import { runSaveDeadlines } from "./commands.ts";
 
 export type { JobEnv };
 
@@ -58,4 +59,7 @@ export const containerHardStop: ScheduledJob = { name: "accrual and container ha
 /** Admitted starts whose launch intent never came (start.ts): failed after their grace, releasing their liability. */
 export const staleStarts: ScheduledJob = { name: "stale starts", run: ({ db, now }) => failStaleStarts(db, now) };
 
-export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
+/** Machines saving before their stop past the final-save deadline (commands.ts): their launch marked to end, the save failed (deadline). */
+export const saveDeadlines: ScheduledJob = { name: "final-save deadlines", run: ({ db, now }) => runSaveDeadlines(db, now) };
+
+export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
