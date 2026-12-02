@@ -2624,7 +2624,7 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (facts === \"unavailable\") throw REFUSED();",
+  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
   "new": "    if (facts === \"unavailable\") return definitiveFailure(ctx, r, \"provider-facts\", null);",
   "note": "unavailable made definitive"
  },
@@ -5256,6 +5256,36 @@
   "old": "  stmts.push(stopMachineStmt(r.machine_id, r.incarnation));\n",
   "new": "",
   "note": "a container enroll refusal leaves the machine running"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();\n",
+  "new": "",
+  "note": "a pod not running yet is refused (403), not notReady"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
+  "new": "  if (seen === \"pending\" || seen === \"unavailable\" || seen === \"gone\") throw NOT_READY();",
+  "note": "a launch gone mid-enroll answered notReady (retried forever)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") throw NOT_READY();",
+  "new": "  if (seen === \"pending\") throw NOT_READY();",
+  "note": "a provider unavailable at enroll refused, not notReady"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (facts === \"unavailable\") throw NOT_READY();",
+  "new": "    if (facts === \"unavailable\") throw REFUSED();",
+  "note": "VM mode: the provider unavailable refused, not notReady"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
+  "new": "{}",
+  "note": "notReady without Retry-After"
  },
  {
   "file": "src/heartbeat.ts",
@@ -9182,6 +9212,12 @@
   "note": "a launch ended before enroll leaves its machine starting"
  },
  {
+  "file": "src/container.ts",
+  "old": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"gone\";",
+  "new": "(r.outcome !== \"creating\" && r.outcome !== \"issued\")) return \"unavailable\";",
+  "note": "a launch gone read as the provider unavailable"
+ },
+ {
   "file": "migrations/PROD-CHECKLIST.md",
   "old": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:') OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
   "new": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
@@ -10320,6 +10356,12 @@
   "old": "...MACHINE_HANDLERS, ...SPEND_HANDLERS,",
   "new": "...MACHINE_HANDLERS,",
   "note": "spend handlers not wired"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "errorBody(e.code, e.message), e.headers);",
+  "new": "errorBody(e.code, e.message));",
+  "note": "an error's headers dropped"
  },
  {
   "file": "src/spend.ts",

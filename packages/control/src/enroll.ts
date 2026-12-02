@@ -1,8 +1,12 @@
 // Enroll: a machine's boot token, exchanged once for its first agent token. VM mode (design r3,
 // SEC clear): the token was issued at the announce. Container mode (the container-launch design
 // r2.1, step 5, SEC clear): the token was made at the intent, and its window opens when control
-// first sees the pod running. Every request ends one of three ways:
+// first sees the pod running. Every request ends one of four ways:
 // - refused: one fixed 403, and nothing changes (the token stays usable while it's valid);
+// - not ready: 503 notReady with Retry-After, only once every check up to the fresh provider read
+//   has passed and that read doesn't show the machine running yet, or is unavailable. Nothing
+//   changes; the agent retries (#165). It tells nothing to anyone without the token, the pod's id
+//   and the pinned agent;
 // - a definitive failure: one batch first uses the token and marks the launch to terminate
 //   (a second use of a real token, a failing gate report, provider facts that disagree, a
 //   signing failure after the commit), and only then is the provider called. Still the 403;
@@ -13,7 +17,7 @@
 // the eradication report in place of the gate's, and its fresh read comes before the window: a
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
-import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
@@ -30,6 +34,7 @@ const AGENT_TOKEN_TTL_S = 3600;
 type EnrollFailure = "second-enroll" | "gate-failed" | "provider-facts" | "sign-failed" | "eradication-failed";
 
 const REFUSED = () => new HttpError("forbidden", "refused");
+const NOT_READY = () => new HttpError("notReady", "not running yet: retry", { "retry-after": String(ENROLL_RETRY_AFTER_SECONDS) });
 
 const PRINTABLE = /^[\x21-\x7e]{1,64}$/;
 const HOSTNAME = /^[A-Za-z0-9.-]{1,253}$/;
@@ -195,7 +200,7 @@ export const ENROLL_HANDLERS: Handlers = {
     // 5. a fresh provider read: unavailable is retryable (token untouched); a disagreeing answer is definitive
     const vm = deps.vm;
     const facts = vm ? await withDeadline<InstanceFacts>(() => vm.instanceFacts(providerMachineId), "unavailable") : "unavailable";
-    if (facts === "unavailable") throw REFUSED();
+    if (facts === "unavailable") throw NOT_READY();
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
@@ -390,9 +395,10 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   if (!req.eradicated) return containerFailure(ctx, env, r, "eradication-failed");
   // 5. a fresh provider read, verified (the pod, its image, launcher, env names and settings),
   // which records first running (the token's window) if it is the earliest seen. Not running
-  // yet, or unavailable, is retryable (the token untouched); a pod that disagrees or exited was
-  // ended by the read (its token revoked first)
+  // yet, or unavailable, is notReady (the token untouched); a pod that disagrees or exited was
+  // ended by the read (its token revoked first), and a launch gone meanwhile is refused
   const seen = await observeContainer(env, r.machine_id, r.incarnation);
+  if (seen === "pending" || seen === "unavailable") throw NOT_READY();
   if (seen !== "running") throw REFUSED();
   // 6. the window and the state again, as the read left them (the token used meanwhile is a second use)
   const t = await read();

@@ -519,6 +519,12 @@ export type AgentMode = (typeof AGENT_MODES)[number];
  * The machine asserts no provider: control knows it from the boot token's record (the
  * launch bound it), and the launcher can't know it.
  */
+/**
+ * The Retry-After (seconds) control sends with an enroll's notReady. Every other refusal is the one
+ * fixed 403 (forbidden), which is final for that boot token.
+ */
+export const ENROLL_RETRY_AFTER_SECONDS = 5;
+
 export interface AgentEnrollRequest {
   bootToken: string;
   agentVersion: string;

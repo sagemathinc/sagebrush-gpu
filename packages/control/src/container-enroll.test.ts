@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY, isId, newId, verifyToken, type Key } from "@sbgpu/api";
+import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isId, newId, verifyToken, type Key } from "@sbgpu/api";
 import { ProviderError, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 /** A pod name as control builds it here (installation "test", incarnation 1); anything else is kept as given (a name that is not ours). */
@@ -182,7 +182,7 @@ async function enroll(b: unknown) {
   const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }));
   const out = (await res.json()) as Record<string, unknown>;
   await Promise.all(w.pending.splice(0));
-  return { status: res.status, out };
+  return { status: res.status, out, retryAfter: res.headers.get("retry-after") };
 }
 
 async function state(machineId: string) {
@@ -239,7 +239,7 @@ test("enrolled: a window already open (the launch loop saw the pod first) is kep
 
 // ================================================================ refused: nothing changes
 
-test("refused, nothing changed: the window over, the pod not running yet, the provider unavailable, no adapter wired, no signer", async () => {
+test("refused (403) or not ready (503 notReady, Retry-After), nothing changed: the window over; the pod not running yet, the provider unavailable; no adapter wired, no signer", async () => {
   {
     const l = await launched();
     w.clock.t = T0 + 1000;
@@ -251,14 +251,16 @@ test("refused, nothing changed: the window over, the pod not running yet, the pr
   }
   {
     const l = await launched({ running: false });
-    assert.equal((await enroll(body(l))).status, 403);
+    const r = await enroll(body(l));
+    assert.deepEqual([r.status, (r.out.error as { code: string }).code, r.retryAfter], [503, "notReady", String(ENROLL_RETRY_AFTER_SECONDS)]);
     await untouched(l, "creating", "not running yet");
     assert.equal((await state(l.machineId)).token.issued_ms, null, "still pending");
   }
   {
     const l = await launched();
     rp.statusFails = true;
-    assert.equal((await enroll(body(l))).status, 403);
+    const r = await enroll(body(l));
+    assert.deepEqual([r.status, (r.out.error as { code: string }).code, r.retryAfter], [503, "notReady", String(ENROLL_RETRY_AFTER_SECONDS)]);
     rp.statusFails = false;
     await untouched(l, "creating", "provider down");
   }
@@ -281,7 +283,7 @@ test("refused, nothing changed: the window over, the pod not running yet, the pr
   }
 });
 
-test("refused, nothing changed: a window already open, but enroll's own read finds the provider unavailable or the pod not running", async () => {
+test("not ready, nothing changed: a window already open, but enroll's own read finds the provider unavailable or the pod not running; then it enrolls", async () => {
   const { observeContainer } = await import("./container.ts");
   for (const fault of ["unavailable", "not running"] as const) {
     w.clock.t = T0;
@@ -292,7 +294,7 @@ test("refused, nothing changed: a window already open, but enroll's own read fin
     w.clock.t = T0 + 2000;
     if (fault === "unavailable") rp.statusFails = true;
     else rp.override = { state: "provisioning" };
-    assert.equal((await enroll(body(l))).status, 403, fault);
+    assert.deepEqual([(await enroll(body(l))).status, (await enroll(body(l))).retryAfter], [503, String(ENROLL_RETRY_AFTER_SECONDS)], fault);
     rp.statusFails = false;
     rp.override = {};
     // (no enroll from the earlier facts: the read at enroll must itself show the pod running)
@@ -300,6 +302,26 @@ test("refused, nothing changed: a window already open, but enroll's own read fin
     assert.equal(await observeContainer(env(), l.machineId, 1), "running");
     assert.equal((await enroll(body(l))).status, 200, `${fault}: then enrolls once the read shows it running`);
   }
+});
+
+test("refused, not notReady: a launch marked to end between enroll's checks and its provider read", async () => {
+  const l = await launched({ running: false });
+  const real = w.deps.db;
+  let marked = false;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (!marked && sql.startsWith("SELECT machine_id, incarnation, provider_machine_id, watchdog_version, outcome, created_ms FROM launches")) {
+      marked = true;
+      await real.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, [T0, l.machineId]);
+    }
+    return real.all<T>(sql, p);
+  } };
+  try {
+    const r = await enroll(body(l));
+    assert.deepEqual([r.status, r.retryAfter], [403, null]);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.ok(marked, "the read happened");
 });
 
 test("refused, nothing changed: an unknown token, another pod's id, another agent, a machine not starting", async () => {

@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { VM_GATE_WORDS, newId, verifyToken, type Key } from "@sbgpu/api";
+import { ENROLL_RETRY_AFTER_SECONDS, VM_GATE_WORDS, newId, verifyToken, type Key } from "@sbgpu/api";
 import type { Db } from "./db.ts";
 import { stmt } from "./db.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
@@ -111,7 +111,7 @@ async function enroll(b: unknown) {
   const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }));
   const out = await res.json();
   await Promise.all(w.pending.splice(0));
-  return { status: res.status, out: out as Record<string, unknown> };
+  return { status: res.status, out: out as Record<string, unknown>, retryAfter: res.headers.get("retry-after") };
 }
 
 async function state(machineId: string) {
@@ -130,9 +130,16 @@ async function noUsedTokenOnIssued() {
   assert.deepEqual(bad, []);
 }
 
-const refusedUnchanged = async (machineId: string, before: Awaited<ReturnType<typeof state>>, r: { status: number; out: Record<string, unknown> }) => {
+const refusedUnchanged = async (machineId: string, before: Awaited<ReturnType<typeof state>>, r: { status: number; out: Record<string, unknown>; retryAfter: string | null }) => {
   assert.equal(r.status, 403);
   assert.deepEqual(r.out, { error: { code: "forbidden", message: "refused" } });
+  assert.equal(r.retryAfter, null);
+  assert.deepEqual(await state(machineId), before);
+};
+
+/** 503 notReady with Retry-After (#165): every check passed, the provider's facts unavailable; nothing changes. */
+const notReadyUnchanged = async (machineId: string, before: Awaited<ReturnType<typeof state>>, r: { status: number; out: Record<string, unknown>; retryAfter: string | null }) => {
+  assert.deepEqual([r.status, (r.out.error as { code: string }).code, r.retryAfter], [503, "notReady", String(ENROLL_RETRY_AFTER_SECONDS)]);
   assert.deepEqual(await state(machineId), before);
 };
 
@@ -297,14 +304,14 @@ test("refused, nothing changes: past the token's window, or the launch or machin
   await assert.rejects(w.db.batch([stmt(`UPDATE boot_tokens SET provider_machine_id = 'vm-elsewhere' WHERE machine_id = ?`, m.machineId)]), /FOREIGN KEY/);
 });
 
-test("refused, token untouched: the provider unavailable (no answer, an error, past the deadline); then a retry within the window enrolls", async () => {
+test("not ready, token untouched: the provider unavailable (no answer, an error, past the deadline); then a retry within the window enrolls", async () => {
   const l = await issued();
   const before = await state(l.machineId);
   vm.facts.delete(l.pid); // ("unavailable")
-  await refusedUnchanged(l.machineId, before, await enroll(body(l)));
+  await notReadyUnchanged(l.machineId, before, await enroll(body(l)));
   vm.facts.set(l.pid, { state: "active", ipv4: IP, exclusive: true });
   vm.throwFacts = true;
-  await refusedUnchanged(l.machineId, before, await enroll(body(l)));
+  await notReadyUnchanged(l.machineId, before, await enroll(body(l)));
   vm.throwFacts = false;
   assert.deepEqual([w.alerts, vm.terminated], [[], []]);
   assert.equal((await enroll(body(l))).status, 200);

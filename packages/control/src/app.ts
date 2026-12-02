@@ -187,7 +187,7 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const ROUTE_BODY_CAPS: Partial<Record<EndpointName, number>> = { agentAnnounce: ANNOUNCE_MAX_BODY_BYTES, agentEnroll: ENROLL_MAX_BODY_BYTES, agentHeartbeat: HEARTBEAT_MAX_BODY_BYTES, agentSaveStatus: SAVE_STATUS_MAX_BODY_BYTES, verifyCredentialAssurance: ASSURANCE_MAX_BODY_BYTES, putCredential: PUT_MAX_BODY_BYTES };
 
 function fail(e: HttpError): Response {
-  return json(ERROR_STATUS[e.code], errorBody(e.code, e.message));
+  return json(ERROR_STATUS[e.code], errorBody(e.code, e.message), e.headers);
 }
 
 

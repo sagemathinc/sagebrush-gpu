@@ -546,10 +546,11 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  * only env name, no ports and no other settings). Running and verified records first running at
  * control time after the read. A pod that exited, or doesn't match, ends the launch.
  */
-export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended"> {
+export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended" | "gone"> {
   const r = await containerRow(env.db, machineId, incarnation);
   const p = env.provider;
-  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "unavailable";
+  // (no launch left to observe: not this incarnation's, past issued, or no pod id or adapter)
+  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "gone";
   const id = r.provider_machine_id;
   const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
   if (s === "unavailable") return "unavailable";

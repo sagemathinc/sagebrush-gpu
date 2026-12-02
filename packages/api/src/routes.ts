@@ -303,7 +303,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
     access: { auth: "public" },
     note: "VM mode: authenticated by the launch nonce, the edge's client IPv4 and the boot script's hash; one attempt (a second terminates); every refusal is one fixed 403",
   },
-  agentEnroll: { method: "POST", path: "/v1/agent/enroll", access: { auth: "public" }, note: "authenticated by the boot token in the body (bootExchange); a second use is refused (tokenReused), alerted and terminates the machine" },
+  agentEnroll: { method: "POST", path: "/v1/agent/enroll", access: { auth: "public" }, note: "authenticated by the boot token in the body (bootExchange); a second use is refused (tokenReused), alerted and terminates the machine; 503 notReady with Retry-After when every check passed but the provider doesn't show the machine running yet (retry), any other refusal 403 (final)" },
   agentHeartbeat: { method: "POST", path: "/v1/agent/heartbeat", access: { auth: "agent" } },
   agentWorkspaceToken: { method: "POST", path: "/v1/agent/workspace-token", access: { auth: "agent" } },
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
