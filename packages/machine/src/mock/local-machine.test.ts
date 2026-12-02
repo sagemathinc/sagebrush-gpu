@@ -53,7 +53,7 @@ test("a created pod enrolls and heartbeats; terminating it ends the process", { 
     assert.equal(enroll.body.agentSha256, PIN);
     assert.equal(enroll.body.providerMachineId, "pod-local-1");
     assert.equal(enroll.body.mode, "container");
-    assert.deepEqual(machines.running(), ["pod-local-1"]);
+    assert.deepEqual(machines.running(), ["runpod/pod-local-1"]);
     await machines.onTerminate(pod);
     // (it stopped on SIGTERM to its group, inside the 20 s grace, not by the SIGKILL after it)
     assert.ok(lines.some((l) => l.startsWith("exited")) && !lines.includes("exited SIGKILL"), lines.join("|"));
@@ -129,7 +129,7 @@ test("terminate: SIGKILL after the grace for a supervisor that ignores SIGTERM, 
   const done = machines.onTerminate({ ...POD, providerMachineId: "p1" });
   await sleep(10);
   assert.deepEqual(child.signals, ["SIGTERM"]);
-  assert.deepEqual(machines.running(), ["p1"]);
+  assert.deepEqual(machines.running(), ["runpod/p1"]);
   await done;
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
   assert.deepEqual(machines.running(), []);
@@ -170,10 +170,43 @@ test("a supervisor that outlives SIGKILL is given up on after another grace, and
   const child = new FakeChild(true, true);
   const { machines, lines, create } = fakes(child);
   create("p1");
-  await machines.onTerminate({ ...POD, providerMachineId: "p1" });
+  assert.equal(await machines.onTerminate({ ...POD, providerMachineId: "p1" }), false); // (reported, not hidden)
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
   assert.ok(lines.includes("p1 its supervisor outlived SIGKILL; no longer waited for"), lines.join("|"));
   assert.deepEqual(machines.running(), []);
+});
+
+test("the same pod id from two providers is two machines; terminating one stops only it", async () => {
+  const a = new FakeChild();
+  const b = new FakeChild();
+  const { machines, started } = fakes(a, b);
+  machines.onCreate({ ...POD, provider: "runpod", providerMachineId: "same" });
+  machines.onCreate({ ...POD, provider: "vast", providerMachineId: "same" });
+  assert.equal(started.length, 2);
+  assert.equal(await machines.onTerminate({ ...POD, provider: "vast", providerMachineId: "same" }), true);
+  assert.deepEqual([a.signals, b.signals], [[], ["SIGTERM"]]);
+  assert.deepEqual(machines.running(), ["runpod/same"]);
+  await machines.stopAll();
+});
+
+test("a stop asked for from inside the exit's own log line signals nothing", async () => {
+  const child = new FakeChild();
+  const spawn = (() => child as unknown as ChildProcess) as never;
+  const machines: ReturnType<typeof localMachines> = localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 200, spawn,
+    killGroup: (pid, signal) => void fakeChildren.get(pid)?.kill(signal),
+    log: (_id, line) => { if (line.startsWith("exited")) void machines.stopAll(); }, // (a runner that shuts down here)
+  });
+  machines.onCreate({ ...POD, providerMachineId: "p1" });
+  child.exit(0, null);
+  await sleep(10);
+  assert.deepEqual(child.signals, []);
+  assert.deepEqual(machines.running(), []);
+});
+
+test("a real machine's grace is never below the default; only fake children may shorten it", () => {
+  assert.equal(localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 150 }).graceMs, DEFAULT_GRACE_MS);
+  assert.equal(localMachines({ controlUrl: "http://127.0.0.1:1", graceMs: 60_000 }).graceMs, 60_000);
+  assert.equal(fakes().machines.graceMs, 200);
 });
 
 test("stopAll stops every machine the same way and resolves when all have exited", async () => {
@@ -184,7 +217,7 @@ test("stopAll stops every machine the same way and resolves when all have exited
   create("p2");
   const done = machines.stopAll();
   await sleep(120);
-  assert.deepEqual(machines.running(), ["p2"]);
+  assert.deepEqual(machines.running(), ["runpod/p2"]);
   assert.deepEqual(stubborn.signals, ["SIGTERM"]);
   await done;
   assert.deepEqual(quick.signals, ["SIGTERM"]);
@@ -208,7 +241,7 @@ test("a child that fails to start is forgotten and logged; a stdin error is abso
   const { machines, lines, create } = fakes(broken);
   create("p1");
   broken.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
-  assert.deepEqual(machines.running(), ["p1"]);
+  assert.deepEqual(machines.running(), ["runpod/p1"]);
   broken.pid = undefined;
   broken.emit("error", Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" }));
   assert.deepEqual(machines.running(), []);

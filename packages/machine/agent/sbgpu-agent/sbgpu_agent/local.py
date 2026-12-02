@@ -3,7 +3,7 @@ so that starting a machine in the UI gives a live, enrolled machine with real te
 
 It is the real agent's life cycle (enroll, heartbeats and their commands, the relay leg and its terminals) with three
 differences, each of which only a loopback control plane accepts:
-  - control is reached over plain http, and only on 127.0.0.1, ::1 or localhost (anything else is refused);
+  - control is reached over plain http, and only on a loopback address, 127.0.0.0/8 or ::1 (a name, "localhost" included, is refused);
   - the container eradication checks are reported as passed without being run: this computer is not a fresh container,
     and nothing secret is in it;
   - nothing is stopped but the agent's own terminals (container mode's stop of every other process would end this
@@ -54,15 +54,14 @@ PR_SET_CHILD_SUBREAPER = 36
 
 
 def loopback(url, schemes=("http", "https")):
-    """Whether url is one of `schemes` (http(s), or ws(s) for the relay) to this computer only."""
+    """Whether url is one of `schemes` (http(s), or ws(s) for the relay) to this computer only: a loopback IP literal
+    (127.0.0.0/8, ::1).  No name is taken, "localhost" included: what a name resolves to isn't this check's to know."""
     try:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in schemes or not u.hostname or u.username or u.password:
             return False
     except (ValueError, TypeError):  # (a malformed bracketed host, a non-string)
         return False
-    if u.hostname == "localhost":
-        return True
     try:
         return ipaddress.ip_address(u.hostname).is_loopback
     except ValueError:
@@ -173,11 +172,15 @@ def contain(children=own_children, kill=os.kill, reap=os.waitpid, log=lambda lin
         if not kids:
             return True
         for k in kids:
+            if clock() >= deadline:
+                break  # (checked per child too: the round's work counts against the bound)
             try:
                 kill(k, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         for k in kids:
+            if clock() >= deadline:
+                break
             try:
                 reap(k, os.WNOHANG)
             except ChildProcessError:
@@ -232,9 +235,10 @@ def cli(argv=None, stdin=None):
     if len(argv) != 3:
         sys.stderr.write("usage: local.py CONTROL_URL PROVIDER_MACHINE_ID AGENT_SHA256 (boot token on stdin)\n")
         return EXIT_USAGE
-    token = stdin.readline(TOKEN_MAX + 1).strip()
-    if not token or len(token) > TOKEN_MAX:
-        return EXIT_USAGE
+    line = stdin.readline(TOKEN_MAX + 2)
+    token = line[:-1] if line.endswith("\n") else line
+    if not token or len(token.encode("utf-8", "surrogatepass")) > TOKEN_MAX or token != token.strip():
+        return EXIT_USAGE  # (bytes, not characters, and no padding: the token as given or not at all)
     if not agent:
         return supervise(argv, token)
     return run(argv[0], argv[1], argv[2], token)

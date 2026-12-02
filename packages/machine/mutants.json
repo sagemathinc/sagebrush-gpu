@@ -4327,25 +4327,25 @@
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()] };",
-  "new": "  return { onCreate, onTerminate: (_p: LocalPodEvent) => Promise.resolve(), stopAll, running: () => [...running.keys()] };",
+  "old": "  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()], graceMs };",
+  "new": "  return { onCreate, onTerminate: (_p: LocalPodEvent) => Promise.resolve(true), stopAll, running: () => [...running.keys()], graceMs };",
   "note": "local machine: terminate does nothing"
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "    await Promise.all([...running.values()].map(stop));\n",
-  "new": "",
+  "old": "    return (await Promise.all([...running.values()].map(stop))).every(Boolean);\n",
+  "new": "    return true;\n",
   "note": "local machine: stopAll stops nothing"
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "    await Promise.all([...running.values()].map(stop));\n",
-  "new": "    void Promise.all([...running.values()].map(stop));\n",
+  "old": "    return (await Promise.all([...running.values()].map(stop))).every(Boolean);\n",
+  "new": "    void Promise.all([...running.values()].map(stop));\n    return true;\n",
   "note": "local machine: stopAll doesn't wait for the exits"
  },
  {
   "file": "src/mock/local-machine.ts",
-  "old": "    if (running.has(id)) {\n",
+  "old": "    if (running.has(k)) {\n",
   "new": "    if (false) {\n",
   "note": "local machine: a second create replaces the first"
  },
@@ -4447,8 +4447,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
-  "old": "        if clock() >= deadline:\n",
-  "new": "        if False:\n",
+  "old": "    for _ in range(CONTAIN_ROUNDS_MAX):\n        if clock() >= deadline:\n",
+  "new": "    for _ in range(CONTAIN_ROUNDS_MAX):\n        if False:\n",
   "note": "local machine: containment unbounded in time"
  },
  {
@@ -4474,12 +4474,6 @@
   "old": "    const tick = () => {\n      if (m.finished) return;\n",
   "new": "    const tick = () => {\n",
   "note": "local machine: a signal after the supervisor's exit"
- },
- {
-  "file": "src/mock/local-machine.ts",
-  "old": "      m.finish(); // (the supervisor contained what was under it; its group id is no longer ours to signal)",
-  "new": "      void 0;",
-  "note": "local machine: the supervisor's exit doesn't finish the stop"
  },
  {
   "file": "src/mock/local-machine.ts",
@@ -4510,5 +4504,47 @@
   "old": "        if killed and clock() - stop[0] >= 2 * grace_s:",
   "new": "        if False:",
   "note": "local machine: the supervisor waits forever for an agent past SIGKILL"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "        for k in kids:\n            if clock() >= deadline:\n                break  # (checked per child too",
+  "new": "        for k in kids:\n            if False:\n                break  # (checked per child too",
+  "note": "local machine: the deadline checked only between rounds"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/local.py",
+  "old": "    if not token or len(token.encode(\"utf-8\", \"surrogatepass\")) > TOKEN_MAX or token != token.strip():",
+  "new": "    if not token or len(token) > TOKEN_MAX:",
+  "note": "local machine: the token limit in characters, padding taken"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  const key = (pod: LocalPodEvent) => `${pod.provider}/${pod.providerMachineId}`;",
+  "new": "  const key = (pod: LocalPodEvent) => pod.providerMachineId;",
+  "note": "local machine: pod ids collide across providers"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "      m.finish(); // (first: the supervisor contained",
+  "new": "      void 0; // (first: the supervisor contained",
+  "note": "local machine: the exit logged before the machine is finished"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "        return m.finish(false);",
+  "new": "        return m.finish();",
+  "note": "local machine: a give-up reported as gone"
+ },
+ {
+  "file": "src/mock/local-machine.ts",
+  "old": "  const graceMs = opts.spawn ? (opts.graceMs ?? DEFAULT_GRACE_MS) : Math.max(opts.graceMs ?? DEFAULT_GRACE_MS, DEFAULT_GRACE_MS);",
+  "new": "  const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;",
+  "note": "local machine: a real machine's grace shortened"
+ },
+ {
+  "file": "scripts/build-tarball.py",
+  "old": "            if f.endswith(SKIP_SUFFIXES) or os.path.normpath(os.path.join(rel, f)) in SKIP_FILES:",
+  "new": "            if f.endswith(SKIP_SUFFIXES):",
+  "note": "local machine: local.py shipped in the agent tarball"
  }
 ]

@@ -43,6 +43,8 @@ test("tarballs are reproducible, print their sha256, and hold sbgpu-agent/ with 
       assert.ok(names.every((n) => n === "sbgpu-agent" || n === "sbgpu-agent/" || n.startsWith("sbgpu-agent/")), names.join(","));
       assert.ok(names.includes("sbgpu-agent/__main__.py"), label);
       assert.ok(!names.some((n) => n.includes("/tests") || n.includes("__pycache__") || n.endsWith(".pyc")), names.join(","));
+      assert.ok(!names.includes("sbgpu-agent/sbgpu_agent/local.py"), "the local-development entry point is never shipped");
+      if (label === "agent") assert.ok(names.includes("sbgpu-agent/sbgpu_agent/main.py"), names.join(","));
       // (owner 0/0 and mtime 0 in every entry)
       assert.ok(listing.every((l) => /\s0\/0\s/.test(l) && /\s1970-01-01\s/.test(l)), listing.join("\n"));
     }

@@ -76,14 +76,17 @@ interface Machine {
   leaderExited: boolean;
   stopping: boolean;
   finished: boolean;
-  done: Promise<void>;
-  finish: () => void;
+  done: Promise<boolean>;
+  finish: (gone?: boolean) => void;
 }
 
 export function localMachines(opts: LocalMachineOptions) {
   const running = new Map<string, Machine>();
   const log = opts.log ?? ((id, line) => process.stderr.write(`[machine ${id}] ${line}\n`));
-  const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;
+  // (a real machine's grace is never below the default: shorter, the mock's SIGKILL could land on a supervisor still
+  // containing; only tests with fake children may shorten it)
+  const graceMs = opts.spawn ? (opts.graceMs ?? DEFAULT_GRACE_MS) : Math.max(opts.graceMs ?? DEFAULT_GRACE_MS, DEFAULT_GRACE_MS);
+  const key = (pod: LocalPodEvent) => `${pod.provider}/${pod.providerMachineId}`; // (pod ids are per provider)
   const start = opts.spawn ?? spawn;
   const signal = opts.killGroup ?? killGroup;
 
@@ -94,7 +97,8 @@ export function localMachines(opts: LocalMachineOptions) {
       log(id, "no agent pin in the launcher; not started");
       return;
     }
-    if (running.has(id)) {
+    const k = key(pod);
+    if (running.has(k)) {
       log(id, "already running; not started again"); // (the first stays tracked and stoppable)
       return;
     }
@@ -103,16 +107,16 @@ export function localMachines(opts: LocalMachineOptions) {
       stdio: ["pipe", "pipe", "pipe"],
       detached: true, // (its own process group: the supervisor, the agent, and what they start in it)
     });
-    let finish!: () => void;
+    let finish!: (gone: boolean) => void;
     const m: Machine = { id, child, leaderExited: false, stopping: false, finished: false,
-      done: new Promise<void>((resolve) => (finish = resolve)), finish: () => {} };
-    m.finish = () => {
+      done: new Promise<boolean>((resolve) => (finish = resolve)), finish: () => {} };
+    m.finish = (gone = true) => {
       if (m.finished) return;
       m.finished = true;
-      if (running.get(id) === m) running.delete(id);
-      finish();
+      if (running.get(k) === m) running.delete(k);
+      finish(gone);
     };
-    running.set(id, m);
+    running.set(k, m);
     child.on("error", (err: NodeJS.ErrnoException) => {
       log(id, `process error ${String(err.code ?? err.name).slice(0, 40)}`);
       if (child.pid === undefined) m.finish(); // (it never started: nothing to stop, and no exit will come)
@@ -127,15 +131,16 @@ export function localMachines(opts: LocalMachineOptions) {
     }
     child.on("exit", (code, sig) => {
       m.leaderExited = true;
-      log(id, `exited ${sig ?? code}`);
-      m.finish(); // (the supervisor contained what was under it; its group id is no longer ours to signal)
+      m.finish(); // (first: the supervisor contained what was under it; its group id is no longer ours to signal)
+      log(id, `exited ${sig ?? code}`); // (after: a log callback that asks for a stop finds the machine finished)
     });
   }
 
-  /** SIGTERM to the machine's group, then SIGKILL after the grace; resolves at the supervisor's exit.  Every signal
+  /** SIGTERM to the machine's group, then SIGKILL after the grace; resolves at the supervisor's exit (true), or false
+   * if the supervisor outlived SIGKILL and was given up on.  Every signal
    * is sent only while the supervisor hasn't exited (its pid, and so its group's id, still this process's child): its
    * exit finishes the machine in the same step, and a finished machine's stop sends nothing more. */
-  function stop(m: Machine): Promise<void> {
+  function stop(m: Machine): Promise<boolean> {
     if (m.stopping || m.finished) return m.done;
     m.stopping = true;
     const pid = m.child.pid;
@@ -151,7 +156,7 @@ export function localMachines(opts: LocalMachineOptions) {
         send("SIGKILL");
       } else if (killed && Date.now() >= deadline + graceMs) {
         log(m.id, "its supervisor outlived SIGKILL; no longer waited for");
-        return m.finish();
+        return m.finish(false);
       }
       setTimeout(tick, POLL_MS);
     };
@@ -159,15 +164,16 @@ export function localMachines(opts: LocalMachineOptions) {
     return m.done;
   }
 
-  function onTerminate(pod: LocalPodEvent): Promise<void> {
-    const m = running.get(pod.providerMachineId);
-    return m ? stop(m) : Promise.resolve();
+  /** true once the machine is gone (or wasn't running), false if its supervisor outlived SIGKILL. */
+  function onTerminate(pod: LocalPodEvent): Promise<boolean> {
+    const m = running.get(key(pod));
+    return m ? stop(m) : Promise.resolve(true);
   }
 
-  /** Every running machine stopped, the same way; resolves when all are gone (for the runner's own exit). */
-  async function stopAll(): Promise<void> {
-    await Promise.all([...running.values()].map(stop));
+  /** Every running machine stopped, the same way; true when all are gone (for the runner's own exit). */
+  async function stopAll(): Promise<boolean> {
+    return (await Promise.all([...running.values()].map(stop))).every(Boolean);
   }
 
-  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()] };
+  return { onCreate, onTerminate, stopAll, running: () => [...running.keys()], graceMs };
 }

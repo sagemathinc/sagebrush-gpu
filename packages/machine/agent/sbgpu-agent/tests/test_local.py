@@ -34,11 +34,12 @@ class Recorder:
 
 class LocalTest(unittest.TestCase):
     def test_loopback_only(self):
-        for ok in ("http://127.0.0.1:8787", "http://localhost:8787/x", "http://[::1]:9", "https://127.0.0.2"):
+        for ok in ("http://127.0.0.1:8787", "http://[::1]:9", "https://127.0.0.2"):
             self.assertTrue(local.loopback(ok), ok)
         for bad in ("http://10.0.0.1", "http://example.com", "https://api.sagebrush.space", "http://user@127.0.0.1",
                     "ftp://127.0.0.1", "http://127.0.0.1.evil.com", "", "127.0.0.1",
-                    "http://[::1", "http://[nope]/", None):
+                    "http://[::1", "http://[nope]/", None,
+                    "http://localhost:8787/x", "http://LOCALHOST/"):  # (a name: what it resolves to isn't known here)
             self.assertFalse(local.loopback(bad), bad)
 
     def test_the_transport_refuses_before_connecting(self):
@@ -108,6 +109,12 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("\n")), local.EXIT_USAGE)
         self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("x" * 600 + "\n")), local.EXIT_USAGE)
+        with unittest.mock.patch.object(local, "supervise", lambda argv, token: 0):
+            for bad in ("\u00e9" * 257, "x" * 509 + "   ", " " + TOKEN, TOKEN + "\t"):  # (514 bytes; padded)
+                self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO(bad + "\n")), local.EXIT_USAGE,
+                                 repr(bad[:12]))
+            self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("x" * 512 + "\n")), 0)
+            self.assertEqual(local.cli(["http://127.0.0.1:1", "p", SHA], io.StringIO("x" * 512)), 0)  # (no newline)
         self.assertEqual(local.cli(["--agent", "http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
         calls = []
         with unittest.mock.patch.object(local, "supervise", lambda argv, token: calls.append(("supervise", argv, token)) or 0), \
@@ -173,6 +180,20 @@ class Supervisor(unittest.TestCase):
         self.assertLess(now[0], local.CONTAIN_S + 1)
         self.assertEqual(set(reaps), {os.WNOHANG})
         self.assertIn("%d s" % local.CONTAIN_S, logged[0])
+
+    def test_the_deadline_bounds_a_round_too(self):
+        # (ten children, 25 ms of work each, a 50 ms bound: containment stops inside the round, not after it)
+        now, kills = [0.0], []
+
+        def kill(p, s):
+            kills.append(p)
+            now[0] += 0.025
+        with unittest.mock.patch.object(local, "CONTAIN_S", 0.05):
+            ok = local.contain(children=lambda: {F + i for i in range(10)}, kill=kill, reap=lambda p, f: None,
+                               clock=lambda: now[0], sleep=lambda s: None)
+        self.assertFalse(ok)
+        self.assertEqual(len(kills), 2)
+        self.assertLess(now[0], 0.08)
 
     def test_contain_tolerates_a_child_already_gone(self):
         rounds = [{F + 10}, set()]
