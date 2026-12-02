@@ -89,11 +89,12 @@ class Lifecycle:
             raise prov.ProvisionError("provision-answer")
 
     # ---- the stop
-    def stop(self, wait_s=SETUP_WAIT_S):
+    def stop(self, wait_s=SETUP_WAIT_S, drained=True):
         """At a stop, after the terminals are drained: no new member process from now on; a start in progress
         settled first (it ends any service it brought up); the daemon and everything of the member's ended; then the
         one final save (only with a restore record, and only once).  A start that doesn't settle within `wait_s`
-        means no save: the old snapshot stays."""
+        means no save: the old snapshot stays.  `drained` False (the terminals' drain failed or left a process) means
+        the same: the stop goes on, and the one final save is used up without saving."""
         self.gate.begin_stop()
         with self._lock:
             started = self._started
@@ -105,6 +106,8 @@ class Lifecycle:
             return None  # (a process of the member's is still there: saving beside a writer could save a torn home)
         if not self.gate.claim_final_save():
             return None
+        if not drained:
+            return None  # (a terminal process may still be writing the home: the old snapshot stays)
         if self.save is None or self.record is None:
             return None  # (no restore published this incarnation: saving would risk making a partial home HEAD)
         return self.save(self.member, self.record)

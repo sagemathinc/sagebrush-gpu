@@ -4969,7 +4969,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                    await stop_member(lifecycle, err)\n",
+  "old": "                    await stop_member(lifecycle, err, drained)\n",
   "new": "                    pass\n",
   "note": "serve: no member stop or final save"
  },
@@ -5035,8 +5035,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            finally:\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
-  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n            finally:\n                pass\n",
+  "old": "            finally:\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n            finally:\n                pass\n",
   "note": "serve: a drain failure skips the member's stop and final save"
  },
  {
@@ -5047,8 +5047,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
-  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
+  "old": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
   "note": "serve: the container-wide stop before the member's stop"
  },
  {
@@ -5062,5 +5062,35 @@
   "old": "        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
   "new": "        if self.save is not None and self.record is not None and self.gate.claim_final_save():\n            return self.save(self.member, self.record)\n        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
   "note": "lifecycle: the final save before the service's stop and the sweep"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if not drained:\n            return None  # (a terminal process may still be writing the home: the old snapshot stays)\n",
+  "new": "",
+  "note": "lifecycle: a final save after a drain that left a terminal process"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        drained = False  # (the final save only after the drain ran to its end and left no process)\n",
+  "new": "        drained = True  # (the final save only after the drain ran to its end and left no process)\n",
+  "note": "serve: a failed drain counted as drained"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                drained = not sessions_left and not groups_left\n",
+  "new": "                drained = not groups_left\n",
+  "note": "serve: a terminal session left by the drain ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                drained = not sessions_left and not groups_left\n",
+  "new": "                drained = not sessions_left\n",
+  "note": "serve: a process group left by the drain ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
+  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, True)\n                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
+  "note": "serve: the member's stop ahead of the terminals' stop and drain"
  }
 ]

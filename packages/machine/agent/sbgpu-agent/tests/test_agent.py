@@ -320,7 +320,7 @@ class StartTest(unittest.TestCase):
                 made.append("start")
                 self.settled.set()
 
-            def stop(self):
+            def stop(self, drained=True):
                 self.settled.wait(5)  # (as Lifecycle.stop: a start in progress settles first)
                 made.append("stop")
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],

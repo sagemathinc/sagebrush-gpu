@@ -7,6 +7,7 @@ stop_everything once; in VM mode, never.
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import os
 import signal
@@ -513,12 +514,13 @@ class StopPathsTest(unittest.TestCase):
 
         def fail_sync(*a, **k):
             raise RuntimeError("injected cleanup failure")
+
         class Life:
             def start(self):
                 pass
 
-            def stop(self):
-                events.append("lifecycle-stop")
+            def stop(self, drained=True):
+                events.append(("lifecycle-stop", drained))
         for container in (True, False):
             for name, target, attr, fn in (("stop_all", main.Terminals, "stop_all", fail_sync),
                                            ("drain_sessions failing", main, "drain_sessions", fail),
@@ -533,7 +535,9 @@ class StopPathsTest(unittest.TestCase):
                 self.assertEqual(stops, [1] if container else [], (name, container))
                 # (the member's stop and final save still run, before the container-wide stop: Codex auto-review at
                 # bf1fcec, 1)
-                self.assertEqual(events, ["lifecycle-stop"] + (["stop-everything"] if container else []), (name, container))
+                # (a drain that didn't end means no save: Codex auto-review at ad81b30, 2)
+                self.assertEqual(events, [("lifecycle-stop", False)] + (["stop-everything"] if container else []),
+                                 (name, container))
 
     @aio
     async def test_the_member_is_set_up_beside_the_heartbeats_and_stopped_before_everything_else(self):
@@ -545,12 +549,50 @@ class StopPathsTest(unittest.TestCase):
             def start(self):
                 order.append("start")
 
-            def stop(self):
-                order.append("lifecycle-stop")
-        code, stops = await self.serve([(200, {"commands": []}), (200, {"commands": []}),
-                                        (200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life(), events=order)
+            def stop(self, drained=True):
+                order.append("lifecycle-stop" if drained else "lifecycle-stop-undrained")
+
+        def recorded(target, attr, name):
+            real = getattr(target, attr)
+            if inspect.iscoroutinefunction(real):
+                async def fn(*a, **k):
+                    order.append(name)
+                    return await real(*a, **k)
+            else:
+                def fn(*a, **k):
+                    order.append(name)
+                    return real(*a, **k)
+            return mock.patch.object(target, attr, fn)
+        # (the exact order: the member's stop after the terminals' stop and both drains, so moving it ahead fails;
+        # Codex auto-review at ad81b30, 2)
+        with recorded(main.Terminals, "stop_all", "stop-all"), recorded(main, "drain_sessions", "drain-sessions"), \
+                recorded(main.proctree, "drain_groups", "drain-groups"):
+            code, stops = await self.serve([(200, {"commands": []}), (200, {"commands": []}),
+                                            (200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life(), events=order)
         self.assertEqual((code, stops), (0, [1]))
-        self.assertEqual(order, ["start", "lifecycle-stop", "stop-everything"])
+        self.assertEqual(order, ["start", "stop-all", "drain-sessions", "drain-groups", "lifecycle-stop", "stop-everything"])
+
+    @aio
+    async def test_a_terminal_process_left_by_the_drain_means_no_final_save(self):
+        # (Codex auto-review at ad81b30, 2: a session or group the drain reports still there, even if killed at its
+        # deadline, may have been writing the home; the member's stop runs without saving, then everything)
+        async def left(*a, **k):
+            return [4242]
+        for name, target, attr in (("drain_sessions", main, "drain_sessions"),
+                                   ("drain_groups", main.proctree, "drain_groups")):
+            events = []
+
+            class Life:
+                def start(self):
+                    pass
+
+                def stop(self, drained=True):
+                    events.append(("lifecycle-stop", drained))
+            with mock.patch.object(target, attr, left):
+                code, stops = await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life(),
+                                               events=events)
+            self.assertEqual((code, stops), (0, [1]), name)
+            self.assertEqual(events, [("lifecycle-stop", False), "stop-everything"], name)
 
     @aio
     async def test_a_cancellation_during_the_final_save_waits_for_it_before_the_container_wide_stop(self):
@@ -562,7 +604,7 @@ class StopPathsTest(unittest.TestCase):
             def start(self):
                 order.append("start")
 
-            def stop(self):
+            def stop(self, drained=True):
                 order.append("save-start")
                 saving.set()
                 release.wait(10)
@@ -587,7 +629,7 @@ class StopPathsTest(unittest.TestCase):
             def start(self):
                 raise RuntimeError("restore failed")
 
-            def stop(self):
+            def stop(self, drained=True):
                 order.append("lifecycle-stop")
         code, stops = await self.serve([(200, {"commands": []})] * 50, lifecycle=Life(), events=order)
         self.assertEqual((code, stops), (3, [1]))

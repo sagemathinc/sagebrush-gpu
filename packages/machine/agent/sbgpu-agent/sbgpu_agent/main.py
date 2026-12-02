@@ -276,10 +276,12 @@ def terminal_env(home="/root"):
     return env
 
 
-async def stop_member(lifecycle, err):
-    """lifecycle.stop() in a thread, run to its end.  A cancellation doesn't end the wait: the container-wide stop after
+async def stop_member(lifecycle, err, drained):
+    """lifecycle.stop(drained=) in a thread, run to its end.  A cancellation doesn't end the wait: the container-wide stop after
     it must not overtake the final save.  The cancellation goes on once the stop has ended; an error is reported."""
-    done = asyncio.ensure_future(asyncio.to_thread(lifecycle.stop))
+    if not drained:
+        err("Final save skipped: the terminals' drain failed or left a process.\n")
+    done = asyncio.ensure_future(asyncio.to_thread(lifecycle.stop, drained=drained))
     cancelled = None
     while True:
         try:
@@ -361,14 +363,16 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
         # container mode, everything else.  The member's stop runs whatever happens in the drain before it, and the
         # container-wide stop whatever happens before it, a cleanup error or a cancellation included; it is called
         # synchronously, so nothing can come between; only then does an earlier error go on)
+        drained = False  # (the final save only after the drain ran to its end and left no process)
         try:
             try:
                 client.terms.stop_all()
-                await drain_sessions(3.0)
-                await proctree.drain_groups(3.0)
+                sessions_left = await drain_sessions(3.0)
+                groups_left = await proctree.drain_groups(3.0)
+                drained = not sessions_left and not groups_left
             finally:
                 if lifecycle is not None:
-                    await stop_member(lifecycle, err)
+                    await stop_member(lifecycle, err, drained)
         finally:
             if container:
                 try:

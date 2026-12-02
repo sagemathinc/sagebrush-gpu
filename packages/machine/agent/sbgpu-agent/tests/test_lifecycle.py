@@ -169,6 +169,17 @@ class StopTest(unittest.TestCase):
         self.assertIsNone(lc.stop())  # (a second stop saves nothing)
         self.assertEqual(len(saved), 1)
 
+    def test_a_drain_that_left_a_terminal_process_means_no_save(self):
+        # (Codex auto-review at ad81b30, 2: the stop goes on, and the one final save is used up without saving)
+        order, saved = [], []
+        lc = self.started(order, lambda member, record: saved.append(record))
+        lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+        del order[:]
+        self.assertIsNone(lc.stop(drained=False))
+        self.assertEqual((order, saved), (["daemon-stopped", "sweep"], []))
+        self.assertIsNone(lc.stop())
+        self.assertEqual(saved, [])
+
     def test_no_restore_record_means_no_save(self):
         saved = []
         lc = self.started([], lambda member, record: saved.append(record))
