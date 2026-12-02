@@ -3908,12 +3908,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    s.exposedPorts.length === 0 &&",
-  "new": "    true &&",
-  "note": "exposed ports accepted"
- },
- {
-  "file": "src/container.ts",
   "old": "    s.unexpectedSettings.length === 0;",
   "new": "    true;",
   "note": "unexpected settings accepted"
@@ -7587,13 +7581,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -10083,12 +10077,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "next: more ? page.at(-1)!.id : null });",
-  "new": "next: null });",
-  "note": "no next page"
- },
- {
-  "file": "src/machines.ts",
   "old": "export const MACHINES_PAGE_SIZE = 100;",
   "new": "export const MACHINES_PAGE_SIZE = 101;",
   "note": "page size"
@@ -11116,6 +11104,36 @@
   "old": "  if (!m) return \"gone\";",
   "new": "  if (!m) return \"unavailable\";",
   "note": "a launch with no machine at its incarnation read as unavailable"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&\n",
+  "new": "",
+  "note": "first running ignores ports"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&",
+  "new": "    sameList([...s.exposedPorts], [...(e.ports ?? [])]) &&",
+  "note": "first running's port order matters"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS };",
+  "new": " };",
+  "note": "the release expects no ports"
+ },
+ {
+  "file": "src/dev/local-worker.ts",
+  "old": ", ports: RUNPOD_CONTAINER_PORTS });",
+  "new": " });",
+  "note": "the local stack expects no ports from the mock pods"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "next: more ? page.at(-1)!.id : null });",
+  "new": "next: null });",
+  "note": "no next page"
  },
  {
   "file": "src/host.ts",

@@ -652,3 +652,29 @@ test("the answer's settings (the member's fleet and keys) are read before the co
   await untouched(l, "issued", "a failed settings read");
   assert.equal((await enroll(body(l))).status, 200, "then it enrolls");
 });
+
+test("first running holds the pod to its expected ports exactly, in any order; none expected means none", async () => {
+  const { observeContainer } = await import("./container.ts");
+  const ports = ["7780/http", "22/tcp"];
+  const withPorts = (): ContainerEnv => ({ ...env(), expect: { ...env().expect, ports } });
+  for (const [what, exposed, want] of [
+    ["the two, reordered", ["22/tcp", "7780/http"], "running"],
+    ["one missing", ["7780/http"], "ended"],
+    ["one extra", ["7780/http", "22/tcp", "8888/http"], "ended"],
+    ["none", [], "ended"],
+  ] as const) {
+    w.clock.t = T0;
+    const l = await launched();
+    rp.override = { exposedPorts: [...exposed] };
+    w.clock.t = T0 + 1000;
+    assert.equal(await observeContainer(withPorts(), l.machineId, 1), want, what);
+    rp.override = {};
+  }
+  // (an expectation with no ports, as before: a pod exposing any port ends)
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { exposedPorts: ["22/tcp"] };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "ended");
+  rp.override = {};
+});

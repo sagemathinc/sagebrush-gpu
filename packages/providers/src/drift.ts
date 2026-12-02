@@ -14,6 +14,7 @@ export interface ExpectedSpec {
   image: string;
   diskGb: number;
   envNames: readonly string[];
+  exposedPorts: readonly string[];
   command: readonly string[];
   maxProviderCostPerHour: Micros;
 }
@@ -29,6 +30,7 @@ export function expectedSpec(spec: LaunchSpec, info: AdapterInfo, providerMachin
     image: spec.image,
     diskGb: spec.diskGb,
     envNames: bootEnvNames(info.bootDelivery),
+    exposedPorts: [...(info.exposedPorts ?? [])],
     // A VM's command can't be observed (see COMMAND_UNOBSERVABLE); a container's is its launcher.
     command: info.bootDelivery.kind === "announce" ? [COMMAND_UNOBSERVABLE] : [...spec.launcher],
     maxProviderCostPerHour: spec.maxProviderCostPerHour,
@@ -63,7 +65,8 @@ export function specDrift(expected: ExpectedSpec, observed: ProviderMachineStatu
   check("diskGb", expected.diskGb, observed.diskGb);
   check("volumeGb", 0, observed.volumeGb);
   check("envNames", [...expected.envNames].sort(), [...observed.envNames].sort());
-  check("exposedPorts", [], observed.exposedPorts);
+  // (exactly the adapter's ports, in any order: one more, one fewer or one changed is drift)
+  check("exposedPorts", [...expected.exposedPorts].sort(), [...observed.exposedPorts].sort());
   check("unexpectedSettings", [], observed.unexpectedSettings);
   check("command", expected.command, observed.command);
   const rate = observed.providerCostPerHour;
@@ -86,7 +89,7 @@ const DRIFT_FIELDS: ReadonlySet<string> = new Set([
 /** The words an adapter's unexpectedSettings entries are built from; any other word reads "other". */
 const SETTING_WORDS: ReadonlySet<string> = new Set([
   // RunPod
-  "cloud", "ssh", "proxy", "direct", "template", "globalNetworking", "enabled",
+  "cloud", "ssh", "proxy", "direct", "startSsh", "cudaVersion", "below", "template", "globalNetworking", "enabled",
   // Shadeform
   "key", "shade_cloud", "false", "rental", "template_id", "cluster_id", "commitment_id", "set",
   // Vast

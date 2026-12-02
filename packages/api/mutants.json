@@ -1952,6 +1952,168 @@
   "note": "the decimal unanchored at the start"
  },
  {
+  "file": "src/objects.ts",
+  "old": "export const AGENT_PROVISION_HANDOFFS = 3;",
+  "new": "export const AGENT_PROVISION_HANDOFFS = 4;",
+  "note": "provision: a fourth handoff"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\", \"token-used\"] as const;",
+  "new": "export const AGENT_PROVISION_FAILURES = [\"refused\", \"unknown\"] as const;",
+  "note": "provision: token-used not a failure outcome"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,128}$/;",
+  "note": "provision: a 129-byte remote id"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const PROVISION_TOKEN_MAX_BYTES = 4096;",
+  "new": "export const PROVISION_TOKEN_MAX_BYTES = 4097;",
+  "note": "provision: the token cap"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /r[A-Za-z0-9_-]{1,127}$/;",
+  "note": "provision: the remote id's start unanchored"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_.-]{1,127}$/;",
+  "note": "provision: a dot in a remote id"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "token.length === 0 || ",
+  "new": "",
+  "note": "provision: an empty token"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES",
+  "new": "token.length > PROVISION_TOKEN_MAX_BYTES",
+  "note": "provision: the token cap counted in characters, not bytes"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "export const REMOTE_ID_PATTERN = /^r[A-Za-z0-9_-]{1,127}$/;",
+  "new": "export const REMOTE_ID_PATTERN = /r[A-Za-z0-9_-]{1,127}/;",
+  "note": "provision: the remote id unanchored"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.kind === \"enrolled\") {\n    if (keys !== \"kind,remoteId\" ||",
+  "new": "  if (o.kind === \"enrolled\") {\n    if (",
+  "note": "provision: an enrolled answer with extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "typeof o.remoteId !== \"string\" || !REMOTE_ID_PATTERN.test(o.remoteId)) return null;\n    return { kind: \"enrolled\"",
+  "new": "typeof o.remoteId !== \"string\") return null;\n    return { kind: \"enrolled\"",
+  "note": "provision: the enrolled answer's remote id unchecked"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  return typeof x === \"number\" && Number.isInteger(x) && x >= 1 && x <= AGENT_PROVISION_HANDOFFS;",
+  "new": "  return typeof x === \"number\" && x >= 1 && x <= AGENT_PROVISION_HANDOFFS;",
+  "note": "provision: a fractional handoff"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  return typeof x === \"number\" && Number.isInteger(x) && x >= 1 && x <= AGENT_PROVISION_HANDOFFS;",
+  "new": "  return typeof x === \"number\" && Number.isInteger(x) && x >= 0 && x <= AGENT_PROVISION_HANDOFFS;",
+  "note": "provision: handoff 0"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  return typeof x === \"number\" && Number.isInteger(x) && x >= 1 && x <= AGENT_PROVISION_HANDOFFS;",
+  "new": "  return typeof x === \"number\" && Number.isInteger(x) && x >= 1 && x <= AGENT_PROVISION_HANDOFFS + 1;",
+  "note": "provision: handoff 4"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.handoff === null || typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "new": "  if (typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "note": "provision: a report with no handoff named"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (Object.keys(o).sort().join(\",\") !== \"handoff,incarnation,report\") return null;",
+  "new": "  if (!(\"report\" in o)) return null;",
+  "note": "provision: a request without handoff, or with extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "!Number.isSafeInteger(o.incarnation) || o.incarnation < 1) return null;",
+  "new": "!Number.isSafeInteger(o.incarnation)) return null;",
+  "note": "provision: incarnation 0"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "    if (keys !== \"outcome,remoteId\" || typeof rep.remoteId !== \"string\" || !REMOTE_ID_PATTERN.test(rep.remoteId)) return null;",
+  "new": "    if (keys !== \"outcome,remoteId\" || typeof rep.remoteId !== \"string\") return null;",
+  "note": "provision: an ack's remote id unchecked"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (keys !== \"outcome\" || !(AGENT_PROVISION_FAILURES as readonly unknown[]).includes(rep.outcome)) return null;",
+  "new": "  if (!(AGENT_PROVISION_FAILURES as readonly unknown[]).includes(rep.outcome)) return null;",
+  "note": "provision: a failure report with extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.kind !== \"token\" || keys !== \"handoff,kind,token\") return null;",
+  "new": "  if (o.kind !== \"token\") return null;",
+  "note": "provision: a token answer with missing or extra keys"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "    return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: \"enrolled\", remoteId: rep.remoteId } };",
+  "new": "    return { incarnation: o.incarnation, handoff: o.handoff, report: { outcome: \"enrolled\", remoteId: \"r1\" } };",
+  "note": "provision: the request parser's remote id a constant"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "    return { kind: \"enrolled\", remoteId: o.remoteId };",
+  "new": "    return { kind: \"enrolled\", remoteId: \"r1\" };",
+  "note": "provision: the response parser's remote id a constant"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "!Number.isSafeInteger(o.incarnation) || o.incarnation < 1) return null;",
+  "new": "!Number.isInteger(o.incarnation) || o.incarnation < 1) return null;",
+  "note": "provision: an unsafe-integer incarnation"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "new": "  agentProvision: { method: \"PUT\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "note": "provision route: the method"
+ },
+ {
+  "file": "src/routes.ts",
+  "old": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provision\", access: { auth: \"agent\" },",
+  "new": "  agentProvision: { method: \"POST\", path: \"/v1/agent/provisions\", access: { auth: \"agent\" },",
+  "note": "provision route: the path"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES",
+  "new": "new TextEncoder().encode(token).length >= PROVISION_TOKEN_MAX_BYTES - 4000",
+  "note": "provision: a 4096-byte multibyte token refused"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.handoff === null || typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "new": "  if (o.handoff === null || o.handoff === AGENT_PROVISION_HANDOFFS || typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "note": "provision: a report on the last handoff refused"
+ },
+ {
   "file": "src/host.ts",
   "old": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;",
   "new": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}/;",
