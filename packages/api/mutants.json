@@ -2106,5 +2106,11 @@
   "old": "new TextEncoder().encode(token).length > PROVISION_TOKEN_MAX_BYTES",
   "new": "new TextEncoder().encode(token).length >= PROVISION_TOKEN_MAX_BYTES - 4000",
   "note": "provision: a 4096-byte multibyte token refused"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (o.handoff === null || typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "new": "  if (o.handoff === null || o.handoff === AGENT_PROVISION_HANDOFFS || typeof r !== \"object\" || Array.isArray(r)) return null;",
+  "note": "provision: a report on the last handoff refused"
  }
 ]

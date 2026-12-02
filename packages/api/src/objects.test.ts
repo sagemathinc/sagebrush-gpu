@@ -189,6 +189,9 @@ test("provisioning: the request names its handoff, and is exactly one of the rep
     [{ incarnation: 2, handoff: 3, report: null }, null],
     [{ incarnation: 1, handoff: 1, report: { outcome: "enrolled", remoteId: "rABC_9-x" } }, { outcome: "enrolled", remoteId: "rABC_9-x" }],
     [{ incarnation: 1, handoff: 2, report: { outcome: "enrolled", remoteId: "r" + "a".repeat(127) } }, { outcome: "enrolled", remoteId: "r" + "a".repeat(127) }],
+    // (the final ack, on the last handoff the cap allows: Codex #113)
+    [{ incarnation: 1, handoff: 3, report: { outcome: "enrolled", remoteId: "rA_9" } }, { outcome: "enrolled", remoteId: "rA_9" }],
+    [{ incarnation: 1, handoff: 3, report: { outcome: "refused" } }, { outcome: "refused" }],
     ...(["refused", "unknown", "token-used"] as const).map((outcome) => [{ incarnation: 1, handoff: 2, report: { outcome } }, { outcome }] as [unknown, unknown]),
   ];
   for (const [req, report] of ok) {

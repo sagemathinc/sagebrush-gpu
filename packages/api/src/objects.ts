@@ -706,6 +706,8 @@ export interface AgentWorkspaceTokenResponse {
  * - A network failure or a 5xx: the agent may retry the same request, with what that means for each report:
  *   - `report: null` with `handoff: null`: a retry after a lost answer mints the next handoff, spending one of the
  *     three (the answer that was lost carried a token the agent never saw, and that token dies with the new mint);
+ *   - `report: null` with `handoff: n`: if its first try was answered, n+1 was minted, so n is stale and the retry is
+ *     refused (invalidState); the agent stops. Control never mints n+2 on it (that would kill the n+1 token);
  *   - the enrolled ack: a retry is the same ack again, which is accepted;
  *   - a failure report: if its first try was answered, control has minted n+1, so the retry on n is stale and refused
  *     (invalidState); the agent then stops and the machine is replaced. That can't be avoided: a single-use token is
