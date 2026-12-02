@@ -261,5 +261,10 @@ class Control:
             raise ControlError(None, "heartbeat commands isn't a list")
         return [c for c in commands if isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("op"), str)]
 
+    def storage_credentials(self, incarnation, purpose):
+        """POST /v1/agent/storage-credentials (@sbgpu/api storage.ts): the answer as it came; s3.credentials()
+        checks it for the purpose asked."""
+        return self.post("/v1/agent/storage-credentials", {"incarnation": incarnation, "purpose": purpose})
+
     def save_status(self, request):
         return self.post("/v1/agent/save-status", request)

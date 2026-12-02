@@ -4726,5 +4726,83 @@
   "old": "            except Exception as e:  # (any failure is the lookup's answer, never the thread's)",
   "new": "            except OSError as e:  # (any failure is the lookup's answer, never the thread's)",
   "note": "enroll retry: a non-OSError lookup failure lost in its thread"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "    if record is None:\n        return Result(\"off\")\n",
+  "new": "",
+  "note": "save: a save without a restore record"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "            if st.st_dev != root_dev:\n",
+  "new": "            if False:\n",
+  "note": "save: another filesystem under home crossed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "                if st.st_size > snapshot.FILE_MAX or total + st.st_size > snapshot.TOTAL_MAX:\n",
+  "new": "                if st.st_size > snapshot.FILE_MAX:\n",
+  "note": "save: the total cap removed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "            if len(dirs) + len(files) + len(links) >= snapshot.FILES_MAX:\n",
+  "new": "            if False:\n",
+  "note": "save: the entry cap removed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "                if len(os.fsencode(rel)) > snapshot.PATH_MAX:\n                    raise TooLarge()\n",
+  "new": "",
+  "note": "save: an over-long path skipped silently"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "            else:\n                skipped += 1  # (a FIFO, a socket or a device: never opened)\n",
+  "new": "            else:\n                files.append((rel, e.path, mode, 0, 0))\n",
+  "note": "save: a FIFO read as a file"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "            elif stat.S_ISLNK(st.st_mode):",
+  "new": "            elif False:",
+  "note": "save: a link not recorded"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "    if have is None or have[0] != len(data):\n",
+  "new": "    if have is None:\n",
+  "note": "save: a stored chunk of the wrong size trusted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "        if self.creds.expires_at - self.now() < REFRESH_MARGIN_S:\n",
+  "new": "        if False:\n",
+  "note": "save: the credential never refreshed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "        answer = self.control.storage_credentials(self.incarnation, \"final\")\n",
+  "new": "        answer = self.control.storage_credentials(self.incarnation, \"save\")\n",
+  "note": "save: the periodic purpose for the final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "        snapshot.commit(storage.ready(), manifest, sid, record.get(\"etag\"))\n",
+  "new": "        snapshot.commit(storage.ready(), manifest, sid, None)\n",
+  "note": "save: HEAD moved without If-Match"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "        manifest = snapshot.build_manifest(sid, record.get(\"snapshotId\"), stamp, dirs, files, links)\n",
+  "new": "        manifest = snapshot.build_manifest(sid, None, stamp, dirs, files, links)\n",
+  "note": "save: the parent not recorded"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/save.py",
+  "old": "        return Result(\"conflict\" if e.word == \"conflict\" else \"incomplete\",",
+  "new": "        return Result(\"incomplete\",",
+  "note": "save: a conflict reported as incomplete"
  }
 ]
