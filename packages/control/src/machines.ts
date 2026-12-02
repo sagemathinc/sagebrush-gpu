@@ -371,8 +371,10 @@ export const MACHINE_HANDLERS: Handlers = {
     const r = await visible(ctx);
     const body = parseSaveMachineRequest(ctx.body);
     if (!body) throw new HttpError("badRequest", "the body is {} or { name }, a snapshot name");
+    // (whose it is, read before the commit: a failed read after it would answer an error for a save already queued)
+    const own = await isOwn(ctx, r);
     await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
-    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));
+    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
   },
 
   async stopMachine(ctx: Ctx) {
@@ -380,8 +382,10 @@ export const MACHINE_HANDLERS: Handlers = {
     // (visibility first: a machine the caller can't see is notFound, whatever the body asks)
     const r = await visible(ctx);
     const skip = !saveFlag(ctx);
+    // (whose it is, read before the commit, as for a save)
+    const own = await isOwn(ctx, r);
     await stopOne(db, r, now(), isStaff(ctx), skip);
-    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));
+    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
   },
 
   async stopAllMachines(ctx: Ctx) {

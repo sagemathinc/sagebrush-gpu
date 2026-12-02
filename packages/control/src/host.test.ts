@@ -227,3 +227,79 @@ test("C1: a code is shown only before its expiry; a staff member's own machine s
   assert.equal((await view(s.cookie, b.id)).pairing ?? null, null, "another member never sees it");
 });
 
+
+test("a save or a stop reads whose machine it is before its commit: a membership read failing after the commit can't answer an error for an action taken", async () => {
+  const s = await person(w, "s@example.com", "member");
+  const real = w.deps.db;
+  for (const action of ["save", "stop"] as const) {
+    const m = await machine(s.memberId);
+    let committed = false;
+    w.deps.db = {
+      ...real,
+      async batch(ss: Parameters<typeof real.batch>[0]) {
+        const out = await real.batch(ss);
+        committed = true;
+        return out;
+      },
+      async all<T>(sql: string, p?: (string | number | null)[]) {
+        if (committed && sql.includes("FROM members WHERE project_id = ? AND user_id = ?")) throw new Error("injected");
+        return real.all<T>(sql, p);
+      },
+    };
+    try {
+      const r = await call(w, "POST", `/v1/machines/${m.id}/${action}`, { cookie: s.cookie, body: {} });
+      assert.equal(r.res.status, 200, `${action}: ${JSON.stringify(r.json)}`);
+      assert.equal(committed, true, action);
+    } finally {
+      w.deps.db = real;
+    }
+  }
+});
+
+test("C2: with two members' settings set, each machine gets its own member's, whichever member came first", async () => {
+  const first = await person(w, "first@example.com", "member");
+  const second = await person(w, "second@example.com", "member");
+  const fleet = (n: string) => ({ fingerprint: `SHA256:${n}`, serviceOrigin: `https://${n}.example.com` });
+  for (const [p, n, k] of [[first, "first", 1], [second, "second", 2]] as const) {
+    await call(w, "PUT", "/v1/me/fleet", { cookie: p.cookie, body: { fleet: fleet(n) } });
+    await call(w, "PUT", "/v1/me/ssh-keys", { cookie: p.cookie, body: { keys: [ed(k)] } });
+  }
+  const a = await machine(first.memberId);
+  const b = await machine(second.memberId);
+  assert.deepEqual(await hostOf(w.db, b.id), { fleet: fleet("second"), sshPublicKeys: [ed(2)] });
+  assert.deepEqual(await hostOf(w.db, a.id), { fleet: fleet("first"), sshPublicKeys: [ed(1)] });
+});
+
+test("C4: a launch that leaves enrolled between the token's check and the write is refused, nothing written", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    w.deps.db = real;
+    await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, w.clock.t, m.id)]);
+    return real.batch(ss);
+  } };
+  try {
+    const r = await pair(m.token, codeBody());
+    assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM machine_pairings WHERE machine_id = ?`, [m.id]), []);
+});
+
+test("0041: a checked text with a NUL (and anything after it) is refused, though length() and GLOB stop at the NUL", async () => {
+  const s = await person(w, "s@example.com", "member");
+  const m = await machine(s.memberId);
+  const userId = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s.memberId]))[0]!.user_id;
+  const refused = async (sql: string, ...p: (string | number | null)[]) => assert.rejects(w.db.batch([stmt(sql, ...p)]), /CHECK/, `${sql} ${JSON.stringify(p)}`);
+  const pairing = `INSERT INTO machine_pairings (machine_id, incarnation, code, host_fingerprint, expires_ms, updated_ms) VALUES (?, 1, ?, ?, 1, 1)`;
+  await refused(pairing, m.id, "AB12-CD34\0ABCDE", "host:fp");
+  await refused(pairing, m.id, "AB12-CD34", "host:fp\0x");
+  await refused(pairing, m.id, "AB12-CD3É", "host:fp");
+  const fleet = `INSERT INTO user_fleets (user_id, fingerprint, service_origin, updated_ms) VALUES (?, ?, ?, 1)`;
+  await refused(fleet, userId, "SHA256:x\0y", "https://fleet.example.com");
+  await refused(fleet, userId, "SHA256:x", "https://fleet.example.com\0/x");
+  // (the same rows without the NUL are taken)
+  await w.db.batch([stmt(pairing, m.id, "AB12-CD34", "host:fp"), stmt(fleet, userId, "SHA256:x", "https://fleet.example.com")]);
+});

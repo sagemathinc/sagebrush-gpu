@@ -5,8 +5,9 @@
 -- A user's own fleet, the one their pods pair with (PUT /v1/me/fleet); no row: none.
 CREATE TABLE user_fleets (
   user_id TEXT PRIMARY KEY REFERENCES users (id),
-  fingerprint TEXT NOT NULL CHECK (length(fingerprint) BETWEEN 1 AND 128 AND fingerprint NOT GLOB '*[^!-~]*'),
-  service_origin TEXT NOT NULL CHECK (length(service_origin) BETWEEN 9 AND 256 AND substr(service_origin, 1, 8) = 'https://'),
+  fingerprint TEXT NOT NULL CHECK (length(fingerprint) BETWEEN 1 AND 128 AND length(fingerprint) = length(CAST(fingerprint AS BLOB)) AND fingerprint NOT GLOB '*[^!-~]*'),
+  service_origin TEXT NOT NULL CHECK (length(service_origin) BETWEEN 9 AND 256 AND length(service_origin) = length(CAST(service_origin AS BLOB))
+    AND substr(service_origin, 1, 8) = 'https://'),
   updated_ms INTEGER NOT NULL CHECK (updated_ms BETWEEN 0 AND 9007199254740991)
 ) STRICT;
 
@@ -23,10 +24,12 @@ CREATE TABLE user_ssh_keys (
 CREATE TABLE machine_pairings (
   machine_id TEXT NOT NULL REFERENCES machines (id),
   incarnation INTEGER NOT NULL CHECK (incarnation BETWEEN 1 AND 9007199254740991),
-  -- (XXXX-XXXX, each X an uppercase letter or a digit: in patterns D1 can evaluate)
-  code TEXT CHECK (code IS NULL OR (length(code) = 9 AND substr(code, 5, 1) = '-' AND instr(substr(code, 1, 4) || substr(code, 6), '-') = 0
+  -- (XXXX-XXXX, each X an uppercase letter or a digit: in patterns D1 can evaluate. length() and GLOB stop at a NUL, so
+  -- each checked text's length in characters must also be its length in bytes: no NUL, nothing past it, all ASCII)
+  code TEXT CHECK (code IS NULL OR (length(code) = 9 AND length(CAST(code AS BLOB)) = 9 AND substr(code, 5, 1) = '-' AND instr(substr(code, 1, 4) || substr(code, 6), '-') = 0
     AND code NOT GLOB '*[^A-Z0-9-]*')),
-  host_fingerprint TEXT CHECK (host_fingerprint IS NULL OR (length(host_fingerprint) BETWEEN 1 AND 128 AND host_fingerprint NOT GLOB '*[^!-~]*')),
+  host_fingerprint TEXT CHECK (host_fingerprint IS NULL OR (length(host_fingerprint) BETWEEN 1 AND 128
+    AND length(host_fingerprint) = length(CAST(host_fingerprint AS BLOB)) AND host_fingerprint NOT GLOB '*[^!-~]*')),
   expires_ms INTEGER CHECK (expires_ms IS NULL OR expires_ms BETWEEN 0 AND 9007199254740991),
   paired_ms INTEGER CHECK (paired_ms IS NULL OR paired_ms BETWEEN 0 AND 9007199254740991),
   updated_ms INTEGER NOT NULL CHECK (updated_ms BETWEEN 0 AND 9007199254740991),

@@ -11272,5 +11272,53 @@
   "old": " && r.pairing_expires_ms > nowMs",
   "new": " && r.pairing_expires_ms >= nowMs",
   "note": "a code shown at its expiry"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a save's ownership read after its commit"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, own, now()));",
+  "new": "    await stopOne(db, r, now(), isStaff(ctx), skip);\n    return json(200, machineView((await rowOf(db, r.id))!, await isOwn(ctx, r), now()));",
+  "note": "a stop's ownership read after its commit"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?",
+  "new": "FROM machines m JOIN members b ON b.project_id = m.project_id WHERE m.id = ? ORDER BY b.rowid",
+  "note": "a pod given the project's first member's settings"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "new": "SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation\n           WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))",
+  "note": "a pairing written after the launch left enrolled"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "length(code) = 9 AND length(CAST(code AS BLOB)) = 9 AND",
+  "new": "length(code) = 9 AND",
+  "note": "a pairing code with a NUL and more after it stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "    AND length(host_fingerprint) = length(CAST(host_fingerprint AS BLOB)) AND",
+  "new": "    AND",
+  "note": "a host fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(fingerprint) = length(CAST(fingerprint AS BLOB)) AND fingerprint NOT GLOB",
+  "new": "AND fingerprint NOT GLOB",
+  "note": "a fleet fingerprint with a NUL stored"
+ },
+ {
+  "file": "migrations/0041_agent_host.sql",
+  "old": "AND length(service_origin) = length(CAST(service_origin AS BLOB))\n",
+  "new": "\n",
+  "note": "a service origin with a NUL stored"
  }
 ]
