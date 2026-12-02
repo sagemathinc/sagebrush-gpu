@@ -650,8 +650,8 @@ export interface AgentEnrollResponse {
   setupScript: string | null;
   workspace: { restore: boolean };
   /**
-   * This machine's host machine id (host.ts): one per machine, the same across its incarnations, never
-   * another machine's or member's; null when control assigns none (the agent then makes a fresh one per pod).
+   * Always null (host.ts): the agent makes a fresh machine-id for each pod. The stable key for the
+   * machine's host binding and repo is machineId above, the same across its incarnations.
    */
   hostMachineId: string | null;
   /** The member's own fleet the host pairs with (host.ts); null when they have none set. */
