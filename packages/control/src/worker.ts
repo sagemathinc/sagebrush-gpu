@@ -16,6 +16,7 @@ import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type Con
 import { runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { r2Config, r2Storage } from "./r2.ts";
 import { runContainerSweep } from "./sweep.ts";
+import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
@@ -188,8 +189,8 @@ export function createWorker(o: WorkerOptions = {}) {
           const d = containerDepsFrom(config, providerOf(env), expect);
           return "deps" in d ? d.deps : null;
         })(),
-        // (row 3 wires the provider checks; until then no provider's keys are accepted)
-        credentialCheck: null,
+        // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
+        credentialCheck: providerCredentialCheck(fetch),
         // (the storage data plane's mint: R2's temporary credentials, only with the whole R2 config, set
         // after its proof rows against real R2; else none, and the route answers unavailable)
         storage: (() => {

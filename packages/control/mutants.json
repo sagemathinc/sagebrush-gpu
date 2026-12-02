@@ -11106,6 +11106,12 @@
   "note": "the local stack expects no ports from the mock pods"
  },
  {
+  "file": "src/provider-check.ts",
+  "old": "(provider === \"runpod\" ? new RunPodAdapter",
+  "new": "(provider !== \"vast\" ? new RunPodAdapter",
+  "note": "key check: another provider's key sent to RunPod"
+ },
+ {
   "file": "src/storage.ts",
   "old": "      actions,\n      // (the earlier",
   "new": "      actions: STORAGE_PURPOSE_ACTIONS.save,\n      // (the earlier",
