@@ -111,10 +111,13 @@ export function parsePutFleetRequest(x: unknown): FleetSetting | null {
 
 /** A user's SSH public keys: at most this many. */
 export const SSH_PUBLIC_KEYS_MAX = 16;
-/** One key's line: at most this many characters (a 16384-bit RSA key fits; 16 of them fit a request body's 64 KiB). */
-export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;
+/**
+ * One key's line: at most this many characters (an 8192-bit RSA key with a comment fits). 16 of them fit a request
+ * body's 64 KiB as JSON even when every comment character is one JSON escapes (a quote or a backslash, two bytes).
+ */
+export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;
 
-// (one authorized_keys line: a key type, its base64 data, and an optional printable comment; never options
+// (one authorized_keys line: a key type, its base64 data, and an optional printable ASCII comment; never options
 // before the type, and never a newline, so one entry is exactly one key)
 const SSH_PUBLIC_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]+={0,2})( [\x20-\x7e]*)?$/;
 
