@@ -34,12 +34,12 @@ SMALL_MAX = 64 * 1024  # bytes of an error body, a HEAD's or a PUT's answer
 LIST_PAGES_MAX = 10_000  # (1000 keys a page: past the design's file-count cap, with room)
 
 # The credential's checks (@sbgpu/api storage.ts and ids.ts)
-PURPOSE_ACTIONS = {"restore": ("get", "head"), "save": ("get", "head", "list", "put"),
-                   "final": ("get", "head", "list", "put")}
+PURPOSE_ACTIONS = {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put", "delete"),
+                   "final": ("get", "head", "list", "put", "delete")}
 TTL_MAX_S = {"restore": 15 * 60, "save": 15 * 60, "final": 60 * 60}
 CLOCK_SLACK_S = 120
 _ID = "[0-9abcdefghjkmnpqrstvwxyz]{20}"
-PREFIX_RE = re.compile(r"\Ap/prj_%s/m/mbr_%s/\Z" % (_ID, _ID))
+PREFIX_RE = re.compile(r"\Ap/prj_%s/m/mbr_%s/mch_%s/\Z" % (_ID, _ID, _ID))
 KEY_RE = re.compile(r"\A(?:HEAD|b/[0-9a-f]{64}|s/snp_%s\.json)\Z" % _ID)
 ACCESS_KEY_RE = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
 SECRET_RE = re.compile(r"\A[A-Za-z0-9_+/=-]{1,256}\Z")

@@ -14,6 +14,7 @@ import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
 import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
 import { runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
+import { r2Config, r2Storage } from "./r2.ts";
 import { runContainerSweep } from "./sweep.ts";
 import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
@@ -39,6 +40,11 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   SBGPU_INSTALLATION?: unknown;
   /** Our RunPod API key (a secret): only ever given to the RunPod adapter, never logged, returned or put in a pod. */
   RUNPOD_API_KEY?: unknown;
+  /** The storage data plane's R2: the account, the bucket, and a bucket-scoped parent token (r2.ts; the secret is a Worker secret). */
+  R2_ACCOUNT_ID?: unknown;
+  R2_BUCKET?: unknown;
+  R2_PARENT_ACCESS_KEY_ID?: unknown;
+  R2_PARENT_SECRET_ACCESS_KEY?: unknown;
 }
 
 /**
@@ -185,8 +191,12 @@ export function createWorker(o: WorkerOptions = {}) {
         })(),
         // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
         credentialCheck: providerCredentialCheck(fetch),
-        // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
-        storage: null,
+        // (the storage data plane's mint: R2's temporary credentials, only with the whole R2 config, set
+        // after its proof rows against real R2; else none, and the route answers unavailable)
+        storage: (() => {
+          const r2 = r2Config(env);
+          return r2 ? r2Storage(r2, now) : null;
+        })(),
         waitUntil: guardedWaitUntil(ctx, log),
         agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
         agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
