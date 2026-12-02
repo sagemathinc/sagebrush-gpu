@@ -1,9 +1,12 @@
-// The machine image (image/Dockerfile and its lock files): every byte pinned, checked on the text.  The build itself
+// The machine image (image/Dockerfile and its lock files): every input pinned, checked on the text.  The build itself
 // and the smoke test inside it run in CI (.github/workflows/image.yml).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /** Mozilla's CA bundle (curl.se, as of 2026-11-05), committed for apt's HTTPS to the snapshot. */
 const CA_SHA256 = "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285";
@@ -36,7 +39,8 @@ test("the base image is pinned by digest, and apt reads only one signed snapshot
   assert.ok(run);
   const steps = run.slice(4).split("&&").map((c) => c.trim());
   assert.equal(steps[0], "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*");
-  const source = steps[1]!;
+  const source = steps.find((c) => c.startsWith("printf "))!;
+  assert.ok(source);
   assert.match(source, /"URIs: https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\$APT_SNAPSHOT"/);
   assert.match(source, /'Signed-By: \/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg'/);
   assert.match(source, /> \/etc\/apt\/sources\.list\.d\/snapshot\.sources$/);
@@ -47,7 +51,7 @@ test("the base image is pinned by digest, and apt reads only one signed snapshot
   ]);
   assert.match(apt[0]!, / update --error-on=any$/);
   assert.match(apt[1]!, / install -y --no-install-recommends /);
-  assert.equal(steps.indexOf(apt[0]!), 2); // (removal, the source, then the first apt call)
+  assert.equal(steps.indexOf(apt[0]!), steps.indexOf(source) + 1); // (removal, the checked source, then the first apt call)
   assert.doesNotMatch(DOCKERFILE, /(archive|security|ports)\.ubuntu\.com/);
   assert.doesNotMatch(DOCKERFILE, /trusted=yes|AllowInsecure|allow-unauthenticated|Acquire::Check-Date|Verify-Peer/i);
   assert.match(DOCKERFILE, /^COPY apt\/cacert\.pem \/opt\/sbgpu\/apt-ca\.pem$/m);
@@ -102,7 +106,7 @@ test("the lock files are hash-pinned and carry exactly the .in pins", () => {
   assert.match(env.get("torch")!.version, /\+cu126$/);
   for (const lib of ["nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-nccl-cu12"]) {
     assert.ok(env.has(lib), lib); // (the CUDA libraries torch's wheel loads)
-  } // (CUDA 12.6 wheels: drivers back to 525, the 16 GB cards in the plan)
+  } // (CUDA 12.6 wheels: data center driver 535 or later, the first to list every card in the plan)
   assert.ok(env.has("sagebrush"));
   assert.ok(env.has("jupyterlab") && env.has("ipykernel")); // (William: "click a button to run Jupyter directly on the host")
   assert.ok(lock(read("tools.txt")).has("uv"));
@@ -131,10 +135,62 @@ test("the smoke test checks each pin against the lock files and the launcher's t
   assert.doesNotMatch(smoke, /\[ "\$\([^)]*--version/);
   // the snapshot is the Dockerfile's, exactly, in the smoke test and in the workflow's build-log check
   const snapshot = /^ARG APT_SNAPSHOT=(\d{8}T\d{6}Z)$/m.exec(DOCKERFILE)![1]!;
-  assert.match(smoke, new RegExp(`^grep -qx 'URIs: https://snapshot\\.ubuntu\\.com/ubuntu/${snapshot}' /etc/apt/sources\\.list\\.d/snapshot\\.sources \\|\\|$`, "m"));
+  // (the whole source file, byte for byte, as the Dockerfile writes it: one stanza, one instant)
+  assert.match(smoke, /^\[ "\$\(cat \/etc\/apt\/sources\.list\.d\/snapshot\.sources\)" = "\$\(printf '%s\\n' 'Types: deb' \\$/m);
+  assert.ok(smoke.includes(`'URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}' 'Suites: noble noble-updates noble-security' \\`));
+  assert.ok(smoke.includes("'Components: main universe' 'Check-Valid-Until: no' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg')\" ] ||"));
   const workflow = readFileSync(new URL("../../../.github/workflows/image.yml", import.meta.url), "utf8");
   assert.ok(workflow.includes(`grep -qF 'https://snapshot.ubuntu.com/ubuntu/${snapshot} noble' build.log`));
   assert.doesNotMatch(workflow, /--build-arg/);
   assert.match(smoke, /\[ "\$\(ls \/etc\/apt\/sources\.list\.d\)" = snapshot\.sources \]/);
   assert.match(smoke, /grep -rqE '\(archive\|security\|ports\)\\\.ubuntu\\\.com' \/etc\/apt/);
+});
+
+test("the snapshot build argument can't add a line or a second stanza to apt's source", () => {
+  // (Codex #112: a multiline APT_SNAPSHOT wrote two stanzas, and apt fetched both instants)
+  const run = instructions.find((l) => l.includes("apt-get") && l.startsWith("RUN "))!;
+  const steps = run.slice(4).split("&&").map((c) => c.trim());
+  const check = steps.filter((c) => c.includes("APT_SNAPSHOT") && !c.startsWith("printf")).join(" && ");
+  assert.ok(check, "a check of APT_SNAPSHOT before the source is written");
+  assert.ok(steps.findIndex((c) => c.includes("APT_SNAPSHOT") && !c.startsWith("printf")) < steps.findIndex((c) => c.startsWith("printf")));
+  const sh = (value: string) => spawnSync("sh", ["-c", check], { env: { PATH: process.env.PATH!, APT_SNAPSHOT: value } }).status;
+  assert.equal(sh("20261126T000000Z"), 0);
+  for (const bad of ["20261126T000000Z\nURIs: https://snapshot.ubuntu.com/ubuntu/20261125T000000Z", "20261126T000000Z\n",
+    "2026112T000000Z", "2026112\nT000000Z", "20261126T000000Z0", "20261126 000000Z", "", "../../T000000Z0Z"]) {
+    assert.notEqual(sh(bad), 0, JSON.stringify(bad));
+  }
+  // and the source the Dockerfile writes has exactly one URIs line
+  assert.equal((steps.find((c) => c.startsWith("printf"))!.match(/URIs:/g) ?? []).length, 1);
+});
+
+test("the smoke test's Python fails on any version other than the pinned one", () => {
+  // (Codex #112: deleting the torch version assertion passed every test; this runs the smoke's own Python on fakes)
+  const smoke = read("smoke.sh");
+  const py = /<<'PY'\n([\s\S]*?)\nPY\n/.exec(smoke)![1]!;
+  const dir = mkdtempSync(join(tmpdir(), "sbgpu-smoke-"));
+  try {
+    const fake = (torch: string, cuda: string, sb: string, jl: string) => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(join(dir, "torch"), { recursive: true });
+      writeFileSync(join(dir, "torch", "__init__.py"), `__version__ = ${JSON.stringify(torch)}\nfrom . import version\n`);
+      writeFileSync(join(dir, "torch", "version.py"), `cuda = ${JSON.stringify(cuda)}\n`);
+      mkdirSync(join(dir, "ipykernel"));
+      writeFileSync(join(dir, "ipykernel", "__init__.py"), "");
+      for (const [name, v] of [["sagebrush", sb], ["jupyterlab", jl]] as const) {
+        mkdirSync(join(dir, `${name}-${v}.dist-info`));
+        writeFileSync(join(dir, `${name}-${v}.dist-info`, "METADATA"), `Metadata-Version: 2.1\nName: ${name}\nVersion: ${v}\n`);
+      }
+    };
+    const run = () => spawnSync("python3", ["-I", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(dir)}); sys.argv = ["-", "2.14.1+cu126", "0.9.0", "4.5.0"]; exec(sys.stdin.read())`],
+      { input: py }).status;
+    fake("2.14.1+cu126", "12.6", "0.9.0", "4.5.0");
+    assert.equal(run(), 0);
+    for (const [t, c, sb, jl] of [["2.14.0+cu126", "12.6", "0.9.0", "4.5.0"], ["2.14.1+cu126", "12.4", "0.9.0", "4.5.0"],
+      ["2.14.1+cu126", "12.6", "0.9.1", "4.5.0"], ["2.14.1+cu126", "12.6", "0.9.0", "4.5.1"]]) {
+      fake(t!, c!, sb!, jl!);
+      assert.notEqual(run(), 0, `${t} ${c} ${sb} ${jl}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

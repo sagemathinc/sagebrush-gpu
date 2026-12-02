@@ -1,5 +1,5 @@
 # The machine image for container mode (RunPod) and the userland for VM mode: CUDA (from the PyTorch wheels), PyTorch,
-# uv, and `sagebrush remote`, every byte pinned.  DESIGN.md section 4.3; lock.sh regenerates the two lock files.
+# uv, and `sagebrush remote`, every input pinned.  DESIGN.md section 4.3; lock.sh regenerates the two lock files.
 #   base:   ubuntu 24.04, by digest
 #   apt:    ONLY snapshot.ubuntu.com at one fixed instant (the live archives removed), signed as usual, over HTTPS
 #           checked against a committed CA bundle (apt/cacert.pem, Mozilla's, by sha256); any index failure is fatal
@@ -12,10 +12,12 @@ FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1
 ARG APT_SNAPSHOT=20261126T000000Z
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
-# (Check-Valid-Until: no, because a snapshot's Release files outlive their Valid-Until; the instant in the URI is the
-# freshness pin, and the Ubuntu archive signature is still required.)
+# (APT_SNAPSHOT must be exactly 16 characters of digits, T and Z, so no build argument can add a line or a second
+# stanza.  Check-Valid-Until: no, because a snapshot's Release files outlive their Valid-Until; the instant in the URI
+# is the freshness pin, and the Ubuntu archive signature is still required.)
 COPY apt/cacert.pem /opt/sbgpu/apt-ca.pem
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && [ "${#APT_SNAPSHOT}" -eq 16 ] && case "$APT_SNAPSHOT" in *[!0-9TZ]*) false ;; esac \
  && printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT" \
       'Suites: noble noble-updates noble-security' 'Components: main universe' 'Check-Valid-Until: no' \
       'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/snapshot.sources \

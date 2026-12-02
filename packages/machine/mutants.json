@@ -4675,8 +4675,38 @@
  },
  {
   "file": "image/smoke.sh",
-  "old": "ubuntu/20261126T000000Z' /etc/apt",
-  "new": "ubuntu/20261125T000000Z' /etc/apt",
+  "old": "ubuntu/20261126T000000Z' 'Suites",
+  "new": "ubuntu/20261125T000000Z' 'Suites",
   "note": "image smoke: another snapshot accepted"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert torch.__version__ == want_torch, (torch.__version__, want_torch)\n",
+  "new": "",
+  "note": "image smoke: any torch version accepted"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "assert version(\"sagebrush\") == want_sb, version(\"sagebrush\")\n",
+  "new": "",
+  "note": "image smoke: any sagebrush version accepted"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && [ \"${#APT_SNAPSHOT}\" -eq 16 ] && case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac \\\n",
+  "new": "",
+  "note": "image: any snapshot build argument written into apt's source"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac",
+  "new": "case \"$APT_SNAPSHOT\" in *[!0-9TZ\n]*) false ;; esac",
+  "note": "image: a newline allowed in the snapshot build argument"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "[ \"${#APT_SNAPSHOT}\" -eq 16 ] && case",
+  "new": "[ \"${#APT_SNAPSHOT}\" -ge 16 ] && case",
+  "note": "image: a longer snapshot build argument accepted"
  }
 ]
