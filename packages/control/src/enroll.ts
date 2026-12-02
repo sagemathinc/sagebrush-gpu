@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
-import type { Ctx, Handlers } from "./app.ts";
+import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
@@ -356,9 +356,13 @@ const CONTAINER_TOKEN_SELECT = `SELECT b.token_sha256, b.machine_id, b.incarnati
      WHERE b.token_sha256 = ? AND b.mode = 'container' AND v.mode = 'container'`;
 
 function containerEnv(ctx: Ctx): ContainerEnv | null {
-  const c = ctx.deps.container;
+  return containerEnvFor(ctx.deps);
+}
+
+/** The container env enroll's calls run in: the app's container deps, with the org adapter and the credential store's secrets (BYO). */
+export function containerEnvFor(deps: Pick<AppDeps, "container" | "db" | "config" | "now" | "randomBytes">): ContainerEnv | null {
+  const c = deps.container;
   if (!c) return null;
-  const { deps } = ctx;
   return {
     db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0,
     orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),

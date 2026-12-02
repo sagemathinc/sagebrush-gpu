@@ -627,3 +627,16 @@ test("resolveProvider: a removed key is gone; a key this deployment can't open n
   assert.deepEqual(await resolveProvider(env(), plat.machineId, 1), { missing: "gone" });
   assert.equal(await observeContainer(env(), plat.machineId, 1), "gone");
 });
+
+test("enroll's container env carries the org adapter and the store's secrets under the app's origin (BYO)", async () => {
+  const { containerEnvFor } = await import("./enroll.ts");
+  const OURS = { name: "ours" } as unknown as ContainerProvider;
+  const orgProvider = (_k: string) => OURS;
+  const db = sqliteDb();
+  const base = { db, now: () => T0, randomBytes: (n: number) => new Uint8Array(n) };
+  const config = { appOrigin: "https://gpu.example.com", installation: "test", credentialKeks: "k1:x", credentialFingerprintKey: "y" } as never;
+  const e = containerEnvFor({ ...base, config, container: { provider: OURS, expect: { image: "", launcher: [], bootEnv: "B" }, orgProvider } } as never)!;
+  assert.equal(e.orgProvider, orgProvider);
+  assert.deepEqual(e.credentialSecrets, { env: "https://gpu.example.com", CREDENTIAL_KEKS: "k1:x", CREDENTIAL_FINGERPRINT_KEY: "y" });
+  assert.equal(containerEnvFor({ ...base, config, container: null } as never), null);
+});
