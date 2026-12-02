@@ -111,7 +111,7 @@ async function enroll(b: unknown) {
   const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }));
   const out = await res.json();
   await Promise.all(w.pending.splice(0));
-  return { status: res.status, out: out as Record<string, unknown> };
+  return { status: res.status, out: out as Record<string, unknown>, retryAfter: res.headers.get("retry-after") };
 }
 
 async function state(machineId: string) {
@@ -130,9 +130,10 @@ async function noUsedTokenOnIssued() {
   assert.deepEqual(bad, []);
 }
 
-const refusedUnchanged = async (machineId: string, before: Awaited<ReturnType<typeof state>>, r: { status: number; out: Record<string, unknown> }) => {
+const refusedUnchanged = async (machineId: string, before: Awaited<ReturnType<typeof state>>, r: { status: number; out: Record<string, unknown>; retryAfter: string | null }) => {
   assert.equal(r.status, 403);
   assert.deepEqual(r.out, { error: { code: "forbidden", message: "refused" } });
+  assert.equal(r.retryAfter, null);
   assert.deepEqual(await state(machineId), before);
 };
 
@@ -297,7 +298,7 @@ test("refused, nothing changes: past the token's window, or the launch or machin
   await assert.rejects(w.db.batch([stmt(`UPDATE boot_tokens SET provider_machine_id = 'vm-elsewhere' WHERE machine_id = ?`, m.machineId)]), /FOREIGN KEY/);
 });
 
-test("refused, token untouched: the provider unavailable (no answer, an error, past the deadline); then a retry within the window enrolls", async () => {
+test("refused, token untouched: the provider unavailable (no answer, an error, past the deadline); then a retry within the window enrolls (VM mode never answers notReady)", async () => {
   const l = await issued();
   const before = await state(l.machineId);
   vm.facts.delete(l.pid); // ("unavailable")
@@ -536,4 +537,18 @@ test("race: two failing gates for one token: both marks land on the same launch,
   assert.deepEqual([s.launch.terminate_reason, s.gate, typeof s.token.used_ms], ["gate-failed", [JSON.stringify(["sudo"])], "number"]);
   assert.deepEqual(w.alerts, ["vm-enroll: gate-failed", "vm-enroll: gate-failed"]);
   await noUsedTokenOnIssued();
+});
+
+test("refused: the token expiring, or its launch ending, during an unavailable provider read", async () => {
+  for (const change of ["expires", "ends"] as const) {
+    w.clock.t = T0;
+    const l = await issued();
+    vm.facts.delete(l.pid); // ("unavailable")
+    vm.during = async () => {
+      if (change === "expires") w.clock.t = T0 + 120_000;
+      else await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ? WHERE machine_id = ?`, T0, l.machineId)]);
+    };
+    const r = await enroll(body(l));
+    assert.deepEqual([r.status, r.retryAfter], [403, null], change);
+  }
 });

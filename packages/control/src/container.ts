@@ -548,13 +548,23 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  * still pending: its place is never assumed. Running and verified records first running at
  * control time after the read. A pod that exited, or doesn't match, ends the launch.
  */
-export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended"> {
+export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended" | "gone" | "refused"> {
   const r = await containerRow(env.db, machineId, incarnation);
   const p = env.provider;
-  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "unavailable";
+  // (no launch left to observe: not this incarnation's, past issued, or no pod id or adapter)
+  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "gone";
   const id = r.provider_machine_id;
-  const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
-  if (s === "unavailable") return "unavailable";
+  // (only a read that failed for now is unavailable: transient, rate-limited, or no answer at all
+  // (outcome_unknown: a read's network failure or deadline). Any other provider error, an answer
+  // naming another pod for one, is refused, and nothing changes)
+  const s = await withDeadline<ProviderMachineStatus | "unavailable" | "refused">(
+    () => p.status(id).catch((e: unknown) => {
+      if (e instanceof ProviderError && e.kind !== "transient" && e.kind !== "rate_limited" && e.kind !== "outcome_unknown") return "refused" as const;
+      throw e;
+    }),
+    "unavailable",
+  );
+  if (s === "unavailable" || s === "refused") return s;
   const at = env.clock(); // (control time, after the read)
   if (s.providerMachineId !== id || s.machineId !== machineId) {
     await terminateContainerAttempt(env, r, "provider-facts");
@@ -570,7 +580,8 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     `SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND incarnation = ?`,
     [machineId, incarnation],
   ))[0];
-  if (!m) return "unavailable";
+  // (no machine at this incarnation: not this launch's to record)
+  if (!m) return "gone";
   const e = env.expect;
   // (every fact it reports is checked first: a known mismatch ends the launch even while its data
   // center isn't reported yet; only a pod matching in everything else waits for its place)

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ACCRUING_STATES,
+  ENROLL_RETRY_AFTER_SECONDS,
   QUOTE_REFUSALS,
   OFFER_MISSES,
   BILLING_MODES,
@@ -139,4 +140,8 @@ test("the container agent's eradication checks and abort reasons are exactly the
   // own lists are pinned to these by the machine package's agent test)
   assert.deepEqual([...AGENT_ERADICATION_CHECKS], ["env", "processes", "files", "ssh"]);
   assert.deepEqual([...AGENT_ABORT_REASONS], ["env-not-clean", "extra-process", "key-file", "ssh-access", "other"]);
+});
+
+test("enroll's notReady asks for a retry after 5 seconds (#165)", () => {
+  assert.equal(ENROLL_RETRY_AFTER_SECONDS, 5);
 });
