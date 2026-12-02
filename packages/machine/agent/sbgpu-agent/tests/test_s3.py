@@ -15,8 +15,8 @@ from sbgpu_agent import s3  # noqa: E402
 from sbgpu_agent.s3stub import Stub  # noqa: E402
 
 ID = "0123456789abcdefghjk"
-PREFIX = "p/prj_%s/m/mbr_%s/" % (ID, ID)
-OTHER = "p/prj_%s/m/mbr_%s/" % (ID, "kjhgfedcba9876543210")
+PREFIX = "p/prj_%s/m/mbr_%s/mch_%s/" % (ID, ID, ID)
+OTHER = "p/prj_%s/m/mbr_%s/mch_%s/" % (ID, "kjhgfedcba9876543210", ID)
 NOW = 1_800_000_000
 # (built at run time, never as one literal: a test's .pyc must hold no credential-shaped string)
 AKID = "mock" + "k" * 16
@@ -110,8 +110,8 @@ class CredentialChecks(unittest.TestCase):
         self.refused(answer("final"), "save")  # (the same actions: only the purpose tells them apart)
         self.refused(answer("save"), "final")
         self.refused(answer("restore", actions=["get", "head", "put"]), "restore")
-        self.refused(answer("restore", actions=["head", "get"]), "restore")
-        self.refused(answer("save", actions=["get", "head", "list", "put", "delete"]))
+        self.refused(answer("restore", actions=["head", "get", "list"]), "restore")
+        self.refused(answer("save", actions=["get", "head", "list", "put"]))
         self.refused(answer("save"), "delete")
 
     def test_exactly_the_fields(self):
@@ -121,9 +121,10 @@ class CredentialChecks(unittest.TestCase):
         self.refused(dict(answer(), extra="x"))
         self.refused([answer()])
 
-    def test_the_prefix_is_a_members_exactly(self):
+    def test_the_prefix_is_a_machines_exactly(self):
         for bad in (PREFIX[:-1], PREFIX + "b/", "p/prj_%s/m/" % ID, "/" + PREFIX, PREFIX.replace("prj_", "org_"),
-                    "p/prj_%s/m/mbr_%s/" % (ID, "ABCDEFGHJK0123456789"), "p/prj_%s/m/mbr_%s/" % (ID, "i" * 20),
+                    "p/prj_%s/m/mbr_%s/mch_%s/" % (ID, "ABCDEFGHJK0123456789", ID), "p/prj_%s/m/mbr_%s/mch_%s/" % (ID, "i" * 20, ID),
+                    "p/prj_%s/m/mbr_%s/" % (ID, ID), "p/prj_%s/m/mbr_%s/mbr_%s/" % (ID, ID, ID),
                     PREFIX.replace("/m/", "/../"), 7):
             self.refused(answer(prefix=bad))
 
@@ -216,12 +217,12 @@ class Client(unittest.TestCase):
         self.assertEqual(rec.calls, [])
 
     def test_no_delete_and_nothing_the_actions_dont_allow(self):
+        # (this client never deletes, whatever a save's credential allows; a restore's can't put)
         self.assertFalse(hasattr(s3.S3, "delete"))
         c, rec = self.client(purpose="restore")
-        for call in (lambda: c.put(BLOB, b"x"), lambda: c.list("b/")):
-            with self.assertRaises(s3.S3Error) as e:
-                call()
-            self.assertEqual(e.exception.word, "credentials")
+        with self.assertRaises(s3.S3Error) as e:
+            c.put(BLOB, b"x")
+        self.assertEqual(e.exception.word, "credentials")
         self.assertEqual(rec.calls, [])
 
     def test_an_expired_credential_is_not_used(self):
@@ -349,8 +350,8 @@ class Client(unittest.TestCase):
             self.assertEqual(e.exception.word, "unreadable")
         c, rec = self.client(page(PREFIX + BLOB, more="t1"), page(PREFIX + "b/" + "cd" * 32))
         self.assertEqual(c.list("b/"), [BLOB, "b/" + "cd" * 32])
-        self.assertEqual(rec.calls[0][1], "https://r2.example.com/sbgpu-dev?list-type=2&prefix=p%%2Fprj_%s%%2Fm%%2Fmbr_%s%%2Fb%%2F"
-                         % (ID, ID))
+        self.assertEqual(rec.calls[0][1], "https://r2.example.com/sbgpu-dev?list-type=2&prefix=p%%2Fprj_%s%%2Fm%%2Fmbr_%s%%2Fmch_%s%%2Fb%%2F"
+                         % (ID, ID, ID))
         self.assertIn("continuation-token=t1&", rec.calls[1][1])
 
 

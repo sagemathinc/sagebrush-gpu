@@ -3937,8 +3937,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/\\Z\" % (_ID, _ID))",
-  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/?\\Z\" % (_ID, _ID))",
+  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
+  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/?\\Z\" % (_ID, _ID, _ID))",
   "note": "storage: a prefix without its slash accepted"
  },
  {
@@ -4546,5 +4546,17 @@
   "old": "            if f.endswith(SKIP_SUFFIXES) or os.path.normpath(os.path.join(rel, f)) in SKIP_FILES:",
   "new": "            if f.endswith(SKIP_SUFFIXES):",
   "note": "local machine: local.py shipped in the agent tarball"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
+  "new": "mbr_%s/(?:mch_%s/)?\\Z\" % (_ID, _ID, _ID))",
+  "note": "storage: a member prefix without its machine accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
+  "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
+  "note": "storage: a final credential with delete refused"
  }
 ]

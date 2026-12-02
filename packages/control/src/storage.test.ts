@@ -76,22 +76,22 @@ async function ask(token: string, body: unknown) {
 }
 const mints = async () => (await w.db.all<Record<string, unknown>>(`SELECT * FROM storage_mints ORDER BY rowid`)).map((r) => ({ ...r }));
 
-test("restore and save: the member's own prefix, the purpose's actions, 15 minutes; each mint recorded, without its secret", async () => {
+test("restore and save: the machine's own prefix, the purpose's actions, 15 minutes; each mint recorded, without its secret", async () => {
   const m = await machine();
   const r = await ask(m.token, { incarnation: 1, purpose: "restore" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  const prefix = storagePrefix(w.projectId, m.memberId);
+  const prefix = storagePrefix(w.projectId, m.memberId, m.id);
   assert.deepEqual(
     { prefix: r.json.prefix, purpose: r.json.purpose, actions: r.json.actions, expiresAt: r.json.expiresAt, endpoint: r.json.endpoint, bucket: r.json.bucket },
-    { prefix, purpose: "restore", actions: ["get", "head"], expiresAt: new Date(T0 + STORAGE_CREDENTIAL_TTL_MS).toISOString(), endpoint: "http://127.0.0.1:9000", bucket: "sbgpu-local" },
+    { prefix, purpose: "restore", actions: ["get", "head", "list"], expiresAt: new Date(T0 + STORAGE_CREDENTIAL_TTL_MS).toISOString(), endpoint: "http://127.0.0.1:9000", bucket: "sbgpu-local" },
   );
   for (const k of ["accessKeyId", "secretAccessKey", "sessionToken"]) assert.equal(typeof r.json[k], "string", k);
   const s = await ask(m.token, { incarnation: 1, purpose: "save" });
-  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put"], prefix]);
+  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put", "delete"], prefix]);
   // (what the mint was asked for: the member's prefix, exactly the purpose's actions, 15 minutes)
   assert.deepEqual(asked, [
-    { prefix, actions: ["get", "head"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
-    { prefix, actions: ["get", "head", "list", "put"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+    { prefix, actions: ["get", "head", "list"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+    { prefix, actions: ["get", "head", "list", "put", "delete"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
   ]);
   const rows = await mints();
   assert.deepEqual(rows, [
@@ -100,9 +100,9 @@ test("restore and save: the member's own prefix, the purpose's actions, 15 minut
   ]);
   const text = JSON.stringify(rows);
   assert.ok(!text.includes(r.json.secretAccessKey as string) && !text.includes(r.json.sessionToken as string), "no secret recorded");
-  // (another member's machine gets their own prefix)
+  // (another member's machine gets its own prefix)
   const n = await machine();
-  assert.equal((await ask(n.token, { incarnation: 1, purpose: "save" })).json.prefix, storagePrefix(w.projectId, n.memberId));
+  assert.equal((await ask(n.token, { incarnation: 1, purpose: "save" })).json.prefix, storagePrefix(w.projectId, n.memberId, n.id));
 });
 
 test("a slow mint (two minutes): recorded and answered from when it returned, so the record's window covers the credential's", async () => {
@@ -222,7 +222,7 @@ test("the machine moved to another project during the mint (same member, incarna
   assert.deepEqual([r.status, r.json.error?.code, "accessKeyId" in r.json], [409, "invalidState", false]);
   assert.deepEqual(await mints(), []);
   const again = await ask(m.token, { incarnation: 1, purpose: "save" });
-  assert.deepEqual([again.status, again.json.prefix], [200, storagePrefix(to as never, m.memberId as never)]);
+  assert.deepEqual([again.status, again.json.prefix], [200, storagePrefix(to as never, m.memberId as never, m.id as never)]);
 });
 
 test("a minter's empty access key id is never recorded or answered", async () => {
@@ -319,8 +319,8 @@ test("final: minted only while saving after a stop, living until the stop's dead
   const m = await savingAfterStop();
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put"], new Date(T0 + 600_000).toISOString()]);
-  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId), actions: ["get", "head", "list", "put"], ttlMs: 600_000 });
+  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put", "delete"], new Date(T0 + 600_000).toISOString()]);
+  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put", "delete"], ttlMs: 600_000 });
   // (asked again within the renewal window: the same deadline, never stretched)
   w.clock.t = T0 + 9 * 60_000;
   const again = await ask(m.token, { incarnation: 1, purpose: "final" });

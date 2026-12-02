@@ -101,7 +101,7 @@ export const STORAGE_HANDLERS: Handlers = {
       )
     )[0];
     if (!m || !(STORAGE_PURPOSE_STATES[purpose as StoragePurpose] as readonly string[]).includes(m.state)) throw refused(`not in a state for ${purpose}`);
-    const prefix = storagePrefix(m.project_id, m.member_id);
+    const prefix = storagePrefix(m.project_id, m.member_id, c.mch);
     const actions = STORAGE_PURPOSE_ACTIONS[purpose as StoragePurpose];
     const now = deps.now();
     // (a final save's credential lives at most until the stop's final-save deadline, fixed when the stop was
