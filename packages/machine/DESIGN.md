@@ -405,7 +405,7 @@ All in the gateway, from the token and the project policy in D1:
 
 The ledger holds back part of the allocation for a final save before the hard stop. The amount is an **estimate**, not a guarantee that the save will finish:
 
-- `finalSaveReserveSeconds(dirtyBytes)` (in `@sbgpu/api`) assumes an upload rate of 20 MB/s plus a fixed 60 s, capped at one hour. `dirtyBytes` is the agent's report in each heartbeat: the bytes changed since the last save.
+- `finalSaveReserveSeconds(dirtyBytes)` (in `@sbgpu/api`) assumes a save rate of 10 MB/s plus a fixed 60 s, capped at one hour (about 35 GB). Measured first saves (encrypted, deduplicated, to R2) ran at 14 to 28 MB/s, so the floor covers the slower regions. `dirtyBytes` is the agent's report in each heartbeat: the bytes changed since the last save.
 - The budget takes the larger of this and the project policy's floor (`budget.reserveSeconds`). The ledger then charges it through the contract's per-minute, pinned-rate rules, not as a separate hourly ceiling.
 - A slower network, many small files, or an agent that under-reports can make the save outlast the reserve. At the deadline the machine stops regardless (3.3): the previous snapshot stays the latest, and the stop is marked incomplete. Under-reporting can therefore lose the final changes.
 - Over-reporting only reserves more, which can shorten running time on the same allocation. That includes a team allocation shared with others, not just the reporting member's machine.

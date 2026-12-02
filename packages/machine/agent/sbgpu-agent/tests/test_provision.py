@@ -911,11 +911,26 @@ class TestStatusAndDrain(Base):
     def test_the_reserve_matches_the_ledgers(self):
         self.assertEqual(P.final_save_reserve_seconds(0), 60)
         self.assertEqual(P.final_save_reserve_seconds(1), 61)
-        self.assertEqual(P.final_save_reserve_seconds(20_000_000), 61)
-        self.assertEqual(P.final_save_reserve_seconds(20_000_001), 62)
+        self.assertEqual(P.final_save_reserve_seconds(10_000_000), 61)
+        self.assertEqual(P.final_save_reserve_seconds(10_000_001), 62)
+        self.assertEqual(P.final_save_reserve_seconds(30 * 10 ** 9), 3060)  # (a 30 GB first save fits under the cap)
         self.assertEqual(P.final_save_reserve_seconds(10 ** 15), 3600)
         for bad in (None, -1, 1.0, True):
             self.assertEqual(P.final_save_reserve_seconds(bad), 3600)
+
+    def test_the_measured_rate_and_the_progress_extension(self):
+        # (@sagebrush's ruling, Dec 2: a 10 MB/s floor, the pod's own rate when lower, and more time only while the
+        # save moves, never past the hour)
+        self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 5_000_000), 60 + 2000)
+        self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 50_000_000), P.final_save_reserve_seconds(10 ** 10))
+        for bad in (0, -1, float("nan"), float("inf"), "5", True):
+            self.assertEqual(P.final_save_reserve_seconds(10 ** 10, bad), 1060, bad)
+        self.assertTrue(P.final_save_may_continue(99, 100, 0))
+        self.assertFalse(P.final_save_may_continue(100, 100, 999_999))  # (stalled: ends at its reserve)
+        self.assertTrue(P.final_save_may_continue(100, 100, 1_000_000))
+        self.assertFalse(P.final_save_may_continue(3600, 100, 5 * 10 ** 9))  # (the ceiling)
+        for bad in (float("nan"), -1, float("inf"), None):
+            self.assertFalse(P.final_save_may_continue(bad, 100, 10 ** 9))
 
     def test_drain_within_the_reserve_then_stop(self):
         proc, _ = self.provision()
@@ -927,7 +942,7 @@ class TestStatusAndDrain(Base):
         self.assertEqual(code, 0)
         with open(os.path.join(self.home, "drain.log")) as f:
             argv, = [json.loads(l) for l in f]
-        self.assertEqual(argv, ["remote", "drain", "--timeout", str(62 - 3 * 2), "--json"])  # (R - 3 x grace)
+        self.assertEqual(argv, ["remote", "drain", "--timeout", str(64 - 3 * 2), "--json"])  # (R - 3 x grace; 40 MB at 10 MB/s is 4 s, plus 60)
 
     def test_a_drain_that_overruns_is_cut_and_the_daemon_still_stopped(self):
         proc, _ = self.provision()

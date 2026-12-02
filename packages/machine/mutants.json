@@ -3553,14 +3553,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // FINAL_SAVE_BYTES_PER_SECOND), FINAL_SAVE_MAX_SECONDS)",
-  "new": "    return min(FINAL_SAVE_FIXED_SECONDS + dirty // FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_MAX_SECONDS)",
+  "old": "    return min(FINAL_SAVE_FIXED_SECONDS + math.ceil(dirty / rate), FINAL_SAVE_MAX_SECONDS)",
+  "new": "    return min(FINAL_SAVE_FIXED_SECONDS + math.floor(dirty / rate), FINAL_SAVE_MAX_SECONDS)",
   "note": "provisioning: the reserve rounded down"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "FINAL_SAVE_BYTES_PER_SECOND = 20_000_000",
-  "new": "FINAL_SAVE_BYTES_PER_SECOND = 25_000_000",
+  "old": "FINAL_SAVE_BYTES_PER_SECOND = 10_000_000",
+  "new": "FINAL_SAVE_BYTES_PER_SECOND = 20_000_000",
   "note": "provisioning: the reserve's rate not the ledger's"
  },
  {
@@ -4900,5 +4900,29 @@
   "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
   "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
   "note": "storage: a final credential with delete refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "new": "    rate = FINAL_SAVE_BYTES_PER_SECOND\n",
+  "note": "provisioning: the pod's measured rate ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "new": "    rate = measured if _finite(measured) and 0 < measured else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "note": "provisioning: a measured rate above the floor shortens the reserve"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return _finite(moved) and moved >= FINAL_SAVE_PROGRESS_BYTES\n",
+  "new": "    return True\n",
+  "note": "provisioning: a stalled save extended"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if not _finite(elapsed) or elapsed < 0 or elapsed >= FINAL_SAVE_MAX_SECONDS:\n",
+  "new": "    if not _finite(elapsed) or elapsed < 0:\n",
+  "note": "provisioning: a moving save extended past the hour"
  }
 ]

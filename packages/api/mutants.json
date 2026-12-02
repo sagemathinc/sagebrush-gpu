@@ -482,8 +482,8 @@
  },
  {
   "file": "src/reserve.ts",
-  "old": "Math.ceil(dirtyBytes / FINAL_SAVE_BYTES_PER_SECOND)",
-  "new": "Math.floor(dirtyBytes / FINAL_SAVE_BYTES_PER_SECOND)",
+  "old": "Math.ceil(dirtyBytes / rate)",
+  "new": "Math.floor(dirtyBytes / rate)",
   "note": "reserve: rounds down"
  },
  {
@@ -2322,5 +2322,29 @@
   "old": " && isId(\"machine\", machine);",
   "new": ";",
   "note": "a prefix's machine id not checked against the id alphabet"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "measured > 0 && measured < FINAL_SAVE_BYTES_PER_SECOND\n",
+  "new": "measured > 0\n",
+  "note": "reserve: a measured rate above the floor shortens the reserve"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "  return typeof bytesInLastWindow === \"number\" && Number.isFinite(bytesInLastWindow) && bytesInLastWindow >= FINAL_SAVE_PROGRESS_BYTES;",
+  "new": "  return true;",
+  "note": "reserve: a stalled save extended"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "  if (elapsedSeconds >= FINAL_SAVE_MAX_SECONDS) return false;\n",
+  "new": "",
+  "note": "reserve: a moving save extended past the hour"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "    ? measured : FINAL_SAVE_BYTES_PER_SECOND;",
+  "new": "    ? FINAL_SAVE_BYTES_PER_SECOND : FINAL_SAVE_BYTES_PER_SECOND;",
+  "note": "reserve: the pod's measured rate ignored"
  }
 ]
