@@ -1168,7 +1168,7 @@ test("Codex (r9, via #159): a malformed id beside a renamed pod's valid one, wit
   assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m2])).map((r) => r.provider_machine_id), [known]);
 });
 
-test("Codex HOLD 2 (r9): a cleanup write that fails once is tried again: the renamed pod's id is kept, and the watchdog ends it by id at the deadline", async () => {
+test("Codex HOLD 2 (r9, r10): cleanup writes that fail twice are tried again: the renamed pod's id is kept, and the watchdog ends it by id at the deadline", async () => {
   const m = await machine();
   let known = "";
   rp.launch = async () => {
@@ -1176,7 +1176,7 @@ test("Codex HOLD 2 (r9): a cleanup write that fails once is tried again: the ren
     throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
   };
   rp.terminateFaults = ["early"]; // (an immediate terminate would return without ending it)
-  let fails = 1;
+  let fails = 2; // (as many as the abandon path survives: its two claim writes)
   const db = w.db;
   const flaky: ContainerEnv["db"] = {
     all: (sql, params) => db.all(sql, params),

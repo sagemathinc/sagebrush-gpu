@@ -456,8 +456,9 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
 async function handOver(env: ContainerEnv, machineId: string, incarnation: number, heldIds: readonly string[]): Promise<void> {
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
   if (held.length === 0) return;
-  // (tried as many times as a claim is: a write that fails once isn't the last word)
-  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {
+  // (tried as many times as abandonContainer writes held ids in all: once with each claim, then
+  // once by themselves, so no path gives up on them sooner)
+  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {
     try {
       await env.db.batch(
         held.map((id) => ({

@@ -11131,8 +11131,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
   "new": "  for (let i = 0; i < 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
   "note": "a cleanup write that fails once isn't tried again"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "new": "  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "note": "handOver gives up sooner than the abandon path"
  }
 ]
