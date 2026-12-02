@@ -4969,7 +4969,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                    await asyncio.to_thread(lifecycle.stop)\n",
+  "old": "                    await stop_member(lifecycle, err)\n",
   "new": "                    pass\n",
   "note": "serve: no member stop or final save"
  },
@@ -5032,5 +5032,35 @@
   "old": "        if type(n) is float and n.is_integer():\n            n = int(n)",
   "new": "        if False:\n            n = int(n)",
   "note": "provision call: an integer-valued number refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            finally:\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
+  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n            finally:\n                pass\n",
+  "note": "serve: a drain failure skips the member's stop and final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                continue  # (the thread is still saving: wait for it again)\n",
+  "new": "                break\n",
+  "note": "serve: a cancellation ends the wait for the final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
+  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err)\n",
+  "note": "serve: the container-wide stop before the member's stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    if cancelled is not None:\n        raise cancelled\n",
+  "new": "    pass\n",
+  "note": "serve: a cancellation during the final save swallowed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
+  "new": "        if self.save is not None and self.record is not None and self.gate.claim_final_save():\n            return self.save(self.member, self.record)\n        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
+  "note": "lifecycle: the final save before the service's stop and the sweep"
  }
 ]

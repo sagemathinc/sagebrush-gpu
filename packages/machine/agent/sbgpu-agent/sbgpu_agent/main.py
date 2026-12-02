@@ -276,6 +276,27 @@ def terminal_env(home="/root"):
     return env
 
 
+async def stop_member(lifecycle, err):
+    """lifecycle.stop() in a thread, run to its end.  A cancellation doesn't end the wait: the container-wide stop after
+    it must not overtake the final save.  The cancellation goes on once the stop has ended; an error is reported."""
+    done = asyncio.ensure_future(asyncio.to_thread(lifecycle.stop))
+    cancelled = None
+    while True:
+        try:
+            await asyncio.shield(done)
+        except asyncio.CancelledError as e:
+            cancelled = e
+            if not done.done():
+                continue  # (the thread is still saving: wait for it again)
+            if not done.cancelled() and done.exception() is not None:
+                err("Final save: %s\n" % type(done.exception()).__name__)
+        except Exception as e:
+            err("Final save: %s\n" % type(e).__name__)
+        break
+    if cancelled is not None:
+        raise cancelled
+
+
 async def serve(agent, relay_url, container, stop_everything=proctree.stop_everything, cwd="/root", err=None,
                 relay_sleep=asyncio.sleep, heartbeat_wake=None, lifecycle=None):
     """Heartbeats (agent.run, in a thread) and the relay leg with its terminals, until either ends; then the stop:
@@ -336,18 +357,18 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
             loop.remove_signal_handler(signal.SIGTERM)
         except (NotImplementedError, RuntimeError, ValueError):
             pass
-        # (the machine's stop: the terminals' sessions by the tree rule, then, in container mode, everything else.  The
-        # container-wide stop runs whatever happens before it, a cleanup error or a cancellation included, and is
-        # called synchronously, so nothing can come between; only then does an earlier error go on)
+        # (the machine's stop: the terminals' sessions by the tree rule, then the member's stop and final save, then, in
+        # container mode, everything else.  The member's stop runs whatever happens in the drain before it, and the
+        # container-wide stop whatever happens before it, a cleanup error or a cancellation included; it is called
+        # synchronously, so nothing can come between; only then does an earlier error go on)
         try:
-            client.terms.stop_all()
-            await drain_sessions(3.0)
-            await proctree.drain_groups(3.0)
-            if lifecycle is not None:
-                try:
-                    await asyncio.to_thread(lifecycle.stop)
-                except Exception as e:
-                    err("Final save: %s\n" % type(e).__name__)
+            try:
+                client.terms.stop_all()
+                await drain_sessions(3.0)
+                await proctree.drain_groups(3.0)
+            finally:
+                if lifecycle is not None:
+                    await stop_member(lifecycle, err)
         finally:
             if container:
                 try:

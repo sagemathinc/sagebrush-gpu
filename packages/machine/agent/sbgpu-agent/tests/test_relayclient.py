@@ -465,7 +465,7 @@ class BackoffRunTest(unittest.TestCase):
 class StopPathsTest(unittest.TestCase):
     """Every way serve() ends calls stop_everything once in container mode, after the terminals; never in VM mode."""
 
-    async def serve(self, beats, container=True, on_leg=None, beat_gap=0.05, agent_run=None, lifecycle=None):
+    async def serve(self, beats, container=True, on_leg=None, beat_gap=0.05, agent_run=None, lifecycle=None, events=None):
         relay = await FakeRelay().start()
         control = Control("https://control.example.com", Heartbeats(beats))
         control.token = "agent-tok-1"
@@ -486,7 +486,12 @@ class StopPathsTest(unittest.TestCase):
         driver = asyncio.ensure_future(drive())
         try:
             try:
-                code = await asyncio.wait_for(main.serve(agent, relay.url, container, stop_everything=lambda: stops.append(1) or [],
+                def stop_everything():
+                    stops.append(1)
+                    if events is not None:
+                        events.append("stop-everything")
+                    return []
+                code = await asyncio.wait_for(main.serve(agent, relay.url, container, stop_everything=stop_everything,
                                                          cwd=tmp, relay_sleep=no_sleep, heartbeat_wake=wake,
                                                          lifecycle=lifecycle), 20)
             except BaseException as e:  # (a cleanup failure or cancellation escaping serve: returned, to be asserted)
@@ -508,16 +513,27 @@ class StopPathsTest(unittest.TestCase):
 
         def fail_sync(*a, **k):
             raise RuntimeError("injected cleanup failure")
+        class Life:
+            def start(self):
+                pass
+
+            def stop(self):
+                events.append("lifecycle-stop")
         for container in (True, False):
             for name, target, attr, fn in (("stop_all", main.Terminals, "stop_all", fail_sync),
                                            ("drain_sessions failing", main, "drain_sessions", fail),
                                            ("drain_sessions cancelled", main, "drain_sessions", cancelled),
                                            ("drain_groups failing", main.proctree, "drain_groups", fail),
                                            ("drain_groups cancelled", main.proctree, "drain_groups", cancelled)):
+                events = []
                 with mock.patch.object(target, attr, fn):
-                    out, stops = await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], container=container)
+                    out, stops = await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], container=container,
+                                                  lifecycle=Life(), events=events)
                 self.assertIsInstance(out, BaseException, (name, container))
                 self.assertEqual(stops, [1] if container else [], (name, container))
+                # (the member's stop and final save still run, before the container-wide stop: Codex auto-review at
+                # bf1fcec, 1)
+                self.assertEqual(events, ["lifecycle-stop"] + (["stop-everything"] if container else []), (name, container))
 
     @aio
     async def test_the_member_is_set_up_beside_the_heartbeats_and_stopped_before_everything_else(self):
@@ -531,11 +547,36 @@ class StopPathsTest(unittest.TestCase):
 
             def stop(self):
                 order.append("lifecycle-stop")
-        stops = []
         code, stops = await self.serve([(200, {"commands": []}), (200, {"commands": []}),
-                                        (200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life())
+                                        (200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=Life(), events=order)
         self.assertEqual((code, stops), (0, [1]))
-        self.assertEqual(order, ["start", "lifecycle-stop"])
+        self.assertEqual(order, ["start", "lifecycle-stop", "stop-everything"])
+
+    @aio
+    async def test_a_cancellation_during_the_final_save_waits_for_it_before_the_container_wide_stop(self):
+        # (Codex auto-review at bf1fcec, 2: serve() cancelled while lifecycle.stop is saving; the container-wide stop
+        # comes only after the save has ended, and the cancellation then goes on)
+        order, saving, release = [], threading.Event(), threading.Event()
+
+        class Life:
+            def start(self):
+                order.append("start")
+
+            def stop(self):
+                order.append("save-start")
+                saving.set()
+                release.wait(10)
+                order.append("save-end")
+        task = asyncio.ensure_future(self.serve([(200, {"commands": []}), (200, {"commands": [{"id": "c1", "op": "stop"}]})],
+                                                lifecycle=Life(), events=order))
+        self.assertTrue(await asyncio.to_thread(saving.wait, 10))
+        task.cancel()
+        await asyncio.sleep(0.3)
+        self.assertEqual(order, ["start", "save-start"])  # (still saving: nothing container-wide yet)
+        release.set()
+        code, stops = await task
+        self.assertIsInstance(code, asyncio.CancelledError)
+        self.assertEqual((order, stops), (["start", "save-start", "save-end", "stop-everything"], [1]))
 
     @aio
     async def test_a_failed_setup_stops_the_machine(self):
@@ -548,9 +589,9 @@ class StopPathsTest(unittest.TestCase):
 
             def stop(self):
                 order.append("lifecycle-stop")
-        code, stops = await self.serve([(200, {"commands": []})] * 50, lifecycle=Life())
+        code, stops = await self.serve([(200, {"commands": []})] * 50, lifecycle=Life(), events=order)
         self.assertEqual((code, stops), (3, [1]))
-        self.assertEqual(order, ["lifecycle-stop"])
+        self.assertEqual(order, ["lifecycle-stop", "stop-everything"])
 
     @aio
     async def test_a_stop_command(self):

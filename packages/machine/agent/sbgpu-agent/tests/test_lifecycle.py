@@ -156,10 +156,13 @@ class StopTest(unittest.TestCase):
         return lc
 
     def test_no_new_member_process_then_the_daemon_ended_then_one_final_save(self):
+        # (the exact order: a save moved before the daemon's stop or the sweep fails it; Codex auto-review at bf1fcec, 6)
         order, saved = [], []
-        lc = self.started(order, lambda member, record: saved.append(record) or "saved")
+        lc = self.started(order, lambda member, record: order.append("save") or saved.append(record) or "saved")
+        lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+        del order[:]
         self.assertEqual(lc.stop(), "saved")
-        self.assertEqual(order[-1], "daemon-stopped")
+        self.assertEqual(order, ["daemon-stopped", "sweep", "save"])
         self.assertEqual(saved, [{"snapshotId": None, "etag": None}])
         with self.assertRaises(prov.ProvisionError):
             lc.gate.admit()  # (closing: no terminal, kernel or daemon starts any more)
