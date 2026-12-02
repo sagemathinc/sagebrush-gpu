@@ -42,7 +42,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sbgpu_agent import eradication, main  # noqa: E402
-from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError  # noqa: E402
+from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, Watchdog, bounded_handlers  # noqa: E402
 
 EXIT_USAGE = 2
 TOKEN_MAX = 512
@@ -74,18 +74,27 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def loopback_transport(method, url, headers, body, timeout):
-    """(status, body) of one request to a loopback control plane; anything else is refused before any connection."""
+    """(status, body) of one request to a loopback control plane; anything else is refused before any connection.
+    Bounded as a whole by `timeout`, as https_transport is."""
     if not loopback(url):
         raise ControlError(None, "local mode talks to a loopback control plane only")
+    deadline = time.monotonic() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    try:
-        # (no proxy from the environment: the request goes straight to this computer)
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open(req, timeout=timeout) as r:
-            return r.status, r.read(RESPONSE_MAX + 1)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
-    except (urllib.error.URLError, OSError) as e:
-        raise ControlError(None, "network: %s" % type(e).__name__)
+    with Watchdog(deadline) as wd:
+        try:  # (the error branch reads a body too: it is under the same mapping)
+            try:
+                # (no proxy from the environment: the request goes straight to this computer)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *bounded_handlers(wd))
+                with opener.open(req, timeout=timeout) as r:
+                    answer = r.status, r.read(RESPONSE_MAX + 1)
+            except urllib.error.HTTPError as e:
+                with e:  # (closed once read)
+                    answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
+            raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
+    if wd.expired():
+        raise ControlError(None, "network: deadline")
+    return answer
 
 
 def passed_report():
@@ -94,14 +103,15 @@ def passed_report():
 
 
 def run(control_url, provider_machine_id, agent_sha256, token, transport=loopback_transport, cwd=None,
-        max_beats=None, sleep=None, relay_sleep=asyncio.sleep, hostname=socket.gethostname):
+        max_beats=None, sleep=None, relay_sleep=asyncio.sleep, hostname=socket.gethostname, enroll_sleep=time.sleep):
     if not loopback(control_url):
         return EXIT_USAGE
     boot = {"controlUrl": control_url, "mode": "container", "bootToken": token,
             "providerMachineId": provider_machine_id, "agentSha256": agent_sha256}
     control = Control(control_url, transport)
     try:
-        enrolled = control.enroll(main.enroll_request(boot, passed_report(), None, hostname()))
+        enrolled = main.enroll_retrying(control, main.enroll_request(boot, passed_report(), None, hostname()),
+                                        main.container_left_s(), sleep=enroll_sleep)  # (container mode's policy)
     except ControlError:
         return main.EXIT_REFUSED
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):

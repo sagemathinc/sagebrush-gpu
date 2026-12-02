@@ -16,6 +16,7 @@ Exit codes: 0 stopped as asked; 3 refused or aborted (the launcher's respawn loo
 import asyncio
 import json
 import os
+import random
 import signal
 import socket
 import re
@@ -41,6 +42,8 @@ VM_FILE_MAX = 4096
 START_MIN_MS = 20_000  # left to D when the agent starts
 REQUEST_MIN_MS = 2_000  # left to D just before the enroll request
 ENROLL_TIMEOUT_MAX_S = 20
+NOT_READY_WAIT_S = 5  # (control's Retry-After for enroll's 503 notReady: @sbgpu/api ENROLL_RETRY_AFTER_SECONDS)
+CONTAINER_ENROLL_WINDOW_S = 600  # (control's create deadline: a backstop, since a launch that ends is refused, 403)
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -339,8 +342,34 @@ def vm_failed(word, err=None):
     return EXIT_REFUSED
 
 
+def enroll_retrying(control, request, left_s, sleep=time.sleep, jitter=random.random):
+    """control.enroll, retried while control answers 503 notReady (the machine isn't running yet as the provider sees
+    it) and `left_s()` (seconds) leaves room for the wait and another request; any other failure is raised at once.
+    The time left is checked again just before every request (a wait may wake late), and each request's timeout is
+    held to what is left."""
+    last = None
+    while True:
+        left = left_s()
+        if left < REQUEST_MIN_MS / 1000:
+            raise last or ControlError(None, "no time left to enroll")
+        try:
+            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left - 1)))
+        except ControlError as e:
+            wait = NOT_READY_WAIT_S + jitter()  # (5 to 6 s: machines launched together don't retry in step)
+            if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:
+                raise
+            last = e
+            sleep(wait)
+
+
+def container_left_s(clock=time.monotonic):
+    """left_s for container mode: CONTAINER_ENROLL_WINDOW_S from now."""
+    end = clock() + CONTAINER_ENROLL_WINDOW_S
+    return lambda: end - clock()
+
+
 def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sleep=None, cwd="/root",
-             relay_sleep=asyncio.sleep, hostname=socket.gethostname, err=None):
+             relay_sleep=asyncio.sleep, hostname=socket.gethostname, err=None, enroll_sleep=time.sleep):
     """VM mode, from the two files to the end.  Returns the exit code."""
     try:
         boot, gate = read_vm_files(prefix)
@@ -356,7 +385,7 @@ def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sle
         return vm_failed("enroll-late", err)
     control = Control(boot["controlUrl"], transport or vm_transport)
     try:
-        enrolled = control.enroll(request, timeout=min(ENROLL_TIMEOUT_MAX_S, (left - 1000) / 1000))
+        enrolled = enroll_retrying(control, request, lambda: (deadline - boottime.boottime_ms()) / 1000, sleep=enroll_sleep)
     except ControlError:
         return vm_failed("enroll", err)
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):
@@ -371,7 +400,7 @@ def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sle
 
 
 def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=subprocess.run, max_beats=None, sleep=None,
-          stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep):
+          stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep):
     """Everything from boot.json to the end, in container mode.  Returns the exit code."""
     try:
         boot = read_boot(prefix)
@@ -386,7 +415,8 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=subprocess.run
             pass  # control terminates an unenrolled machine within its TTL anyway
         return EXIT_REFUSED
     try:
-        enrolled = control.enroll(enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()))
+        enrolled = enroll_retrying(control, enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()),
+                                   container_left_s(), sleep=enroll_sleep)
     except ControlError:
         return EXIT_REFUSED
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):

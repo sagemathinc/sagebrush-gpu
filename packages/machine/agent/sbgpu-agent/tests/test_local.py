@@ -14,7 +14,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sbgpu_agent import eradication, local  # noqa: E402
+from sbgpu_agent import eradication, local, main  # noqa: E402
 from sbgpu_agent.control import ControlError  # noqa: E402
 
 F = 2 ** 30  # (fake pids past Linux's pid_max: no process has them)
@@ -104,6 +104,105 @@ class LocalTest(unittest.TestCase):
             rec = Recorder({"agent/enroll": (200, {"agentToken": "t", "incarnation": 1, "relayUrl": relay})})
             self.assertEqual(local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=rec), 3, relay)
         self.assertTrue(local.loopback("ws://127.0.0.1:9/peer", ("ws", "wss")))
+
+    def test_enroll_retries_not_ready_like_container_mode(self):
+        answers = [(503, {"error": {"code": "notReady"}}), (403, {"error": {"code": "forbidden"}})]
+        calls, waits = [], []
+
+        def transport(method, url, headers, body, timeout):
+            calls.append(url)
+            status, payload = answers.pop(0)
+            return status, json.dumps(payload).encode()
+        rc = local.run("http://127.0.0.1:8787", "pod-1", SHA, TOKEN, transport=transport, enroll_sleep=waits.append)
+        self.assertEqual(rc, 3)  # (the 403 after it is final)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(waits), 1)
+
+    def test_a_trickling_enroll_answer_past_the_deadline_is_refused(self):
+        # (Codex review at fe3cb53: 2.2 s left, a 200 whose body comes in 4 pieces 0.7 s apart; exit 3, no serving)
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        body = json.dumps({"agentToken": "t", "incarnation": 1, "relayUrl": "ws://127.0.0.1:9/peer"}).encode()
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body))
+                step = -(-len(body) // 4)
+                for i in range(0, len(body), step):
+                    time.sleep(0.7)
+                    try:
+                        conn.sendall(body[i:i + step])
+                    except OSError:
+                        return
+        threading.Thread(target=serve, daemon=True).start()
+        url = "http://127.0.0.1:%d" % srv.getsockname()[1]
+        start = time.monotonic()
+        with unittest.mock.patch.object(main, "CONTAINER_ENROLL_WINDOW_S", 2.2), \
+                unittest.mock.patch.object(main, "serve", side_effect=AssertionError("entered the serving loop")):
+            rc = local.run(url, "pod-1", SHA, TOKEN)
+        self.assertEqual(rc, 3)
+        self.assertLess(time.monotonic() - start, 2.2)
+
+    def test_slow_headers_are_bounded_too(self):
+        # (SEC T1: a status line and headers trickling in, a byte every 0.3 s; the request ends at its 1 s bound)
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(65536)
+                for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}":
+                    time.sleep(0.3)
+                    try:
+                        conn.sendall(bytes([byte]))
+                    except OSError:
+                        return
+        threading.Thread(target=serve, daemon=True).start()
+        start = time.monotonic()
+        with self.assertRaises(ControlError) as e:
+            local.loopback_transport("POST", "http://127.0.0.1:%d/v1/agent/enroll" % srv.getsockname()[1], {}, b"{}", 1)
+        self.assertEqual(str(e.exception), "network: deadline")
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_an_answer_that_completes_after_the_watchdog_fired_is_refused(self):
+        # (deterministic: the read ends complete but the deadline passed meanwhile; only the fired check catches it)
+        made, Real = [], local.Watchdog
+
+        class Recorded(Real):
+            def __init__(self, *a, **k):
+                Real.__init__(self, *a, **k)
+                made.append(self)
+
+        class Answer:
+            status = 200
+
+            def read(self, n):
+                made[0].fire()
+                return b"{}"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def open(self, req, timeout):
+                return Answer()
+        with unittest.mock.patch.object(local, "Watchdog", Recorded), \
+                unittest.mock.patch.object(local.urllib.request, "build_opener", lambda *h: Opener()):
+            with self.assertRaises(ControlError) as e:
+                local.loopback_transport("POST", "http://127.0.0.1:1/v1/agent/enroll", {}, b"{}", 5)
+        self.assertEqual(str(e.exception), "network: deadline")
 
     def test_cli(self):
         self.assertEqual(local.cli(["http://127.0.0.1:1"], io.StringIO(TOKEN + "\n")), local.EXIT_USAGE)
