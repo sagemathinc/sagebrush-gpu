@@ -1,7 +1,11 @@
 """The agent's client for the control plane's /v1/agent/* endpoints (@sbgpu/api routes.ts): JSON over https only,
 bounded responses, explicit timeouts.  The transport is injectable so tests run without a network."""
 
+import http.client
 import json
+import socket
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -10,11 +14,18 @@ TIMEOUT_S = 20
 
 
 class ControlError(Exception):
-    """A refused or failed call.  `status` is the HTTP status, or None for a network or format failure."""
+    """A refused or failed call.  `status` is the HTTP status, or None for a network or format failure; `code` the
+    answer's error code (a short word, or None)."""
 
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         Exception.__init__(self, message)
         self.status = status
+        self.code = code
+
+    @property
+    def not_ready(self):
+        """503 notReady, enroll's only retryable answer: the machine isn't running yet as the provider sees it."""
+        return self.status == 503 and self.code == "notReady"
 
     @property
     def refused(self):
@@ -27,18 +38,177 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(newurl, code, "the control plane doesn't redirect", headers, fp)
 
 
-def https_transport(method, url, headers, body, timeout):
-    """(status, body bytes) for one request; https only, no redirects followed."""
+class Watchdog:
+    """Bounds one request as a whole: the name lookup waits only for what is left, every socket is registered before it
+    connects and shut down once `deadline` (on `clock`) passes, so no phase (lookup, connect, TLS, the status line and
+    headers, the body) runs past it; a blocked connect or read returns at once.  `expired()` says the deadline passed
+    (the timer fired, or the clock says so), and then nothing the request returned is used."""
+
+    def __init__(self, deadline, clock=time.monotonic, resolve=socket.getaddrinfo):
+        self.deadline, self.clock, self.resolve = deadline, clock, resolve
+        self.socks, self.fired, self.lock = [], False, threading.Lock()
+        self.timer = threading.Timer(max(0.0, deadline - clock()), self.fire)
+        self.timer.daemon = True
+
+    def left(self):
+        return self.deadline - self.clock()
+
+    def expired(self):
+        return self.fired or self.left() <= 0
+
+    def lookup(self, host, port):
+        """getaddrinfo, waited for no longer than what is left (it has no timeout of its own; a lookup that outlives
+        the deadline is left to finish in its daemon thread, and its answer is dropped)."""
+        out = {}
+
+        def run():
+            try:
+                out["infos"] = self.resolve(host, port, 0, socket.SOCK_STREAM)
+            except Exception as e:  # (any failure is the lookup's answer, never the thread's)
+                out["error"] = e
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(max(0.0, self.left()))
+        if t.is_alive() or self.expired():
+            raise socket.timeout("deadline")
+        if "error" in out:
+            raise out["error"]
+        return out["infos"]
+
+    def create_connection(self, address, timeout=None, source_address=None, **_):
+        """socket.create_connection's job, under the deadline: each socket is registered before it connects."""
+        if self.expired():
+            raise socket.timeout("deadline")
+        host, port = address
+        err = None
+        for family, kind, proto, _, addr in self.lookup(host, port):
+            if self.expired():
+                raise socket.timeout("deadline")
+            try:
+                s = self.register(socket.socket(family, kind, proto))
+            except OSError as e:  # (this family may be unsupported here: the next address is tried)
+                err = e
+                continue
+            left = self.left()
+            if left <= 0:  # (the deadline can pass after the check above; settimeout would refuse a negative)
+                s.close()
+                raise socket.timeout("deadline")
+            limit = timeout if isinstance(timeout, (int, float)) else None
+            s.settimeout(min(limit, left) if limit is not None else left)
+            try:
+                if source_address:
+                    s.bind(source_address)
+                s.connect(addr)
+                return s
+            except OSError as e:
+                err = e
+                s.close()
+        raise err or OSError("no address for %s" % host)
+
+    def register(self, s):
+        """`s` shut down at the deadline (at once if it has passed, by the timer or by the clock)."""
+        with self.lock:
+            self.socks.append(s)
+            if self.expired():
+                _shut(s)
+        return s
+
+    def fire(self):
+        with self.lock:
+            self.fired = True
+            for s in self.socks:
+                _shut(s)
+
+    def __enter__(self):
+        self.timer.start()
+        return self
+
+    def __exit__(self, *a):
+        self.timer.cancel()
+        return False
+
+
+def _shut(s):
+    try:
+        s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # (already closed)
+
+
+class _WatchedContext:
+    """An ssl context whose wrap_socket hands the TLS socket to the watchdog before the handshake (the wrap detaches
+    the raw socket, so shutting that one would no longer stop a stalled handshake) and holds the handshake to what is
+    left; everything else is the context's own."""
+
+    def __init__(self, context, watchdog):
+        self._context, self._watchdog = context, watchdog
+
+    def __getattr__(self, name):
+        return getattr(self._context, name)
+
+    def wrap_socket(self, sock, **k):
+        k["do_handshake_on_connect"] = False
+        tls = self._watchdog.register(self._context.wrap_socket(sock, **k))
+        left = self._watchdog.left()
+        if left <= 0:
+            tls.close()
+            raise socket.timeout("deadline")
+        try:
+            limit = tls.gettimeout()
+            tls.settimeout(min(limit, left) if limit is not None else left)
+            tls.do_handshake()
+        except BaseException:
+            tls.close()  # (as ssl's own wrap does when its handshake fails)
+            raise
+        return tls
+
+
+def bounded_handlers(watchdog):
+    """urllib handlers whose connections open their sockets through `watchdog` (http and https); each carries it as
+    `.watchdog`."""
+    def connection(base):
+        class Conn(base):
+            def __init__(self, *a, **k):
+                base.__init__(self, *a, **k)
+                self._create_connection = watchdog.create_connection  # (the raw socket: lookup and connect)
+                if getattr(self, "_context", None) is not None:
+                    self._context = _WatchedContext(self._context, watchdog)  # (the TLS handshake)
+        return Conn
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connection(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(connection(http.client.HTTPSConnection), req, context=self._context)
+    handlers = Http(), Https()
+    for h in handlers:
+        h.watchdog = watchdog
+    return handlers
+
+
+def https_transport(method, url, headers, body, timeout, clock=time.monotonic):
+    """(status, body bytes) for one request; https only, no redirects followed; bounded as a whole by `timeout`: a
+    request the Watchdog ended, or that ended after its deadline, is ControlError("network: deadline"), and nothing it
+    returned is used."""
     if not url.startswith("https://"):
         raise ControlError(None, "the control URL must be https")
+    deadline = clock() + timeout
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    try:
-        with urllib.request.build_opener(_HttpsOnly).open(req, timeout=timeout) as r:
-            return r.status, r.read(RESPONSE_MAX + 1)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
-    except (urllib.error.URLError, OSError) as e:
-        raise ControlError(None, "network: %s" % type(e).__name__)
+    with Watchdog(deadline, clock) as wd:
+        try:  # (the error branch reads a body too: it is under the same mapping)
+            try:
+                with urllib.request.build_opener(_HttpsOnly, *bounded_handlers(wd)).open(req, timeout=timeout) as r:
+                    answer = r.status, r.read(RESPONSE_MAX + 1)
+            except urllib.error.HTTPError as e:
+                with e:  # (closed once read)
+                    answer = e.code, e.read(RESPONSE_MAX + 1) if e.fp else b""
+        except Exception as e:  # (as vm_transport: whatever escapes the opener is a network failure, never a crash)
+            raise ControlError(None, "network: deadline" if wd.expired() else "network: %s" % type(e).__name__)
+    if wd.expired():
+        raise ControlError(None, "network: deadline")
+    return answer
 
 
 class Control:
@@ -64,7 +234,8 @@ class Control:
         if not 200 <= status < 300:
             err = parsed.get("error") if isinstance(parsed, dict) else None
             code = err.get("code") if isinstance(err, dict) else None
-            raise ControlError(status, "HTTP %d %s" % (status, code if isinstance(code, str) else ""))
+            code = code if isinstance(code, str) and len(code) <= 64 else None
+            raise ControlError(status, "HTTP %d %s" % (status, code or ""), code)
         if not isinstance(parsed, dict):
             raise ControlError(status, "response isn't an object")
         return parsed
