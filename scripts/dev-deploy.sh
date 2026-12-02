@@ -178,7 +178,7 @@ print("https://dash.cloudflare.com/profile/api-tokens?" + u.urlencode({"permissi
     [ -n "$CLOUDFLARE_API_TOKEN" ] || die "no token"
     PASTED=1
   else
-    echo "  deploy token $TOKEN_NAME minted (expires $EXPIRES; deleted on exit)"
+    echo "  deploy token $TOKEN_NAME minted (expires by itself at $EXPIRES; deleted on exit if the sign-in allows it)"
   fi
   export CLOUDFLARE_API_TOKEN
   # (a new token can take a few seconds to be accepted everywhere)
