@@ -237,9 +237,11 @@ test("intent: the launch's account is pinned: ours is the platform's; an organiz
   assert.equal(await launchContainer(env(), req(m)), "created");
   const acct = async (x: string) => (await w.db.all<{ credential_kind: string; account_kind: string; account_org_id: string | null }>(`SELECT credential_kind, account_kind, account_org_id FROM launches WHERE machine_id = ?`, [x])).map((r) => [r.credential_kind, r.account_kind, r.account_org_id]);
   assert.deepEqual(await acct(m), [["ours", "platform", null]]);
+  // (an organization's key without the key admitted: no intent, nothing written (0042); a resold organization holds none)
   const m2 = await machine();
-  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "created");
-  assert.deepEqual(await acct(m2), [["org", "org", w.orgId]]);
+  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "not-started");
+  assert.deepEqual(await acct(m2), []);
+  assert.equal(rp.specs.length, 1, "no create for it");
 });
 
 test("intent: all or nothing, and no create without it", async () => {

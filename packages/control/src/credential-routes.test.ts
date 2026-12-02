@@ -532,9 +532,9 @@ test("list: one entry per accepted provider, none where unset; running machines 
       stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, a, proj, holder, T0),
       stmt(`INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms) VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'starting', 1, ?)`, m, proj, a, holder, T0),
       stmt(
-        `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
-         VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, 'creating', ?, ?)`,
-        m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? p.orgId : null, T0, T0,
+        `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, credential_id, credential_version, outcome, next_ms, created_ms)
+         VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, ?, ?, 'creating', ?, ?)`,
+        m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? p.orgId : null, account === "org" ? v1.id : null, account === "org" ? 1 : null, T0, T0,
       ),
     ]);
     if (outcome === "terminated") await w.db.batch([stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 1, 1000, 0)`, m), stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'abort', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0, m)]);

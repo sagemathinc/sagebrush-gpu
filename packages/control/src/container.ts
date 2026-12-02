@@ -94,6 +94,8 @@ export interface ContainerIntent {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key the launch is made with, as admitted (0042 checks it at the intent). */
+  credential?: { id: string; version: number };
   /** The offer's pinned rate: what the launch bills at, whenever its accrual opens. */
   rate: { providerCostPerHour: number; marginBps: number };
   createdMs: number;
@@ -106,13 +108,14 @@ export async function recordContainerIntent(db: Db, i: ContainerIntent): Promise
     {
       // (the account: ours is the platform's; an organization's key is that organization's, the
       // machine's at the intent, read in this same statement)
-      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
+      // (an organization's key, as admitted, only when there is one: 0042 refuses an organization's launch without it)
+      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms)
             VALUES (?, ?, 'container', 'runpod', ?, ?, ?,
               CASE WHEN ? = 'org' THEN (SELECT p.org_id FROM machines m JOIN projects p ON p.id = m.project_id WHERE m.id = ?) END,
-              'creating', ?, ?)`,
+              ${i.credential ? "?, ?, " : ""}'creating', ?, ?)`,
       params: [
         i.machineId, i.incarnation, i.agentSha256, i.credentialKind, i.credentialKind === "org" ? "org" : "platform",
-        i.credentialKind, i.machineId, i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
+        i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
       ],
     },
     {
@@ -469,6 +472,8 @@ export interface ContainerLaunch {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key, as admitted. */
+  credential?: { id: string; version: number };
   rate: { providerCostPerHour: number; marginBps: number };
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
@@ -500,6 +505,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       incarnation: l.incarnation,
       agentSha256: l.agentSha256,
       credentialKind: l.credentialKind,
+      ...(l.credential ? { credential: l.credential } : {}),
       rate: l.rate,
       createdMs: env.clock(),
       tokenSha256: await sha256Hex(token),
