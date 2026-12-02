@@ -47,6 +47,8 @@ export interface ContainerExpect {
   launcher: readonly string[];
   /** The boot token's variable, the only env name the pod may have. */
   bootEnv: string;
+  /** The ports the pod exposes, exactly, in any order (none when absent). */
+  ports?: readonly string[];
 }
 
 /** What the app holds for container mode: the adapter, and what its pods must show. */
@@ -592,7 +594,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     s.image === e.image &&
     sameList(s.command, e.launcher) &&
     sameList(s.envNames, [e.bootEnv]) &&
-    s.exposedPorts.length === 0 &&
+    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&
     s.unexpectedSettings.length === 0;
   if (!ok) {
     await terminateContainerAttempt(env, r, "provider-facts");

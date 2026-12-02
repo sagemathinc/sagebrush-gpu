@@ -11,7 +11,7 @@
 
 import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
-import { RunPodAdapter } from "@sbgpu/providers";
+import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
 import { runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { runContainerSweep } from "./sweep.ts";
@@ -91,7 +91,7 @@ export function runpodProvider(apiKey: unknown, f: typeof fetch): ProviderSource
 export const releaseExpect: ExpectSource = (config, c) => {
   const boot = renderBootCommand({ agentUrl: c.agentUrl, agentSha256: c.agentSha256, controlUrl: config.appOrigin, mode: "container" });
   if (!("argv" in boot)) return { unusable: "the launcher has no argv" };
-  return { image: c.image, launcher: boot.argv, bootEnv: BOOT_TOKEN_ENV };
+  return { image: c.image, launcher: boot.argv, bootEnv: BOOT_TOKEN_ENV, ports: RUNPOD_CONTAINER_PORTS };
 };
 
 /** containerDeps over any provider and expectation source. */

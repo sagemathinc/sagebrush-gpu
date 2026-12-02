@@ -218,10 +218,13 @@ test("the create body is exactly our launch shape", () => {
     env: { SBGPU_BOOT_TOKEN: "test-token-not-a-secret" },
     entrypoint: ["/bin/sh", "-c", "launcher-script"],
     cmd: [],
-    ports: [],
+    ports: ["7780/http", "22/tcp"],
     startSsh: false,
     startJupyter: false,
   });
+  // (sec2 S1: the env is exactly the boot token, so no PUBLIC_KEY or other provider SSH-key variable reaches the
+  // pod; and startSsh stays false, so RunPod never injects the account owner's keys)
+  assert.deepEqual(Object.keys(a.createBody(spec).env as object), ["SBGPU_BOOT_TOKEN"]);
   assert.throws(() => a.createBody({ ...spec, gpuType: "NOPE" }), (e: unknown) => e instanceof ProviderError && e.kind === "invalid_request");
   assert.throws(() => a.createBody({ ...spec, launcher: [] }), (e: unknown) => e instanceof ProviderError && e.kind === "invalid_request");
   assert.throws(() => a.createBody({ ...spec, bootToken: "" }), (e: unknown) => e instanceof ProviderError && e.kind === "invalid_request");
@@ -304,8 +307,13 @@ const malformed: Array<[string, Record<string, unknown>]> = [
   ["no cloud", { cloud: undefined }],
   ["an SSH proxy with SSH started", { ssh: { proxy: { host: "ssh.runpod.io", port: 22 }, direct: null }, startSsh: true }],
   ["an SSH proxy with startSsh unreadable", { ssh: { proxy: { host: "ssh.runpod.io", port: 22 }, direct: null }, startSsh: "false" }],
-  ["an SSH proxy with direct SSH too", { ssh: { proxy: { host: "ssh.runpod.io", port: 22 }, direct: { host: "1.2.3.4", port: 22 } } }],
-  ["direct SSH", { ssh: { proxy: null, direct: { host: "1.2.3.4", port: 22 } } }],
+  ["direct SSH with startSsh set", { ssh: { proxy: null, direct: { host: "1.2.3.4", port: 22 } }, startSsh: true }],
+  ["a direct SSH route with no port", { ssh: { proxy: null, direct: { host: "1.2.3.4" } } }],
+  ["a direct SSH route with port 0", { ssh: { proxy: null, direct: { host: "1.2.3.4", port: 0 } } }],
+  ["a direct SSH route whose host has a space", { ssh: { proxy: null, direct: { host: "1.2.3.4 -o x", port: 22 } } }],
+  ["no 22/tcp exposed", { ports: ["7780/http"] }],
+  ["an extra exposed port", { ports: ["7780/http", "22/tcp", "8888/http"] }],
+  ["a PUBLIC_KEY env (an account's SSH keys)", { env: { SBGPU_BOOT_TOKEN: "t", PUBLIC_KEY: "ssh-ed25519 AAAA" } }],
   ["an unknown SSH endpoint kind", { ssh: { proxy: null, direct: null, web: {} } }],
   ["no ssh block", { ssh: undefined }],
   ["an empty ssh block", { ssh: {} }],
@@ -594,15 +602,17 @@ test("unexpected settings are named", () => {
   assert.deepEqual(podStatus(POD, "t").unexpectedSettings, []);
   assert.deepEqual(podStatus({ ...POD, ssh: {} }, "t").unexpectedSettings, [`ssh:proxy:${UNREADABLE}`, `ssh:direct:${UNREADABLE}`]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null } }, "t").unexpectedSettings, [`ssh:direct:${UNREADABLE}`]);
-  // SEC (Nov 25): RunPod's proxy route is accepted only with direct null, no ports and SSH not started.
+  // Dec 2 model (superseding SEC Nov 25): RunPod's proxy and direct routes are accepted when SSH isn't started
+  // by RunPod; the ports themselves are held exactly by drift.
   const proxy = { direct: null, proxy: { host: "h" } };
   assert.deepEqual(podStatus({ ...POD, ssh: proxy }, "t").unexpectedSettings, []);
   assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: false }, "t").unexpectedSettings, []);
   assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: true }, "t").unexpectedSettings, ["ssh:proxy"]);
   assert.deepEqual(podStatus({ ...POD, ssh: proxy, startSsh: null }, "t").unexpectedSettings, ["ssh:proxy"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: proxy, ports: ["22/tcp"] }, "t").unexpectedSettings, ["ssh:proxy"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: proxy, ports: undefined }, "t").unexpectedSettings, ["ssh:proxy"]);
-  assert.deepEqual(podStatus({ ...POD, ssh: proxy, ports: "" }, "t").unexpectedSettings, ["ssh:proxy"]);
+  const direct = { proxy: { host: "h" }, direct: { host: "203.0.113.7", port: 40022, username: "root", command: "ssh" } };
+  assert.deepEqual(podStatus({ ...POD, ssh: direct }, "t").unexpectedSettings, []);
+  assert.deepEqual(podStatus({ ...POD, ssh: direct, startSsh: true }, "t").unexpectedSettings, ["ssh:proxy", "ssh:direct"]);
+  assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: { host: "h", port: 70000 } } }, "t").unexpectedSettings, ["ssh:direct"]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: "y" } }, "t").unexpectedSettings, ["ssh:proxy", "ssh:direct"]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x" } }, "t").unexpectedSettings, [`ssh:direct:${UNREADABLE}`, "ssh:proxy"]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: "x", direct: null, web: "w" } }, "t").unexpectedSettings, ["ssh:web"]);
@@ -909,4 +919,13 @@ test("Y05 r2 F4: a RunPod rate past control's $1,000/h ceiling is no offer, per 
   assert.deepEqual((await list([gpu("NVIDIA A40", 1001), gpu("NVIDIA L4", 0.69)])).map((o) => o.gpuType), ["L4"]);
   assert.deepEqual((await list([gpu("NVIDIA A40", 1000)])).map((o) => o.providerCostPerHour), [1_000_000_000], "the ceiling itself is an offer");
   assert.deepEqual((await list([gpu("NVIDIA A40", 125.01), gpu("NVIDIA L4", 0.69)], 8)).map((o) => o.gpuType), ["L4"], "8 x $125.01 is past it");
+});
+
+test("the pod's published sshd: RunPod's direct mapping of 22/tcp, as host and port; null without one", () => {
+  assert.deepEqual(podStatus(POD, "t").sshEndpoint, { host: "203.0.113.7", port: 40022 });
+  assert.equal(podStatus({ ...POD, ssh: { proxy: { host: "ssh.runpod.io", port: 22 }, direct: null } }, "t").sshEndpoint, null, "never the proxy");
+  for (const bad of [{ host: "h" }, { host: "h", port: "22" }, { host: "", port: 22 }, { host: "a b", port: 22 }, { host: "h", port: 1.5 }, "h:22", null]) {
+    assert.equal(podStatus({ ...POD, ssh: { proxy: null, direct: bad } }, "t").sshEndpoint, null, JSON.stringify(bad));
+  }
+  assert.equal(podStatus({ ...POD, ssh: undefined }, "t").sshEndpoint, null);
 });

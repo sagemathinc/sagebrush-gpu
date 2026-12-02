@@ -276,7 +276,7 @@ test("containerDeps: off by default; on but unusable without the installation or
   assert.ok(d.deps.provider instanceof RunPodAdapter);
   const boot = renderBootCommand({ agentUrl: RELEASE.SBGPU_AGENT_URL, agentSha256: RELEASE.SBGPU_AGENT_SHA256, controlUrl: "https://gpu.example.com", mode: "container" });
   assert.ok("argv" in boot);
-  assert.deepEqual(d.deps.expect, { image: RELEASE.SBGPU_CONTAINER_IMAGE, launcher: boot.argv, bootEnv: "SBGPU_BOOT_TOKEN" });
+  assert.deepEqual(d.deps.expect, { image: RELEASE.SBGPU_CONTAINER_IMAGE, launcher: boot.argv, bootEnv: "SBGPU_BOOT_TOKEN", ports: ["7780/http", "22/tcp"] });
   assert.ok(!inspect(d, { depth: null, showHidden: true }).includes("SECRETKEYVALUE"), "the key isn't visible in the deps");
 });
 
