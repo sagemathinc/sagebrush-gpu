@@ -11128,5 +11128,29 @@
   "old": ", ports: RUNPOD_CONTAINER_PORTS };",
   "new": " };",
   "note": "the release expects no ports"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (ssh !== null) {\n    await db\n      .run(",
+  "new": "  if (false) {\n    await db\n      .run(",
+  "note": "the sshd endpoint never recorded"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null);",
+  "new": "  await recordFirstRunning(env.db, machineId, incarnation, id, at);",
+  "note": "first running drops the endpoint"
+ },
+ {
+  "file": "migrations/0040_launch_ssh_endpoint.sql",
+  "old": " AND ssh_host NOT GLOB '*[^A-Za-z0-9.:-]*'));",
+  "new": "));",
+  "note": "an ssh host with any characters"
+ },
+ {
+  "file": "migrations/0040_launch_ssh_endpoint.sql",
+  "old": "ssh_port BETWEEN 1 AND 65535));",
+  "new": "ssh_port BETWEEN 0 AND 65536));",
+  "note": "an ssh port out of range"
  }
 ]

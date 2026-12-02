@@ -21,7 +21,7 @@
 //   batch and retried by id until each reads terminated. Only the provider confirming the pods
 //   gone marks the launch terminated and closes the accrual.
 
-import type { LaunchSpec, ProviderMachineStatus } from "@sbgpu/providers";
+import type { LaunchSpec, ProviderMachineStatus, SshEndpoint } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
@@ -190,8 +190,20 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * earlier than the recorded one changes nothing ("kept"), and so does a launch that isn't
  * creating or issued with this id, or a revoked token.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"recorded" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number, ssh: SshEndpoint | null = null): Promise<"recorded" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
+  // where the pod's sshd is published, when the provider reports it: both parts in one statement, the latest
+  // reading kept (a mapping can be assigned after the first running read, when the window below is already
+  // open and its batch changes nothing), never cleared by a read without one; a failed write only loses the line
+  if (ssh !== null) {
+    await db
+      .run(
+        `UPDATE launches SET ssh_host = ?, ssh_port = ?
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,
+        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],
+      )
+      .catch(() => undefined);
+  }
   try {
     await db.batch([
       {
@@ -601,7 +613,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.dataCenter === null) return "pending";
-  await recordFirstRunning(env.db, machineId, incarnation, id, at);
+  await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null);
   return "running";
 }
 

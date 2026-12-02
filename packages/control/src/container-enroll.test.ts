@@ -651,3 +651,32 @@ test("first running holds the pod to its expected ports exactly, in any order; n
   assert.equal(await observeContainer(env(), l.machineId, 1), "ended");
   rp.override = {};
 });
+
+test("first running records where the pod's sshd is published; a later read without one keeps it, a changed one replaces it", async () => {
+  const { observeContainer } = await import("./container.ts");
+  const ssh = async (m: string) => (await w.db.all<{ ssh_host: string | null; ssh_port: number | null }>(`SELECT ssh_host, ssh_port FROM launches WHERE machine_id = ?`, [m]))[0]!;
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { sshEndpoint: { host: "203.0.113.7", port: 40022 } };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "running");
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40022 });
+  rp.override = { sshEndpoint: null };
+  w.clock.t = T0 + 2000;
+  await observeContainer(env(), l.machineId, 1);
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40022 }, "kept");
+  rp.override = { sshEndpoint: { host: "pod-7.example.net", port: 41000 } };
+  await observeContainer(env(), l.machineId, 1);
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, "replaced");
+  rp.override = {};
+  // (the columns refuse what an ssh line can't carry, whatever writes them)
+  for (const [host, port] of [["a b", 22], ["", 22], ["h", 0], ["h", 65536], ["h", 22.5]] as const) {
+    await assert.rejects(w.db.run(`UPDATE launches SET ssh_host = ?, ssh_port = ? WHERE machine_id = ?`, [host, port, l.machineId]), JSON.stringify([host, port]));
+  }
+  // a pod that never reports one records nothing
+  w.clock.t = T0;
+  const n = await launched();
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), n.machineId, 1), "running");
+  assert.deepEqual({ ...(await ssh(n.machineId)) }, { ssh_host: null, ssh_port: null });
+});
