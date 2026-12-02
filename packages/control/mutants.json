@@ -11524,5 +11524,89 @@
   "old": "  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });",
   "new": "  const p = await providerFor(env, l.machineId, l.incarnation);",
   "note": "BYO B1: create opens any status"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, machineId, incarnation);\n  if (!p || env.installation === null) return \"unavailable\";",
+  "new": "  const p = env.provider;\n  if (!p || env.installation === null) return \"unavailable\";",
+  "note": "T4: podsNamed on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, r.machine_id, r.incarnation);\n  if (!p) return true;",
+  "new": "  const p = env.provider;\n  if (!p) return true;",
+  "note": "T4: terminate attempt on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, machineId, incarnation);\n  const left: string[] = [];",
+  "new": "  const p = env.provider;\n  const left: string[] = [];",
+  "note": "T4: abandon on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });\n  if (!p) {",
+  "new": "  const p = env.provider;\n  if (!p) {",
+  "note": "T4: launch create on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const resolved = await resolveProvider(env, machineId, incarnation);",
+  "new": "  const resolved: { provider: ContainerProvider } | { missing: \"gone\" | \"unavailable\" } = env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "note": "T4: observe on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  return { missing: opened.reason === \"no-credential\" ? \"gone\" : \"unavailable\" };",
+  "new": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "note": "T4: unopenable org key falls back to ours"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "WHERE machine_id = ? AND incarnation = ?`,\n    [machineId, incarnation],",
+  "new": "WHERE machine_id = ? ORDER BY incarnation LIMIT 1`,\n    [machineId],",
+  "note": "T4: another incarnation's account"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),",
+  "new": "    credentialSecrets: credentialSecretsOf(deps.config),",
+  "note": "T4: enroll has no org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              orgProvider: live.orgProvider,\n",
+  "new": "",
+  "note": "T4: watchdog has no org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              credentialSecrets: credentialSecretsOf(config),\n",
+  "new": "",
+  "note": "T4: watchdog has no credential secrets"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV }, ...(orgProvider ? { orgProvider } : {}) } };",
+  "new": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };",
+  "note": "T4: cleanup-only deps drop the org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return { deps: { provider, expect: e, ...(orgProvider ? { orgProvider } : {}) } };",
+  "new": "  return { deps: { provider, expect: e } };",
+  "note": "T4: launch deps drop the org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return (key) => new RunPodAdapter({ apiKey: key, fetch: (input, init) => f(input, init) });",
+  "new": "  return (key) => new RunPodAdapter({ apiKey: \"x\" + key, fetch: (input, init) => f(input, init) });",
+  "note": "T4: org adapter gets a wrong key"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  return { env: config.appOrigin, CREDENTIAL_KEKS",
+  "new": "  return { env: \"https://other.example\", CREDENTIAL_KEKS",
+  "note": "T4: wrong seal environment"
  }
 ]

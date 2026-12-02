@@ -10,7 +10,7 @@ import { RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv } from "./app.ts";
 import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
-import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil } from "./worker.ts";
+import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil, runpodOrgProvider } from "./worker.ts";
 import type { ContainerProvider } from "./container.ts";
 import { PRUNE_BATCH } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
@@ -577,4 +577,15 @@ test("BYO: the scheduled watchdog reaches an org launch's pod with that org's ow
       assert.ok(urls.every((u) => /\/v2\/pods\?/.test(u)), `${launch}: ${urls.join(" ")}`);
     });
   }
+});
+
+test("BYO: the deployed org adapter is RunPod with exactly the organization's key", async () => {
+  const seen: Array<string | null> = [];
+  const f = (async (_input: string | URL | Request, init?: RequestInit) => {
+    seen.push(new Headers(init?.headers).get("authorization"));
+    return new Response(JSON.stringify({ status: 404 }), { status: 404 });
+  }) as typeof fetch;
+  const a = runpodOrgProvider(f)("rpa_ORGKEY0123456789abcdefghijklmnop");
+  await a.status("podxyz");
+  assert.deepEqual(seen, ["Bearer rpa_ORGKEY0123456789abcdefghijklmnop"]);
 });
