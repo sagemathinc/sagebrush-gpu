@@ -26,13 +26,14 @@ test("config: all four fields, each well formed, else none (the route answers un
   for (const [k, bad] of [
     ["R2_ACCOUNT_ID", undefined], ["R2_ACCOUNT_ID", "0123456789ABCDEF0123456789ABCDEF"], ["R2_ACCOUNT_ID", "0123"], ["R2_ACCOUNT_ID", 5],
     ["R2_BUCKET", undefined], ["R2_BUCKET", "ab"], ["R2_BUCKET", "-bucket"], ["R2_BUCKET", "Bucket"], ["R2_BUCKET", "b".repeat(64)],
-    ["R2_PARENT_ACCESS_KEY_ID", undefined], ["R2_PARENT_ACCESS_KEY_ID", ""], ["R2_PARENT_ACCESS_KEY_ID", "k".repeat(129)], ["R2_PARENT_ACCESS_KEY_ID", "   "], ["R2_PARENT_ACCESS_KEY_ID", "key id"], ["R2_PARENT_ACCESS_KEY_ID", "k\n"],
+    ["R2_PARENT_ACCESS_KEY_ID", undefined], ["R2_PARENT_ACCESS_KEY_ID", ""], ["R2_PARENT_ACCESS_KEY_ID", "k".repeat(129)], ["R2_PARENT_ACCESS_KEY_ID", "   "], ["R2_PARENT_ACCESS_KEY_ID", "key id"], ["R2_PARENT_ACCESS_KEY_ID", "k\n"], ["R2_PARENT_ACCESS_KEY_ID", "key.id"], ["R2_PARENT_ACCESS_KEY_ID", "key/id"], ["R2_PARENT_ACCESS_KEY_ID", "key+id"],
     ["R2_PARENT_SECRET_ACCESS_KEY", undefined], ["R2_PARENT_SECRET_ACCESS_KEY", ""], ["R2_PARENT_SECRET_ACCESS_KEY", " "], ["R2_PARENT_SECRET_ACCESS_KEY", "s".repeat(257)],
   ] as const) {
     assert.equal(r2Config({ ...ENV, [k]: bad }), null, `${k}=${String(bad)}`);
   }
   assert.equal(r2Config({ ...ENV, R2_BUCKET: "abc" })?.bucket, "abc", "the shortest bucket name");
   assert.equal(r2Config({ ...ENV, R2_PARENT_ACCESS_KEY_ID: "k".repeat(128) })?.parentAccessKeyId.length, 128, "the longest key id");
+  assert.equal(r2Config({ ...ENV, R2_PARENT_ACCESS_KEY_ID: "Az09_-" })?.parentAccessKeyId, "Az09_-", "the agent's own key id alphabet");
 });
 
 test("a credential: the parent's key id, the JWT's SHA-256 as the secret, base64(jwt/JWT) as the session token; signed with the parent secret", async () => {
@@ -88,4 +89,17 @@ test("refused, never a whole-bucket or empty credential: no prefix, the root, a 
   await assert.rejects(s.mint({ prefix: PREFIX, actions: ["get"], ttlMs: 999 }), RangeError);
   await assert.rejects(s.mint({ prefix: PREFIX, actions: ["get"], ttlMs: Number.NaN }), RangeError);
   assert.ok(await s.mint({ prefix: "a/", actions: ["get"], ttlMs: 1_000 }), "the shortest prefix and ttl");
+});
+
+test("bounded by notAfterMs (a final save's deadline): the last whole second within both, whenever the mint runs; at or past it, already expired", async () => {
+  for (const [now, ttlMs, notAfterMs, exp] of [
+    [1_800_000_000_000, 600_000, 1_800_000_300_500, 1_800_000_300],
+    [1_800_000_000_999, 1_000, 1_800_000_001_999, 1_800_000_001],
+    [1_800_000_000_000, 60_000, 1_800_000_900_000, 1_800_000_060],
+    [1_800_000_001_000, 1_000, 1_800_000_001_000, 1_800_000_001],
+  ] as const) {
+    const cred = await r2Storage(C, () => now).mint({ prefix: PREFIX, actions: ["get"], ttlMs, notAfterMs });
+    assert.equal(cred.expiresMs, exp * 1000, `${now} ${ttlMs} ${notAfterMs}`);
+    assert.ok(cred.expiresMs! <= notAfterMs && cred.expiresMs! <= now + ttlMs);
+  }
 });

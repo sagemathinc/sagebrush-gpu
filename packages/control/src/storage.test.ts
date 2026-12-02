@@ -9,6 +9,7 @@ import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { endSavingStmts } from "./commands.ts";
 import { FINAL_MINT_SLACK_MS, RENEW_WITHIN_MS, mockStorage, type MintRequest, type StorageDeps } from "./storage.ts";
+import { r2Storage } from "./r2.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -320,7 +321,7 @@ test("final: minted only while saving after a stop, living until the stop's dead
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put", "delete"], new Date(T0 + 600_000).toISOString()]);
-  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put", "delete"], ttlMs: 600_000 });
+  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put", "delete"], ttlMs: 600_000, notAfterMs: T0 + 600_000 });
   // (asked again within the renewal window: the same deadline, never stretched)
   w.clock.t = T0 + 9 * 60_000;
   const again = await ask(m.token, { incarnation: 1, purpose: "final" });
@@ -394,3 +395,68 @@ test("final: under a second left of the window is refused (invalidState), never 
   assert.equal((await ask(m.token, { incarnation: 1, purpose: "final" })).status, 200, "a second left is enough");
 });
 
+// (R2's own minter, on the world's clock, and a delay before it runs: a slow read before the mint)
+const R2 = { accountId: "0123456789abcdef0123456789abcdef", bucket: "sbgpu-dev", parentAccessKeyId: "parent-key", parentSecretAccessKey: "parent-secret" };
+function r2Slow(o: { delayMs: number }): StorageDeps {
+  const r2 = r2Storage(R2, () => w.clock.t);
+  return { ...r2, async mint(r) {
+    minted++;
+    asked.push(r);
+    w.clock.t += o.delayMs;
+    return r2.mint(r);
+  } };
+}
+const signedExp = (sessionToken: string) => (JSON.parse(atob(atob(sessionToken).slice(4).split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { exp: number }).exp;
+
+test("final, R2's minter: a second left of the window late in a second signs a credential with under a second to live: refused, nothing recorded", async () => {
+  await setup(r2Slow({ delayMs: 0 }));
+  // (the deadline 999 ms into a second: a second before it, the last whole second within the window is 1 ms away)
+  const m = await savingAfterStop(T0 - 1);
+  w.clock.t = T0 + 600_000 - 1 - 1000;
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
+  assert.equal(minted, 1);
+  assert.deepEqual(await mints(), []);
+});
+
+test("final, R2's minter: a slow read before the mint never stretches the signed expiry past the deadline", async () => {
+  const delay = { delayMs: 1000 };
+  await setup(r2Slow(delay));
+  // (asked with a second left, minted at the deadline: refused, nothing recorded)
+  const m = await savingAfterStop();
+  w.clock.t = T0 + 600_000 - 1000;
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
+  assert.deepEqual(await mints(), []);
+  // (asked with five seconds left, minted 1.5 s later: answered, the signed expiry exactly the deadline)
+  delay.delayMs = 1500;
+  const other = await savingAfterStop();
+  w.clock.t = T0 + 600_000 - 5000;
+  const ok = await ask(other.token, { incarnation: 1, purpose: "final" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(signedExp(ok.json.sessionToken as string) * 1000, T0 + 600_000, "signed to the deadline, not past it");
+  assert.equal(ok.json.expiresAt, new Date(T0 + 600_000).toISOString());
+});
+
+test("restore and save, R2's minter: never bounded by a deadline (no notAfterMs asked)", async () => {
+  await setup(r2Slow({ delayMs: 0 }));
+  const m = await machine();
+  const r = await ask(m.token, { incarnation: 1, purpose: "restore" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal("notAfterMs" in asked.at(-1)!, false);
+  assert.equal(signedExp(r.json.sessionToken as string) * 1000, w.clock.t + STORAGE_CREDENTIAL_TTL_MS);
+});
+
+test("final: a minter that ignores the deadline and reports a signed expiry past it is refused, nothing recorded", async () => {
+  const m0 = mockStorage((n) => crypto.getRandomValues(new Uint8Array(n)));
+  await setup({ ...m0, async mint(r) {
+    minted++;
+    return { ...(await m0.mint(r)), expiresMs: w.clock.t + r.ttlMs + 1000 };
+  } });
+  const m = await savingAfterStop();
+  w.clock.t = T0 + 9 * 60_000;
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
+  assert.equal(minted, 1);
+  assert.deepEqual(await mints(), []);
+});

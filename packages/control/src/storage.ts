@@ -38,6 +38,8 @@ export interface MintRequest {
   prefix: string;
   actions: readonly StorageAction[];
   ttlMs: number;
+  /** Never expiring after this (a final save's deadline), whenever the mint runs; a minter that can't bound it reports its expiry. */
+  notAfterMs?: number;
 }
 
 export interface MintedCredential {
@@ -128,13 +130,17 @@ export const STORAGE_HANDLERS: Handlers = {
     // (SEC C1: one live credential per incarnation and purpose, renewed only within the refresh margin;
     // checked before the mint, so a repeat costs nothing, and again in the record's own guard)
     if (await tooSoon(deps.db, c.mch, incarnation, purpose, now)) throw TOO_SOON();
-    const cred = await storage.mint({ prefix, actions, ttlMs });
+    const cred = await storage.mint({ prefix, actions, ttlMs, ...(purpose === "final" ? { notAfterMs: deadlineMs } : {}) });
     // (timed from when the mint answered, never before: the record's window is never shorter than the credential's)
     const mintedMs = Math.max(now, deps.now());
     const expiresMs = mintedMs + ttlMs;
     // (a final credential whose mint answered so late that it would outlive the deadline by more than the
     // slack is never answered (nor recorded): the window is the deadline, however slow the minter)
     if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused("the final save's window has passed");
+    // (and never one past the deadline by its own expiry, nor one with under a second left by the time it's
+    // answered (a final save's window has ended; its minter bounds it by the deadline however late it ran))
+    const credExpiresMs = Math.min(expiresMs, cred.expiresMs ?? expiresMs);
+    if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     // (recorded before it's answered, and only while the machine is still as read, its project and member
     // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
     const recorded = await deps.db.batch([
@@ -168,7 +174,7 @@ export const STORAGE_HANDLERS: Handlers = {
       purpose: purpose as StoragePurpose,
       actions,
       // (the earlier of the record's window and the credential's own expiry: the agent refreshes in time)
-      expiresAt: toIso(Math.min(expiresMs, cred.expiresMs ?? expiresMs)),
+      expiresAt: toIso(credExpiresMs),
     };
     return json(200, out);
   },

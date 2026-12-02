@@ -10680,12 +10680,6 @@
   "note": "the answered expiry past the credential's"
  },
  {
-  "file": "src/storage.ts",
-  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
-  "new": "    const cred = await storage.mint({ prefix, actions: STORAGE_PURPOSE_ACTIONS.save, ttlMs });",
-  "note": "every credential minted with a save's actions"
- },
- {
   "file": "src/commands.ts",
   "old": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND machine_id = ? AND incarnation = ?`, [r.commandId, c.mch, c.inc]",
   "new": "`SELECT done_ms, op FROM machine_commands WHERE id = ? AND ? IS NOT NULL AND ? IS NOT NULL`, [r.commandId, c.mch, c.inc]",
@@ -10798,12 +10792,6 @@
   "old": "      ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);",
   "new": "      ttlMs = STORAGE_FINAL_TTL_MAX_MS;",
   "note": "the final credential past the deadline"
- },
- {
-  "file": "src/storage.ts",
-  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
-  "new": "    const cred = await storage.mint({ prefix, actions, ttlMs: STORAGE_CREDENTIAL_TTL_MS });",
-  "note": "the minted life not the final window"
  },
  {
   "file": "src/storage.ts",
@@ -11215,39 +11203,15 @@
  },
  {
   "file": "src/r2.ts",
-  "old": "const KEY = /^[\\x21-\\x7e]{1,128}$/;",
-  "new": "const KEY = /^[\\x20-\\x7e]{1,128}$/;",
-  "note": "a blank parent key id accepted"
- },
- {
-  "file": "src/r2.ts",
   "old": "const SECRET = /^[\\x21-\\x7e]{1,256}$/;",
   "new": "const SECRET = /^[\\x20-\\x7e]{1,256}$/;",
   "note": "a blank parent secret accepted"
  },
  {
   "file": "src/storage.ts",
-  "old": "      expiresAt: toIso(Math.min(expiresMs, cred.expiresMs ?? expiresMs)),",
-  "new": "      expiresAt: toIso(expiresMs),",
-  "note": "an answer advertising past the credential's own expiry"
- },
- {
-  "file": "src/storage.ts",
   "old": "      if (ttlMs < 1000) throw refused(\"the final save's window has passed\");",
   "new": "      if (ttlMs <= 0) throw refused(\"the final save's window has passed\");",
   "note": "under a second left: an internal error"
- },
- {
-  "file": "src/r2.ts",
-  "old": "      const exp = Math.floor((at + r.ttlMs) / 1000);",
-  "new": "      const exp = iat + Math.floor(r.ttlMs / 1000);",
-  "note": "late in a second, a credential a second short of its window"
- },
- {
-  "file": "src/r2.ts",
-  "old": "      const exp = Math.floor((at + r.ttlMs) / 1000);",
-  "new": "      const exp = Math.ceil((at + r.ttlMs) / 1000);",
-  "note": "a credential past its record's window"
  },
  {
   "file": "src/r2.ts",
@@ -11266,5 +11230,47 @@
   "old": "        expiresMs: exp * 1000,",
   "new": "        expiresMs: (exp + 1) * 1000,",
   "note": "the reported expiry past the signed one"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "const KEY = /^[A-Za-z0-9_-]{1,128}$/;",
+  "new": "const KEY = /^[A-Za-z0-9_.-]{1,128}$/;",
+  "note": "a parent key id the agent refuses (a period) accepted"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "Math.min(at + r.ttlMs, r.notAfterMs ?? Infinity)",
+  "new": "(at + r.ttlMs)",
+  "note": "a final credential signed past its deadline when the mint runs late"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    const cred = await storage.mint({ prefix, actions, ttlMs, ...(purpose === \"final\" ? { notAfterMs: deadlineMs } : {}) });",
+  "new": "    const cred = await storage.mint({ prefix, actions, ttlMs });",
+  "note": "the minter never told a final save's deadline"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if (credExpiresMs - deps.now() < 1000)",
+  "note": "a credential signed past the deadline answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 0)",
+  "note": "a credential with under a second to live answered"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000)",
+  "new": "if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1001)",
+  "note": "a credential with exactly a second to live refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      expiresAt: toIso(credExpiresMs),",
+  "new": "      expiresAt: toIso(expiresMs),",
+  "note": "an answer advertising past the credential's own expiry"
  }
 ]

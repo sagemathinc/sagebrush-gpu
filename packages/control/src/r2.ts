@@ -37,7 +37,8 @@ const ACCOUNT = /^[0-9a-f]{32}$/;
 // (R2's bucket names: 3 to 63 lowercase letters, digits and hyphens, not starting or ending with a hyphen)
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 // (the parent's key id and secret: printable ASCII, no space or control character)
-const KEY = /^[\x21-\x7e]{1,128}$/;
+// (the agent's own check on the key id it's answered: letters, digits, _ and -)
+const KEY = /^[A-Za-z0-9_-]{1,128}$/;
 const SECRET = /^[\x21-\x7e]{1,256}$/;
 
 /** The config if every field is well formed, else null (no storage is wired: the route answers unavailable). */
@@ -66,8 +67,9 @@ export function r2Storage(c: R2Config, now: () => number): StorageDeps {
       if (!(r.ttlMs >= 1000)) throw new RangeError("an R2 credential lives at least a second");
       const at = now();
       const iat = Math.floor(at / 1000);
-      // (the last whole second within now + ttl: never past the record, and never a second short of it)
-      const exp = Math.floor((at + r.ttlMs) / 1000);
+      // (the last whole second within now + ttl, and within notAfterMs if given (a final save's deadline, however
+      // late this runs): never past the record, and never a second short of it)
+      const exp = Math.floor(Math.min(at + r.ttlMs, r.notAfterMs ?? Infinity) / 1000);
       const jwt = await new SignJWT({ bucket: c.bucket, actions: r.actions.map((a) => R2_ACTIONS[a]), paths: { prefixPaths: [r.prefix], objectPaths: [] } })
         .setProtectedHeader({ alg: "HS256", typ: "JWT" })
         .setSubject(c.accountId)
