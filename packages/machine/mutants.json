@@ -2845,8 +2845,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "timeout=min(ENROLL_TIMEOUT_MAX_S, (left - 1000) / 1000)",
-  "new": "timeout=min(ENROLL_TIMEOUT_MAX_S, left / 1000)",
+  "old": "min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)",
+  "new": "min(ENROLL_TIMEOUT_MAX_S, left_s())",
   "note": "PR C: no 1 s margin"
  },
  {
@@ -4294,5 +4294,59 @@
   "old": "    parse_manifest(manifest_bytes, snapshot_id)\n    client.put(",
   "new": "    client.put(",
   "note": "snapshot: commit writes unparsed bytes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.status == 503 and self.code == \"notReady\"",
+  "new": "        return self.status == 503",
+  "note": "enroll retry: any 503 retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.status == 503 and self.code == \"notReady\"",
+  "new": "        return self.code == \"notReady\"",
+  "note": "enroll retry: notReady retried under any status"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "new": "            if not e.not_ready:",
+  "note": "enroll retry: enroll retried past its deadline"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if not e.not_ready or left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "new": "            if left_s() - wait < REQUEST_MIN_MS / 1000:",
+  "note": "enroll retry: every enroll failure retried"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            wait = NOT_READY_WAIT_S + jitter()",
+  "new": "            wait = NOT_READY_WAIT_S",
+  "note": "enroll retry: no jitter between retries"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            return control.enroll(request, timeout=max(1.0, min(ENROLL_TIMEOUT_MAX_S, left_s() - 1)))",
+  "new": "            return control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
+  "note": "enroll retry: a request not held to the time left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "CONTAINER_ENROLL_WINDOW_S = 600",
+  "new": "CONTAINER_ENROLL_WINDOW_S = 6000",
+  "note": "enroll retry: the container window past the create deadline"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        enrolled = enroll_retrying(control, enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()),\n                                   container_left_s(), sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()))",
+  "note": "enroll retry: container mode doesn't retry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        enrolled = enroll_retrying(control, request, lambda: (deadline - boottime.boottime_ms()) / 1000, sleep=enroll_sleep)",
+  "new": "        enrolled = control.enroll(request, timeout=ENROLL_TIMEOUT_MAX_S)",
+  "note": "enroll retry: VM mode doesn't retry"
  }
 ]

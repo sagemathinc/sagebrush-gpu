@@ -338,6 +338,18 @@ class StartTest(unittest.TestCase):
         self.fs.write("/etc/rp_environment", b"")
         self.assertEqual(self.start(FakeControl({})), 3)
 
+    def test_not_ready_enroll_is_retried(self):
+        # (#165: 503 notReady while the provider doesn't show the pod running yet; the same boot token, 5-6 s later)
+        self.fs.boot()
+        control = FakeControl({"/v1/agent/enroll": [(503, {"error": {"code": "notReady"}}), (200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        waits = []
+        self.assertEqual(self.start(control, max_beats=1, enroll_sleep=waits.append), 0)
+        self.assertEqual([c[0] for c in control.calls], ["/v1/agent/enroll"] * 2 + ["/v1/agent/heartbeat"])
+        self.assertEqual(control.calls[0][2], control.calls[1][2])
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(5 <= waits[0] < 6, waits)
+
     def test_refused_enroll_stops(self):
         self.fs.boot()
         control = FakeControl({"/v1/agent/enroll": [(403, {"error": {"code": "tokenReused"}})]})

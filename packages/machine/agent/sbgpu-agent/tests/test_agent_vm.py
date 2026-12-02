@@ -119,6 +119,16 @@ class TestEnroll(VmTest):
                       hostname=lambda: "h" * 300, err=self.err.write, max_beats=1)
         self.assertEqual(control.calls[0][2]["hostname"], "h" * 253)
 
+    def test_not_ready_enroll_is_retried(self):
+        self.fs.both()
+        control = FakeControl({"/v1/agent/enroll": [(503, {"error": {"code": "notReady"}}), (200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        waits = []
+        self.assertEqual(self.start(control, enroll_sleep=waits.append), 0)
+        self.assertEqual([c[0] for c in control.calls], ["/v1/agent/enroll"] * 2 + ["/v1/agent/heartbeat"])
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(self.err.getvalue(), "")
+
     def test_refused_or_bad_enroll(self):
         for answer in ((403, {}), (500, {}), (200, {"agentToken": "x"}), (200, dict(ENROLLED, relayUrl=7))):
             self.fs.both()

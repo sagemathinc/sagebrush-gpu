@@ -10,11 +10,18 @@ TIMEOUT_S = 20
 
 
 class ControlError(Exception):
-    """A refused or failed call.  `status` is the HTTP status, or None for a network or format failure."""
+    """A refused or failed call.  `status` is the HTTP status, or None for a network or format failure; `code` the
+    answer's error code (a short word, or None)."""
 
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         Exception.__init__(self, message)
         self.status = status
+        self.code = code
+
+    @property
+    def not_ready(self):
+        """503 notReady, enroll's only retryable answer: the machine isn't running yet as the provider sees it."""
+        return self.status == 503 and self.code == "notReady"
 
     @property
     def refused(self):
@@ -64,7 +71,8 @@ class Control:
         if not 200 <= status < 300:
             err = parsed.get("error") if isinstance(parsed, dict) else None
             code = err.get("code") if isinstance(err, dict) else None
-            raise ControlError(status, "HTTP %d %s" % (status, code if isinstance(code, str) else ""))
+            code = code if isinstance(code, str) and len(code) <= 64 else None
+            raise ControlError(status, "HTTP %d %s" % (status, code or ""), code)
         if not isinstance(parsed, dict):
             raise ControlError(status, "response isn't an object")
         return parsed
