@@ -90,7 +90,7 @@ const wire = (type: string, rest: number[]) => btoa(String.fromCharCode(0, 0, 0,
 const ed = (n: number) => `ssh-ed25519 ${wire("ssh-ed25519", [0, 0, 0, 32, ...Array.from({ length: 32 }, (_, i) => (n * 7 + i) & 255)])}`;
 const rsa = (bytes: number) => `ssh-rsa ${wire("ssh-rsa", Array.from({ length: bytes }, (_, i) => i & 255))}`;
 
-test("an SSH public key: one authorized_keys line, a known type, data that decodes to that type (ed25519: exactly a 32-byte key), an optional printable comment; no options, no newline", () => {
+test("an SSH public key: one authorized_keys line, a known type, data that decodes to that type (ed25519: exactly a 32-byte key), an optional printable ASCII comment; no options, no newline", () => {
   for (const ok of [ED, `${ED} student@laptop`, ed(1), rsa(256), `ecdsa-sha2-nistp256 ${wire("ecdsa-sha2-nistp256", [1, 2, 3])}`, `sk-ssh-ed25519@openssh.com ${wire("sk-ssh-ed25519@openssh.com", [1])}`]) {
     assert.equal(isSshPublicKey(ok), true, ok);
   }
@@ -108,7 +108,7 @@ test("an SSH public key: one authorized_keys line, a known type, data that decod
   while (rsa(n + 1).length <= SSH_PUBLIC_KEY_MAX_LENGTH) n++;
   assert.equal(isSshPublicKey(rsa(n)), true, `the longest: ${rsa(n).length}`);
   assert.equal(isSshPublicKey(`${rsa(n)} x`), rsa(n).length + 2 <= SSH_PUBLIC_KEY_MAX_LENGTH);
-  assert.deepEqual([SSH_PUBLIC_KEYS_MAX, SSH_PUBLIC_KEY_MAX_LENGTH], [16, 3072]);
+  assert.deepEqual([SSH_PUBLIC_KEYS_MAX, SSH_PUBLIC_KEY_MAX_LENGTH], [16, 2000]);
 });
 
 test("the SSH keys setting's body: exactly { keys }, at most 16, each a key, no key twice whatever its comments; 16 of the longest fit a request body", () => {
@@ -116,10 +116,12 @@ test("the SSH keys setting's body: exactly { keys }, at most 16, each a key, no 
   assert.deepEqual(parsePutSshKeysRequest({ keys: [] }), { keys: [] });
   assert.deepEqual(parsePutSshKeysRequest({ keys: sixteen }), { keys: sixteen });
   const sparse = { keys: Array(1) as unknown[] };
-  const accessor = { keys: Object.defineProperty([] as unknown[], 0, { get: () => ED, enumerable: true }) };
+  let calls = 0;
+  const accessor = { keys: Object.defineProperty([] as unknown[], 0, { get: () => (calls++, ED), enumerable: true }) };
   for (const bad of [{ keys: [...sixteen, `${ed(16)} k16`] }, { keys: [ED, ED] }, { keys: [`${ED} first`, `${ED} second`] }, { keys: ["nope"] }, { keys: ED }, { keys: [ED], extra: 1 }, {}, null, sparse, accessor]) {
-    assert.equal(parsePutSshKeysRequest(bad), null, JSON.stringify(bad)?.slice(0, 80));
+    assert.equal(parsePutSshKeysRequest(bad), null, bad === accessor ? "accessor" : JSON.stringify(bad)?.slice(0, 80));
   }
+  assert.equal(calls, 0, "the getter never runs");
   // (sixteen of the longest lines, distinct: the body stays under the Worker's 64 KiB)
   let n = 0;
   while (rsa(n + 1).length <= SSH_PUBLIC_KEY_MAX_LENGTH - 4) n++;
@@ -128,4 +130,15 @@ test("the SSH keys setting's body: exactly { keys }, at most 16, each a key, no 
   assert.ok(distinct.every(isSshPublicKey));
   assert.deepEqual(parsePutSshKeysRequest({ keys: distinct })?.keys.length, 16);
   assert.ok(JSON.stringify({ keys: distinct }).length < 64 * 1024, String(JSON.stringify({ keys: distinct }).length));
+  // (and with every comment character one JSON escapes: a quote or a backslash, two bytes each)
+  let m = 0;
+  while (rsa(m + 1).length <= SSH_PUBLIC_KEY_MAX_LENGTH - 2) m++;
+  const quoted = Array.from({ length: 16 }, (_, i) => {
+    const line = `ssh-rsa ${wire("ssh-rsa", Array.from({ length: m }, (_, j) => (j + i) & 255))} `;
+    return line + (i % 2 ? '"' : "\\").repeat(SSH_PUBLIC_KEY_MAX_LENGTH - line.length);
+  });
+  assert.ok(quoted.every((k) => k.length === SSH_PUBLIC_KEY_MAX_LENGTH && isSshPublicKey(k)));
+  assert.equal(parsePutSshKeysRequest({ keys: quoted })?.keys.length, 16);
+  const bytes = new TextEncoder().encode(JSON.stringify({ keys: quoted })).length;
+  assert.ok(bytes < 64 * 1024, String(bytes));
 });

@@ -2229,8 +2229,8 @@
  },
  {
   "file": "src/host.ts",
-  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;",
-  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3073;",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2001;",
   "note": "a longer key line"
  },
  {
@@ -2298,5 +2298,17 @@
   "old": "  if (!exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"]) || !isIncarnation(x.incarnation)) return null;",
   "new": "  if (!isIncarnation(x.incarnation) || !exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"])) return null;",
   "note": "the incarnation read before the shape (an accessor called)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;",
+  "note": "16 of the longest keys no longer fit a request body"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!d || !isSshPublicKey(d.value)) return null;",
+  "new": "    if (!d || !isSshPublicKey(d.value)) return (d?.get?.(), null);",
+  "note": "a key array's getter run before refusing"
  }
 ]
