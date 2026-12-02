@@ -10,7 +10,7 @@ import { T0 } from "./testing/world.ts";
 import { credentialFingerprint, credentialKeys, openSealed, sealCredential, type CredentialSealContext } from "./credential-seal.ts";
 import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { credentialForLaunch, credentialForOrg } from "./billing.ts";
-import { providerFor, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { observeContainer, providerFor, resolveProvider, type ContainerEnv, type ContainerProvider } from "./container.ts";
 
 const b64key = () => randomBytes(32).toString("base64");
 const NUL = String.fromCharCode(0);
@@ -599,4 +599,29 @@ test("providerFor: a launch row it doesn't know (another provider, an unknown ac
     };
     assert.equal(await providerFor(env, "m", 1), null, JSON.stringify(odd));
   }
+});
+
+test("resolveProvider: a removed key is gone; a key this deployment can't open now is unavailable, and observe retries it instead of refusing the pod (gpu1)", async () => {
+  const s = secrets();
+  const { db, orgId, userId } = await setup();
+  const mine = await launchIn(db, orgId, "org");
+  const plat = await launchIn(db, orgId, "platform");
+  const ORG = { name: "org" } as unknown as ContainerProvider;
+  const env = (o: Partial<ContainerEnv> = {}): ContainerEnv => ({
+    installation: "test", db, clock: () => T0, provider: null, expect: { image: "", launcher: [], bootEnv: "B" },
+    randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: () => ORG, credentialSecrets: s, ...o,
+  });
+  // no key on file: gone (observe: gone)
+  assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { missing: "gone" });
+  assert.equal(await observeContainer(env(), mine.machineId, 1), "gone");
+  await insert(db, "provider_credentials", await row(s, orgId, userId));
+  assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { provider: ORG });
+  // the deployment can't open it now (no store, no org adapter, a store without its KEK): unavailable, retried
+  for (const o of [{ credentialSecrets: undefined }, { orgProvider: undefined }, { credentialSecrets: { env: "test" } }]) {
+    assert.deepEqual(await resolveProvider(env(o), mine.machineId, 1), { missing: "unavailable" }, JSON.stringify(Object.keys(o)));
+    assert.equal(await observeContainer(env(o), mine.machineId, 1), "unavailable", JSON.stringify(Object.keys(o)));
+  }
+  // a platform launch with no adapter of ours: gone, as before
+  assert.deepEqual(await resolveProvider(env(), plat.machineId, 1), { missing: "gone" });
+  assert.equal(await observeContainer(env(), plat.machineId, 1), "gone");
 });

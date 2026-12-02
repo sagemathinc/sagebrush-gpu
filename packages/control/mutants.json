@@ -11467,20 +11467,20 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (l.account_kind === \"platform\") return env.provider;",
-  "new": "  if (l.account_kind !== \"org\") return env.provider;",
+  "old": "  if (l.account_kind === \"platform\") return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "new": "  if (l.account_kind !== \"org\") return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
   "note": "BYO: an org launch, or an unknown account, on our provider"
  },
  {
   "file": "src/container.ts",
-  "old": "  if (l.account_kind !== \"org\" || l.account_org_id === null || !env.orgProvider || !env.credentialSecrets) return null;",
-  "new": "  if (l.account_kind !== \"org\" || l.account_org_id === null || !env.orgProvider || !env.credentialSecrets) return env.provider;",
+  "old": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"unavailable\" };",
+  "new": "  if (!env.orgProvider || !env.credentialSecrets) return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
   "note": "BYO: no org adapter falls back to ours"
  },
  {
   "file": "src/container.ts",
-  "old": "  if (!l || l.provider !== \"runpod\") return null;",
-  "new": "  if (!l) return null;",
+  "old": "  if (!l || l.provider !== \"runpod\") return { missing: \"gone\" };",
+  "new": "  if (!l) return { missing: \"gone\" };",
   "note": "BYO: a launch on another provider gets RunPod"
  },
  {
@@ -11494,5 +11494,23 @@
   "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
   "new": "  if (!usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
   "note": "anyStatus ignored"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  return { missing: opened.reason === \"no-credential\" ? \"gone\" : \"unavailable\" };",
+  "new": "  return { missing: \"gone\" };",
+  "note": "BYO: a key that can't open now reads as gone"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"unavailable\" };",
+  "new": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"gone\" };",
+  "note": "BYO: no store reads as gone"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (r && \"missing\" in resolved && resolved.missing === \"unavailable\" && (r.outcome === \"creating\" || r.outcome === \"issued\")) return \"unavailable\";\n",
+  "new": "",
+  "note": "observe refuses a pod whose org key can't open now"
  }
 ]
