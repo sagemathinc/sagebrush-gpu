@@ -8,7 +8,8 @@ import { machineName, nameFields } from "@sbgpu/providers";
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
 
 import { stmt } from "./db.ts";
-import { CONNECT_WINDOW_MS, launchContainer, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { CONNECT_WINDOW_MS, launchContainer, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { CREATE_DEADLINE_MS } from "./vm.ts";
 import { ERADICATION_CHECKS, HEARTBEAT_SECONDS } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
@@ -502,4 +503,19 @@ test("first running checks where and what: a pod in another data center, of anot
   assert.equal((await enroll(body(l))).status, 403, "not before its place is known");
   rp.override = {};
   assert.equal(await observeContainer(env(), l.machineId, 1), "running", "once reported, as admitted");
+});
+
+test("a pod whose data center is never reported stays pending, and the create deadline ends it (create-deadline)", async () => {
+  const { observeContainer } = await import("./container.ts");
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { dataCenter: null };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "pending");
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog(env()), 1);
+  rp.override = {};
+  const s = await state(l.machineId);
+  assert.deepEqual([s.launch.outcome, s.launch.terminate_reason], ["terminated", "create-deadline"]);
+  assert.ok(rp.terminated.includes(l.pid), "the pod is ended");
 });
