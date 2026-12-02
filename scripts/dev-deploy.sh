@@ -17,6 +17,8 @@
 #   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated)
 #   7. smoke checks, PASS/FAIL each
 #
+# The Cloudflare token is in the environment only of the steps that need it (wrangler, the pinned cf, curl through
+# a 0600 header file): the UI install and build (third-party npm code) run with it unset.
 # Secrets: values are read from /run/secrets/cocalc or generated in memory, written only to one mode-0600 JSON
 # file in a mode-0700 temp directory for `wrangler secret bulk`, and that directory is removed on exit. Nothing
 # secret is printed; the script prints names only.
@@ -134,8 +136,9 @@ fi
 
 # ---------------------------------------------------------------- 4. UI assets
 step "4. build the UI assets (packages/ui -> dist/web)"
-act pnpm install --frozen-lockfile || die "pnpm install"
-act pnpm --dir packages/ui run build || die "UI build"
+# (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
+act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
+act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm --dir packages/ui run build || die "UI build"
 [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 
 # ---------------------------------------------------------------- 5. config and deploy
