@@ -4701,8 +4701,8 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "        container: (() => {\n          const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);\n          return \"deps\" in d ? d.deps : null;\n        })(),",
-  "new": "        container: null,",
+  "old": "    container: (() => {\n      const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);\n      return \"deps\" in d ? d.deps : null;\n    })(),",
+  "new": "    container: null,",
   "note": "requests never get the container dependencies"
  },
  {
@@ -6387,28 +6387,6 @@
   "note": "the quota reserved but its answer ignored"
  },
  {
-  "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
- },
- {
-  "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
- },
- {
-  "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop]);",
-  "note": "the VM watchdog left out of the cron"
- },
- {
-  "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, containerLifetime, containerHardStop, vmWatchdog])",
-  "note": "heartbeat watchdog not scheduled"
- },
- {
   "file": "src/start.ts",
   "old": "  if (\"machineId\" in req) return refuse(\"restartNotSupported\");\n",
   "new": "",
@@ -6701,12 +6679,6 @@
   "old": "  CHECK (admitted_margin_bps IS NULL OR admitted_margin_bps BETWEEN 0 AND 1000000)",
   "new": "  CHECK (admitted_margin_bps IS NULL OR admitted_margin_bps BETWEEN -1 AND 1000001)",
   "note": "admitted margin unbounded"
- },
- {
-  "file": "src/jobs.ts",
-  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "new": "Object.freeze([pruneSessions, pruneAuthStates, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
-  "note": "stale starts not scheduled"
  },
  {
   "file": "src/start.ts",
@@ -9685,7 +9657,7 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "        storage: null,",
+  "old": "    storage: null,",
   "new": "        storage: { bucket: \"b\", endpoint: \"http://127.0.0.1:9000\", async mint() { return { accessKeyId: \"a\", secretAccessKey: \"s\", sessionToken: \"t\" }; } },",
   "note": "storage wired in the Worker before its proof rows"
  },
@@ -10950,6 +10922,12 @@
   "note": "placement wired with no lister"
  },
  {
+  "file": "src/worker.ts",
+  "old": "    placement: placementDeps(config, env.RUNPOD_API_KEY, fetch, now),",
+  "new": "    placement: null,",
+  "note": "the Worker never wires placement: every start unavailable"
+ },
+ {
   "file": "src/app.ts",
   "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
   "new": "...SPEND_HANDLERS,",
@@ -10966,6 +10944,40 @@
   "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
   "new": "const chargeTo = o.chargeTo ?? \"member\";",
   "note": "a null payer taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "return { gpuType: o.gpuType, gpuCount: gpuCount as number,",
+  "new": "return { gpuType: o.gpuType, gpuCount: 1,",
+  "note": "a start for two GPUs placed and launched for one"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneAuthStates, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop]);",
+  "note": "the VM watchdog left out of the cron"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog])",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, containerLifetime, containerHardStop, vmWatchdog])",
+  "note": "heartbeat watchdog not scheduled"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "Object.freeze([pruneSessions, pruneAuthStates, pruneStartCallRecords, staleStarts, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "new": "Object.freeze([pruneSessions, pruneAuthStates, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);",
+  "note": "stale starts not scheduled"
  },
  {
   "file": "src/start-route.ts",

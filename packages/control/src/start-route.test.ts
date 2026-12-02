@@ -5,8 +5,8 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { type Machine } from "@sbgpu/api";
-import { ProviderError, nameFields, type LaunchSpec, type Offer, type ProviderMachineStatus } from "@sbgpu/providers";
+import { newId, type Machine } from "@sbgpu/api";
+import { ProviderError, nameFields, type LaunchSpec, type Offer, type OfferQuery, type ProviderMachineStatus } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import type { ContainerProvider } from "./container.ts";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -21,10 +21,12 @@ class FakeRunPod implements ContainerProvider {
   listFails = false;
   mode: "ok" | "next-offer" | "unknown" | "refused" = "ok";
   specs: LaunchSpec[] = [];
+  queries: OfferQuery[] = [];
   n = 0;
   lists = 0;
-  async listOffers(): Promise<Offer[]> {
+  async listOffers(q: OfferQuery): Promise<Offer[]> {
     this.lists++;
+    this.queries.push(q);
     if (this.listFails) throw new Error("down");
     return this.offers;
   }
@@ -81,6 +83,26 @@ test("start: the best offer admitted and launched; the answer is the starting ma
   assert.deepEqual([rp.specs[0]!.dataCenter, rp.specs[0]!.maxProviderCostPerHour, rp.specs[0]!.image, rp.specs[0]!.diskGb], ["EU-SE-1", COST, IMAGE, 20], "the cheapest offer, its cost the launch's cap");
   const launch = (await w.db.all<{ outcome: string; provider_machine_id: string }>(`SELECT outcome, provider_machine_id FROM launches WHERE machine_id = ?`, [m.id]))[0];
   assert.deepEqual({ ...launch }, { outcome: "creating", provider_machine_id: "pod1" });
+});
+
+test("start: two GPUs charged to the team: listed for two, launched on the two-GPU offer, on the team's allocation", async () => {
+  rp.offers = [offer({ gpuCount: 2, providerCostPerHour: 2 * COST })];
+  const s = await student(0);
+  const mate = await student(0);
+  const team = newId("team");
+  const alloc = newId("allocation");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, T0),
+    // (two members: the team's cap is a GPU a member)
+    stmt(`UPDATE members SET team_id = ? WHERE id IN (?, ?)`, team, s.memberId, mate.memberId),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, ?, ?)`, alloc, w.projectId, team, 50_000_000, T0),
+  ]);
+  const r = await start(s.cookie, { gpuType: "L4", gpuCount: 2, chargeTo: "team" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.equal((r.json as unknown as Machine).gpuCount, 2);
+  assert.deepEqual(rp.queries, [{ gpuCount: 2 }]);
+  assert.deepEqual(rp.specs.map((x) => x.gpuCount), [2]);
+  assert.deepEqual((await w.db.all<{ allocation_id: string }>(`SELECT allocation_id FROM machines`)).map((x) => x.allocation_id), [alloc]);
 });
 
 test("start: no offer (none listed, or the provider unreachable) is noCapacity, naming what couldn't be reached; nothing written", async () => {
