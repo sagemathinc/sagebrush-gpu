@@ -449,3 +449,18 @@ test("Codex HOLD r7 (#152): RunPod refuses by its id a pod whose disk size isn't
   assert.equal(m.pods("runpod").length, 1, "the pod exists, for the caller to end by its id");
   assert.equal((await m.container.runpod.launch(spec())).providerMachineId, "mock-runpod-0002");
 });
+
+test("Codex HOLD r8 (#152): RunPod reads back a disk size that isn't a whole non-negative number as NaN and refuses the pod by its id; Vast reads a non-string argument as unreadable", async () => {
+  const m = mockProviders({ clock: () => 0, podDelayMs: 0 });
+  for (const [i, disk] of [[1, -1], [2, 20.5]] as const) {
+    const id = `mock-runpod-000${i}`;
+    await assert.rejects(m.container.runpod.launch({ ...spec(), diskGb: disk }), (e) => e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === id, String(disk));
+    assert.ok(Number.isNaN((await m.container.runpod.status(id)).diskGb), `${disk} reads NaN`);
+  }
+  const sparse = new Array<string>(1);
+  await assert.rejects(m.container.vast.launch({ ...vspec(), launcher: sparse }), (e) => e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === "mock-vast-0001");
+  assert.deepEqual((await m.container.vast.status("mock-vast-0001")).command, ["<unreadable>"]);
+  assert.equal((await m.container.vast.listMachines()).length, 1, "listing still works");
+  await m.container.vast.terminate("mock-vast-0001");
+  assert.equal((await m.container.vast.status("mock-vast-0001")).state, "terminated");
+});

@@ -133,7 +133,14 @@ function vastCommand(launcher: readonly string[]): string[] {
 
 /** Whether Vast reports a launcher back whole: within MAX_ARGS and MAX_COMMAND_CHARS. */
 function vastReadable(launcher: readonly string[]): boolean {
-  return !(launcher.length > MAX_ARGS || launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS);
+  // (as the adapter reads the args back: an entry that isn't a string is unreadable too)
+  if (launcher.length > MAX_ARGS || launcher.some((a) => typeof a !== "string")) return false;
+  return launcher.reduce((n, a) => n + a.length, 0) <= MAX_COMMAND_CHARS;
+}
+
+/** A disk size as RunPod reads it back: a whole, non-negative number of GB, otherwise NaN. */
+function runpodDisk(diskGb: number): number {
+  return Number.isSafeInteger(diskGb) && diskGb >= 0 ? diskGb : Number.NaN;
 }
 
 function offerPrice(provider: MockProviderId, gpuType: string, dataCenter: string, gpuCount: number): number | null {
@@ -222,7 +229,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       gpuCount: pod.spec.gpuCount,
       dataCenter: pod.spec.dataCenter,
       image: pod.spec.image,
-      diskGb: pod.spec.diskGb,
+      diskGb: provider === "runpod" ? runpodDisk(pod.spec.diskGb) : pod.spec.diskGb,
       volumeGb: 0,
       exposedPorts: [],
       command: provider === "vast" ? vastCommand(pod.spec.launcher) : [...pod.spec.launcher],
@@ -266,8 +273,8 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const aboveCap = cost > pod.spec.maxProviderCostPerHour;
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
-        // RunPod reads the pod back after its create: a disk size that isn't a whole number of GB doesn't match
-        if (provider === "runpod" && !Number.isSafeInteger(pod.spec.diskGb)) {
+        // RunPod reads the pod back after its create: a disk size that isn't a whole, non-negative number of GB doesn't match
+        if (provider === "runpod" && Number.isNaN(runpodDisk(pod.spec.diskGb))) {
           throw new ProviderError("runpod", "spec_mismatch", "launched pod does not match the spec in: diskGb", null, null, pod.id, ["diskGb"]);
         }
         // Vast reads the instance back after its create: a launcher it can't report whole doesn't match

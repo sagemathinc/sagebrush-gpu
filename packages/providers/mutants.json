@@ -5713,14 +5713,14 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS);",
-  "new": "launcher.reduce((n, a) => n + a.length, 0) > MAX_COMMAND_CHARS + 1);",
+  "old": "  return launcher.reduce((n, a) => n + a.length, 0) <= MAX_COMMAND_CHARS;",
+  "new": "  return launcher.reduce((n, a) => n + a.length, 0) <= MAX_COMMAND_CHARS + 1;",
   "note": "Vast's command limit off by one"
  },
  {
   "file": "src/mock.ts",
-  "old": "  return !(launcher.length > MAX_ARGS || ",
-  "new": "  return !(",
+  "old": "  if (launcher.length > MAX_ARGS || launcher.some",
+  "new": "  if (launcher.some",
   "note": "Vast's argument count unlimited"
  },
  {
@@ -5773,8 +5773,26 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "        if (provider === \"runpod\" && !Number.isSafeInteger(pod.spec.diskGb)) {",
+  "old": "        if (provider === \"runpod\" && Number.isNaN(runpodDisk(pod.spec.diskGb))) {",
   "new": "        if (false) {",
   "note": "RunPod accepts a fractional disk size"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": " || launcher.some((a) => typeof a !== \"string\")) return false;",
+  "new": ") return false;",
+  "note": "a non-string Vast argument read as text"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "  return Number.isSafeInteger(diskGb) && diskGb >= 0 ? diskGb : Number.NaN;",
+  "new": "  return Number.isSafeInteger(diskGb) ? diskGb : Number.NaN;",
+  "note": "RunPod accepts a negative disk"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      diskGb: provider === \"runpod\" ? runpodDisk(pod.spec.diskGb) : pod.spec.diskGb,",
+  "new": "      diskGb: pod.spec.diskGb,",
+  "note": "RunPod reports a disk it can't read as given"
  }
 ]
