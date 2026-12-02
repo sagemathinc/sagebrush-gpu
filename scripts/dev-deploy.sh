@@ -99,8 +99,12 @@ cfs() { env -u CLOUDFLARE_API_TOKEN cf "$@" </dev/null 2>/dev/null; }
 result() { python3 -I -c 'import json,sys; r=json.load(sys.stdin); r=r["result"] if isinstance(r,dict) and "result" in r else r; print(json.dumps(r))'; }
 revoke() {
   [ -n "$TOKEN_ID" ] || return 0
-  if cfs user tokens delete --token-id "$TOKEN_ID" --force >/dev/null; then echo "  deploy token $TOKEN_NAME deleted"
-  else echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours)" >&2; fi
+  # (the token id is cf's positional argument; cf's own error line is shown on failure: it never holds the value)
+  local err
+  if err=$(env -u CLOUDFLARE_API_TOKEN cf user tokens delete "$TOKEN_ID" --force </dev/null 2>&1 >/dev/null); then echo "  deploy token $TOKEN_NAME deleted"
+  else
+    echo "  WARNING: couldn't delete the deploy token $TOKEN_NAME (it expires by itself within 3 hours): $(printf '%s' "$err" | grep -v '^\s*$' | tail -n 1 | cut -c1-300)" >&2
+  fi
   TOKEN_ID=""
 }
 cleanup() {
@@ -220,7 +224,8 @@ fi
 step "4. build the UI assets (packages/ui -> dist/web)"
 # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
 act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm --dir packages/ui run build || die "UI build"
+# (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
+act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
 [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 
 # ---------------------------------------------------------------- 5. config and deploy
