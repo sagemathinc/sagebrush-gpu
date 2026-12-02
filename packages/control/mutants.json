@@ -11116,5 +11116,119 @@
   "old": "  if (!m) return \"gone\";",
   "new": "  if (!m) return \"unavailable\";",
   "note": "a launch with no machine at its incarnation read as unavailable"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "`SELECT b.user_id FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?`",
+  "new": "`SELECT b.user_id FROM members b WHERE b.status = 'active' LIMIT 1`",
+  "note": "C2: a pod gets another member's fleet and keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: await sshKeysOf(db, u.user_id) };",
+  "new": "  if (!u) return { fleet: null, sshPublicKeys: [] };\n  return { fleet: await fleetOf(db, u.user_id), sshPublicKeys: [] };",
+  "note": "C2: a pod never gets its member's keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (r.incarnation !== c.inc) throw new HttpError(\"invalidState\", \"not this machine's current incarnation\");\n",
+  "new": "",
+  "note": "C4: a pairing for another incarnation"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t))",
+  "note": "C4: a pairing code past the hour"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires <= t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: an expired pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS))",
+  "new": "if (!(expires > t && expires < t + PAIRING_TTL_MAX_MS))",
+  "note": "C4: the hour's last millisecond refused"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " AND m.state IN ('starting', 'running', 'saving'))",
+  "new": ")",
+  "note": "C4: a pairing in any state"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (out[0]?.changes !== 1) throw new HttpError(\"invalidState\", \"not starting, running or saving at this incarnation\");\n",
+  "new": "",
+  "note": "C4: a refused write answered ok"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "code === null ? t : null, t, c.mch, c.inc,",
+  "new": "null, t, c.mch, c.inc,",
+  "note": "paired never recorded"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "      await db.batch([stmt(`DELETE FROM user_fleets WHERE user_id = ?`, userId)]);",
+  "new": "",
+  "note": "a fleet can't be cleared"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_FLEET();",
+  "new": "    if (!body) return json(200, { fleet: null });",
+  "note": "a malformed fleet answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!body) throw BAD_KEYS();",
+  "new": "    if (!body) return json(200, { keys: [] });",
+  "note": "malformed keys answered"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!r) throw BAD_PAIRING();",
+  "new": "    if (!r) return json(200, OK);",
+  "note": "a malformed pairing answered ok"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      own && r.pairing_code !== null",
+  "new": "      r.pairing_code !== null",
+  "note": "C1: staff see the pairing code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")\n",
+  "new": "\n",
+  "note": "a stopped machine shows its code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    paired: r.paired_ms !== null,",
+  "new": "    paired: false,",
+  "note": "never paired"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  return (await memberOf(ctx.deps.db, r.project_id, ctx.userId as string)) === r.member_id;",
+  "new": "  return true;",
+  "note": "C1: every caller is the machine's own member"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "items: page.map((r) => machineView(r, r.member_id === self))",
+  "new": "items: page.map((r) => machineView(r, true))",
+  "note": "C1: staff's list shows every code"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    fleet: host.fleet,\n    sshPublicKeys: host.sshPublicKeys,",
+  "new": "    fleet: null,\n    sshPublicKeys: [],",
+  "note": "the enroll answer carries no fleet or keys"
  }
 ]

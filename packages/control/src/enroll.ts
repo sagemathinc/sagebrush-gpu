@@ -20,6 +20,7 @@
 import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
+import { hostOf } from "./host.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
 import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
@@ -240,7 +241,7 @@ export const ENROLL_HANDLERS: Handlers = {
       const enrolled = (await deps.db.all<TokenRow>(TOKEN_SELECT, [hash]))[0] ?? r;
       return definitiveFailure(ctx, enrolled, "sign-failed", null);
     }
-    return json(200, enrolledBody(ctx, r, agentToken, claims, at));
+    return json(200, await enrolledBody(ctx, r, agentToken, claims, at));
   },
 };
 
@@ -260,8 +261,10 @@ export function relayUrlFor(appOrigin: string, machineId: string): string {
 }
 
 /** The enroll response, both modes. */
-function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): AgentEnrollResponse {
+async function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): Promise<AgentEnrollResponse> {
   const policy = policyOf(r);
+  // (the machine's own member's fleet and SSH keys: host.ts)
+  const host = await hostOf(ctx.deps.db, r.machine_id);
   return {
     machineId: r.machine_id,
     agentToken,
@@ -273,10 +276,10 @@ function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; po
     maxSessionEndsAt: toIso(at + policy.maxSessionMinutes * 60_000),
     setupScript: policy.setupScript,
     workspace: { restore: true },
-    // (the agent host's: assigned by the host handlers; until then none, and the agent runs no host)
+    // (always none: the agent makes a fresh machine-id for each pod; machineId is the stable key)
     hostMachineId: null,
-    fleet: null,
-    sshPublicKeys: [],
+    fleet: host.fleet,
+    sshPublicKeys: host.sshPublicKeys,
   };
 }
 
@@ -471,5 +474,5 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   } catch {
     return containerFailure(ctx, env, (await read()) ?? t, "sign-failed");
   }
-  return json(200, enrolledBody(ctx, t, agentToken, claims, at));
+  return json(200, await enrolledBody(ctx, t, agentToken, claims, at));
 }
