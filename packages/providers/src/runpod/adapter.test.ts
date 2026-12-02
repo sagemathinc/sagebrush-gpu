@@ -6,7 +6,7 @@ import { ProviderError } from "../errors.ts";
 import { failureName, type Fetch, type HttpRequest } from "../http.ts";
 import type { LaunchSpec } from "../types.ts";
 import { expectedSpec, specDrift } from "../drift.ts";
-import { ERROR_PREFIX_BYTES, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, UNREADABLE } from "./adapter.ts";
+import { ERROR_PREFIX_BYTES, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, RUNPOD_MIN_CUDA, UNREADABLE } from "./adapter.ts";
 import { gpuFromRunPod, gpuToRunPod, RUNPOD_GPUS, runpodCountry } from "./catalog.ts";
 import { MAX_REPLY_BYTES as VAST_MAX_REPLY_BYTES } from "../vast/adapter.ts";
 import { MAX_REPLY_BYTES as HYPERSTACK_MAX_REPLY_BYTES } from "../hyperstack/adapter.ts";
@@ -210,7 +210,7 @@ test("the create body is exactly our launch shape", () => {
   assert.deepEqual(a.createBody(spec), {
     name: NAME,
     cloud: "SECURE",
-    gpu: { id: "NVIDIA L4", count: 1 },
+    gpu: { id: "NVIDIA L4", count: 1, minCudaVersion: "12.2" },
     dataCenterIds: ["EU-SE-1"],
     image: spec.image,
     disk: 40,
@@ -625,6 +625,21 @@ test("unexpected settings are named", () => {
   // A closed object (SEC H2): any key besides proxy and direct drifts, even null.
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: null, direct: null, other: null } }, "t").unexpectedSettings, ["ssh:other"]);
   assert.deepEqual(podStatus({ ...POD, ssh: { proxy: { host: "h" }, direct: null, web: null } }, "t").unexpectedSettings, ["ssh:web"]);
+});
+
+test("the host CUDA floor (#188): asked for at create, and a pod reporting less drifts", async () => {
+  assert.equal(RUNPOD_MIN_CUDA, "12.2", "the image's driver floor, 535 = CUDA 12.2");
+  const at = (cudaVersion: unknown) => podStatus({ ...POD, cudaVersion }, "t").unexpectedSettings;
+  for (const ok of ["12.2", "12.8", "13.0", "12.10", undefined, null]) assert.deepEqual(at(ok), [], String(ok));
+  for (const low of ["12.1", "12.0", "11.8", "9.9"]) assert.deepEqual(at(low), ["cudaVersion:below"], low);
+  for (const bad of ["12", "12.2.1", "v12.2", "", " 12.2", 12.2, {}, ["12.2"]]) assert.deepEqual(at(bad), [`cudaVersion:${UNREADABLE}`], JSON.stringify(bad));
+  // a create reply on a host below the floor is a spec mismatch with the pod's id, in fixed words
+  const { a } = adapter([{ status: 201, body: { ...POD, cudaVersion: "11.8" } }]);
+  await assert.rejects(
+    a.launch(spec),
+    (e: unknown) =>
+      e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === POD["id"] && JSON.stringify(e.drift) === JSON.stringify(["unexpectedSettings:cudaVersion:below"]),
+  );
 });
 
 test("status escapes the pod id", async () => {

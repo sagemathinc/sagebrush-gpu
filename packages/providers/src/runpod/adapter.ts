@@ -164,6 +164,19 @@ function volumeGb(mounts: unknown): number {
  */
 export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
 
+/**
+ * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
+ * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
+ * and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
+ */
+export const RUNPOD_MIN_CUDA = "12.2";
+
+/** "major.minor" as [major, minor], or null for anything else. */
+function cudaOf(v: string): [number, number] | null {
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})$/.exec(v);
+  return m === null ? null : [Number(m[1]), Number(m[2])];
+}
+
 /** A published SSH endpoint: a hostname or IP and a TCP port; null for anything else. */
 function sshEndpointOf(x: unknown): SshEndpoint | null {
   if (!isObject(x)) return null;
@@ -198,7 +211,8 @@ function sshHostOk(host: string): boolean {
 
 /**
  * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global
- * networking, and SSH only as our launch has it. Missing or malformed values are reported too.
+ * networking, SSH only as our launch has it, and a host CUDA version at our floor or above.
+ * Missing or malformed values are reported too.
  *
  * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must be absent or false, even with
  * no route reported. The `direct`
@@ -225,6 +239,14 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
       if (ssh[k] === null || (k === "proxy" && proxyOk) || (k === "direct" && proxyOk && sshEndpointOf(ssh[k]) !== null)) continue;
       out.push(`ssh:${k}`);
     }
+  }
+  // The host's CUDA version, once RunPod reports one (absent or null: not placed yet)
+  const cuda = pod["cudaVersion"];
+  if (cuda !== undefined && cuda !== null) {
+    const have = typeof cuda === "string" ? cudaOf(cuda) : null;
+    const floor = cudaOf(RUNPOD_MIN_CUDA)!;
+    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);
+    else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push("cudaVersion:below");
   }
   if (pod["template"] !== null) out.push(`template:${typeof pod["template"] === "string" ? pod["template"] : UNREADABLE}`);
   const gn = pod["globalNetworking"];
@@ -484,7 +506,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,
