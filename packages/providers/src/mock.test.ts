@@ -424,3 +424,28 @@ test("Codex HOLD r6 (#152): a hook returning a callable thenable that rejects ne
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("Codex HOLD r7 (#152): a pod made after the clock steps back still waits its own delay", async () => {
+  for (const [armed, resetFirst] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+    const t = { now: 100 };
+    const m = mockProviders({ podDelayMs: 10, clock: () => t.now });
+    await m.listers.runpod.listOffers({ gpuCount: 1 }); // (the latest time read: 100)
+    t.now = 0;
+    if (resetFirst) m.reset();
+    if (armed) m.fail("pod_exits");
+    const id = (await m.container.runpod.launch(spec())).providerMachineId;
+    const states: string[] = [];
+    for (const at of [0, 9, 10]) {
+      t.now = at;
+      states.push((await m.container.runpod.status(id)).state);
+    }
+    assert.deepEqual(states, ["provisioning", "provisioning", armed ? "failed" : "running"], `armed ${armed}, reset ${resetFirst}`);
+  }
+});
+
+test("Codex HOLD r7 (#152): RunPod refuses by its id a pod whose disk size isn't a whole number of GB", async () => {
+  const m = mockProviders({ clock: () => 0 });
+  await assert.rejects(m.container.runpod.launch({ ...spec(), diskGb: 20.5 }), (e) => e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === "mock-runpod-0001");
+  assert.equal(m.pods("runpod").length, 1, "the pod exists, for the caller to end by its id");
+  assert.equal((await m.container.runpod.launch(spec())).providerMachineId, "mock-runpod-0002");
+});

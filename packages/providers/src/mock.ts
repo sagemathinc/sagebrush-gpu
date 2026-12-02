@@ -102,6 +102,8 @@ interface Pod {
   /** The offer's price for the launch's GPU count (micro-USD per hour). */
   costPerHour: number;
   terminated: boolean;
+  /** The latest time any call has read since the pod was made (offer listings too): its state follows it. */
+  seenMs: number;
   /** Whether it exits once running: decided the first time it is seen running (null until then). */
   exits: boolean | null;
 }
@@ -185,13 +187,13 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     return true;
   };
 
-  // The latest time any call has read (every call, offers too): a pod's state follows it, so a clock
-  // that steps back never makes a pod that reached running read provisioning again (observedAt is
-  // the call's own time)
-  let latest = -Infinity;
+  // Each call reads the clock once and every pod remembers the latest time read since it was made
+  // (offer listings too): a pod's state follows that, so a clock that steps back never makes a pod
+  // that reached running read provisioning again, and a pod made after the step still waits its
+  // own delay (observedAt is the call's own time)
   const tick = (): number => {
     const t = clock();
-    latest = Math.max(latest, t);
+    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) pod.seenMs = Math.max(pod.seenMs, t);
     return t;
   };
 
@@ -199,17 +201,16 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
    * Decides "pod_exits" for every pod that has reached running by `now`, in the order they reached it
    * (then provider, then id): run before every call, so which pod exits never depends on which is read first.
    */
-  const settle = (now: number): void => {
-    const seen = Math.max(now, latest);
+  const settle = (): void => {
     const due: Array<[MockProviderId, Pod]> = [];
-    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push([p, pod]);
+    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) if (!pod.terminated && pod.exits === null && pod.seenMs >= pod.createdMs + podDelayMs) due.push([p, pod]);
     due.sort(([pa, a], [pb, b]) => a.createdMs - b.createdMs || pa.localeCompare(pb) || a.id.localeCompare(b.id));
     for (const [p, pod] of due) pod.exits = take("pod_exits", p);
   };
 
   const statusOf = (provider: MockProviderId, pod: Pod, now: number): ProviderMachineStatus => {
     // (once seen running, a pod never reads provisioning again, whatever the clock says)
-    const running = pod.exits !== null || Math.max(now, latest) >= pod.createdMs + podDelayMs;
+    const running = pod.exits !== null || pod.seenMs >= pod.createdMs + podDelayMs;
     const state = pod.terminated ? "terminated" : !running ? "provisioning" : pod.exits ? "failed" : "running";
     return {
       provider,
@@ -237,7 +238,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
     return {
       async launch(spec) {
         const now = tick();
-        settle(now);
+        settle();
         REQUEST_CHECKS[provider](spec);
         // what each adapter refuses before any create, in its order: Vast reads the machine's asks
         // first (none usable: no_capacity; above the cap: unplaceable); RunPod refuses a GPU count
@@ -258,13 +259,17 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
         const n = counters.get(provider)! + 1;
         counters.set(provider, n);
         // (from here on only the pod's own copy is read: neither the caller nor a hook can change the outcome)
-        const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: now, costPerHour: cost, terminated: false, exits: null };
+        const pod: Pod = { spec: copySpec(spec), id: `mock-${provider}-${String(n).padStart(4, "0")}`, createdMs: now, seenMs: now, costPerHour: cost, terminated: false, exits: null };
         mine().set(pod.id, pod);
         // (this create's own outcome is decided before the hook runs: a failure the hook arms is the next create's)
         const lost = take("lost_reply", provider);
         const aboveCap = cost > pod.spec.maxProviderCostPerHour;
         hook(o.onCreate, { provider, providerMachineId: pod.id, spec: pod.spec });
         if (lost) throw new ProviderError(provider as ProviderId, "outcome_unknown", "the create's reply was lost (mock)");
+        // RunPod reads the pod back after its create: a disk size that isn't a whole number of GB doesn't match
+        if (provider === "runpod" && !Number.isSafeInteger(pod.spec.diskGb)) {
+          throw new ProviderError("runpod", "spec_mismatch", "launched pod does not match the spec in: diskGb", null, null, pod.id, ["diskGb"]);
+        }
         // Vast reads the instance back after its create: a launcher it can't report whole doesn't match
         if (provider === "vast" && !vastReadable(pod.spec.launcher)) {
           throw new ProviderError("vast", "spec_mismatch", "launched instance does not match the spec in: command", null, null, pod.id, ["command"]);
@@ -276,14 +281,15 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       },
       async status(id) {
         const now = tick();
-        settle(now);
+        settle();
         const pod = mine().get(id);
         if (pod) return statusOf(provider, pod, now);
         // (a pod the provider doesn't know reads terminated, as the real adapters report it)
-        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, costPerHour: 0, terminated: true, exits: false }, now), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
+        return { ...statusOf(provider, { spec: GONE_SPEC, id, createdMs: 0, seenMs: 0, costPerHour: 0, terminated: true, exits: false }, now), machineId: null, parsedName: null, gpuType: null, dataCenter: null, image: "", command: [], envNames: [], providerCostPerHour: null };
       },
       async terminate(id) {
-        settle(tick());
+        tick();
+        settle();
         const pod = mine().get(id);
         if (pod && !pod.terminated) {
           pod.terminated = true;
@@ -292,7 +298,7 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       },
       async listMachines() {
         const now = tick();
-        settle(now);
+        settle();
         return [...mine().values()].map((p) => statusOf(provider, p, now));
       },
     };
@@ -320,13 +326,14 @@ export function mockProviders(o: MockProvidersOptions = {}): MockProviders {
       const times = f.times ?? 1;
       if (!Number.isSafeInteger(times) || times < 1) throw new RangeError("times is a count of at least 1");
       // (pods that reached running before it was armed have had their turn)
-      settle(tick());
+      tick();
+      settle();
       pending.push({ failure, provider: f.provider ?? null, left: times });
     },
     reset,
     pods: (provider) => {
       const now = tick();
-      settle(now);
+      settle();
       return [...pods.get(provider)!.values()].map((p) => statusOf(provider, p, now));
     },
   };

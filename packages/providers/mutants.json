@@ -5497,8 +5497,8 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push",
-  "new": "pod.exits === null && seen > pod.createdMs + podDelayMs) due.push",
+  "old": "pod.exits === null && pod.seenMs >= pod.createdMs + podDelayMs) due.push",
+  "new": "pod.exits === null && pod.seenMs > pod.createdMs + podDelayMs) due.push",
   "note": "a pod runs only after its delay, not at it"
  },
  {
@@ -5569,7 +5569,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "pod.exits === null && seen >= pod.createdMs + podDelayMs) due.push",
+  "old": "pod.exits === null && pod.seenMs >= pod.createdMs + podDelayMs) due.push",
   "new": "pod.exits === null) due.push",
   "note": "pod_exits taken by a pod that isn't running yet"
  },
@@ -5611,7 +5611,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "      settle(tick());\n      pending.push",
+  "old": "      tick();\n      settle();\n      pending.push",
   "new": "      pending.push",
   "note": "arming doesn't settle the pods already running"
  },
@@ -5695,7 +5695,7 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "    const running = pod.exits !== null || Math.max(now, latest) >= pod.createdMs + podDelayMs;",
+  "old": "    const running = pod.exits !== null || pod.seenMs >= pod.createdMs + podDelayMs;",
   "new": "    const running = now >= pod.createdMs + podDelayMs;",
   "note": "a pod that ran reads provisioning when the clock steps back"
  },
@@ -5743,12 +5743,6 @@
  },
  {
   "file": "src/mock.ts",
-  "old": "    const seen = Math.max(now, latest);",
-  "new": "    const seen = now;",
-  "note": "settle ignores the latest time read"
- },
- {
-  "file": "src/mock.ts",
   "old": "      const observedAt = new Date(tick()).toISOString();",
   "new": "      const observedAt = new Date(clock()).toISOString();",
   "note": "listing offers doesn't move the latest time"
@@ -5764,5 +5758,23 @@
   "old": "    if ((r !== null && typeof r === \"object\") || typeof r === \"function\") Promise.resolve(r)",
   "new": "    if (r !== null && typeof r === \"object\") Promise.resolve(r)",
   "note": "a callable thenable's rejection unhandled"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) pod.seenMs = Math.max(pod.seenMs, t);",
+  "new": "    for (const p of MOCK_PROVIDERS) for (const pod of pods.get(p)!.values()) pod.seenMs = t;",
+  "note": "a pod's seen time steps back with the clock"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "createdMs: now, seenMs: now,",
+  "new": "createdMs: now, seenMs: Number.MAX_SAFE_INTEGER,",
+  "note": "a new pod skips its delay"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "        if (provider === \"runpod\" && !Number.isSafeInteger(pod.spec.diskGb)) {",
+  "new": "        if (false) {",
+  "note": "RunPod accepts a fractional disk size"
  }
 ]
