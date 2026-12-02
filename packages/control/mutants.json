@@ -10672,5 +10672,29 @@
   "old": "if (!/^[ -~]+$/.test(reference))",
   "new": "if (!/^[ -\\u00ff]+$/.test(reference))",
   "note": "Latin-1 accepted in a reference"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    s.dataCenter === m.data_center &&\n",
+  "new": "",
+  "note": "first running in any data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    s.gpuType === m.gpu_type &&\n",
+  "new": "",
+  "note": "first running with any GPU type"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    s.gpuCount === m.gpu_count &&\n",
+  "new": "",
+  "note": "first running with any GPU count"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (s.dataCenter === null) return \"pending\";\n",
+  "new": "",
+  "note": "a pod with no data center reported is taken as placed"
  }
 ]

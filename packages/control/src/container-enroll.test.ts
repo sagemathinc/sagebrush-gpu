@@ -477,3 +477,29 @@ test("VM enroll is unchanged: a VM-mode body never reaches the container path", 
   assert.equal(rp.statusCalls, calls);
   await untouched(l, "creating", "vm body");
 });
+
+test("first running checks where and what: a pod in another data center, of another GPU type or count, ends the launch; one whose data center isn't reported yet is pending", async () => {
+  const { observeContainer } = await import("./container.ts");
+  for (const [what, override] of [
+    ["data center (another country)", { dataCenter: "US-TX-3" }],
+    ["GPU type", { gpuType: "L4" }],
+    ["GPU count", { gpuCount: 2 }],
+  ] as const) {
+    w.clock.t = T0;
+    const l = await launched();
+    rp.override = override;
+    w.clock.t = T0 + 1000;
+    assert.equal(await observeContainer(env(), l.machineId, 1), "ended", what);
+    rp.override = {};
+    assert.equal((await state(l.machineId)).launch.outcome !== "issued", true, `${what}: never enrolls`);
+    assert.equal((await enroll(body(l))).status, 403, `${what}: enroll refused`);
+  }
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { dataCenter: null };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "pending", "no data center yet");
+  assert.equal((await enroll(body(l))).status, 403, "not before its place is known");
+  rp.override = {};
+  assert.equal(await observeContainer(env(), l.machineId, 1), "running", "once reported, as admitted");
+});
