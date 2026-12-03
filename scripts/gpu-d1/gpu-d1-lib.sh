@@ -136,11 +136,12 @@ shape() {
 }
 q_rows() { local out; out=$(cfj d1 query "$DB_ID" --sql "$1") || return 2; shape rows <<<"$out"; }
 # the applied migrations from d1_migrations, in order (a fresh database has no such table: then none applied)
+# (r9: each row is one migration file name, NNNN_x.sql, so a row holding several space-joined names refuses)
 applied_names() {
   local t; t=$(q_rows "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'") || return 2
   [ "$t" = '{"n":1}' ] || { [ "$t" = '{"n":0}' ] && return 0; return 2; }
   local r; r=$(q_rows "SELECT name FROM d1_migrations ORDER BY id") || return 2
-  node -e 'const l=require("fs").readFileSync(0,"utf8").trim().split("\n").filter(Boolean).map(x=>JSON.parse(x));if(!l.every(x=>Object.keys(x).length===1&&typeof x.name==="string"))process.exit(3);console.log(l.map(x=>x.name).join(" "))' <<<"$r"
+  node -e 'const l=require("fs").readFileSync(0,"utf8").trim().split("\n").filter(Boolean).map(x=>JSON.parse(x));if(!l.every(x=>Object.keys(x).length===1&&typeof x.name==="string"&&/^[0-9]{4}_[a-z0-9_]+\.sql$/.test(x.name)))process.exit(3);console.log(l.map(x=>x.name).join(" "))' <<<"$r"
 }
 fk_clean() { local r; r=$(q_rows "PRAGMA foreign_key_check") || return 2; echo "foreign_key_check ($1): ${r:-<empty>}"; [ -z "$r" ]; }
 one_value() { local r; r=$(q_rows "$1") || die "query: $3"; echo "$3: $r"; [ "$r" = "{\"n\":$2}" ] || die "$3 (expected exactly one row with n = $2)"; }

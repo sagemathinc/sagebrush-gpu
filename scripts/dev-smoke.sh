@@ -38,18 +38,22 @@ failed=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s: %s\n' "$1" "$2"; failed=1; }
 
-# 1. The UI: the origin's root is the app's HTML.
-body="$(curl -sS --max-time 20 "$origin/" 2>&1)" && [[ "$body" == *"<html"* || "$body" == *"<!doctype html"* || "$body" == *"<!DOCTYPE html"* ]] \
+# 1. The UI: the origin's root is the app's HTML, with HTTP 200 (-f: an error page with HTML in it doesn't count).
+body="$(curl -q -fsS --max-time 20 "$origin/" 2>&1)" && [[ "$body" == *"<html"* || "$body" == *"<!doctype html"* || "$body" == *"<!DOCTYPE html"* ]] \
   && pass "ui: $origin/ serves the app" \
   || fail "ui" "$origin/ did not return the app's HTML"
 
-# 2. The API: signed out, /v1/me is a 401 with a JSON error (a 500 means the Worker's config didn't parse).
-read -r code ctype < <(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{content_type}\n' "$origin/v1/me" 2>/dev/null || echo "000 -")
-if [[ "$code" == "401" && "$ctype" == application/json* ]]; then
+# 2. The API: signed out, /v1/me is a 401 whose body is our JSON error, {"error": {"code": "unauthenticated", ...}}
+# (a 500 means the Worker's config didn't parse; a JSON content type over another body doesn't count).
+apibody="$(mktemp)"
+read -r code ctype < <(curl -q -sS --max-time 20 -o "$apibody" -w '%{http_code} %{content_type}\n' "$origin/v1/me" 2>/dev/null || echo "000 -")
+if [[ "$code" == "401" && "$ctype" == application/json* ]] \
+   && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if e["code"] == "unauthenticated" and isinstance(e.get("message"), str) else 1)' "$apibody" 2>/dev/null; then
   pass "api: /v1/me is 401 JSON signed out"
 else
-  fail "api" "/v1/me answered $code ($ctype); expected 401 application/json"
+  fail "api" "/v1/me answered $code ($ctype); expected 401 with our JSON error"
 fi
+rm -f "$apibody"
 
 # 3. D1: reachable, and migrated (the orgs table exists).
 if [[ $public -eq 1 ]]; then
@@ -103,7 +107,7 @@ if not client:
             client = v.strip()
 u = urllib.parse.urlsplit(url)
 q = urllib.parse.parse_qs(u.query)
-ok = (status in ("302", "303") and u.scheme == "https" and u.hostname is not None and u.hostname.endswith("workos.com")
+ok = (status in ("302", "303") and u.scheme == "https" and u.hostname == "api.workos.com" and u.path == "/user_management/authorize" and not u.username and u.port is None
       and client != "" and q.get("client_id") == [client]
       and q.get("redirect_uri") == [origin + "/v1/auth/callback"])
 sys.exit(0 if ok else 1)

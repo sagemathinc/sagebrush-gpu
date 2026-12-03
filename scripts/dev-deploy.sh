@@ -72,7 +72,7 @@ INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 r9 (r8 re-pinned to main with 0041 and 0042), vendored as scripts/gpu-d1; set below)
-GPU_D1_SUMS_SHA=ab59dac134a77def4a3fcc9ea41bfdb63a7b60409a034e395d28f1f0757d4ac2   # SEC-carried (DEV only; r9)
+GPU_D1_SUMS_SHA=d95cb7d17ad7c88c0e247134b407f119f73607bdf590a71c73a5a757b42d1efd   # SEC-carried (DEV only; r9)
 GPU_D1_PIN=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
@@ -123,6 +123,10 @@ fi
 HEAD_SHA=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$GPU_D1_PIN" HEAD || die "HEAD $HEAD_SHA doesn't contain the pinned migrations commit ${GPU_D1_PIN:0:9}"
 echo "  deploying commit $HEAD_SHA (contains the migrations pin ${GPU_D1_PIN:0:9})"
+# (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
+if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then
+  [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)" || die "--prebuilt: no packages/ui/dist/web/index.html"
+fi
 if [ "$CI" = 1 ]; then
   # (the workflow: the saved token only, and the public WorkOS client id; no secret files, nothing minted)
   [ -n "$SAVED_ENV_TOKEN" ] || die "--ci: CLOUDFLARE_GPU_DEV_TOKEN is unset (the dev environment's secret)"
@@ -322,7 +326,7 @@ else
   cp -a "$GPU_D1" "$TMP/gpu-d1" && chmod -R u+w "$TMP/gpu-d1" || die "copy gpu-d1"
   (cd "$TMP/gpu-d1" && sha256sum -c --quiet SHA256SUMS) || die "gpu-d1 files don't match SHA256SUMS"
   mkdir -p "$TMP/cf" && cp "$TMP/gpu-d1/cf-package.json" "$TMP/cf/package.json" && cp "$TMP/gpu-d1/cf-package-lock.json" "$TMP/cf/package-lock.json" \
-    && (cd "$TMP/cf" && npm ci --ignore-scripts --silent) || die "installing the pinned cf CLI"
+    && (cd "$TMP/cf" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci --ignore-scripts --silent) || die "installing the pinned cf CLI"
   mkdir -p "$LOGS"
   GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
   export GPU_D1_REPO="$GITDIR" GPU_D1_LOG_DIR="$LOGS"
@@ -333,8 +337,7 @@ fi
 # ---------------------------------------------------------------- 4. UI assets
 step "4. build the UI assets (packages/ui -> dist/web)"
 if [ "$PREBUILT" = 1 ]; then
-  # (built by the workflow's build job, which has no token; this job installed with --ignore-scripts)
-  [ -f packages/ui/dist/web/index.html ] || { [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)"; } || die "--prebuilt: no packages/ui/dist/web/index.html"
+  # (built by the workflow's build job, which has no token; this job installed with --ignore-scripts; checked in step 0)
   echo "  prebuilt: packages/ui/dist/web from the build job (no install or build code runs here)"
 else
   # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
@@ -498,7 +501,12 @@ redirect_ok() {
   local loc
   loc=$(curl -sS -o /dev/null -w '%{redirect_url}' "https://api.workos.com/user_management/authorize?$(python3 -I -c 'import sys,urllib.parse as u
 print(u.urlencode({"client_id": sys.argv[1], "redirect_uri": sys.argv[2], "response_type": "code", "provider": "authkit", "state": "dev-deploy-probe"}))' "$WORKOS_CLIENT_ID" "$CALLBACK")") || return 2
-  case "$loc" in *redirect-uri-invalid*) return 1 ;; "") return 2 ;; *) return 0 ;; esac
+  # (allowed: WorkOS sends the browser to its AuthKit host; not allowed: AuthKit's redirect-uri-invalid page; anything else
+  # (no redirect, another host, plain http) is unknown and refuses)
+  python3 -I -c 'import re, sys, urllib.parse as u
+p = u.urlparse(sys.argv[1])
+if p.scheme != "https" or not re.fullmatch(r"[a-z0-9-]+\.authkit\.app", p.hostname or "") or p.username or p.port: sys.exit(2)
+sys.exit(1 if p.path.rstrip("/") == "/redirect-uri-invalid" else 0)' "$loc"
 }
 if [ "$DRY" = 1 ] && [ "$CI" = 1 ]; then
   echo "  would probe WorkOS's authorize with this callback, and fail if it's not allowed (--ci adds nothing)"

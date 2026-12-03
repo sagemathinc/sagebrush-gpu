@@ -90,6 +90,8 @@ base; STUB_LIST="[{\"uuid\":\"$ID\",\"name\":\"sbgpu-control-prod\"}]"; run list
 base; STUB_PENDING=$(js_names "0005_teams.sql 0032_d1_patterns.sql"); STUB_APPLIED=x; STUB_APPLIED_ROWS='[{"results":[],"success":true,"meta":{}}]'; run pending-out-of-order dev apply refuse no
 base; STUB_PENDING=$(js_names "$TAIL2"); STUB_APPLIED=x; STUB_APPLIED_ROWS=$(rows_names "0001_ledger.sql"); run applied-not-a-prefix dev apply refuse no
 base; STUB_PENDING=$(js_names "$TAIL2"); STUB_APPLIED=x; STUB_APPLIED_ROWS=$(rows_names "$HEADN"); run control-partly-applied dev apply ok yes
+# r9: one row holding every applied name joined by spaces is not 34 rows: refuse before apply
+base; STUB_PENDING=$(js_names "$TAIL2"); STUB_APPLIED=x; STUB_APPLIED_ROWS="[{\"results\":[{\"name\":\"$HEADN\"}],\"success\":true,\"meta\":{}}]"; run applied-one-row-joined dev apply refuse no
 base; STUB_PENDING='[]'; STUB_APPLIED=x; STUB_APPLIED_ROWS=$(rows_names "$ALL"); run control-nothing-pending dev apply ok no
 base; STUB_PENDING='[]'; STUB_APPLIED=x; STUB_APPLIED_ROWS=$(rows_names "0001_ledger.sql"); run nothing-pending-but-applied-short dev apply refuse no
 base; STUB_AFTER=$(rows_names "0001_ledger.sql"); run post-apply-readback-short dev apply refuse yes

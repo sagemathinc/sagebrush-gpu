@@ -20,11 +20,13 @@
    .sql files in packages/control/migrations, with their sha256, and the bundle's pin, SHA256SUMS and dev-deploy.sh's
    GPU_D1_PIN / GPU_D1_SUMS_SHA agree. A new or edited migration without a re-pinned bundle fails here, not on DEV
    (where code would meet a database without its columns). Each rule's mutant is applied here and must be refused.
-4. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
+4. scripts/dev-smoke.sh --public against a stub curl (canned answers, no network): the live answers pass, and a 503
+   HTML page, a 401 with a JSON content type but another body, and a sign-in redirect to a look-alike host each fail.
+5. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
    and that a saved token (R2 Read only) gets the read-only R2 smoke (R2_SMOKE=read) while other tokens get the
    write round trip (#229).
 """
-import os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dev-deploy.yml")
@@ -185,6 +187,14 @@ def wrangler_problems(src, pkg, lock):
         p.append("every locked package needs an integrity hash")
     if 'npm ci --ignore-scripts --silent) || die "installing the pinned wrangler"' not in code or 'WRANGLER_BIN="$TMP/wrangler/node_modules/.bin/wrangler"' not in code:
         p.append("dev-deploy.sh must install the lockfile with npm ci --ignore-scripts and run that wrangler")
+    # (every install runs with neither token variable: npm runs no package scripts here, but the token has no reason to be there)
+    for line in code.splitlines():
+        if "npm ci" in line and not line.lstrip().startswith("echo ") and "env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci" not in line:
+            p.append(f"an npm ci with the token variables still set: {line.strip()[:80]}")
+    # (--prebuilt: a missing UI must stop the run before step 3 applies migrations)
+    pre = code.find('if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then')
+    if pre < 0 or pre > code.find('step "3. migrations'):
+        p.append("the --prebuilt UI check must come before the migrations step")
     if 'wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }' not in code or 'WRANGLER="$WRANGLER_BIN"' not in code:
         p.append("every wrangler call (and the smoke's) must use the pinned binary")
     return p
@@ -203,6 +213,8 @@ def wrangler_mutants(src, pkg, lock):
     sub("a version range", "pkg", '"wrangler": "4.170.0"', '"wrangler": "^4.170.0"')
     sub("another version in the script", "src", "WRANGLER_VERSION=4.170.0", "WRANGLER_VERSION=4.171.0")
     sub("an integrity hash dropped", "lock", '"integrity": ', '"integrity_": ')
+    sub("the cf install with the token", "src", '(cd "$TMP/cf" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci', '(cd "$TMP/cf" && npm ci')
+    sub("the prebuilt check after the migrations", "src", 'if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then', 'if false; then')
     return m
 
 
@@ -261,6 +273,77 @@ def bundle_mutants(b):
     return m
 
 
+# A stub curl for dev-smoke.sh: STUB_<CASE> answers per URL path; supports -f, -o FILE, -w with http_code,
+# content_type and redirect_url, and -q/-s/-S/--max-time (the flags dev-smoke.sh uses).
+STUB_CURL = r"""#!/usr/bin/env python3
+import json, os, sys, urllib.parse as u
+a = sys.argv[1:]; out = None; fmt = None; fail = False; url = None; i = 0
+while i < len(a):
+    x = a[i]
+    if x == "-o": out = a[i + 1]; i += 2; continue
+    if x == "-w": fmt = a[i + 1]; i += 2; continue
+    if x == "--max-time": i += 2; continue
+    if x.startswith("-"):
+        fail = fail or ("f" in x and not x.startswith("--")); i += 1; continue
+    url = x; i += 1
+ans = json.loads(os.environ["STUB_ANSWERS"])[u.urlparse(url).path]
+code, ctype, body, loc = ans["code"], ans.get("ctype", "text/html"), ans.get("body", ""), ans.get("location", "")
+if fail and int(code) >= 400:
+    sys.stderr.write("curl: (22) The requested URL returned error: %s\n" % code); sys.exit(22)
+if out: open(out, "w").write(body)
+else: sys.stdout.write(body)
+if fmt: sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{content_type}", ctype).replace("%{redirect_url}", loc).replace("\\n", "\n"))
+"""
+
+CLIENT = "client_01ABC"
+GOOD = {
+    "/": {"code": 200, "body": "<!doctype html><html><body>app</body></html>"},
+    "/v1/me": {"code": 401, "ctype": "application/json", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
+    "/v1/auth/start": {"code": 302, "location": "https://api.workos.com/user_management/authorize?client_id=" + CLIENT
+                       + "&redirect_uri=https%3A%2F%2Fdev.example.com%2Fv1%2Fauth%2Fcallback&response_type=code"},
+}
+
+
+def smoke(answers):
+    with tempfile.TemporaryDirectory() as t:
+        stub = os.path.join(t, "curl"); open(stub, "w").write(STUB_CURL); os.chmod(stub, 0o755)
+        env = {**os.environ, "PATH": t + os.pathsep + os.environ["PATH"], "STUB_ANSWERS": json.dumps(answers), "WORKOS_CLIENT_ID": CLIENT}
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts", "dev-smoke.sh"), "--public", "https://dev.example.com"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+
+def smoke_rows():
+    bad = lambda path, **kw: {**GOOD, path: {**GOOD[path], **kw}}
+    return [
+        ("the live answers", GOOD, 0),
+        ("the UI a 503 HTML page", bad("/", code=503, body="<html>Service Unavailable</html>"), 1),
+        ("the API 401 JSON-typed with another body", bad("/v1/me", body="<html>oops</html>"), 1),
+        ("the API 401 JSON without our error", bad("/v1/me", body='{"ok":true}'), 1),
+        ("sign-in to a look-alike host", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("api.workos.com", "api.evilworkos.com")), 1),
+        ("sign-in to another WorkOS path", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("/user_management/authorize", "/sso/authorize")), 1),
+    ]
+
+
+def callback_rows():
+    """dev-deploy.sh step 6b's redirect check, its own Python run on sample WorkOS answers: 0 allowed, 1 not allowed, 2 unknown."""
+    src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
+    m = re.search(r"python3 -I -c 'import re, sys, urllib\.parse as u\n(.*?)' \"\$loc\"", src, re.S)
+    if not m:
+        return [("the redirect check's Python wasn't found", None, None)]
+    code = "import re, sys, urllib.parse as u\n" + m.group(1)
+    rows = [
+        ("AuthKit's bootstrap", "https://content-shine-00-staging.authkit.app/bootstrap?x=1", 0),
+        ("AuthKit's redirect-uri-invalid", "https://content-shine-00-staging.authkit.app/redirect-uri-invalid", 1),
+        ("another host", "https://evil.example/bootstrap", 2),
+        ("a look-alike suffix", "https://x.authkit.app.evil.example/bootstrap", 2),
+        ("plain http", "http://a.authkit.app/bootstrap", 2),
+        ("userinfo", "https://user@a.authkit.app/", 2),
+        ("no redirect", "", 2),
+    ]
+    return [(n, loc, want, subprocess.run([sys.executable, "-I", "-c", code, loc]).returncode) for n, loc, want in rows]
+
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -296,6 +379,17 @@ def main():
     for name, b2 in bm:
         if not bundle_problems(b2):
             fails.append(f"bundle mutant not refused: {name}")
+    for row in callback_rows():
+        if len(row) == 3:
+            fails.append(row[0]); continue
+        name, loc, want, got = row
+        if got != want:
+            fails.append(f"callback check {name}: exit {got}, wanted {want}")
+    sr = smoke_rows()
+    for name, answers, want in sr:
+        rc, out = smoke(answers)
+        if rc != want:
+            fails.append(f"smoke {name}: exit {rc}, wanted {want}\n{out[-400:]}")
     with tempfile.TemporaryDirectory() as t:
         fake = "fakeTOKENvalue_9f3c"
         secrets = os.path.join(t, "secrets"); os.mkdir(secrets)
@@ -333,7 +427,7 @@ def main():
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(rows)} dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(sr)} smoke rows, {len(rows)} dry-run rows)")
     sys.exit(1 if fails else 0)
 
 
