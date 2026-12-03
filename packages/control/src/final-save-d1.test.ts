@@ -56,6 +56,7 @@ test("on D1: the progress upsert moves only on a megabyte more within a minute o
   await db.batch([saveProgressStmt(id, 1, 3_000_000, T0 + 230_000)]);
   assert.deepEqual(await progress(id), [[2_900_000, T0 + 100_000]], "old bytes never count: a megabyte over the new baseline is needed (Codex 4 on #222)");
   await db.batch([saveProgressStmt(id, 1, 3_950_000, T0 + 560_000)]);
+  assert.deepEqual(await progress(id), [[3_950_000, T0 + 100_000]], "a megabyte arriving after the minute resets the baseline without moving");
   await db.batch([saveProgressStmt(id, 1, 5_000_000, T0 + 590_000)]);
   assert.deepEqual(await progress(id), [[5_000_000, T0 + 590_000]], "a megabyte within the minute: moved");
   await db.batch([saveProgressStmt(id, 1, 9_000_000, T0 + 650_000)]);

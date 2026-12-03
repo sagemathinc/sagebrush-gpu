@@ -12104,13 +12104,13 @@
  {
   "file": "src/heartbeat.ts",
   "old": "AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS}\n              THEN",
-  "new": "\n              THEN",
+  "new": "AND ? IS NOT NULL\n              THEN",
   "note": "old bytes count toward the minute (Codex 4)"
  },
  {
   "file": "src/heartbeat.ts",
   "old": "              OR ? - save_progress.window_ms >= ${SAVE_MOVED_WINDOW_MS}`,",
-  "new": "              OR 0`,",
+  "new": "              OR (? IS NULL)`,",
   "note": "no new baseline"
  },
  {
