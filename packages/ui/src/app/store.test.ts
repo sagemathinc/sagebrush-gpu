@@ -25,6 +25,31 @@ test("loadMe: signed out is not an error", async () => {
   assert.equal(store.error.value, null);
 });
 
+test("a signed-out load asks the session check only: no /v1/me, so no 401; signed in, then /v1/me; a session check that fails is reported", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  const log: string[] = [];
+  let down = false;
+  const store = new Store(createClient({
+    fetch: (url, init) => {
+      log.push(`${init.method} ${new URL(url, "https://x.test").pathname}`);
+      if (down && url.endsWith("/v1/auth/session")) return Promise.resolve(Response.json({ error: { code: "internal", message: "down" } }, { status: 500 }));
+      return inner(url, init);
+    },
+  }));
+  await store.loadMe();
+  assert.deepEqual(log, ["GET /v1/auth/session"]);
+  assert.deepEqual([store.me.value, store.meLoaded.value, store.error.value], [null, true, null]);
+  log.length = 0;
+  await signInAs(store, demo.backend, demo.emails.member);
+  assert.deepEqual(log, ["GET /v1/auth/session", "GET /v1/me"]);
+  assert.equal(store.me.value?.user.email, demo.emails.member);
+  down = true;
+  await store.loadMe();
+  assert.equal(store.me.value, null);
+  assert.match(store.error.value ?? "", /down/);
+});
+
 test("sessionStarted loads the new session's /me; signing out says so, but not a 401", async () => {
   const demo = seedDemo();
   const store = new Store(createClient({ fetch: mockFetch(demo.backend) }));
@@ -575,7 +600,7 @@ test("manager actions need a project", async () => {
   assert.equal(await t.store.renameTeam("team_x", "y"), false);
   assert.equal(await t.store.setTeamAllocation("team_x", 1), false);
   assert.equal(await t.store.deleteTeam("team_x"), false);
-  assert.deepEqual(t.log, ["GET /v1/me"]); // signing in; nothing since
+  assert.deepEqual(t.log, ["GET /v1/auth/session", "GET /v1/me"]); // signing in; nothing since
 });
 
 /** A manager of both projects, with a bulk change whose first PUT answers late. */

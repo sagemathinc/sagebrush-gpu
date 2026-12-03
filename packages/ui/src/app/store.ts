@@ -248,6 +248,12 @@ export class Store {
 
   async loadMe(): Promise<void> {
     try {
+      // (signed out: no /v1/me, so the page load logs no 401)
+      if (!(await this.client.call("getSession")).signedIn) {
+        this.keys.closeWindow();
+        this.me.value = null;
+        return;
+      }
       const me = await this.client.call("getMe");
       this.me.value = me;
       // (the window is per organization: the keys' own read, for the one they show)

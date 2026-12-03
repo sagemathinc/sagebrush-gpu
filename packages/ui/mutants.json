@@ -4539,5 +4539,17 @@
   "old": "${m.startFailure ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
   "new": "${m.startFailure === \"createDeadline\" || m.startFailure === \"podExited\" ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
   "note": "the card explains only the two older start failures"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "      if (!(await this.client.call(\"getSession\")).signedIn) {",
+  "new": "      if (!(await this.client.call(\"getSession\")).signedIn && false) {",
+  "note": "signed out still asks /v1/me"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    getSession: ({ user }) => ({ signedIn: user != null }),",
+  "new": "    getSession: () => ({ signedIn: true }),",
+  "note": "the mock always signed in"
  }
 ]

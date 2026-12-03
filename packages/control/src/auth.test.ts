@@ -366,6 +366,33 @@ test("sign-out works while WorkOS is down (no revalidation first), and its logou
   assert.deepEqual(rows.map((x) => [x.sid, x.r !== null]), [["session_01AAA", false], ["session_01BBB", true]]);
 });
 
+test("the session check: 200 { signedIn } either way, never a 401 (the signed-out page load); no WorkOS call, even while it's down; sign-out's logout URL returns to the app", async () => {
+  await addMember(w, "ada@example.com");
+  const session = async (cookie?: string) => {
+    const r = await call(w, "GET", "/v1/auth/session", cookie === undefined ? {} : { cookie });
+    assert.equal(r.res.status, 200, JSON.stringify(r.json));
+    return r.json;
+  };
+  assert.deepEqual(await session(), { signedIn: false }, "no cookie");
+  assert.deepEqual(await session(`${SESSION_COOKIE}=not-a-session`), { signedIn: false }, "an unknown one");
+  const cookie = sessionOf(await finish(await begin(), { sid: "session_01CCC" }))!;
+  assert.deepEqual(await session(cookie), { signedIn: true });
+  // (past the hour with WorkOS down: still read from the row alone, WorkOS not asked)
+  fake.refreshStatus = { status: 500 };
+  w.clock.t += VALIDATE_EVERY_MS + OUTAGE_GRACE_MS;
+  const calls = fake.refreshCalls;
+  assert.deepEqual(await session(cookie), { signedIn: true });
+  assert.equal(fake.refreshCalls, calls);
+  const out = await call(w, "POST", "/v1/auth/sign-out", { cookie });
+  assert.equal(new URL((out.json as { logoutUrl: string }).logoutUrl).searchParams.get("return_to"), `${ORIGIN}/`);
+  assert.deepEqual(await session(cookie), { signedIn: false }, "signed out");
+  // (an expired session)
+  fake.refreshStatus = null;
+  const later = sessionOf(await finish(await begin()))!;
+  w.clock.t = (await w.db.all<{ e: number }>(`SELECT MAX(expires_ms) AS e FROM sessions`))[0]!.e;
+  assert.deepEqual(await session(later), { signedIn: false }, "expired");
+});
+
 test("revalidation ends the session when it can't be trusted: another issuer, an unopenable token, another client's or person's token", async () => {
   await addMember(w, "ada@example.com");
   const fresh = async () => sessionOf(await finish(await begin()))!;
