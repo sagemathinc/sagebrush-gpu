@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from sbgpu_agent import host, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
-from sbgpu_agent.control import Control  # noqa: E402
+from sbgpu_agent.control import Control, ControlError  # noqa: E402
 
 NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
 
@@ -123,7 +123,7 @@ STAND_IN = textwrap.dedent('''\
 
 def fake_run(record, value=None):
     """A stand-in for host.run: the start, under the launcher's guard, is `record(member)`."""
-    def do_run(m, guard):
+    def do_run(m, guard, **kw):
         with guard():
             record(m)
         return value
@@ -346,6 +346,50 @@ class LauncherTest(unittest.TestCase):
         self.assertNotIn("run", self.calls)
         with self.assertRaises(prov.ProvisionError):
             self.gate.admit()  # (the handoff failed: nothing of the member's is admitted)
+
+    def test_the_restore_credential_is_written_before_the_host_and_never_left_behind(self):
+        order, path = [], os.path.join(tempfile.mkdtemp(), "restore.json")
+        with open(path, "w") as f:
+            f.write("{}")  # (as if the host never read it)
+
+        def write(m):
+            order.append("credential")
+        with mock.patch.object(host.hoststop, "RESTORE_CREDENTIAL", path):
+            start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_run=fake_run(lambda m: order.append("run"), "proc"), restore_credential=write)
+            self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(order, ["credential", "run"])
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_restore_credential_writer(self):
+        from sbgpu_agent import hoststop
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "shm", "restore.json")
+        cred = {"accessKeyId": "A", "secretAccessKey": "S", "sessionToken": "T", "endpoint": "https://r2.example.com",
+                "bucket": "b", "prefix": "p/", "purpose": "restore", "actions": ["get", "head", "list"],
+                "expiresAt": "2026-12-03T10:00:00.000Z"}
+        asked = []
+
+        class C:
+            def storage_credentials(self, incarnation, purpose):
+                asked.append((incarnation, purpose))
+                return cred
+        host.restore_credential_writer(C(), 7, path=path, check=lambda a, p: None)(member(d))
+        self.assertEqual(asked, [(7, "restore")])
+        with open(path) as f:
+            self.assertEqual(json.load(f)["session_token"], "T")
+        hoststop._unlink(path)
+
+        class Refused:
+            def storage_credentials(self, incarnation, purpose):
+                raise ControlError(409, "invalidState")
+
+        def bad_check(a, p):
+            raise ValueError("malformed")
+        for control, check in ((Refused(), lambda a, p: None), (C(), bad_check)):
+            with self.assertRaises(host.HostError):
+                host.restore_credential_writer(control, 7, path=path, check=check)(member(d))
+            self.assertFalse(os.path.exists(path))
 
     def test_paired_is_reported_as_its_own_shape(self):
         sent = self.setup_control()
@@ -887,6 +931,19 @@ class RunTest(unittest.TestCase):
                 self.run_host(mode, ready_s=1.0)
             self.assertLess(time.monotonic() - t0, 5, mode)
             self.assertEqual(set(owned.OWNED) - self.before, set(), mode)
+
+    def test_a_stop_ends_the_wait_for_a_restore(self):
+        # (a restore waiting for a key that never comes can't hold the machine's stop: the start is Stopping at once)
+        from sbgpu_agent.lifecycle import Stopping
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restoring-then-silent")
+        t0 = time.monotonic()
+        stop_at = t0 + 0.5
+        with self.assertRaises(Stopping):
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30,
+                     stopping=lambda: time.monotonic() >= stop_at)
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_missing_command_fails_the_start(self):
         with self.assertRaises(host.HostError):

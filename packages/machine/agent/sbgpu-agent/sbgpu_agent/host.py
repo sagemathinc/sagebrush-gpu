@@ -57,6 +57,7 @@ DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
 HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
 OVERLONG = object()  # (the reader's mark for a line past LINE_MAX)
 EXIT_POLL_S = 0.05  # (how often the pairing looks for its command's exit once its output has ended)
+STOP_POLL_S = 1.0  # (how often the start's wait looks whether a stop has begun)
 RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
@@ -296,13 +297,15 @@ def run_status(line):
 
 
 def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic,
-        guard=contextlib.nullcontext, on_restoring=None):
+        guard=contextlib.nullcontext, on_restoring=None, stopping=None):
     """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
     with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
     Returns once the host says its state, which it says only once its restore has finished; its refusal or failure
     (a failed restore included), its exit, or `ready_s` with no line at all first is HostError("host_failed"), its
     group killed.  A restore's lines keep it alive (waiting for the student's key has no limit of its own) and go to
-    `on_restoring(line)`.  `guard()` is held while it is started (the launcher's: no start once a stop has begun)."""
+    `on_restoring(line)`.  `guard()` is held while it is started (the launcher's: no start once a stop has begun);
+    `stopping()` true ends the wait at once (the start is Stopping, the host's group killed): a restore waiting
+    for a key that never comes can't hold the machine's stop."""
     with guard():
         try:
             proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -339,12 +342,18 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     end = clock() + ready_s
+    stopped = False
     try:
         while True:
+            if stopping is not None and stopping():
+                stopped = True
+                break
             try:
-                read_at, line = lines.get(timeout=max(0.0, end - clock()))
+                read_at, line = lines.get(timeout=max(0.0, min(end - clock(), STOP_POLL_S)))
             except queue.Empty:
-                break  # (no state in time)
+                if clock() >= end:
+                    break  # (no line in time)
+                continue
             if read_at >= end:
                 break  # (read at or after the deadline, however long it waited in the queue: too late)
             if line is None or line is OVERLONG:
@@ -366,6 +375,9 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
     if not reader.is_alive():
         proc.stdout.close()
+    if stopped:
+        from sbgpu_agent.lifecycle import Stopping
+        raise Stopping()
     raise HostError("host_failed")
 
 
@@ -380,7 +392,7 @@ def _exited(proc):
 
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
-             do_run=run, hooks=None):
+             do_run=run, hooks=None, restore_credential=None):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
@@ -397,11 +409,35 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
+            if restore_credential is not None:
+                restore_credential(member)  # (the host reads it once at its start, then deletes it)
+            kw = {"guard": lambda: unless_stopping(g), "stopping": lambda: g.closing}
             on_restoring = (hooks or {}).get("restore")
-            if on_restoring is None:
-                return do_run(member, guard=lambda: unless_stopping(g)), None
-            return do_run(member, guard=lambda: unless_stopping(g), on_restoring=on_restoring), None
+            if on_restoring is not None:
+                kw["on_restoring"] = on_restoring
+            try:
+                return do_run(member, **kw), None
+            finally:
+                if restore_credential is not None:
+                    hoststop._unlink(hoststop.RESTORE_CREDENTIAL)  # (never left behind, whatever the start did)
     return start
+
+
+def restore_credential_writer(control, incarnation, path=None, check=None):
+    """For the launcher: control's purpose-"restore" credential, checked, written for the host (hoststop's file).
+    A refusal or a malformed answer fails the start (HostError restore_credential): the host must never start a
+    restore it can't finish, nor an empty home where a saved one exists."""
+    from sbgpu_agent import s3
+    check = check or s3.credentials
+
+    def write(member):
+        try:
+            answer = control.storage_credentials(incarnation, "restore")
+            check(answer, "restore")
+            hoststop.write_credential(member, answer, path=path or hoststop.RESTORE_CREDENTIAL)
+        except Exception:
+            raise HostError("restore_credential")
+    return write
 
 
 @contextlib.contextmanager
@@ -483,7 +519,9 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
-                                                       enrolled.get("fleet"), hooks=hooks))
+                                                       enrolled.get("fleet"), hooks=hooks,
+                                                       restore_credential=restore_credential_writer(
+                                                           control, enrolled["incarnation"])))
     try:
         life.hooks = hooks
     except AttributeError:
