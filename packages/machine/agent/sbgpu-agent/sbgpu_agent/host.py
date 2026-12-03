@@ -54,6 +54,7 @@ ORIGIN_RE = re.compile(r"https://(?:([a-z0-9!\"$&'()*+,;=_`{}~.-]+)|\[([0-9a-f:]
 ORIGIN_MAX = 256
 DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
 HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
+OVERLONG = object()  # (the reader's mark for a line past LINE_MAX)
 RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
@@ -263,26 +264,37 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     starting.set()
 
     def drain():
+        long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
         try:
             for raw in iter(lambda: proc.stdout.readline(LINE_MAX + 1), b""):
+                if long:
+                    long = not raw.endswith(b"\n")
+                    continue
+                if len(raw) > LINE_MAX and not raw.endswith(b"\n"):
+                    long = True
+                    if starting.is_set():
+                        lines.put((clock(), OVERLONG))  # (a line past the limit during the start fails it)
+                    continue
                 proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
-                if starting.is_set():  # (only the start's lines are queued: nothing piles up after it)
-                    lines.put(proc.last_line)
+                if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
+                    lines.put((clock(), proc.last_line))
         except (OSError, ValueError):
             pass
         finally:
-            lines.put(None)
+            lines.put((clock(), None))
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     end = clock() + ready_s
     try:
         while True:
             try:
-                line = lines.get(timeout=max(0.0, end - clock()))
+                read_at, line = lines.get(timeout=max(0.0, end - clock()))
             except queue.Empty:
                 break  # (no state in time)
-            if line is None:
-                break  # (its output ended: it exited, or closed it)
+            if read_at >= end:
+                break  # (read at or after the deadline, however long it waited in the queue: too late)
+            if line is None or line is OVERLONG:
+                break  # (its output ended: it exited, or closed it; or a line past the limit)
             status = run_status(line)
             if status == "up":
                 if _exited(proc):
@@ -320,12 +332,16 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
         control.pairing(incarnation, code, fp, expires, paired=paired)
 
     def start(member, fetch_token, report_remote, gate=None, processes=None):
-        with (gate or prov.MemberGate()).handoff():
+        g = gate or prov.MemberGate()
+        with g.handoff():
             fleet = fleet_of(enrolled_fleet)
             machine_id(machine)
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
+            if g.closing:  # (a stop began while pairing: the host is never started)
+                from sbgpu_agent.lifecycle import Stopping
+                raise Stopping()
             return do_run(member), None
     return start
 

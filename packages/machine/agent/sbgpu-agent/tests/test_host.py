@@ -40,6 +40,20 @@ STAND_IN = textwrap.dedent('''\
             say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
         if mode == "exits":
             sys.exit(17)
+        if mode == "long-then-state":  # (one line: 4,097 x's, then a state record as its tail)
+            say("x" * 4097 + '{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
+        if mode == "at-limit-then-state":  # (a line of exactly 4,096 bytes, then a state record on its own line)
+            say("x" * 4096); say('{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
+        if mode == "failed-with-grandchild":  # (a grandchild in its group, then a failure: the start kills the group)
+            g = os.fork()
+            if g == 0:
+                time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/run-grandchild", "w") as f:
+                f.write(str(g))
+            say('{"v":1,"failed":"error"}'); time.sleep(60); sys.exit(17)
+        if mode == "up-then-long":  # (up; then a line past the limit whose tail looks like a record)
+            say('{"v":1,"state":"PAIRED","serving":true}'); time.sleep(0.2); say("x" * 5000 + '{"v":1,"fake":true}')
+            time.sleep(30); sys.exit(0)
         if mode == "up-then-exits":  # (says its state, then exits at once)
             say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
         time.sleep(30); sys.exit(0)  # (silent: never says its state)
@@ -405,6 +419,35 @@ class PairCodexTest(unittest.TestCase):
             self.assertIsNone(host.run_status('{"v":%s,"state":"PAIRED"}' % v), v)
 
 
+class StopWhilePairingTest(unittest.TestCase):
+    """Codex round 2 on #221 at e4196710, item 1: a stop that begins while pairing is pending settles the start as
+    Stopping, and the host is never run."""
+
+    def test_no_host_run_after_a_stop(self):
+        from sbgpu_agent.lifecycle import Stopping
+        gate, runs = prov.MemberGate(), []
+
+        def pair_then_stop(member_, fleet, report):
+            gate.begin_stop()  # (the stop arrives while pairing is pending; pairing then succeeds)
+            return True
+        start = host.launcher(control=None, incarnation=1, machine="mch_x",
+                              enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=pair_then_stop,
+                              do_run=lambda m: runs.append(m))
+        with self.assertRaises(Stopping):
+            start(member("/nonexistent"), None, None, gate=gate)
+        self.assertEqual(runs, [])
+
+    def test_no_stop_runs_the_host(self):
+        gate, runs = prov.MemberGate(), []
+        start = host.launcher(control=None, incarnation=1, machine="mch_x",
+                              enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=lambda *a: True,
+                              do_run=lambda m: runs.append(m) or "proc")
+        self.assertEqual(start(member("/nonexistent"), None, None, gate=gate), ("proc", None))
+        self.assertEqual(len(runs), 1)
+
+
 class RunTest(unittest.TestCase):
     """The host's own start (Codex on #221 at 7abc99f, F1: a host that failed or exited at once went unnoticed)."""
 
@@ -449,6 +492,62 @@ class RunTest(unittest.TestCase):
         with self.assertRaises(host.HostError):
             host.run(member(self.tmp), popen=popen_then_exit, switch=False, agent=self.agent, ready_s=20)
         self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_failed_start_kills_the_hosts_whole_group(self):
+        # (the start's own kill, with no deadline timer involved: the grandchild in the host's group ends too)
+        with self.assertRaises(host.HostError):
+            self.run_host("failed-with-grandchild")
+        with open(os.path.join(self.tmp, "run-grandchild")) as f:
+            g = int(f.read())
+        for _ in range(100):  # (the grandchild is the test process's orphan now; a zombie or gone means it ended)
+            try:
+                with open("/proc/%d/stat" % g, "rb") as f:
+                    st = f.read()
+            except OSError:
+                break
+            if st[st.rfind(b")") + 2:].split()[0] == b"Z":
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(g, 9)
+            self.fail("the failed start left the host's grandchild running")
+
+    def test_a_line_past_the_limit_is_never_a_record(self):
+        # (Codex round 2 on #221 at e4196710, item 2: the tail of a 4,097-byte line was taken for a state)
+        t0 = time.monotonic()
+        with self.assertRaises(host.HostError):
+            self.run_host("long-then-state")
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+        proc = self.run_host("at-limit-then-state")  # (a line of exactly the limit, then a state: a start)
+        prov.stop(proc, grace=2)
+
+    def test_a_state_read_after_the_deadline_is_too_late(self):
+        # (Codex round 2, item 3: a state read after the deadline, waiting in the queue, was taken)
+        import threading
+        main = threading.main_thread()
+        late = lambda: 1000.0 if threading.current_thread() is not main else 0.0  # noqa: E731 (the reader reads late)
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("up")
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=late)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+        for read_at, ok in ((150.0, False), (149.999, True)):  # (read exactly at the deadline: too late; just before: a start)
+            clock = lambda r=read_at: r if threading.current_thread() is not main else 0.0  # noqa: E731
+            if ok:
+                prov.stop(host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=clock), grace=2)
+            else:
+                with self.assertRaises(host.HostError, msg=read_at):
+                    host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=clock)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_after_the_start_a_long_lines_tail_is_not_the_last_line(self):
+        proc = self.run_host("up-then-long")
+        try:
+            time.sleep(1.0)  # (the long line has been read by now)
+            self.assertEqual(proc.last_line, '{"v":1,"state":"PAIRED","serving":true}')  # (no piece of the long line)
+        finally:
+            prov.stop(proc, grace=2)
 
     def test_a_missing_command_fails_the_start(self):
         with self.assertRaises(host.HostError):

@@ -5413,7 +5413,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        with (gate or prov.MemberGate()).handoff():\n",
+  "old": "        with g.handoff():\n",
   "new": "        if True:\n",
   "note": "host: the start runs outside the gate's handoff"
  },
@@ -5551,8 +5551,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if line is None:\n                break  # (its output ended: it exited, or closed it)",
-  "new": "            if line is None:\n                return proc",
+  "old": "            if line is None or line is OVERLONG:\n                break  # (its output ended: it exited, or closed it; or a line past the limit)",
+  "new": "            if line is None:\n                return proc\n            if line is OVERLONG:\n                break",
   "note": "host: a host that exited counts as started (Codex F1)"
  },
  {
@@ -5638,5 +5638,35 @@
   "old": "    if ends_in_a_number(host):",
   "new": "    if False:",
   "note": "host: a fleet host ending in a number taken as written (Codex F4 on #221)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if g.closing:  # (a stop began while pairing: the host is never started)\n                from sbgpu_agent.lifecycle import Stopping\n                raise Stopping()\n",
+  "new": "",
+  "note": "host: the host is run after a stop began during pairing (Codex round 2 on #221, item 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if len(raw) > LINE_MAX and not raw.endswith(b\"\\n\"):",
+  "new": "                if False:",
+  "note": "host: a line past the limit read in pieces during the start (Codex round 2 on #221, item 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if long:\n                    long = not raw.endswith(b\"\\n\")\n                    continue\n",
+  "new": "",
+  "note": "host: the rest of a line past the limit read as a line of its own"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if read_at >= end:\n                break",
+  "new": "            if False:\n                break",
+  "note": "host: a state read after the start's deadline is taken (Codex round 2 on #221, item 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if read_at >= end:",
+  "new": "            if read_at > end:",
+  "note": "host: a state read exactly at the deadline is taken"
  }
 ]
