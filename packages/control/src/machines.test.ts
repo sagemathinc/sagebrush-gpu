@@ -132,6 +132,19 @@ test("view: the ssh line (0045): never shown while product pods run no sshd (SSH
   await ssh(running);
   assert.deepEqual(await view(running), { host: "203.0.113.7", port: 40022 });
   assert.equal(await route(running), null, "the API never shows it while the line is off");
+  // (nor the project list, nor a save's answer (Codex at c4204d6))
+  const listed = ((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: a.cookie })).json as { items: Machine[] }).items.find((m) => m.id === running);
+  assert.equal(listed?.sshEndpoint, null, "list");
+  const saved = await save(a.cookie, running);
+  assert.equal(saved.res.status, 200, JSON.stringify(saved.json));
+  assert.equal((saved.json as unknown as Machine).sshEndpoint, null, "save");
+  // (an incomplete mapping, one part only, is no line even with the line on)
+  const half = await machine(a.memberId, "enrolled");
+  await w.db.batch([stmt(`UPDATE launches SET ssh_host = '203.0.113.7' WHERE machine_id = ?`, half)]);
+  assert.equal(await view(half), null, "host without a port");
+  const half2 = await machine(a.memberId, "enrolled");
+  await w.db.batch([stmt(`UPDATE launches SET ssh_port = 40022 WHERE machine_id = ?`, half2)]);
+  assert.equal(await view(half2), null, "port without a host");
   for (const stage of ["creating", "terminating", "stopped"] as const) {
     const id = await machine(a.memberId, stage);
     await ssh(id);
