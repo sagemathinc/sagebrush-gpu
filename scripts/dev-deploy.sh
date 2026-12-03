@@ -122,13 +122,15 @@ fi
 HEAD_SHA=$(git rev-parse HEAD)
 # (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD must be a commit on main, freshly fetched;
 # the migrations are then checked against SUMS.dev at this commit, with no separate pin to move)
-git fetch -q origin main || die "fetching origin/main"
-if git merge-base --is-ancestor HEAD origin/main; then
-  echo "  deploying commit $HEAD_SHA (on origin/main)"
+# (main from the canonical repository into a private ref: never this checkout's origin, which could be a fork or a
+# hand-moved tracking ref)
+git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die "fetching main from github.com/sagemathinc/sagebrush-gpu"
+if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then
+  echo "  deploying commit $HEAD_SHA (on main)"
 elif [ "$DRY" = 1 ]; then
-  echo "  note: HEAD $HEAD_SHA isn't on origin/main (a real run refuses it)"
+  echo "  note: HEAD $HEAD_SHA isn't on main (a real run refuses it)"
 else
-  die "HEAD $HEAD_SHA isn't a commit on origin/main: deploy DEV only from main"
+  die "HEAD $HEAD_SHA isn't a commit on main: deploy DEV only from main"
 fi
 # (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
 if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then

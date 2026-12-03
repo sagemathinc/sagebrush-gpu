@@ -251,8 +251,9 @@ def bundle_problems(b):
     if re.search(r"^SHA=[0-9a-f]{40}", b["dev_sh"], re.M) or 'SHA=${GPU_D1_SHA:-}' not in b["dev_sh"]:
         p.append("gpu-d1-dev.sh must take SHA from GPU_D1_SHA (no fixed DEV pin)")
     code = "\n".join(l for l in b["deploy"].splitlines() if not l.lstrip().startswith("#"))
-    for need in ('git fetch -q origin main || die', 'if git merge-base --is-ancestor HEAD origin/main; then',
-                 'die "HEAD $HEAD_SHA isn\'t a commit on origin/main: deploy DEV only from main"'):
+    for need in ('git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die',
+                 'if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then',
+                 'die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"'):
         if need not in code:
             p.append(f"dev-deploy.sh must deploy DEV only from origin/main (missing: {need[:50]})")
     if code.count('GPU_D1_SHA="$HEAD_SHA" ') != 2:
@@ -275,9 +276,10 @@ def bundle_mutants(b):
     m.append(("a migration edited after the pin", {**b, "files": {**b["files"], sorted(b["files"])[0]: "0" * 64}}))
     m.append(("a new migration on main", {**b, "files": {**b["files"], "0099_new.sql": "1" * 64}}))
     m.append(("a fixed DEV pin again", {**b, "dev_sh": b["dev_sh"].replace("SHA=${GPU_D1_SHA:-}", "SHA=" + "a" * 40, 1)}))
-    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace("if git merge-base --is-ancestor HEAD origin/main; then", "if true; then", 1)}))
-    m.append(("a real run off main only warns", {**b, "deploy": b["deploy"].replace('die "HEAD $HEAD_SHA isn\'t a commit on origin/main: deploy DEV only from main"', 'echo "warning: not on main"', 1)}))
-    m.append(("no fetch of origin/main", {**b, "deploy": b["deploy"].replace("git fetch -q origin main || die", "true || die", 1)}))
+    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace("if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then", "if true; then", 1)}))
+    m.append(("the check trusts the checkout's origin", {**b, "deploy": b["deploy"].replace("if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then", "if git merge-base --is-ancestor HEAD origin/main; then", 1)}))
+    m.append(("a real run off main only warns", {**b, "deploy": b["deploy"].replace('die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"', 'echo "warning: not on main"', 1)}))
+    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace("git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die", "git fetch -q origin main || die", 1)}))
     m.append(("the apply run without the deployed commit", {**b, "deploy": b["deploy"].replace('GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 'DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 1)}))
     m.append(("SHA256SUMS changed without the carried hash", {**b, "sha256sums": b["sha256sums"] + b"\n"}))
     m.append(("a bundle file edited", {**b, "listed": {**b["listed"], "gpu-d1-lib.sh": "f" * 64}}))
