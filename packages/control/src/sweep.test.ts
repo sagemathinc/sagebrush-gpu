@@ -795,6 +795,12 @@ test("a list's next page isn't asked for once the run's time is spent (Codex 2)"
   };
   await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
   assert.deepEqual(pages, [1]);
+  // (and our own list the same)
+  pages.length = 0;
+  elapsed = 0;
+  rp.listMachines = b.org.listMachines;
+  await assert.rejects(runContainerSweep(env()), /pod list couldn't be read/);
+  assert.deepEqual(pages, [1]);
 });
 
 test("a live pod on one account listed through three keys is said once a run, never ended, never tried (Codex 3)", async () => {
