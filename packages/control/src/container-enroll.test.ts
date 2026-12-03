@@ -706,4 +706,18 @@ test("first running records where the pod's sshd is published; a later read with
   w.clock.t = T0 + 1000;
   assert.equal(await observeContainer(env(), n.machineId, 1), "running");
   assert.deepEqual({ ...(await ssh(n.machineId)) }, { ssh_host: null, ssh_port: null });
+  // (sec2 N1) only this launch's own pod, and only while it's creating or issued: a report for another pod id, or
+  // one after the launch moved on, changes nothing
+  const { recordFirstRunning } = await import("./container.ts");
+  const pod = (await w.db.all<{ p: string }>(`SELECT provider_machine_id AS p FROM launches WHERE machine_id = ?`, [l.machineId]))[0]!.p;
+  await recordFirstRunning(w.db, l.machineId, 1, "pod-other", T0 + 3000, { host: "198.51.100.9", port: 50000 });
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, "another pod's report");
+  for (const outcome of ["enrolled", "terminate"] as const) {
+    await w.db.run(
+      `UPDATE launches SET outcome = ?, terminate_reason = ?, max_end_ms = COALESCE(max_end_ms, ?), heartbeat_due_ms = COALESCE(heartbeat_due_ms, ?), next_ms = ? WHERE machine_id = ?`,
+      [outcome, outcome === "terminate" ? "member-stop" : null, T0 + 3_600_000, T0 + 200_000, outcome === "enrolled" ? null : T0 + 5000, l.machineId],
+    );
+    await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 4000, { host: "198.51.100.9", port: 50000 });
+    assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, outcome);
+  }
 });

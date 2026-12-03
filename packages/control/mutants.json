@@ -12118,5 +12118,17 @@
   "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
   "new": "    sshEndpoint: null,",
   "note": "the recorded ssh line never shown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "note": "another pod's ssh endpoint recorded (sec2 N1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "note": "the ssh endpoint recorded after the launch moved on (sec2 N1)"
  }
 ]
