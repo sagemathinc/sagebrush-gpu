@@ -32,10 +32,12 @@ export interface World {
   app: ReturnType<typeof createApp>;
   orgId: string;
   projectId: string;
+  /** With `byok`: the organization's RunPod key's row (checked 'ok'; its sealed form is a placeholder, never opened). */
+  credential?: { id: string; version: number };
 }
 
 export async function world(
-  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; placement?: PlacementDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; storage?: StorageDeps; credentialSecrets?: { keks?: string; fingerprintKey?: string } } = {},
+  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; placement?: PlacementDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; storage?: StorageDeps; credentialSecrets?: { keks?: string; fingerprintKey?: string }; byok?: true } = {},
 ): Promise<World> {
   const db = sqliteDb({ ...(o.upgrade ? { upgrade: o.upgrade } : {}), ...(o.before !== undefined ? { before: o.before } : {}), ...(o.longPatterns ? { longPatterns: o.longPatterns } : {}) });
   const pending: Promise<unknown>[] = [];
@@ -81,7 +83,7 @@ export async function world(
   // (the seed project's budget is funded the way the API funds one: credit to the org, moved to the project)
   const budget = o.budget ?? 1_000_000_000;
   await db.batch([
-    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Org', 'resold', 3000, ?, ?)`, orgId, T0, budget),
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Org', ?, ?, ?, ?)`, orgId, o.byok ? "byok" : "resold", o.byok ? 0 : 3000, T0, budget),
     stmt(
       `INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Proj', ?, ?, ?, ?)`,
       projectId, orgId, T0, T0 + 86_400_000, budget, T0,
@@ -93,7 +95,21 @@ export async function world(
         ]
       : []),
   ]);
-  return { db, pending, alerts, deps, clock, app: createApp(deps, o.handlers ? { ...HANDLERS, ...o.handlers } : HANDLERS), orgId, projectId };
+  // (a byok organization's RunPod key, checked: a row the schema takes, never opened (its sealed form is a placeholder))
+  let credential: { id: string; version: number } | undefined;
+  if (o.byok) {
+    credential = { id: newId("credential"), version: 1 };
+    const setBy = newId("user");
+    await db.batch([
+      stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, setBy, `${setBy}@example.com`, T0),
+      stmt(
+        `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms)
+         VALUES (?, ?, 'runpod', 1, ?, ?, 'v1', ?, 'ok', ?, ?, ?)`,
+        credential.id, orgId, "A".repeat(24), "A".repeat(16), "0".repeat(16), T0, setBy, T0,
+      ),
+    ]);
+  }
+  return { db, pending, alerts, deps, clock, app: createApp(deps, o.handlers ? { ...HANDLERS, ...o.handlers } : HANDLERS), orgId, projectId, ...(credential ? { credential } : {}) };
 }
 
 export interface Req {

@@ -13,8 +13,10 @@ import {
   CONTAINER_WATCHDOG_SELECT,
   HeldPodsUnknown,
   abandonContainer,
+  containerRow,
   launchContainer,
   observeContainer,
+  resolveProvider,
   recordContainerId,
   recordContainerIntent,
   recordFirstRunning,
@@ -25,7 +27,10 @@ import {
   type ContainerProvider,
 } from "./container.ts";
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
-import { T0, addMember, world, type World } from "./testing/world.ts";
+import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
+import { admitStart } from "./start.ts";
+import { stopOne } from "./machines.ts";
+import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -244,9 +249,132 @@ test("intent: the launch's account is pinned: ours is the platform's; an organiz
   assert.equal(await launchContainer(env(), req(m)), "created");
   const acct = async (x: string) => (await w.db.all<{ credential_kind: string; account_kind: string; account_org_id: string | null }>(`SELECT credential_kind, account_kind, account_org_id FROM launches WHERE machine_id = ?`, [x])).map((r) => [r.credential_kind, r.account_kind, r.account_org_id]);
   assert.deepEqual(await acct(m), [["ours", "platform", null]]);
+  // (an organization's key without the key admitted: no intent, nothing written (0042); a resold organization holds none)
   const m2 = await machine();
-  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "created");
-  assert.deepEqual(await acct(m2), [["org", "org", w.orgId]]);
+  const before = rp.specs.length;
+  // (an organization's launch never runs on our account; with no key admitted, 0042 refuses its intent: nothing
+  // written, no create anywhere)
+  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "not-started");
+  assert.deepEqual(await acct(m2), []);
+  assert.equal(rp.specs.length, before, "our provider never created an org launch's pod");
+});
+
+/** A byok organization of its own (project, member, a sealed RunPod key with `status`), its fake RunPod, and an env over both. */
+async function byokFixture(status = "ok", version = 1) {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+  const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
+  const [userId, credId, orgId, projectId] = [newId("user"), newId("credential"), newId("org"), newId("project")];
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: "test", orgId, provider: "runpod", credentialId: credId, version }, KEY);
+  // (only a byok organization holds a key)
+  await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'B', 'byok', 0, ?)`, orgId, T0),
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, margin_bps_override, budget, created_ms) VALUES (?, ?, 'P', ?, ?, NULL, 0, ?)`, projectId, orgId, T0, T0 + 86_400_000, T0),
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, userId, `${userId}@example.com`, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms) VALUES (?, ?, 'runpod', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      credId, orgId, version, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), status, T0, userId, T0,
+    ),
+  ]);
+  const member = await addMember(w, `${newId("member")}@example.com`, "member", { projectId });
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [member]))[0]!.id;
+  const machine = async () => {
+    const id = newId("machine");
+    await w.db.batch([
+      stmt(
+        `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+         VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'A40', 1, 'EU-SE-1', 'starting', 1, ?)`,
+        id, projectId, alloc, member, T0,
+      ),
+    ]);
+    return id;
+  };
+  const org = new FakeRunPod();
+  const opened: string[] = [];
+  // (ours counts every call: an org launch must never reach it)
+  const oursCalls: string[] = [];
+  const ours = new Proxy(rp, { get: (t, name, r) => { const v = Reflect.get(t, name, r); return typeof v === "function" ? (...a: unknown[]) => { oursCalls.push(String(name)); return v.apply(t, a); } : v; } });
+  const orgEnv = (): ContainerEnv => ({ ...env(ours), orgProvider: (k) => { opened.push(k); return org; }, credentialSecrets: secrets });
+  // (as admitted: the organization's key, pinned on the launch (0042), at margin 0)
+  const orgReq = (m: string) => req(m, { credentialKind: "org", credential: { id: credId, version }, rate: { providerCostPerHour: RATE.providerCostPerHour, marginBps: 0 } });
+  return { KEY, credId, org, opened, oursCalls, orgEnv, orgReq, machine, projectId };
+}
+
+test("intent: an organization's launch creates on its own key only while that key is usable (sec2 B1); ours is never called", async () => {
+  const f = await byokFixture("rejected");
+  // the key paused before the intent: 0042 refuses the launch row, so nothing is written and nothing created
+  const m0 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m0)), "not-started");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 0]);
+  // the key paused between the intent and the create: no create anywhere, the launch abandoned
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, f.credId)]);
+  const m = await f.machine();
+  const paused = { ...f.orgEnv(), db: { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    const out = await w.db.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO launches"))) await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'rejected' WHERE id = ?`, f.credId)]);
+    return out;
+  } } } as ContainerEnv;
+  assert.equal(await launchContainer(paused, f.orgReq(m)), "abandoned");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 0]);
+  // usable again: the pod is created on the organization's key (at margin 0, as byok runs), never on ours
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, f.credId)]);
+  const m2 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "created");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 1]);
+  assert.ok(f.opened.length > 0 && f.opened.every((k) => k === f.KEY), "only the organization's key reached its adapter");
+  assert.deepEqual(f.oursCalls, []);
+});
+
+test("intent: the organization's key removed between the intent and the create: abandoned with no create, ended at once so its start fails (Codex on #207)", async () => {
+  const f = await byokFixture();
+  const m = await f.machine();
+  const removed = { ...f.orgEnv(), db: { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    const out = await w.db.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO launches"))) await w.db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, f.credId)]);
+    return out;
+  } } } as ContainerEnv;
+  assert.equal(await launchContainer(removed, f.orgReq(m)), "abandoned");
+  assert.deepEqual([rp.specs.length, f.org.specs.length, f.oursCalls.length], [0, 0, 0]);
+  const ended = (await w.db.all<{ o: string; s: string }>(`SELECT l.outcome AS o, m.state AS s FROM launches l JOIN machines m ON m.id = l.machine_id WHERE l.machine_id = ?`, [m]))[0]!;
+  assert.equal(ended.o, "terminated", "ended at once, not left due for a provider that never comes");
+  assert.notEqual(ended.s, "starting", "its start failed, its capacity released");
+});
+
+test("BYO: every call about an org launch (observe, terminate, abandon, the recovery by name) goes to its own key, never ours (tests4)", async () => {
+  const f = await byokFixture();
+  // observe
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  assert.equal(await observeContainer(f.orgEnv(), m, 1), "pending");
+  // terminate
+  const row = (await containerRow(w.db, m, 1))!;
+  assert.equal(await terminateContainerAttempt(f.orgEnv(), row, "abort"), true);
+  assert.deepEqual(f.org.terminated, [row.provider_machine_id], "terminated on the org's account");
+  // abandon a creating launch, with the id it holds: ended on the org's account
+  const m2 = await f.machine();
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "unknown");
+  const lost2 = [...f.org.pods.keys()].pop()!;
+  await abandonContainer(f.orgEnv(), m2, 1, "create-failed", [lost2]);
+  assert.ok(f.org.terminated.includes(lost2), "abandoned on the org's account");
+  // abandon's last chance (no write lands, so nothing durable): the held pod is still ended on the org's account
+  const m4 = await f.machine();
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m4)), "unknown");
+  const lost4 = [...f.org.pods.keys()].pop()!;
+  const noWrites = { ...f.orgEnv(), db: { ...w.db, batch: async () => { throw new Error("d1 down"); } } } as ContainerEnv;
+  await abandonContainer(noWrites, m4, 1, "create-failed", [lost4]).catch(() => {});
+  assert.ok(f.org.terminated.includes(lost4), "the last chance ends it on the org's account");
+  // a lost create: the recovery by name lists the org's account
+  const m3 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m3)), "unknown");
+  f.org.mode = "ok";
+  w.clock.t = T0 + CREATE_DEADLINE_MS + 1;
+  await runContainerWatchdog(f.orgEnv());
+  assert.ok(f.org.terminated.length >= 2, "the watchdog ended the lost pod by name on the org's account");
+  assert.deepEqual(f.oursCalls, [], "our provider was never called");
 });
 
 test("intent: all or nothing, and no create without it", async () => {
@@ -820,11 +948,74 @@ test("first running: a verified read, timed by control after the read; the launc
   assert.deepEqual([t.issued_ms, t.expires_ms, t.used_ms], [T0 + 5000, T0 + 5000 + 120_000, null]);
 });
 
+test("first running with an advisory (e.g. RAM below the floor): still running, never ended; said once to staff", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  rp.run("pod1");
+  rp.override = { advisories: ["memory:below"] };
+  const lines: string[] = [];
+  const e = { ...env(), alert: (l: string) => lines.push(l) };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(e, m, 1), "running");
+  assert.equal((await launch(m)).outcome, "issued");
+  assert.deepEqual(lines, [`control: alert: launch ${m}/1 (pod pod1) is running with advisories: memory:below`]);
+  // (a later read says nothing more)
+  await observeContainer(e, m, 1);
+  assert.equal(lines.length, 1);
+  rp.override = {};
+});
+
+test("overlapping reads of a pod with an advisory: the older one committing second moves first running back but says nothing more (Codex at 5d1cbbc, 16b02ff)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  rp.run("pod1");
+  rp.override = { advisories: ["memory:below"] };
+  const lines: string[] = [];
+  // Two reads truly overlap: each has read the pod and the database before either records first running;
+  // their recording batches are held until both are waiting, then the newer (+2 s) commits first.
+  const batch = w.db.batch.bind(w.db);
+  const held: Array<{ at: number; go: () => void; done: Promise<void> }> = [];
+  let bothWaiting!: () => void;
+  const both = new Promise<void>((ok) => (bothWaiting = ok));
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((st) => /SET first_running_ms = \?/.test(st.sql))) {
+      const at = stmts.find((st) => /SET first_running_ms = \?/.test(st.sql))!.params[0] as number;
+      let finished!: () => void;
+      const done = new Promise<void>((ok) => (finished = ok));
+      await new Promise<void>((go) => {
+        held.push({ at, go, done });
+        if (held.length === 2) bothWaiting();
+      });
+      try {
+        return await batch(stmts);
+      } finally {
+        finished();
+      }
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  try {
+    const read = (at: number) => observeContainer({ ...env(), clock: () => at, alert: (l: string) => lines.push(l) }, m, 1);
+    const reads = [read(T0 + 1000), read(T0 + 2000)];
+    await both;
+    held.sort((x, y) => y.at - x.at);
+    held[0]!.go();
+    await held[0]!.done;
+    held[1]!.go();
+    assert.deepEqual(await Promise.all(reads), ["running", "running"]);
+  } finally {
+    w.db.batch = batch;
+  }
+  assert.equal((await launch(m)).first_running_ms, T0 + 1000);
+  assert.equal(lines.length, 1, lines.join(" | "));
+  rp.override = {};
+});
+
 test("first running only moves earlier: an older sample committing after a newer one wins; a later one changes nothing", async () => {
   const m = await machine();
   await launchContainer(env(), req(m));
-  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 9000), "recorded");
-  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 4000), "recorded");
+  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 9000), "first");
+  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 4000), "earlier");
   let l = await launch(m);
   assert.deepEqual([l.first_running_ms, l.next_ms], [T0 + 4000, T0 + 4000 + 120_000]);
   assert.deepEqual([(await token(m)).issued_ms, (await token(m)).expires_ms], [T0 + 4000, T0 + 124_000]);
@@ -1072,6 +1263,87 @@ test("Codex HOLD 3 (r5): a stop whose cleanup completed before the refusal retur
   assert.equal((await launch(m)).outcome, "terminated");
 });
 
+/** A member's stop of machine `m` (incarnation 1), as the stop route asks it of a starting machine whose launch is ending. */
+const memberStop = (m: string) =>
+  stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "terminate", launch_mode: "container" } as never, w.clock.t, false, false);
+
+test("Codex at 2c60b1a (1): a stop asked while a refused create's own end is in flight is recorded and ends the start: abandoned, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  // (the refusal's claim (create-failed) is written; the stop comes before the launch reads terminated)
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) stopped = await memberStop(m);
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true, "the stop was recorded, while the machine was starting");
+  assert.equal((await launch(m)).terminate_reason, "create-failed");
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+  // (once the machine has failed, a stop is too late for this start: nothing written)
+  assert.equal(await memberStop(m), false);
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with no stop, the refusal's own end is next-offer");
+  // (a stop after that start's machine failed is too late for it, though none was recorded: nothing written)
+  assert.equal(await memberStop(m2), false);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m2])).length, 0);
+});
+
+test("Codex at f590d0a (1): a stop that read the launch as creating, written after the refusal's claim, is still recorded and ends the start: abandoned", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        // (the stop read the launch before the refusal's claim: its row says creating)
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) {
+          stopped = await stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "creating", launch_mode: "container" } as never, w.clock.t, false, false);
+        }
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+});
+
+test("Codex at 2c60b1a (2): a stop completed before the create returned, then a reply naming a pod (created, or refused as drift): abandoned once that pod reads terminated", async () => {
+  for (const mode of ["ok", "rejected"] as const) {
+    rp.mode = mode;
+    const m = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+    assert.equal(await launchContainer(env(), req(m)), "abandoned", mode);
+    rp.duringLaunch = null;
+    assert.equal((await launch(m)).outcome, "terminated");
+    assert.ok([...rp.pods.values()].every((p) => p.machineId !== m), "the late pod was ended by its id");
+    // (a pod that can't be confirmed gone, and can't be handed over to a launch already terminated, is reported: HeldPodsUnknown)
+    const m2 = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m2]);
+    rp.statusFails = true;
+    await assert.rejects(launchContainer(env(), req(m2)), HeldPodsUnknown, mode);
+    rp.statusFails = false;
+    rp.duringLaunch = null;
+  }
+});
+
 test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
   for (const id of [" ", "", "has space", "x".repeat(300)]) {
     const m = await machine();
@@ -1139,4 +1411,112 @@ test("Codex HOLD 1 (r8): a refusal naming a blank id and a valid one: unknown, t
     assert.ok(!rp.pods.has(known) && !rp.pods.has(named), `${order}: both pods ended`);
     assert.equal((await launch(m)).outcome, "terminated", order);
   }
+});
+
+test("Codex (r9, via #159): a malformed id beside a renamed pod's valid one, with the cleanup write and the terminate both failing: the id is never lost (HeldPodsUnknown names it)", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.failTerminates = 1;
+  const db = w.db;
+  const failCleanup: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  await assert.rejects(launchContainer({ ...env(), db: failCleanup }, req(m)), (e) => e instanceof HeldPodsUnknown && e.providerMachineIds.includes(known));
+  assert.ok(rp.pods.has(known), "still running, and named in the error for the caller to keep");
+  assert.equal((await launch(m)).outcome, "creating", "the allocation stays held");
+  // with the write working, the renamed pod is kept for the watchdog
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m2])).map((r) => r.provider_machine_id), [known]);
+});
+
+test("Codex HOLD 2 (r9, r10): cleanup writes that fail twice are tried again: the renamed pod's id is kept, and the watchdog ends it by id at the deadline", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.terminateFaults = ["early"]; // (an immediate terminate would return without ending it)
+  let fails = 2; // (as many as the abandon path survives: its two claim writes)
+  const db = w.db;
+  const flaky: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") && fails-- > 0 ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  assert.equal(await launchContainer({ ...env(), db: flaky }, req(m)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m])).map((r) => r.provider_machine_id), [known]);
+  w.clock.t += CREATE_DEADLINE_MS;
+  rp.terminateFaults = [];
+  await runContainerWatchdog(env());
+  assert.ok(!rp.pods.has(known), "the renamed pod is ended by its kept id");
+});
+
+test("byok: a launch on the organization's key, as admitted (version 2), is created on that key and its intent pins exactly it", async () => {
+  const f = await byokFixture("ok", 2);
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  const l = (await w.db.all<Record<string, unknown>>(`SELECT credential_kind, account_kind, credential_id, credential_version FROM launches WHERE machine_id = ?`, [m]))[0];
+  assert.deepEqual({ ...l }, { credential_kind: "org", account_kind: "org", credential_id: f.credId, credential_version: 2 });
+  assert.deepEqual([f.org.specs.length, rp.specs.length, f.oursCalls.length], [1, 0, 0], "one create, on the organization's key");
+});
+
+test("the pin: the key on file at another version (a fault) is unavailable with an alert, never opened; a removed key is gone (sec2 on #207)", async () => {
+  const f = await byokFixture();
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  const alerts: string[] = [];
+  const e = (): ContainerEnv => ({ ...f.orgEnv(), alert: (line) => alerts.push(line) });
+  f.opened.length = 0;
+  const calls = () => [f.org.specs.length, f.org.terminated.length, f.opened.length, f.oursCalls.length];
+  const before = calls();
+  // (the row moved to version 2 under the launch, as no route allows while it lives)
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2 WHERE id = ?`, f.credId)]);
+  assert.deepEqual(await resolveProvider(e(), m, 1), { missing: "unavailable" });
+  assert.equal(await observeContainer(e(), m, 1), "unavailable", "never read as ended");
+  assert.deepEqual(calls(), before, "no key opened, no provider call");
+  assert.ok(alerts.length >= 1 && alerts.every((a) => a.includes(m) && a.includes("another version")), JSON.stringify(alerts));
+  // (removed: break-glass, gone)
+  await w.db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, f.credId)]);
+  assert.deepEqual(await resolveProvider(e(), m, 1), { missing: "gone" });
+});
+
+test("byok, end to end (sec2 H1 on #207): a start admitted on the organization's key creates its pod on that key, pinned; ours is never called", async () => {
+  const f = await byokFixture();
+  const email = `${newId("member")}@example.com`;
+  // (the project funded from the organization's credit, as the credit writers do: a byok org's budget is its own)
+  const orgId = (await w.db.all<{ o: string }>(`SELECT org_id AS o FROM projects WHERE id = ?`, [f.projectId]))[0]!.o;
+  await w.db.batch([
+    stmt(`UPDATE orgs SET total_credit = total_credit + ? WHERE id = ?`, 200_000_000, orgId),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'TEST', ?)`, newId("creditEvent"), orgId, 200_000_000, T0),
+    stmt(`UPDATE projects SET budget = budget + ? WHERE id = ?`, 200_000_000, f.projectId),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), orgId, 200_000_000, f.projectId, T0),
+    // (the offer inside the project's policy: admission checks the offer against it, #114)
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedGpuTypes: ["A40"], allowedProviders: ["runpod"] }), f.projectId),
+  ]);
+  await addMember(w, email, "member", { projectId: f.projectId, allocation: 100_000_000 });
+  await signIn(w, email);
+  const userId = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [email]))[0]!.id;
+  const a = await admitStart(w.db, w.clock.t, {
+    userId, projectId: f.projectId, payer: "member", gpuType: "A40", gpuCount: 1,
+    listed: { offer: { provider: "runpod", gpuType: "A40", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: RATE.providerCostPerHour, stock: "high", observedAt: new Date(w.clock.t).toISOString() }, listedAtMs: w.clock.t },
+  });
+  if (!a.ok || a.credentialKind !== "org") return assert.fail(JSON.stringify(a));
+  assert.deepEqual([a.credential, a.rate.marginBps], [{ id: f.credId, version: 1 }, 0]);
+  const r = await launchContainer(f.orgEnv(), { ...req(a.machineId), credentialKind: a.credentialKind, credential: a.credential, rate: a.rate });
+  assert.equal(r, "created");
+  assert.deepEqual([f.org.specs.length, rp.specs.length, f.oursCalls.length], [1, 0, 0], "created on the organization's key; ours never called");
+  assert.ok(f.opened.length > 0 && f.opened.every((k) => k === f.KEY));
+  assert.deepEqual((await w.db.all<{ i: string; v: number }>(`SELECT credential_id AS i, credential_version AS v FROM launches WHERE machine_id = ?`, [a.machineId])).map((x) => [x.i, x.v]), [[f.credId, 1]]);
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createClient } from "../client.ts";
 import { mockFetch } from "../mock/fetch.ts";
 import { seedDemo, type Demo } from "../mock/seed.ts";
-import { FAST_POLL_MS, MAX_LIST_PAGES, SLOW_POLL_MS, Store } from "./store.ts";
+import { FAST_POLL_MS, isNotImplemented, MAX_LIST_PAGES, NOT_IMPLEMENTED_MESSAGE, SLOW_POLL_MS, Store } from "./store.ts";
 import { controllable, signInAs } from "./testkit.ts";
 
 const MIN = 60_000;
@@ -692,4 +692,260 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(await t.store.deleteTeam(teamId), true);
   assert.equal(t.store.teams.value.some((x) => x.id === teamId), false);
   assert.equal(await t.store.deleteTeam(teamId), false);
+});
+
+test("sign-out follows control's WorkOS logout URL (WorkOS's logout endpoint only), after our session has ended", async () => {
+  for (const [answer, expect] of [
+    ["https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x", "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x"],
+    ["javascript:alert(1)", null],
+    ["https://evil.example/user_management/sessions/logout?session_id=x", null],
+    ["https://api.workos.com/user_management/authorize?x=1", null],
+    ["https://user@api.workos.com/user_management/sessions/logout", null],
+    [undefined, null],
+  ] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    const fetchFn = async (input: string, init: RequestInit) =>
+      /\/v1\/auth\/sign-out$/.test(new URL(input, "https://mock.invalid").pathname)
+        ? Response.json(answer === undefined ? { ok: true } : { ok: true, logoutUrl: answer })
+        : inner(input, init);
+    const went: string[] = [];
+    const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now(), { navigate: (u) => went.push(u) });
+    await signInAs(store, demo.backend, demo.emails.member);
+    await store.signOut();
+    assert.equal(store.me.value, null, "signed out here first");
+    assert.deepEqual(went, expect === null ? [] : [expect]);
+  }
+});
+
+test("sign-out: a second click while it's pending does nothing, and a navigation meanwhile keeps the WorkOS logout", async () => {
+  const LOGOUT = "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x";
+  for (const meanwhile of ["click again", "open a project"] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    let calls = 0;
+    let answer!: () => void;
+    const fetchFn = async (input: string, init: RequestInit) => {
+      if (!/\/v1\/auth\/sign-out$/.test(new URL(input, "https://mock.invalid").pathname)) return inner(input, init);
+      calls++;
+      await new Promise<void>((r) => (answer = r));
+      return Response.json({ ok: true, logoutUrl: LOGOUT });
+    };
+    const went: string[] = [];
+    const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now(), { navigate: (u) => went.push(u) });
+    await signInAs(store, demo.backend, demo.emails.member);
+    const first = store.signOut();
+    await new Promise((r) => setTimeout(r, 0));
+    if (meanwhile === "click again") {
+      await store.signOut();
+      assert.notEqual(store.me.value, null, `${meanwhile}: still signed in until control answers`);
+    } else {
+      await store.openProject(demo.projectId);
+    }
+    answer();
+    await first;
+    assert.equal(calls, 1, meanwhile);
+    assert.equal(store.me.value, null, meanwhile);
+    assert.equal(store.signInNotice.value, "signedOut", meanwhile);
+    assert.deepEqual(went, [LOGOUT], meanwhile);
+  }
+});
+
+/** The demo's mock, except that `missing` routes answer as control does for a declared route with no handler yet. */
+function withMissingRoutes(demo: Demo, missing: RegExp) {
+  const inner = mockFetch(demo.backend);
+  return async (input: string, init: RequestInit) =>
+    missing.test(`${init.method ?? "GET"} ${new URL(input, "https://mock.invalid").pathname}`)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+}
+
+test("a server without the GPU types, quotes or machines routes still opens the project, with those marked unavailable", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/(gpu-types|quote|machines)\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.owner);
+  await store.openProject(demo.projectId);
+  assert.equal(store.project.value?.name, "Fine-tuning lab");
+  assert.equal(store.error.value, null);
+  assert.deepEqual([...store.unavailable.value].sort(), ["gpuTypes", "machines"]); // (no types, so no quote is asked)
+  assert.deepEqual(store.gpuTypes.value, []);
+  assert.deepEqual(store.machines.value, []);
+  assert.ok(store.meters.value.length > 0, "the meters still load");
+  assert.ok(store.members.value.length > 0, "a manager's members still load");
+  // a poll is fine too
+  assert.equal(await store.poll(), true);
+  assert.equal(store.error.value, null);
+});
+
+test("only the 'not implemented yet' 404 is tolerated: any other error on those routes still shows", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: "project not found" } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.error.value, "project not found");
+  assert.equal(store.unavailable.value.size, 0);
+  assert.equal(isNotImplemented(new Error(NOT_IMPLEMENTED_MESSAGE)), false);
+});
+
+test("a feature marked unavailable becomes available again once its route answers", async () => {
+  const demo = seedDemo();
+  let missing = true;
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    missing && /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  missing = false;
+  await store.openProject(demo.projectId);
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.ok(store.gpuTypes.value.length > 0);
+});
+
+test("the GPU list recovering mid-session is published, and quoted, by the next poll (no reopen needed)", async () => {
+  const demo = seedDemo();
+  let missing = true;
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    missing && /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.gpuTypes.value.length, 0);
+  missing = false;
+  assert.equal(await store.poll(), true);
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.deepEqual(store.gpuTypes.value.map((t) => t.gpuType), ["L4", "A6000", "A100-80GB", "A10"]);
+  assert.deepEqual(Object.keys(store.quotes.value).sort(), ["A10", "A100-80GB", "A6000", "L4"]);
+  assert.equal(store.error.value, null);
+});
+
+test("the DEV hang, as on main: only the GPU list missing; the project, meters and polls all still work (from #219)", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/gpu-types$/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.error.value, null, "no error banner");
+  assert.equal(store.project.value?.id, demo.projectId, "the project loaded");
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  assert.deepEqual(store.gpuTypes.value, []);
+  assert.ok(store.meters.value.length > 0, "the meters loaded");
+  await store.refresh();
+  assert.equal(store.error.value, null, "a refresh doesn't fail on it either");
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  const ok = await signedIn();
+  await ok.store.openProject(ok.demo.projectId);
+  assert.equal(ok.store.unavailable.value.size, 0);
+  assert.ok(ok.store.gpuTypes.value.length > 0);
+});
+
+test("polling never flickers a missing feature back to available (the empty quote batch must not clear 'gpuTypes')", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/(gpu-types|quote|machines)\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  const seen: boolean[] = [];
+  const stop = store.unavailable.subscribe((v) => seen.push(v.has("gpuTypes")));
+  for (let i = 0; i < 3; i++) assert.equal(await store.poll(), true);
+  stop();
+  assert.ok(seen.length > 0);
+  assert.deepEqual(seen.filter((x) => !x), [], "gpuTypes stayed unavailable through every poll");
+});
+
+test("GPU types present but the quote route missing: quotes are marked unavailable, and the panel says coming soon", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/quote\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.gpuTypes.value.length > 0);
+  assert.ok(store.unavailable.value.has("quotes"));
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.equal(store.error.value, null);
+});
+
+const notImplemented = () => Response.json({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }, { status: 404 });
+
+test("a superseded project's late 'not implemented yet' never marks the current project's features unavailable", async () => {
+  const t = await controllable();
+  const a = t.demo.projectId;
+  const typesA = new RegExp(`^GET /v1/projects/${a}/gpu-types$`);
+  t.hold(typesA, true);
+  t.respondOnce(typesA, notImplemented);
+  const openA = t.store.openProject(a);
+  await new Promise((r) => setTimeout(r, 0));
+  await t.store.openProject(t.otherId);
+  assert.ok(t.store.gpuTypes.value.length > 0, "the second project's GPU types loaded");
+  t.release();
+  await openA;
+  assert.equal(t.store.unavailable.value.has("gpuTypes"), false, "the late 404 for the first project changed nothing");
+  assert.ok(t.store.gpuTypes.value.length > 0);
+});
+
+test("an unavailable machine list keeps the machines already shown, and says so (it isn't 'none')", async () => {
+  const t = await controllable();
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  await t.store.refresh();
+  assert.equal(t.store.machines.value.length, 1);
+  t.respondOnce(new RegExp(`^GET /v1/projects/${t.demo.projectId}/machines$`), notImplemented);
+  await t.store.refresh();
+  assert.ok(t.store.unavailable.value.has("machines"));
+  assert.equal(t.store.machines.value.length, 1, "the running machine (and its Stop) is still shown");
+  assert.equal(t.store.error.value, null);
+});
+
+test("a real quote error isn't masked by another quote's 'not implemented yet': the poll fails and the banner shows it", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  let failQuotes = false;
+  let seen = 0;
+  const fetchFn = async (input: string, init: RequestInit) => {
+    if (failQuotes && /\/quote$/.test(new URL(input, "https://mock.invalid").pathname)) {
+      seen++;
+      if (seen === 1) return notImplemented(); // answers first
+      await new Promise((r) => setTimeout(r, 5)); // the real failure answers later
+      return Response.json({ error: { code: "internal", message: "quote failed" } }, { status: 500 });
+    }
+    return inner(input, init);
+  };
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.gpuTypes.value.length > 1);
+  failQuotes = true;
+  assert.equal(await store.poll(), false);
+  assert.match(store.error.value ?? "", /quote failed/);
+  assert.equal(store.unavailable.value.has("quotes"), false);
+});
+
+test("a quote that never answers doesn't hold back another quote's real error: the poll fails at once", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  let failQuotes = false;
+  let seen = 0;
+  const fetchFn = async (input: string, init: RequestInit) => {
+    if (failQuotes && /\/quote$/.test(new URL(input, "https://mock.invalid").pathname)) {
+      seen++;
+      if (seen === 1) return Response.json({ error: { code: "internal", message: "quote failed" } }, { status: 500 });
+      return new Promise<Response>(() => {}); // never answers
+    }
+    return inner(input, init);
+  };
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  failQuotes = true;
+  const outcome = await Promise.race([store.poll(), new Promise((r) => setTimeout(() => r("stuck"), 500))]);
+  assert.equal(outcome, false, "the poll ends (failed) without waiting for the hung quote");
+  assert.match(store.error.value ?? "", /quote failed/);
 });

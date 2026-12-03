@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ROUTES, buildPath, matchRoute, type EndpointName } from "./routes.ts";
+import { ROUTES, buildPath, matchRoute, type EndpointName, type Endpoints } from "./routes.ts";
 import { newId } from "./ids.ts";
 
 const NAMES = Object.keys(ROUTES) as EndpointName[];
@@ -108,6 +108,11 @@ test("access rules", () => {
   assert.equal(min("createProject"), "owner");
   assert.equal(min("getSpendCsv"), "assistant");
   assert.equal(min("startMachine"), "member");
+  // a user's own fleet and SSH keys (scope none: the caller's own); the pairing route is the agent's
+  for (const [n, method, path] of [["getMyFleet", "GET", "/v1/me/fleet"], ["putMyFleet", "PUT", "/v1/me/fleet"], ["getMySshKeys", "GET", "/v1/me/ssh-keys"], ["putMySshKeys", "PUT", "/v1/me/ssh-keys"]] as const) {
+    assert.deepEqual([ROUTES[n].method, ROUTES[n].path, ROUTES[n].access], [method, path, { auth: "session", scope: "none" }], n);
+  }
+  assert.deepEqual([ROUTES.agentPairing.method, ROUTES.agentPairing.path, ROUTES.agentPairing.access], ["POST", "/v1/agent/pairing", { auth: "agent" }]);
   // /me's reauth window is one organization's, chosen by orgId
   assert.match(ROUTES.getMe.note ?? "", /orgId .*chooses the organization recentAuthForMs is for/);
   assert.match(ROUTES.getMe.note ?? "", /without it, or for an organization the caller doesn't own, recentAuthForMs is null/);
@@ -132,4 +137,17 @@ test("the snapshot routes: a member's own areas, on the project", () => {
   assert.match(ROUTES.saveMachine.note ?? "", /an optional name/);
   assert.match(ROUTES.startMachine.note ?? "", /startDuringRestore/);
   assert.match(ROUTES.restartMachine.note ?? "", /startDuringRestore/);
+});
+
+test("the provision route: POST /v1/agent/provision, on the agent token", () => {
+  assert.equal(ROUTES.agentProvision.method, "POST");
+  assert.equal(ROUTES.agentProvision.path, "/v1/agent/provision");
+  assert.deepEqual(ROUTES.agentProvision.access, { auth: "agent" });
+  // the endpoint's own body type, not only AgentProvisionRequest, refuses a report with no handoff named (Codex #113:
+  // tsc -b fails if a widened body type makes this compile)
+  type Body = Endpoints["agentProvision"]["body"];
+  const ask: Body = { incarnation: 1, handoff: null, report: null };
+  // @ts-expect-error a report needs a numbered handoff
+  const bad: Body = { incarnation: 1, handoff: null, report: { outcome: "enrolled", remoteId: "rA_9" } };
+  assert.ok(ask && bad);
 });

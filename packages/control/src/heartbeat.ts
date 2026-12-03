@@ -12,7 +12,7 @@
 // through the provider (a container's revokes its boot token first).
 
 import { finalSaveReserveSeconds, isId, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
-import { deliverCommands } from "./commands.ts";
+import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
 import type { Stmt } from "./db.ts";
@@ -56,7 +56,13 @@ interface Report {
   saveError: string | null;
   snapshotId: string | null;
   dirtyBytes: number;
+  /** The agent's own last measured save rate, bytes a second, when it sent a usable one (else null: the floor). */
+  measuredBytesPerSecond: number | null;
 }
+
+/** A measured save rate control takes: a finite number from 1 B/s to 10 GB/s; anything else is ignored (the floor applies). */
+export const MEASURED_RATE_MAX = 10_000_000_000;
+const measured = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) && x >= 1 && x <= MEASURED_RATE_MAX ? x : null);
 
 /** The request in its exact shape, its times between `floorMs` and now (plus skew), else a 400. */
 function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, nowMs: number): Report {
@@ -73,7 +79,8 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   if (a.gpuUtilPct !== null && !int(a.gpuUtilPct, 0, 100)) throw BAD();
   if (a.gpuMemUsedMiB !== null && !int(a.gpuMemUsedMiB, 0, 4 * 1024 * 1024)) throw BAD();
   const s = b.save;
-  if (!exactKeys(s, "dirtyBytes,error,lastSavedAt,progress,snapshotId,state")) throw BAD();
+  // (measuredBytesPerSecond is optional: present or not, an unusable value is ignored, never a 400)
+  if (!exactKeys(s, "dirtyBytes,error,lastSavedAt,progress,snapshotId,state") && !exactKeys(s, "dirtyBytes,error,lastSavedAt,measuredBytesPerSecond,progress,snapshotId,state")) throw BAD();
   if (typeof s.state !== "string" || !(SAVE_STATES as readonly string[]).includes(s.state) || !int(s.dirtyBytes, 0, SAFE)) throw BAD();
   let bytesDone: number | null = null;
   let bytesTotal: number | null = null;
@@ -99,6 +106,7 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
     saveError: s.error as string | null,
     snapshotId: s.snapshotId as string | null,
     dirtyBytes: s.dirtyBytes,
+    measuredBytesPerSecond: measured(s.measuredBytesPerSecond),
   };
 }
 
@@ -118,6 +126,33 @@ async function enrolledAt(ctx: Ctx, mch: string, inc: number): Promise<{ at_ms: 
       [mch, inc],
     )
   )[0];
+}
+
+/**
+ * The final save's progress (0043), from a heartbeat at `nowMs`: only while the machine saves after a stop, before
+ * its effective deadline and not held, so a report after the deadline never extends or revives it. When it moved
+ * is control's clock, and only for a megabyte or more over the bytes last recorded, so bytes that go backwards or
+ * stand still never move it (SEC's (a) on the final-save ruling). A first report moves it only if it is already a
+ * megabyte or more; otherwise it starts at the stop, which never extends anything.
+ */
+export function saveProgressStmt(machineId: string, incarnation: number, bytesDone: number, nowMs: number): Stmt {
+  return {
+    // (moved: a megabyte over the baseline, within a minute of it (a minute exactly counts); else, a minute or more
+    // after it, a new baseline. SET reads the row as it was)
+    sql: `INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms)
+          SELECT m.id, m.incarnation, ?, CASE WHEN ? >= ${SAVE_MOVED_MIN_BYTES} THEN ? ELSE s.at_ms END, ?
+          FROM machines m ${DEADLINE_JOINS}
+          WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? < ${EFFECTIVE_DEADLINE_SQL}
+            AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation)
+          ON CONFLICT (machine_id, incarnation) DO UPDATE SET
+            moved_ms = CASE WHEN excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS}
+              THEN MAX(save_progress.moved_ms, ?) ELSE save_progress.moved_ms END,
+            bytes_done = MAX(save_progress.bytes_done, excluded.bytes_done),
+            window_ms = MAX(save_progress.window_ms, ?)
+            WHERE (excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS})
+              OR ? - save_progress.window_ms >= ${SAVE_MOVED_WINDOW_MS}`,
+    params: [bytesDone, bytesDone, nowMs, nowMs, machineId, incarnation, nowMs, nowMs, nowMs, nowMs, nowMs, nowMs],
+  };
 }
 
 export const HEARTBEAT_HANDLERS: Handlers = {
@@ -147,9 +182,12 @@ export const HEARTBEAT_HANDLERS: Handlers = {
           r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes],
       },
       {
-        sql: `UPDATE machines SET save_estimate_seconds = ? WHERE id = ? AND incarnation = ? AND changes() = 1`,
-        params: [finalSaveReserveSeconds(r.dirtyBytes), c.mch, c.inc],
+        // (only while running: once saving before a stop, the estimate, and so the final-save deadline, is fixed)
+        sql: `UPDATE machines SET save_estimate_seconds = ? WHERE id = ? AND incarnation = ? AND state = 'running' AND changes() = 1`,
+        // (the agent's own measured rate, when usable, only lowers the assumed rate below the floor: within the hour)
+        params: [finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined), c.mch, c.inc],
       },
+      saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now),
       {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,
         params: [now + HEARTBEAT_LOST_MS, c.mch, c.inc, now + HEARTBEAT_LOST_MS],

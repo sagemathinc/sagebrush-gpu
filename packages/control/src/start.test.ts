@@ -14,6 +14,7 @@ import { closeAccrual, openAccrual } from "./ledger.ts";
 import { MIGRATIONS_DIR } from "./testing/sqlite.ts";
 import { SCHEDULED_JOBS, staleStarts } from "./jobs.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
+import { recordContainerIntent } from "./container.ts";
 import {
   exactUnspent,
   money,
@@ -193,7 +194,7 @@ test("refusals: who (H2) and when: the user's own active member only; the projec
   await addMember(w, "byok@example.com", "member", { projectId: bp, allocation: 0 });
   await signIn(w, "byok@example.com");
   const u = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = 'byok@example.com'`))[0]!.id;
-  refused(await admitStart(w.db, w.clock.t, req(u, { projectId: bp })), "byokNotYetAvailable");
+  refused(await admitStart(w.db, w.clock.t, req(u, { projectId: bp })), "credentialUnusable", "a byok organization with no key: never ours");
   assert.equal((await machines()).length, 0);
 });
 
@@ -1136,4 +1137,77 @@ test("Codex HOLD 1 (r5): admission checks the offer against the policy as it is 
   }
   await policy(ROOMY);
   assert.equal((await admitStart(w.db, w.clock.t, req(m.userId))).ok, true);
+});
+
+// ---------------------------------------------------------------- byok (BYOK row 4)
+
+/** A byok world: its organization's RunPod key checked ('ok'), roomy caps, and a member with `amount`. */
+async function byokWorld(amount = 100_000_000) {
+  w = await world({ byok: true });
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify(ROOMY), w.projectId)]);
+  return { ...(await member(amount)), key: w.credential! };
+}
+const keyStatus = (id: string, status: string) => w.db.batch([stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE id = ?`, status, T0, id)]);
+
+test("byok: a start on the organization's own checked key for the offer's provider, at margin 0; its intent pins that key", async () => {
+  const m = await byokWorld();
+  const a = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.equal(a.ok, true, JSON.stringify(a));
+  if (!a.ok || a.credentialKind !== "org") return assert.fail("an organization's key");
+  assert.deepEqual([a.credentialKind, a.accountKind, a.credential, a.rate.marginBps], ["org", "org", { id: m.key.id, version: 1 }, 0]);
+  // (the launch intent records it, as admitted)
+  await recordContainerIntent(w.db, {
+    machineId: a.machineId, incarnation: 1, agentSha256: "a".repeat(64), credentialKind: "org", credential: a.credential,
+    rate: a.rate, createdMs: w.clock.t, tokenSha256: "b".repeat(64),
+  });
+  const l = (await w.db.all<Record<string, unknown>>(`SELECT credential_kind, account_kind, account_org_id, credential_id, credential_version FROM launches WHERE machine_id = ?`, [a.machineId]))[0];
+  assert.deepEqual({ ...l }, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId, credential_id: m.key.id, credential_version: 1 });
+  // (a replaced key: the next start takes the new version)
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2, nonce = ? WHERE id = ?`, "B".repeat(16), m.key.id)]);
+  const b = await admitStart(w.db, w.clock.t, req(m.userId));
+  if (!b.ok || b.credentialKind !== "org") return assert.fail("the new version");
+  assert.equal(b.credential.version, 2);
+  await recordContainerIntent(w.db, {
+    machineId: b.machineId, incarnation: 1, agentSha256: "a".repeat(64), credentialKind: "org", credential: b.credential,
+    rate: b.rate, createdMs: w.clock.t, tokenSha256: "c".repeat(64),
+  });
+  assert.deepEqual((await w.db.all<{ v: number }>(`SELECT credential_version AS v FROM launches WHERE machine_id = ?`, [b.machineId])).map((r) => r.v), [2], "the intent pins the version admitted");
+});
+
+test("byok: no checked key for the offer's provider is credentialUnusable, nothing written; never ours", async () => {
+  const m = await byokWorld();
+  // (another provider's offer: the organization's key is RunPod's only)
+  refused(await admitStart(w.db, w.clock.t, req(m.userId, { listed: { offer: offer({ provider: "shadeform" }), listedAtMs: w.clock.t } })), "credentialUnusable", "another provider");
+  for (const status of ["rejected", "revoked", "error"]) {
+    await keyStatus(m.key.id, status);
+    refused(await admitStart(w.db, w.clock.t, req(m.userId)), "credentialUnusable", status);
+  }
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'unchecked', last_checked_ms = NULL WHERE id = ?`, m.key.id)]);
+  refused(await admitStart(w.db, w.clock.t, req(m.userId)), "credentialUnusable", "unchecked");
+  assert.equal((await machines()).length, 0);
+  assert.deepEqual((await w.db.all<{ v: number }>(`SELECT DISTINCT start_version AS v FROM allocations`)).map((x) => x.v), [0]);
+  // (a paused key is refused as such before the money: not allocationTooLow, though the allocation is empty too)
+  await keyStatus(m.key.id, "revoked");
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 0 WHERE holder_id = ?`, m.memberId)]);
+  refused(await admitStart(w.db, w.clock.t, req(m.userId)), "credentialUnusable", "paused, before the money");
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 100000000 WHERE holder_id = ?`, m.memberId)]);
+  // (checked again: it starts)
+  await keyStatus(m.key.id, "ok");
+  assert.equal((await admitStart(w.db, w.clock.t, req(m.userId))).ok, true);
+});
+
+test("byok: the key paused, replaced or removed between the read and the write: credentialUnusable or the new version, nothing written on the old", async () => {
+  for (const [why, change, want] of [
+    ["paused", (id: string) => keyStatus(id, "revoked"), "credentialUnusable"],
+    ["replaced", (id: string) => w.db.batch([stmt(`UPDATE provider_credentials SET version = 2, nonce = ? WHERE id = ?`, "C".repeat(16), id)]), "credentialUnusable"],
+  ] as const) {
+    const m = await byokWorld();
+    const a = await admitStart(midway(() => change(m.key.id)), w.clock.t, req(m.userId));
+    refused(a, want, why);
+    assert.equal((await machines()).length, 0, why);
+    // (the retry decides on what is current)
+    const again = await admitStart(w.db, w.clock.t, req(m.userId));
+    assert.equal(again.ok, why === "replaced", why);
+    if (again.ok && again.credentialKind === "org") assert.equal(again.credential.version, 2);
+  }
 });

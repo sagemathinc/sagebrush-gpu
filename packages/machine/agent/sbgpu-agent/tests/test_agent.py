@@ -5,10 +5,13 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import tempfile
+import time
 import unittest
+from unittest import mock
 
-from sbgpu_agent import eradication, main
+from sbgpu_agent import eradication, main, owned
 from sbgpu_agent.control import Control, ControlError
 
 TOKEN = "A" * 20 + "b-_" + "9" * 20
@@ -303,8 +306,124 @@ class StartTest(unittest.TestCase):
         async def no_sleep(s):
             await asyncio.sleep(0.01)
         kw.setdefault("stop_everything", lambda: self.stops.append(1) or [])
+        kw.setdefault("lifecycle", None)  # (no real user or daemon in tests; the life cycle has rows of its own)
         return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                           sleep=self.sleeps.append, cwd=self.fs.root, relay_sleep=no_sleep, **kw)
+
+    def test_container_start_hands_the_member_life_cycle_control_and_the_enroll_answer(self):
+        self.fs.boot()
+        made = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                made.append((control.token, enrolled["incarnation"], enrolled.get("fleet")))
+                self.settled = __import__("threading").Event()
+
+            def start(self):
+                made.append("start")
+                self.settled.set()
+
+            def stop(self, drained=True):
+                self.settled.wait(5)  # (as Lifecycle.stop: a start in progress settles first)
+                made.append("stop")
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})] * 3})
+        self.assertEqual(self.start(control, max_beats=3, lifecycle=Life), 0)
+        self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"], ENROLLED.get("fleet")))
+        self.assertEqual(made[-1], "stop")
+        self.assertIn("start", made)
+
+    def service_life(self, script, made):
+        class Life:
+            def __init__(self, control, enrolled):
+                self.daemon = None
+
+            def start(self):
+                self.daemon = owned.Popen(["sh", "-c", script], start_new_session=True)
+
+            def stop(self, drained=True):
+                if self.daemon.poll() is None:
+                    os.killpg(self.daemon.pid, 9)  # (this test's own child's group)
+                made.append(self.daemon.wait(5))
+        return Life
+
+    def serve_with(self, script, beats):
+        self.fs.boot()
+        made = []
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})] * 2})
+        code = main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                          sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep,
+                          max_beats=beats, stop_everything=lambda: [], lifecycle=self.service_life(script, made))
+        return code, made
+
+    async def no_sleep(self, s):
+        await asyncio.sleep(0.01)
+
+    def test_the_member_service_ending_on_its_own_ends_the_machine(self):
+        # (Codex on #221 at 7abc99f, F1: the agent host exiting after its start went unnoticed and the machine served on)
+        t0 = time.monotonic()
+        code, made = self.serve_with("sleep 0.3; exit 17", beats=1000)
+        self.assertEqual(code, main.EXIT_REFUSED)
+        self.assertLess(time.monotonic() - t0, 10)  # (long before the heartbeats would have ended)
+        self.assertEqual(made, [17])  # (the watcher never reaped it: its stop still read its own exit code)
+
+    def test_a_member_service_still_running_is_ended_by_the_stop(self):
+        code, made = self.serve_with("sleep 30", beats=3)
+        self.assertEqual(code, 0)
+        self.assertEqual(made, [-9])
+
+    def test_the_watch_never_reaps_the_service(self):
+        p = owned.Popen(["sh", "-c", "exit 5"])
+        asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))
+        self.assertEqual(p.wait(5), 5)
+        asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))  # (reaped already: it has ended)
+
+    def test_sigterm_closes_the_member_gate_at_the_signal_itself(self):
+        # (Codex round 5 on #221 at 64d4847, 1: a pairing that ends while the relay and heartbeats wind down after a
+        # SIGTERM must find the gate closed already, so no host starts)
+        import threading
+        from sbgpu_agent import provision as prov
+        self.fs.boot()
+        gate, seen, handlers = prov.MemberGate(), {}, {}
+
+        def capture(loop, sig, cb, *a):
+            handlers[sig] = (loop, cb)
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.gate = gate
+
+            def start(self):
+                loop, cb = handlers[signal.SIGTERM]
+                done = threading.Event()
+
+                def term():
+                    cb()
+                    seen["closing"] = gate.closing  # (in the same callback: nothing else of the stop has run yet)
+                    done.set()
+                loop.call_soon_threadsafe(term)
+                done.wait(5)
+
+            def stop(self, drained=True):
+                pass
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})] * 2})
+        probe = asyncio.new_event_loop()
+        loop_class = type(probe)
+        probe.close()  # (only its class is wanted: an unclosed loop warns later, inside another test)
+        with mock.patch.object(loop_class, "add_signal_handler", capture):
+            main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                       sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1000,
+                       stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(seen, {"closing": True})
+
+    def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
+        # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)
+        self.fs.boot(mode="vm")
+        made = []
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        self.start(control, max_beats=1, lifecycle=lambda c, e: made.append(1))
+        self.assertEqual(made, [])
+        self.assertEqual([c[0] for c in control.calls][:1], ["/v1/agent/enroll"])  # (it did get as far as the start)
 
     def test_enroll_then_heartbeats(self):
         self.fs.boot()
@@ -337,6 +456,18 @@ class StartTest(unittest.TestCase):
         self.fs.boot()
         self.fs.write("/etc/rp_environment", b"")
         self.assertEqual(self.start(FakeControl({})), 3)
+
+    def test_not_ready_enroll_is_retried(self):
+        # (#165: 503 notReady while the provider doesn't show the pod running yet; the same boot token, 5-6 s later)
+        self.fs.boot()
+        control = FakeControl({"/v1/agent/enroll": [(503, {"error": {"code": "notReady"}}), (200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        waits = []
+        self.assertEqual(self.start(control, max_beats=1, enroll_sleep=waits.append), 0)
+        self.assertEqual([c[0] for c in control.calls], ["/v1/agent/enroll"] * 2 + ["/v1/agent/heartbeat"])
+        self.assertEqual(control.calls[0][2], control.calls[1][2])
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(5 <= waits[0] < 6, waits)
 
     def test_refused_enroll_stops(self):
         self.fs.boot()
@@ -379,6 +510,18 @@ class StartTest(unittest.TestCase):
         control = FakeControl({"/v1/agent/enroll": [(403, {})]})
         self.start(control)
         self.assertIsNone(control.calls[0][2]["providerMachineId"])
+
+    def test_pid_1_reaps_orphans_after_each_heartbeat(self):
+        # (Codex auto-review on #205 at 00a56b2, finding 3: as PID 1 the heartbeat loop calls owned.reap(), and only
+        # as PID 1)
+        for pid, expected in ((1, 2), (4242, 0)):
+            reaps = []
+            control = Control("https://control.example.com", FakeControl({"/v1/agent/heartbeat": [(200, {"commands": []})]}))
+            control.token = "agent-tok-1"
+            agent = main.Agent(control, ENROLLED, sleep=lambda s: None)
+            with mock.patch.object(main.os, "getpid", lambda: pid), mock.patch.object(main.owned, "reap", lambda: reaps.append(1)):
+                agent.run(max_beats=2)
+            self.assertEqual(len(reaps), expected, pid)
 
     def test_heartbeat_refused_stops(self):
         self.fs.boot()

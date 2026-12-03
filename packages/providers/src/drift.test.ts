@@ -51,6 +51,7 @@ test("expectedSpec takes everything from the launch spec and the adapter", () =>
     image: "runpod/pytorch:x",
     diskGb: 40,
     envNames: ["SBGPU_BOOT_TOKEN"],
+    exposedPorts: [],
     command: ["/bin/sh", "-c", "script"],
     maxProviderCostPerHour: 700_000,
   });
@@ -234,4 +235,16 @@ test("commandShape compares a provider's command fields with the launcher, witho
   assert.equal(commandShape({ entrypoint: [...launcher, "extra"], cmd: [] }, launcher).entrypointMatches, false);
   assert.equal(commandShape({ entrypoint: launcher.slice(0, 2), cmd: [] }, launcher).entrypointMatches, false);
   for (const s of [same, altered, odd, withArgs]) assert.ok(!JSON.stringify(s).includes("MARKER"));
+});
+
+test("an adapter's exposed ports are held exactly, in any order: one more, one fewer or one changed is drift", () => {
+  const withPorts: AdapterInfo = { ...info, exposedPorts: ["7780/http", "22/tcp"] };
+  const e = expectedSpec(spec, withPorts, "pod1");
+  assert.deepEqual(e.exposedPorts, ["7780/http", "22/tcp"]);
+  assert.deepEqual(specDrift(e, { ...clean, exposedPorts: ["22/tcp", "7780/http"] }), [], "any order");
+  for (const ports of [[], ["22/tcp"], ["7780/http", "22/tcp", "8888/http"], ["7780/http", "2222/tcp"], ["<unreadable>"]]) {
+    assert.deepEqual(specDrift(e, { ...clean, exposedPorts: ports }).map((d) => d.field), ["exposedPorts"], JSON.stringify(ports));
+  }
+  // (an adapter without ports expects none, as before)
+  assert.deepEqual(expectedSpec(spec, info, "pod1").exposedPorts, []);
 });

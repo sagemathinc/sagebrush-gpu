@@ -172,7 +172,7 @@ test("heartbeat: the report is kept per incarnation, upserted, with the save est
     [r.incarnation, r.last_ms, r.uptime_s, r.gpu_util_pct, r.gpu_mem_used_mib, r.save_state, r.save_bytes_done, r.save_bytes_total, r.dirty_bytes, r.idle_since_ms],
     [1, w.clock.t, 90, 100, 4 * 1024 * 1024, "saving", 5, 10, 20_000_000, w.clock.t + 30_000],
   );
-  assert.equal((await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [l.machineId]))[0]!.s, 61);
+  assert.equal((await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [l.machineId]))[0]!.s, 62); // (60 s plus 20 MB at the 10 MB/s floor)
   w.clock.t += 30_000;
   assert.equal((await beat(l.token)).status, 200);
   const r2 = await hbRow(l.machineId);

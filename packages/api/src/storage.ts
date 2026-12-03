@@ -2,49 +2,62 @@
 // the control side): the credentials an agent gets to save and restore its member's home, and the only
 // keys anything builds in the bucket.
 //
-// - One bucket per environment. A member's data is under their own prefix, p/<project>/m/<member>/,
-//   with no team in it (S6: a team move would strand the data; the team stays in control's metadata).
+// - One bucket per environment. A machine's saved work is under its own prefix,
+//   p/<project>/m/<member>/<machine>/, with no team in it (S6: a team move would strand the data; the team
+//   stays in control's metadata). One machine, one repo, one writer (Dec 2 ruling): a member's two
+//   machines have separate homes and repos, and a machine runs on at most one pod at a time.
 // - An agent asks for credentials on POST /v1/agent/storage-credentials, for one purpose, at its
 //   machine's incarnation. Control mints them only after checking the machine's state for that
 //   purpose (S4, P4), scoped to that member's prefix, and never for another purpose: a final save's
 //   credentials aren't a periodic save's.
-// - No purpose can delete (SEC's recommendation): deletion is control's alone, through retention, with
-//   its own credential (S3). A restore can't write either (P1): a machine still restoring has no reason
-//   to move HEAD before the member's session opens.
+// - A restore reads and lists, and can't write (P1). A save and a final save also write, and never delete (the
+//   G3b ruling, Dec 3). Forget (delete) is its own purpose, which control refuses to mint until there's a prune
+//   design; storage grows until then. The missing delete bounds only object removal, not what a pod can destroy:
+//   a put overwrites (R2 keeps no versions), and the bucket lock stops overwrites only for its retention (7 days).
+//   Once a repository is older than the bucket lock's retention, a pod holding a save credential can overwrite
+//   keys/ or config and make ALL of its backups unreadable (every snapshot is encrypted under the key in keys/).
+//   That is accepted for the pilot (the F1 ruling, Dec 3: the pod is the user's own; nothing is cross-user).
+//   The follow-up that restores "backups younger than the lock survive" is the escrow of keys/ and config where
+//   no pod credential reaches (sagebrush-gpu#241).
+// - Scoped to the backup engine's (rustic's) layout under the machine's prefix: data/ (packs), index/,
+//   snapshots/, keys/ and the config object, nothing else (storageLayout); rustic takes no locks.
 // - Credentials live 15 minutes and are refreshed before each PUT; a final save's live as long as the
 //   final-save reserve, at most an hour. With no per-credential revocation, the TTL is the bound (S4).
 
-import { isId, type MemberId, type ProjectId, type SnapshotId } from "./ids.ts";
+import { isId, type MachineId, type MemberId, type ProjectId, type SnapshotId } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
 
-export const STORAGE_PURPOSES = Object.freeze(["restore", "save", "final"] as const);
+export const STORAGE_PURPOSES = Object.freeze(["restore", "save", "final", "forget"] as const);
 export type StoragePurpose = (typeof STORAGE_PURPOSES)[number];
 
-/** What a credential allows, by S3 operation: never delete. */
-export const STORAGE_ACTIONS = Object.freeze(["get", "head", "list", "put"] as const);
+/** What a credential allows, by S3 operation. */
+export const STORAGE_ACTIONS = Object.freeze(["get", "head", "list", "put", "delete"] as const);
 export type StorageAction = (typeof STORAGE_ACTIONS)[number];
 
 /**
- * Each purpose's actions: a restore reads only, and only by key (P1: it follows HEAD to its manifest and
- * blobs, and never lists); a save and a final save also list and write.
+ * Each purpose's actions (the backup engine's S3 operations): a restore reads and lists (config, keys,
+ * index, snapshots, ranged packs); a save and a final save also write, never delete (the G3b ruling); a
+ * forget lists, reads and deletes (old snapshots, repacked packs and index), and isn't minted yet.
  */
 export const STORAGE_PURPOSE_ACTIONS: Readonly<Record<StoragePurpose, readonly StorageAction[]>> = Object.freeze({
-  restore: Object.freeze(["get", "head"] as const),
+  restore: Object.freeze(["get", "head", "list"] as const),
   save: Object.freeze(["get", "head", "list", "put"] as const),
   final: Object.freeze(["get", "head", "list", "put"] as const),
+  forget: Object.freeze(["get", "list", "delete"] as const),
 });
 
 /**
  * The machine states each purpose is minted in, at the asking incarnation (S4), within what the agent
  * token itself admits (starting, running or saving, with the launch enrolled; tokens.ts): a restore while
  * running, before the member's session opens; a periodic save only while running; a final save only while
- * saving, the final save before a stop. Anything else is refused: a stopping machine (its launch is
- * already marked to end), an ended or revoked one.
+ * saving, the final save before a stop; a forget in none (not minted until there's a prune design). Anything
+ * else is refused: a stopping machine (its launch is already marked to end), an ended or revoked one.
  */
 export const STORAGE_PURPOSE_STATES: Readonly<Record<StoragePurpose, readonly ("running" | "saving")[]>> = Object.freeze({
   restore: Object.freeze(["running"] as const),
   save: Object.freeze(["running"] as const),
   final: Object.freeze(["saving"] as const),
+  forget: Object.freeze([] as const),
 });
 
 /** A restore's or a periodic save's credential lifetime. */
@@ -104,20 +117,30 @@ export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageC
 
 // ---------------------------------------------------------------- keys (S3, S5, S6)
 
-const PREFIX = /^p\/prj_[0-9a-z]{20}\/m\/mbr_[0-9a-z]{20}\/$/;
+const PREFIX = /^p\/prj_[0-9a-z]{20}\/m\/mbr_[0-9a-z]{20}\/mch_[0-9a-z]{20}\/$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 
-/** A member's prefix: p/<project>/m/<member>/, always ending in "/" (so no member's is another's prefix). */
-export function storagePrefix(projectId: ProjectId, memberId: MemberId): string {
-  if (!isId("project", projectId) || !isId("member", memberId)) throw new RangeError("a storage prefix needs a project id and a member id");
-  return `p/${projectId}/m/${memberId}/`;
+/** A machine's prefix: p/<project>/m/<member>/<machine>/, always ending in "/" (so no machine's is another's prefix). */
+export function storagePrefix(projectId: ProjectId, memberId: MemberId, machineId: MachineId): string {
+  if (!isId("project", projectId) || !isId("member", memberId) || !isId("machine", machineId)) throw new RangeError("a storage prefix needs a project id, a member id and a machine id");
+  return `p/${projectId}/m/${memberId}/${machineId}/`;
+}
+
+/** The backup engine's (rustic's) repository layout under a machine's prefix: what a credential is scoped to. */
+export const STORAGE_LAYOUT_DIRS = Object.freeze(["data/", "index/", "snapshots/", "keys/"] as const);
+export const STORAGE_LAYOUT_OBJECTS = Object.freeze(["config"] as const);
+
+/** A credential's paths for a machine's prefix: rustic's directories and its config object, nothing else under it. */
+export function storageLayout(prefix: string): { prefixPaths: string[]; objectPaths: string[] } {
+  if (!isStoragePrefix(prefix)) throw new RangeError("a storage layout needs a machine's prefix");
+  return { prefixPaths: STORAGE_LAYOUT_DIRS.map((d) => prefix + d), objectPaths: STORAGE_LAYOUT_OBJECTS.map((o) => prefix + o) };
 }
 
 /** Whether `x` is a member's prefix exactly as storagePrefix makes one. */
 export function isStoragePrefix(x: unknown): x is string {
   if (typeof x !== "string" || !PREFIX.test(x)) return false;
-  const [, project, , member] = x.split("/");
-  return isId("project", project) && isId("member", member);
+  const [, project, , member, machine] = x.split("/");
+  return isId("project", project) && isId("member", member) && isId("machine", machine);
 }
 
 function under(prefix: string): string {

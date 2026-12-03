@@ -5,7 +5,7 @@
   fields are added by hand in the shape of RunPod's OpenAPI spec (`include=AVAILABILITY`); the
   stock levels are made up for the tests.
 - `pod-running.json`: the Pod example from RunPod's OpenAPI spec (v2), changed to the shape our
-  launch requests (name, entrypoint, no ports, no volume, only the boot token in env, L4 in
+  launch requests (name, entrypoint, the agent host's 7780/http and 22/tcp (with RunPod's direct mapping of 22), no volume, only the boot token in env, L4 in
   EU-SE-1). The token value is a placeholder.
 - `error-no-capacity.json`: a real create-pod refusal body, recorded Nov 16 2026, verbatim.
 

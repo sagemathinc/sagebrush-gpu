@@ -1,0 +1,868 @@
+"""The agent host's start (host.py): the machine id, host.json, the pairing and its deadline, the host's run.  Real
+children of the test process only, as the test's own user (no user switch): a stand-in for sagebrush-agent."""
+
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from sbgpu_agent import host, owned  # noqa: E402
+from sbgpu_agent import provision as prov  # noqa: E402
+from sbgpu_agent.control import Control  # noqa: E402
+
+NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
+
+# (the stand-in: `host --user pair --no-tty --fleet <fp> --service <origin>` behaves by the fleet fingerprint;
+#  `host --user run` by the file run-mode in its HOME, its status lines on stderr as the pinned host's)
+STAND_IN = textwrap.dedent('''\
+    #!%s
+    import os, sys, time
+    a = sys.argv[1:]
+    if a[:3] == ["host", "--user", "run"]:
+        mode = open(os.environ["HOME"] + "/run-mode").read()
+        say = lambda s: print(s, file=sys.stderr, flush=True)
+        if mode == "up":
+            say('{"v":1,"warning":"audit_unanchored"}'); say("not json"); say('{"v":2,"state":"PAIRED"}')
+            say('{"v":1,"state":"PAIRED","serving":true}'); time.sleep(30); sys.exit(0)
+        if mode == "failed":
+            say('{"v":1,"failed":"error"}'); time.sleep(30); sys.exit(17)
+        if mode == "refused":
+            say('{"v":1,"refused":"identity_broken"}'); sys.exit(3)
+        if mode == "noise-then-refused":  # (lines that aren't a state come first: none of them is a start)
+            say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
+        if mode == "exits":
+            sys.exit(17)
+        if mode == "long-then-state":  # (one line: 4,097 x's, then a state record as its tail)
+            say("x" * 4097 + '{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
+        if mode == "at-limit-then-state":  # (a line of exactly 4,096 bytes, then a state record on its own line)
+            say("x" * 4096); say('{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
+        if mode == "failed-with-grandchild":  # (a grandchild in its group, then a failure: the start kills the group)
+            g = os.fork()
+            if g == 0:
+                time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/run-grandchild", "w") as f:
+                f.write(str(g))
+            say('{"v":1,"failed":"error"}'); time.sleep(60); sys.exit(17)
+        if mode == "up-then-long":  # (up; then a line past the limit whose tail looks like a record)
+            say('{"v":1,"state":"PAIRED","serving":true}'); time.sleep(0.2); say("x" * 5000 + '{"v":1,"fake":true}')
+            time.sleep(30); sys.exit(0)
+        if mode == "up-then-exits":  # (says its state, then exits at once)
+            say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
+        time.sleep(30); sys.exit(0)  # (silent: never says its state)
+    fp = a[a.index("--fleet") + 1]
+    code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
+    if fp == "paired":
+        print(code, flush=True); print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "paired-v-true":  # (malformed: v must be the integer 1)
+        print('{"v":true,"paired":true}', flush=True); sys.exit(0)
+    if fp == "paired-one":  # (malformed: paired must be true itself)
+        print('{"v":1,"paired":1}', flush=True); sys.exit(0)
+    if fp == "two-codes":  # (two code lines in one write, then it stays)
+        sys.stdout.write(code + "\\n" + code + "\\n"); sys.stdout.flush(); time.sleep(60); sys.exit(0)
+    if fp == "closes-then-ends":  # (closes its output at once, then ends on its own a little later)
+        os.close(1); time.sleep(0.2); sys.exit(0)
+    if fp == "code-then-ends":  # (a code, then it ends on its own a little later)
+        print(code, flush=True); time.sleep(0.6); sys.exit(0)
+    if fp == "escapes-holding-output":  # (a descendant leaves the group (setsid) and keeps its output open)
+        g = os.fork()
+        if g == 0:
+            os.setsid(); time.sleep(60); os._exit(0)
+        with open(os.environ["HOME"] + "/escaped", "w") as f:
+            f.write(str(g))
+        print(code, flush=True); time.sleep(60); sys.exit(0)
+    if fp == "paired-then-closes":  # (paired, then it closes its output and ends a little later, with 0)
+        print('{"v":1,"paired":true}', flush=True); os.close(1); time.sleep(0.6); sys.exit(0)
+    if fp == "code-then-closes":  # (a code, then it closes its output and stays)
+        print(code, flush=True); os.close(1); time.sleep(60); sys.exit(0)
+    if fp == "already":
+        print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "fails":
+        print(code, flush=True); sys.exit(4)
+    if fp == "paired-then-fails":
+        print('{"v":1,"paired":true}', flush=True); sys.exit(1)
+    if fp == "hangs":
+        print(code, flush=True)
+        g = os.fork()
+        if g:
+            with open(os.environ["HOME"] + "/grandchild", "w") as f:
+                f.write(str(g))
+        if g == 0:
+            time.sleep(60); os._exit(0)  # (a grandchild in the same group: the deadline kills it too)
+        time.sleep(60); sys.exit(0)
+    if fp == "long-line":
+        sys.stdout.write("x" * 10000); sys.stdout.flush(); time.sleep(60)
+    if fp == "long-complete":  # (a whole line, newline and all, past the limit)
+        print('{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq","expires_ms":%%d},"pad":"%%s"}'
+              %% (%d, "x" * 5000), flush=True)
+        print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "bad-lines":
+        print("not json"); print('{"v":2,"pairing":{"code":"ABCD-EF12","host_fingerprint":"x","expires_ms":%d}}')
+        print('{"v":1,"pairing":{"code":"abcd-ef12","host_fingerprint":"x","expires_ms":%d}}')
+        print('{"v":2,"paired":true}'); sys.exit(0)
+    sys.exit(9)
+''' % (sys.executable, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000))
+
+
+def fake_run(record, value=None):
+    """A stand-in for host.run: the start, under the launcher's guard, is `record(member)`."""
+    def do_run(m, guard):
+        with guard():
+            record(m)
+        return value
+    return do_run
+
+
+def member(home):
+    return prov.Member(prov.MEMBER_NAME, os.getuid(), os.getgid(), home)
+
+
+class PairTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.reports, self.motds = [], []
+
+    def pair(self, fp, deadline_s=20):
+        def report(code=None, fpr=None, expires=None, paired=False):
+            self.reports.append(("paired",) if paired else (code, fpr, expires))
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=self.motds.append,
+                         agent=self.agent)
+
+    def test_a_code_relayed_then_paired(self):
+        self.assertTrue(self.pair("paired"))
+        self.assertEqual(self.reports, [("ABCD-EF12", "aadq-4fi4-emvd-cob7-izgv", host.iso_ms(NOW_MS + 10 * 60_000)),
+                                        ("paired",)])
+        self.assertEqual(self.motds, ["aadq-4fi4-emvd-cob7-izgv"])
+
+    def test_an_already_paired_host_reports_paired_with_no_code(self):
+        # (pair --no-tty runs at every start; a host paired before answers paired at once)
+        self.assertTrue(self.pair("already"))
+        self.assertEqual(self.reports, [("paired",)])
+
+    def test_a_command_that_fails_is_not_paired(self):
+        self.assertFalse(self.pair("fails"))
+        self.assertEqual([r[0] for r in self.reports], ["ABCD-EF12"])  # (the code went out; no paired)
+        self.assertFalse(self.pair("paired-then-fails"))  # (a paired line but a failing exit: not paired)
+        self.assertNotIn(("paired",), self.reports)
+
+    def test_the_deadline_kills_the_whole_group(self):
+        # (the fleet2/@sagebrush rule: read until exit, bounded; at the deadline the command's group is killed)
+        t0 = time.monotonic()
+        before = set(owned.OWNED)
+        self.assertFalse(self.pair("hangs", deadline_s=1.5))
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual([r[0] for r in self.reports], ["ABCD-EF12"])  # (the code was relayed before the deadline)
+        self.assertEqual(set(owned.OWNED) - before, set())
+        with open(os.path.join(self.tmp, "grandchild")) as f:
+            grandchild = int(f.read())
+        for _ in range(100):  # (the grandchild is the test process's orphan now; a zombie or gone means it ended)
+            try:
+                with open("/proc/%d/stat" % grandchild, "rb") as f:
+                    st = f.read()
+            except OSError:
+                break
+            if st[st.rfind(b")") + 2:].split()[0] == b"Z":
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, 9)
+            self.fail("the deadline left the command's grandchild running")
+
+    def test_a_line_past_the_limit_ends_the_read(self):
+        t0 = time.monotonic()
+        self.assertFalse(self.pair("long-line"))
+        self.assertLess(time.monotonic() - t0, 10)
+
+    def test_a_whole_line_past_the_limit_ends_the_read(self):
+        # (Codex on #221 at 7abc99f, F3: a newline-terminated 5000-byte line was parsed, relayed and paired)
+        self.assertFalse(self.pair("long-complete"))
+        self.assertEqual(self.reports, [])
+
+    def test_malformed_lines_are_neither_relayed_nor_paired(self):
+        self.assertFalse(self.pair("bad-lines"))
+        self.assertEqual(self.reports, [])
+
+    def test_a_missing_command_is_not_paired(self):
+        self.agent = os.path.join(self.tmp, "nonexistent")
+        self.assertFalse(self.pair("paired"))
+
+
+class LinesTest(unittest.TestCase):
+    def test_the_code_line_is_checked_and_its_expiry_held_to_an_hour(self):
+        line = lambda **p: json.dumps({"v": 1, "pairing": dict({"code": "ABCD-EF12", "host_fingerprint": "aadq-4fi4",
+                                                                 "expires_ms": NOW_MS + 600_000}, **p)})
+        self.assertEqual(host.pairing_line(line(), NOW_MS), ("ABCD-EF12", "aadq-4fi4", host.iso_ms(NOW_MS + 600_000)))
+        # (a later expiry is held to an hour from now: @sbgpu/api PAIRING_TTL_MAX_MS)
+        self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 10 * 3600_000), NOW_MS)[2],
+                         host.iso_ms(NOW_MS + 3600_000))
+        for bad in (dict(code="abcd-ef12"), dict(code="ABCDEF12"), dict(code="ABCD-EF12\n"), dict(host_fingerprint="a b"),
+                    dict(host_fingerprint="x" * 129), dict(host_fingerprint=""), dict(expires_ms=NOW_MS),
+                    dict(expires_ms=float(NOW_MS + 1)), dict(expires_ms=True)):
+            self.assertIsNone(host.pairing_line(line(**bad), NOW_MS), bad)
+        for bad in ("", "{}", "[]", '{"v":2,"pairing":{}}', "nope"):
+            self.assertIsNone(host.pairing_line(bad, NOW_MS))
+        self.assertTrue(host.is_paired_line('{"v":1,"paired":true}'))
+        for bad in ('{"v":1,"paired":false}', '{"v":1,"paired":true,"x":1}', '{"v":2,"paired":true}', "paired"):
+            self.assertFalse(host.is_paired_line(bad))
+
+    def test_iso_ms_is_javascripts_toisostring(self):
+        self.assertEqual(host.iso_ms(0), "1970-01-01T00:00:00.000Z")
+        self.assertEqual(host.iso_ms(1_796_000_000_123), "2026-11-30T00:53:20.123Z")
+
+
+class FilesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_host_json_is_fresh_and_the_members_alone(self):
+        state = os.path.join(self.tmp, "state", "sagebrush")
+        chowned = []
+        with mock.patch.object(host.os, "chown", lambda p, u, g: chowned.append((p, u, g))):
+            host.write_host_json(member(self.tmp), state_dir=state)
+        self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
+        path = os.path.join(state, "host.json")
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"]})
+        st = os.stat(path)
+        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)
+        os.chmod(state, 0o755)
+        with open(os.path.join(state, "identity"), "w") as f:
+            f.write("kept")
+        host.write_host_json(member(self.tmp), state_dir=state)  # (written fresh at every start)
+        self.assertEqual(sorted(os.listdir(state)), ["host.json", "identity"])  # (the host's state kept; no temporary)
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)  # (a loose mode tightened)
+
+    def test_the_machine_id_is_the_machines_across_incarnations(self):
+        # (fleet2 on the a0279a8 pin: the host's identity marker keeps the machine id; a different one is a clone)
+        path = os.path.join(self.tmp, "machine-id")
+        a = host.write_machine_id("mch_0000000000000001", path=path)
+        with open(path) as f:
+            self.assertEqual(f.read(), a + "\n")
+        self.assertRegex(a, r"^[0-9a-f]{32}$")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o444)
+        old = os.umask(0o277)
+        try:  # (the mode is set, never left to the umask)
+            host.write_machine_id("mch_0000000000000001", path=path)
+            host.write_motd("fp", path=os.path.join(self.tmp, "motd"))
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.tmp, "motd")).st_mode), 0o644)
+        self.assertEqual(host.write_machine_id("mch_0000000000000001", path=path), a)  # (rewritten: the same)
+        self.assertEqual(a, hashlib.sha256(b"sagebrush host machine id\0mch_0000000000000001").hexdigest()[:32])
+        self.assertNotEqual(host.host_machine_id("mch_0000000000000002"), a)
+
+    def test_the_motd_names_the_host_fingerprint(self):
+        path = os.path.join(self.tmp, "motd")
+        host.write_motd("aadq-4fi4-emvd-cob7-izgv", path=path)
+        with open(path) as f:
+            self.assertIn("aadq-4fi4-emvd-cob7-izgv", f.read())
+
+    def test_the_hosts_environment_is_built_from_nothing(self):
+        env = host.host_env(member("/home/sagebrush"))
+        self.assertEqual(sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "USER", "XDG_STATE_HOME"])
+        # (outside the home, never saved: each pod a fresh host identity; absolute, as a relative one is ignored)
+        self.assertEqual(env["XDG_STATE_HOME"], "/var/lib/sagebrush/host")
+        self.assertEqual(host.STATE_DIR, "/var/lib/sagebrush/host/sagebrush")
+        # (the npm sagebrush, the host's engine, before the Python one: tests4 on #215)
+        path = env["PATH"].split(":")
+        self.assertLess(path.index("/opt/node/bin"), path.index("/usr/local/bin"))
+        kw = host.as_host(member("/home/sagebrush"), switch=True)
+        self.assertEqual(kw["env"], env)  # (the host's environment alone, nothing of the agent's)
+        self.assertEqual((kw["user"], kw["extra_groups"], kw["start_new_session"], kw["cwd"]),
+                         (os.getuid(), [], True, "/home/sagebrush"))
+
+
+class LauncherTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.m = member("/home/sagebrush")
+
+    def launch(self, fleet, paired=True):
+        def do_pair(m, f, report):
+            self.calls.append(("pair", f))
+            report("ABCD-EF12", "aadq", "2026-01-01T00:00:00.000Z")
+            return paired
+        start = host.launcher(self.control, 7, "mch_1", fleet, machine_id=lambda m: self.calls.append(("machine-id", m)),
+                              host_json=lambda m: self.calls.append("host-json"), do_pair=do_pair,
+                              do_run=fake_run(lambda m: self.calls.append("run"), "proc"))
+        self.gate = prov.MemberGate()
+        return start(self.m, None, None, gate=self.gate)
+
+    def control(self):
+        pass
+
+    def setup_control(self):
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b'{"ok":true}'
+        self.control = Control("https://control.example.com", transport)
+        self.control.token = "agent-tok"
+        return sent
+
+    def test_machine_id_then_host_json_then_pairing_then_the_host(self):
+        sent = self.setup_control()
+        fleet = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
+        self.assertEqual(self.launch(fleet), ("proc", None))
+        self.assertEqual(self.calls, [("machine-id", "mch_1"), "host-json", ("pair", fleet), "run"])
+        self.assertEqual(sent, [("/agent/pairing", {"incarnation": 7, "code": "ABCD-EF12", "hostFingerprint": "aadq",
+                                                    "expiresAt": "2026-01-01T00:00:00.000Z"})])
+        self.gate.admit()  # (the handoff completed: member processes are admitted from now on)
+
+    def test_no_fleet_means_the_host_runs_unpaired(self):
+        self.setup_control()
+        self.assertEqual(self.launch(None), ("proc", None))
+        self.assertEqual(self.calls, [("machine-id", "mch_1"), "host-json", "run"])
+
+    def test_a_failed_pairing_fails_the_start_and_never_runs_the_host(self):
+        self.setup_control()
+        with self.assertRaises(host.HostError):
+            self.launch({"fingerprint": "f", "serviceOrigin": "https://fleet.example.com"}, paired=False)
+        self.assertNotIn("run", self.calls)
+        with self.assertRaises(prov.ProvisionError):
+            self.gate.admit()  # (the handoff failed: nothing of the member's is admitted)
+
+    def test_paired_is_reported_as_its_own_shape(self):
+        sent = self.setup_control()
+        self.control.pairing(7, paired=True)
+        self.assertEqual(sent, [("/agent/pairing", {"incarnation": 7, "paired": True})])
+
+    def test_the_fleet_from_the_enroll_answer_is_checked(self):
+        good = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
+        self.assertEqual(host.fleet_of(good), good)
+        self.assertIsNone(host.fleet_of(None))  # (none set: the host runs unpaired)
+        # (Codex on #221 at 7abc99f, F2: every origin @sbgpu/api isServiceOrigin takes, as new URL(x).origin === x)
+        for origin in ("https://[2001:db8::1]:8443", "https://[::ffff:c000:201]", "https://[::]", "https://[1:0:0:1::1]",
+                       "https://[1:0:1:1:1:1:1:1]", "https://[1::1:0:0:1:1]",
+                       "https://x:0", "https://x:65535", "https://a_b~!$&'()*+,;=`{}\".c", "https://xn--zz.com",
+                       "https://1.2.3.4", "https://" + "a" * 248):
+            self.assertEqual(host.fleet_of(dict(good, serviceOrigin=origin)), dict(good, serviceOrigin=origin), origin)
+        # (and none it refuses, each a HostError, never a silent start unpaired)
+        for bad in ({}, dict(good, extra=1), dict(good, fingerprint="a b"), dict(good, fingerprint=""),
+                    dict(good, fingerprint="x" * 129), dict(good, fingerprint=1), dict(good, serviceOrigin="http://x.com"),
+                    dict(good, serviceOrigin="https://x.com/"), dict(good, serviceOrigin="https://x.com/path"),
+                    dict(good, serviceOrigin="https://X.com"), dict(good, serviceOrigin="https://x.com:443"),
+                    dict(good, serviceOrigin="https://x.com:08"), dict(good, serviceOrigin="https://x.com:65536"),
+                    dict(good, serviceOrigin="https://[2001:db8:0:0:1:0:0:1]"), dict(good, serviceOrigin="https://[::FFFF]"),
+                    dict(good, serviceOrigin="https://[::ffff:192.0.2.1]"), dict(good, serviceOrigin="https://[1::2::3]"),
+                    dict(good, serviceOrigin="https://[1::1:1:1:1:1:1]"), dict(good, serviceOrigin="https://[1:0:0:1::1:1]"),
+                    dict(good, serviceOrigin="https://a@x.com"), dict(good, serviceOrigin="https://x.com?q"),
+                    dict(good, serviceOrigin="https://" + "a" * 249), dict(good, serviceOrigin="https://"), "fleet", []):
+            with self.assertRaises(host.HostError, msg=bad):
+                host.fleet_of(bad)
+
+    def test_a_fleet_that_isnt_one_fails_the_start(self):
+        self.setup_control()
+        with self.assertRaises(host.HostError):
+            self.launch({"fingerprint": "f", "serviceOrigin": "http://fleet.example.com"})
+        self.assertEqual(self.calls, [])  # (checked first: nothing written, nothing run)
+        with self.assertRaises(prov.ProvisionError):
+            self.gate.admit()
+
+    def test_host_lifecycle_runs_the_image_user_with_the_host_as_its_service(self):
+        made = {}
+
+        def life(control, incarnation, **kw):
+            made.update(kw, incarnation=incarnation)
+            return "life"
+        self.setup_control()
+        self.assertEqual(host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None},
+                                                lifecycle=life), "life")
+        self.assertEqual(made["incarnation"], 3)
+        self.assertEqual(sorted(made), ["ensure_member", "incarnation", "provision"])
+        with mock.patch.object(host, "launcher", lambda *a: a):  # (the machine's own id, for its stable machine-id)
+            host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
+        self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class PairCodexTest(unittest.TestCase):
+    """Codex on #221 at e5f820b: F2, a slow report held the group past the deadline; F3, paired records with v true or
+    paired 1 were taken."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+
+    def pair(self, fp, report, deadline_s=20):
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=lambda fp: None,
+                         agent=self.agent)
+
+    def test_a_slow_report_does_not_hold_the_group_past_the_deadline(self):
+        seen = []
+        t0 = time.monotonic()
+
+        def slow_report(code=None, fpr=None, expires=None, paired=False):
+            time.sleep(max(0.0, t0 + 1.6 - time.monotonic()))  # (the report returns 0.6 s after the 1 s deadline)
+            with open(os.path.join(self.tmp, "grandchild")) as f:
+                g = int(f.read())
+            try:
+                with open("/proc/%d/stat" % g, "rb") as f:
+                    st = f.read()
+                seen.append(st[st.rfind(b")") + 2:].split()[0])
+            except OSError:
+                seen.append(b"gone")
+        self.assertFalse(self.pair("hangs", slow_report, deadline_s=1.0))
+        self.assertIn(seen[0], (b"Z", b"gone"), "the group was still running after the deadline")
+
+    def test_malformed_paired_records_are_not_paired(self):
+        for fp in ("paired-v-true", "paired-one"):
+            reports = []
+            self.assertFalse(self.pair(fp, lambda *a, **k: reports.append((a, k))), fp)
+            self.assertEqual(reports, [], fp)
+
+    def test_the_record_checks_are_strict_about_types(self):
+        for line in ('{"v":true,"paired":true}', '{"v":1,"paired":1}', '{"v":1.0,"paired":true}',
+                     '{"v":1,"paired":true,"x":0}', '{"v":"1","paired":true}'):
+            self.assertFalse(host.is_paired_line(line), line)
+        self.assertTrue(host.is_paired_line('{"v":1,"paired":true}'))
+        code = '"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq","expires_ms":%d}' % (NOW_MS + 60_000)
+        self.assertIsNotNone(host.pairing_line('{"v":1,%s}' % code, NOW_MS))
+        for v in ("true", "1.0", '"1"'):
+            self.assertIsNone(host.pairing_line('{"v":%s,%s}' % (v, code), NOW_MS), v)
+            self.assertIsNone(host.run_status('{"v":%s,"state":"PAIRED"}' % v), v)
+
+
+class PairRound3Test(unittest.TestCase):
+    """Codex round 3 on #221 at 5f9254a: 2, the deadline's signal racing the reap; 3, a report begun after the
+    deadline; 4, the pipe at descriptor 1024 and up."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+
+    def pair(self, fp, report, deadline_s=20, popen=owned.Popen):
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         popen=popen, switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=lambda fp: None,
+                         agent=self.agent)
+
+    def test_the_deadlines_signal_never_follows_the_reap(self):
+        # (the timer's signal is held until the reap could have happened: it must still come before it, never after)
+        import threading
+        reaped = threading.Event()
+        signals = []
+
+        class Reaping(owned.Popen):
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                reaped.set()
+                return out
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            if threading.current_thread() is not threading.main_thread():
+                reaped.wait(1.0)  # (a reap that can happen while the timer is between its check and its signal does)
+                signals.append(reaped.is_set())
+                return
+            return real_killpg(pgid, sig)
+        with mock.patch.object(os, "killpg", killpg):  # (the report keeps the main thread busy as the timer fires)
+            self.assertFalse(self.pair("code-then-ends", lambda *a, **k: time.sleep(0.5), deadline_s=0.3, popen=Reaping))
+        self.assertEqual(signals, [False])  # (the timer signalled, and before the reap)
+
+    def test_the_ordinary_reap_never_comes_between_the_timers_check_and_signal(self):
+        # (the command ends on its own, after EOF; the timer, made to fire early, is between its check and its signal)
+        import threading
+        reaped = threading.Event()
+        signals = []
+
+        class Reaping(owned.Popen):
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                reaped.set()
+                return out
+
+        def killpg(pgid, sig):
+            if threading.current_thread() is not threading.main_thread():
+                reaped.wait(1.0)
+                signals.append(reaped.is_set())
+        real_timer = threading.Timer
+        early = lambda interval, fn: real_timer(0.1, fn)  # noqa: E731
+        with mock.patch.object(os, "killpg", killpg), mock.patch.object(host.threading, "Timer", early):
+            self.assertFalse(self.pair("closes-then-ends", lambda *a, **k: None, deadline_s=5, popen=Reaping))
+        self.assertNotIn(True, signals)  # (never a signal after the reap: either before it, or none once reaped)
+
+    def test_a_quiesced_pairing_signals_nothing_after_another_reap(self):
+        # (Codex round 4 on #221 at 6552433, 2: the pairing still pending, the container-wide stop kills and reaps its
+        # child itself; the pairing's timer must then signal nothing)
+        import threading
+        signals, procs = [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            if threading.current_thread().name.startswith("Thread") and threading.current_thread() is not runner[0]:
+                signals.append(pgid)  # (the timer's signal)
+                return
+            return real_killpg(pgid, sig)
+        reports, done, runner = [], [], []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(1.5)  # (the pairing is held here, past its 0.6 s deadline, and never reaps on its own)
+        with mock.patch.object(os, "killpg", killpg):
+            t = threading.Thread(target=lambda: done.append(self.pair("hangs", slow, deadline_s=0.6, popen=Kept)))
+            runner.append(t)
+            t.start()
+            for _ in range(100):
+                if reports:
+                    break
+                time.sleep(0.02)
+            host.quiesce_pairings()  # (the container-wide stop is about to reap everything)
+            real_killpg(procs[0].pid, 9)
+            os.waitpid(procs[0].pid, 0)  # (it reaps the child itself, as stop_everything does)
+            t.join(10)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
+        self.assertEqual(signals, [])
+        self.assertEqual(done, [False])
+
+    def test_no_signal_at_all_after_another_reap(self):
+        # (Codex round 5 on #221 at 64d4847, 2: the pairing's own reader, back from a report after the deadline, must
+        # not signal the reaped child's group either, not just its timer)
+        import threading
+        signals, procs = [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        real_killpg = os.killpg
+        reaped_at = []
+
+        def killpg(pgid, sig):
+            if reaped_at:
+                signals.append((threading.current_thread().name, pgid))
+                return
+            return real_killpg(pgid, sig)
+        reports, done = [], []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(1.5)  # (back only after the 0.6 s deadline, the child reaped meanwhile)
+        with mock.patch.object(os, "killpg", killpg):
+            t = threading.Thread(target=lambda: done.append(self.pair("hangs", slow, deadline_s=0.6, popen=Kept)))
+            t.start()
+            for _ in range(100):
+                if reports:
+                    break
+                time.sleep(0.02)
+            host.quiesce_pairings()
+            real_killpg(procs[0].pid, 9)
+            os.waitpid(procs[0].pid, 0)
+            reaped_at.append(time.monotonic())
+            t.join(10)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
+        self.assertEqual(signals, [])
+        self.assertEqual(done, [False])
+
+    def test_quiescing_never_waits_for_the_pairings_command(self):
+        # (Codex round 5 on #221 at 64d4847, 3: the command closed its output and stays; quiesce_pairings() must
+        # return at once, not when the pairing's wait for its exit gives up at the deadline)
+        import threading
+        procs, reports, done = [], [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        t = threading.Thread(target=lambda: done.append(
+            self.pair("code-then-closes", lambda *a, **k: reports.append(a), deadline_s=5, popen=Kept)))
+        t.start()
+        for _ in range(100):
+            if reports:
+                break
+            time.sleep(0.02)
+        time.sleep(0.2)  # (its output closed: the pairing is waiting for its exit)
+        t0 = time.monotonic()
+        host.quiesce_pairings()
+        took = time.monotonic() - t0
+        os.kill(procs[0].pid, 9)  # (the container-wide stop ends it; this test's own child)
+        t.join(5)
+        self.assertLess(took, 0.5)
+        self.assertEqual(done, [False])  # (quiesced: its exit status is not the pairing's to read)
+        procs[0].wait(5)
+
+    def test_the_deadline_holds_when_a_descendant_keeps_the_output_open(self):
+        # (the read loop's own deadline: the timer kills the command's group, but a descendant that left it holds the
+        # output open, so no EOF ever comes; the pairing must still end at its deadline, not wait on the read)
+        t0 = time.monotonic()
+        try:
+            self.assertFalse(self.pair("escapes-holding-output", lambda *a, **k: None, deadline_s=1.0))
+            self.assertLess(time.monotonic() - t0, 5)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+
+    def test_a_quiesced_pairing_reads_no_exit_status(self):
+        # (tests4 on #221 at 04bc681: quiesced after its output ended and before it exited, the pairing must not read
+        # the status of a child the container-wide stop reaped (a stale 0) and report the host paired)
+        import threading
+        procs, reports, done = [], [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        t = threading.Thread(target=lambda: done.append(
+            self.pair("paired-then-closes", lambda *a, **k: reports.append((a, k)), deadline_s=5, popen=Kept)))
+        t.start()
+        time.sleep(0.3)  # (its output closed: the pairing waits for its exit)
+        host.quiesce_pairings()
+        os.kill(procs[0].pid, 9)  # (the container-wide stop ends and reaps it; this test's own child)
+        os.waitpid(procs[0].pid, 0)
+        t.join(5)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
+        self.assertEqual(done, [False])
+        self.assertEqual(reports, [])
+
+    def test_no_paired_report_after_the_deadline(self):
+        # (cx3 on #221 at 6552433: the command paired and ended in time, but the start got to it only after the deadline)
+        class PausedReap(owned.Popen):
+            pause = 0.4
+
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                time.sleep(self.pause)  # (a scheduling pause after the reap, past the 0.2 s deadline)
+                return out
+        reports = []
+        self.assertFalse(self.pair("already", lambda *a, **k: reports.append(k), deadline_s=0.2, popen=PausedReap))
+        self.assertEqual(reports, [])
+        PausedReap.pause = 0.0  # (the twin: no pause, paired in time)
+        self.assertTrue(self.pair("already", lambda *a, **k: reports.append(k), deadline_s=5, popen=PausedReap))
+        self.assertEqual(reports, [{"paired": True}])
+
+    def test_no_report_begins_after_the_deadline(self):
+        reports = []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(0.65)  # (the first report returns after the 0.45 s deadline)
+        self.assertFalse(self.pair("two-codes", slow, deadline_s=0.45))
+        self.assertEqual(len(reports), 1)
+
+    def test_a_pipe_at_descriptor_1024_and_up(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1100:
+            self.skipTest("the descriptor limit is below 1100")
+        if soft != resource.RLIM_INFINITY and soft < 1100:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1100, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+
+        class High(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                fd = os.dup2(self.stdout.fileno(), 1050)
+                self.stdout.close()
+                self.stdout = os.fdopen(fd, "rb", buffering=0)
+        reports = []
+        self.assertTrue(self.pair("paired", lambda *a, **k: reports.append((a, k)), popen=High))
+        self.assertEqual(reports[-1], ((), {"paired": True}))
+
+
+class StopWhilePairingTest(unittest.TestCase):
+    """Codex round 2 on #221 at e4196710, item 1: a stop that begins while pairing is pending settles the start as
+    Stopping, and the host is never run."""
+
+    def test_no_host_run_after_a_stop(self):
+        from sbgpu_agent.lifecycle import Stopping
+        gate, runs = prov.MemberGate(), []
+
+        def pair_then_stop(member_, fleet, report):
+            gate.begin_stop()  # (the stop arrives while pairing is pending; pairing then succeeds)
+            return True
+        start = host.launcher(control=None, incarnation=1, machine="mch_x",
+                              enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=pair_then_stop,
+                              do_run=fake_run(runs.append))
+        with self.assertRaises(Stopping):
+            start(member("/nonexistent"), None, None, gate=gate)
+        self.assertEqual(runs, [])
+
+    def test_a_stop_during_the_hosts_start_waits_for_it(self):
+        # (Codex round 5 on #221 at 64d4847, 1: the start is held against the stop, so the stop can't slip in between
+        # a check and the start; a stop that begins during it comes after it, and the life cycle then ends the host)
+        import threading
+        gate, order = prov.MemberGate(), []
+        entered = threading.Event()
+
+        def slow_start(m):
+            entered.set()
+            time.sleep(0.3)
+            order.append("started")
+        start = host.launcher(control=None, incarnation=1, machine="mch_x", enrolled_fleet=None,
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=lambda *a: True,
+                              do_run=fake_run(slow_start, "proc"))
+        t = threading.Thread(target=lambda: order.append(start(member("/nonexistent"), None, None, gate=gate)))
+        t.start()
+        entered.wait(5)
+        gate.begin_stop()
+        order.append("stop")
+        t.join(5)
+        self.assertEqual(order, ["started", "stop", ("proc", None)])
+
+    def test_the_real_run_is_held_by_the_guard(self):
+        # (host.run starts its command inside the guard: a guard that refuses means no command at all)
+        from sbgpu_agent.lifecycle import Stopping
+        gate = prov.MemberGate()
+        gate.begin_stop()
+        starts = []
+        with self.assertRaises(Stopping):
+            host.run(member("/nonexistent"), popen=lambda *a, **k: starts.append(a), switch=False,
+                     guard=lambda: host.unless_stopping(gate))
+        self.assertEqual(starts, [])
+
+    def test_no_stop_runs_the_host(self):
+        gate, runs = prov.MemberGate(), []
+        start = host.launcher(control=None, incarnation=1, machine="mch_x",
+                              enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=lambda *a: True,
+                              do_run=fake_run(runs.append, "proc"))
+        self.assertEqual(start(member("/nonexistent"), None, None, gate=gate), ("proc", None))
+        self.assertEqual(len(runs), 1)
+
+
+class RunTest(unittest.TestCase):
+    """The host's own start (Codex on #221 at 7abc99f, F1: a host that failed or exited at once went unnoticed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.before = set(owned.OWNED)
+
+    def run_host(self, mode, ready_s=20):
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write(mode)
+        return host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=ready_s)
+
+    def test_up_once_it_says_its_state(self):
+        proc = self.run_host("up")
+        try:
+            self.assertIsNone(proc.poll())
+            self.assertEqual(proc.last_line, '{"v":1,"state":"PAIRED","serving":true}')  # (stderr is read)
+        finally:
+            prov.stop(proc, grace=2)
+
+    def test_a_failure_a_refusal_an_exit_or_silence_fails_the_start(self):
+        for mode, ready_s in (("failed", 20), ("refused", 20), ("noise-then-refused", 20), ("exits", 20),
+                              ("silent", 1.0)):
+            t0 = time.monotonic()
+            with self.assertRaises(host.HostError, msg=mode):
+                self.run_host(mode, ready_s)
+            self.assertLess(time.monotonic() - t0, 10, mode)
+            self.assertEqual(set(owned.OWNED) - self.before, set(), mode)  # (its group killed and reaped)
+
+    def test_up_then_exited_before_it_was_taken_fails_the_start(self):
+        # (Codex on #221 at e5f820b, F1: the state was said, but the host had exited before the start read it)
+        def popen_then_exit(*a, **k):
+            proc = owned.Popen(*a, **k)
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)  # (it has exited, not reaped, before run reads)
+            return proc
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("up-then-exits")
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), popen=popen_then_exit, switch=False, agent=self.agent, ready_s=20)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_failed_start_kills_the_hosts_whole_group(self):
+        # (the start's own kill, with no deadline timer involved: the grandchild in the host's group ends too)
+        with self.assertRaises(host.HostError):
+            self.run_host("failed-with-grandchild")
+        with open(os.path.join(self.tmp, "run-grandchild")) as f:
+            g = int(f.read())
+        for _ in range(100):  # (the grandchild is the test process's orphan now; a zombie or gone means it ended)
+            try:
+                with open("/proc/%d/stat" % g, "rb") as f:
+                    st = f.read()
+            except OSError:
+                break
+            if st[st.rfind(b")") + 2:].split()[0] == b"Z":
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(g, 9)
+            self.fail("the failed start left the host's grandchild running")
+
+    def test_a_line_past_the_limit_is_never_a_record(self):
+        # (Codex round 2 on #221 at e4196710, item 2: the tail of a 4,097-byte line was taken for a state)
+        t0 = time.monotonic()
+        with self.assertRaises(host.HostError):
+            self.run_host("long-then-state")
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+        proc = self.run_host("at-limit-then-state")  # (a line of exactly the limit, then a state: a start)
+        prov.stop(proc, grace=2)
+
+    def test_a_state_read_after_the_deadline_is_too_late(self):
+        # (Codex round 2, item 3: a state read after the deadline, waiting in the queue, was taken)
+        import threading
+        main = threading.main_thread()
+        late = lambda: 1000.0 if threading.current_thread() is not main else 0.0  # noqa: E731 (the reader reads late)
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("up")
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=late)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+        for read_at, ok in ((150.0, False), (149.999, True)):  # (read exactly at the deadline: too late; just before: a start)
+            clock = lambda r=read_at: r if threading.current_thread() is not main else 0.0  # noqa: E731
+            if ok:
+                prov.stop(host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=clock), grace=2)
+            else:
+                with self.assertRaises(host.HostError, msg=read_at):
+                    host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=150, clock=clock)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_after_the_start_a_long_lines_tail_is_not_the_last_line(self):
+        proc = self.run_host("up-then-long")
+        try:
+            time.sleep(1.0)  # (the long line has been read by now)
+            self.assertEqual(proc.last_line, '{"v":1,"state":"PAIRED","serving":true}')  # (no piece of the long line)
+        finally:
+            prov.stop(proc, grace=2)
+
+    def test_a_missing_command_fails_the_start(self):
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), switch=False, agent=os.path.join(self.tmp, "nonexistent"))
+
+    def test_the_status_lines(self):
+        self.assertEqual(host.run_status('{"v":1,"state":"FRESH"}'), "up")
+        self.assertEqual(host.run_status('{"v":1,"state":"PAIRED","serving":true}'), "up")
+        for failed in ('{"v":1,"refused":"busy"}', '{"v":1,"failed":"error"}', '{"v":1,"state":"X","refused":"y"}'):
+            self.assertEqual(host.run_status(failed), "failed")
+        for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
+            self.assertIsNone(host.run_status(other))

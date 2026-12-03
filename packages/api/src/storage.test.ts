@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newId } from "./ids.ts";
 import { ROUTES } from "./routes.ts";
-import {
+import { storageLayout,
   STORAGE_ACTIONS,
   STORAGE_CREDENTIAL_TTL_MS,
   STORAGE_FINAL_TTL_MAX_MS,
@@ -29,29 +29,31 @@ import type { AgentStorageCredentialsResponse, StorageAction, StoragePurpose } f
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];
 type Route = Endpoints["agentStorageCredentials"];
-const TYPES_HOLD: [Same<RequiredKeys<Route["response"]>, keyof AgentStorageCredentialsResponse>, Same<Route["body"]["purpose"], "restore" | "save" | "final">, Same<StoragePurpose, "restore" | "save" | "final">, Same<Route["response"]["actions"], readonly StorageAction[]>] = [true, true, true, true];
+const TYPES_HOLD: [Same<RequiredKeys<Route["response"]>, keyof AgentStorageCredentialsResponse>, Same<Route["body"]["purpose"], "restore" | "save" | "final" | "forget">, Same<StoragePurpose, "restore" | "save" | "final" | "forget">, Same<Route["response"]["actions"], readonly StorageAction[]>] = [true, true, true, true];
 
 const prj = "prj_00000000000000000001";
 const mbr = "mbr_00000000000000000001";
-const P = `p/${prj}/m/${mbr}/`;
+const mch = "mch_00000000000000000001";
+const P = `p/${prj}/m/${mbr}/${mch}/`;
 const SHA = "ab".repeat(32);
 
-test("the prefix: p/<project>/m/<member>/, with no team, ending in /; no member's is another's prefix", () => {
-  assert.equal(storagePrefix(prj, mbr), P);
-  // (ids with letters, in either segment, as valid as digits)
-  const letters = `p/prj_a${"0".repeat(19)}/m/mbr_z${"9".repeat(19)}/`;
-  assert.equal(storagePrefix(`prj_a${"0".repeat(19)}` as never, `mbr_z${"9".repeat(19)}` as never), letters);
+test("the prefix: p/<project>/m/<member>/<machine>/, with no team, ending in /; no machine's is another's prefix", () => {
+  assert.equal(storagePrefix(prj, mbr, mch), P);
+  // (ids with letters, in any segment, as valid as digits)
+  const letters = `p/prj_a${"0".repeat(19)}/m/mbr_z${"9".repeat(19)}/mch_q${"1".repeat(19)}/`;
+  assert.equal(storagePrefix(`prj_a${"0".repeat(19)}` as never, `mbr_z${"9".repeat(19)}` as never, `mch_q${"1".repeat(19)}` as never), letters);
   assert.equal(isStoragePrefix(letters), true);
   const snap = `snp_${"k".repeat(20)}`;
   assert.deepEqual([blobKey(letters, SHA), manifestKey(letters, snap as never), headKey(letters)], [`${letters}b/${SHA}`, `${letters}s/${snap}.json`, `${letters}HEAD`]);
   assert.equal(isStoragePrefix(P), true);
-  // (S1's case: member ids of one length, and the trailing /, so m/<id1>/ never starts m/<id1>0/)
-  const other = storagePrefix(prj, "mbr_00000000000000000010");
-  assert.equal(other.startsWith(P) || P.startsWith(other), false);
-  for (const [p, m] of [["prj_x", mbr], [prj, "mbr_x"], [mbr, prj], [prj, "team_00000000000000000001"], ["", ""]]) {
-    assert.throws(() => storagePrefix(p as never, m as never), RangeError, `${p} ${m}`);
+  // (S1's case: ids of one length, and the trailing /, so neither another member's nor another machine's prefix starts this one)
+  for (const other of [storagePrefix(prj, "mbr_00000000000000000010", mch), storagePrefix(prj, mbr, "mch_00000000000000000010")]) {
+    assert.equal(other.startsWith(P) || P.startsWith(other), false, other);
   }
-  for (const bad of [`p/${prj}/m/${mbr}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/`, `/p/${prj}/m/${mbr}/`, `x${P}`, `xp/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}//`, `p/${prj}/m/${mbr}/x/`, `p/${prj.toUpperCase()}/m/${mbr}/`, `p/prj_0000000000000000000i/m/${mbr}/`, `p/${prj}/m/mbr_0000000000000000000i/`, 7, null]) {
+  for (const [p, m, c] of [["prj_x", mbr, mch], [prj, "mbr_x", mch], [prj, mbr, "mch_x"], [mbr, prj, mch], [prj, mbr, mbr], [prj, "team_00000000000000000001", mch], ["", "", ""]]) {
+    assert.throws(() => storagePrefix(p as never, m as never, c as never), RangeError, `${p} ${m} ${c}`);
+  }
+  for (const bad of [`p/${prj}/m/${mbr}/`, `p/${prj}/m/${mbr}/${mch}`, `p/${prj}/t/team_00000000000000000001/m/${mbr}/${mch}/`, `/p/${prj}/m/${mbr}/${mch}/`, `x${P}`, `${P}/`, `${P}x/`, `p/${prj}/m/${mbr}/${mbr}/`, `p/${prj}/m/${mbr}/mch_0000000000000000000i/`, `p/${prj.toUpperCase()}/m/${mbr}/${mch}/`, `p/prj_0000000000000000000i/m/${mbr}/${mch}/`, `p/${prj}/m/mbr_0000000000000000000i/${mch}/`, 7, null]) {
     assert.equal(isStoragePrefix(bad), false, String(bad));
   }
 });
@@ -77,18 +79,21 @@ test("keys: only <prefix>b/<64 hex>, <prefix>s/<snapshot id>.json and <prefix>HE
   }
 });
 
-test("purposes: a restore reads only, by key; a save and a final save also write; none can delete; each only in its states", () => {
-  assert.deepEqual([...STORAGE_PURPOSES], ["restore", "save", "final"]);
+test("purposes: a restore reads and lists; a save and a final save also write, never delete (the G3b ruling); a forget deletes and is minted in no state; each only in its states", () => {
+  assert.deepEqual([...STORAGE_PURPOSES], ["restore", "save", "final", "forget"]);
   // (the closed sets can't grow at runtime: a caller adding a purpose or an action is refused)
   assert.ok(Object.isFrozen(STORAGE_PURPOSES) && Object.isFrozen(STORAGE_ACTIONS));
   assert.throws(() => (STORAGE_PURPOSES as unknown as string[]).push("archive"), TypeError);
   assert.equal(isAgentStorageCredentialsRequest({ incarnation: 1, purpose: "archive" }), false);
-  assert.deepEqual([...STORAGE_ACTIONS].sort(), ["get", "head", "list", "put"]);
-  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head"]);
+  assert.deepEqual([...STORAGE_ACTIONS].sort(), ["delete", "get", "head", "list", "put"]);
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.restore, ["get", "head", "list"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.save, ["get", "head", "list", "put"]);
   assert.deepEqual(STORAGE_PURPOSE_ACTIONS.final, ["get", "head", "list", "put"]);
-  for (const p of STORAGE_PURPOSES) assert.ok(STORAGE_PURPOSE_ACTIONS[p].every((a) => (STORAGE_ACTIONS as readonly string[]).includes(a)) && !(STORAGE_PURPOSE_ACTIONS[p] as readonly string[]).includes("delete"), p);
-  assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["running"], save: ["running"], final: ["saving"] });
+  assert.deepEqual(STORAGE_PURPOSE_ACTIONS.forget, ["get", "list", "delete"]);
+  // (delete is a forget's only: no other purpose can remove a backup)
+  assert.deepEqual(STORAGE_PURPOSES.filter((p) => (STORAGE_PURPOSE_ACTIONS[p] as readonly string[]).includes("delete")), ["forget"]);
+  for (const p of STORAGE_PURPOSES) assert.ok(STORAGE_PURPOSE_ACTIONS[p].every((a) => (STORAGE_ACTIONS as readonly string[]).includes(a)), p);
+  assert.deepEqual(STORAGE_PURPOSE_STATES, { restore: ["running"], save: ["running"], final: ["saving"], forget: [] });
   for (const table of [STORAGE_PURPOSE_ACTIONS, STORAGE_PURPOSE_STATES]) {
     assert.ok(Object.isFrozen(table));
     for (const p of STORAGE_PURPOSES) assert.ok(Object.isFrozen(table[p]), p);
@@ -137,4 +142,9 @@ test("the package's own exports: the storage contract is public", async () => {
   const api = await import("./index.ts");
   for (const name of ["storagePrefix", "isStoragePrefix", "blobKey", "manifestKey", "headKey", "isAgentStorageCredentialsRequest"]) assert.equal(typeof (api as Record<string, unknown>)[name], "function", name);
   for (const name of ["STORAGE_PURPOSES", "STORAGE_ACTIONS", "STORAGE_PURPOSE_ACTIONS", "STORAGE_PURPOSE_STATES"]) assert.equal(typeof (api as Record<string, unknown>)[name], "object", name);
+});
+
+test("the layout a credential is scoped to: rustic's data/, index/, snapshots/ and keys/, and its config object, under the machine's prefix; nothing else", () => {
+  assert.deepEqual(storageLayout(P), { prefixPaths: [`${P}data/`, `${P}index/`, `${P}snapshots/`, `${P}keys/`], objectPaths: [`${P}config`] });
+  for (const bad of ["", "/", "p/", `${P}data/`, P.slice(0, -1), "a/"]) assert.throws(() => storageLayout(bad), RangeError, JSON.stringify(bad));
 });

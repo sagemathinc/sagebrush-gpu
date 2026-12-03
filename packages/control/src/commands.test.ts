@@ -6,10 +6,13 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
-import { stmt } from "./db.ts";
-import { SAVE_FAILURES } from "./commands.ts";
+import { finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
+import { stmt, type Db } from "./db.ts";
+import { SAVE_DEADLINE_TICK_MS, SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
+import { runContainerHardStop } from "./hard-stop.ts";
+import { saveProgressStmt } from "./heartbeat.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { accrueAll, closeAccrual, fullMinuteCharge, openAccrual } from "./ledger.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -31,8 +34,11 @@ beforeEach(async () => {
 });
 
 /** An enrolled container machine of a new member, running, and its agent token. */
-async function machine() {
-  const memberId = await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
+async function machine(o: { first?: boolean; sharing?: { id: string } } = {}) {
+  // (a new member's, or on the same member and allocation as `sharing`)
+  const memberId = o.sharing
+    ? (await w.db.all<{ m: string }>(`SELECT member_id AS m FROM machines WHERE id = ?`, [o.sharing.id]))[0]!.m
+    : await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
   const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
   const id = newId("machine");
   await w.db.batch([
@@ -41,6 +47,8 @@ async function machine() {
        VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'EU-SE-1', 'starting', 1, ?, 1000000, 3000)`,
       `m:${w.projectId}:${memberId}`, id, w.projectId, alloc, memberId, T0,
     ),
+    // (a completed save on record, from an earlier incarnation: its final save isn't its first, unless `first`)
+    ...(o.first ? [] : [stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_last_ms, dirty_bytes) VALUES (?, 0, ?, 0, 'idle', ?, 0)`, id, T0 - 2, T0 - 2)]),
     stmt(
       `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
        VALUES (?, 1, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`,
@@ -127,7 +135,7 @@ test("save-status racing another answer (closed between the read and the update)
   let raced = false;
   w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
     const out = await real.all<T>(sql, p);
-    if (!raced && sql.includes("SELECT done_ms FROM machine_commands")) {
+    if (!raced && sql.includes("SELECT done_ms, op FROM machine_commands")) {
       raced = true;
       await real.batch([stmt(`UPDATE machine_commands SET done_ms = ?, outcome = 'done', snapshot_id = ? WHERE id = ?`, T0, snap, save)]);
     }
@@ -309,4 +317,526 @@ test("schema (0037): one open command per op per incarnation; delivered once and
   await assert.rejects(run(`DELETE FROM machine_commands WHERE id = ?`, save), /never removed/);
   await assert.rejects(run(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES ('cmd_x', ?, 2, 'save', ?)`, m.id, T0), /CHECK/);
   await assert.rejects(run(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 2, 'revoke', ?)`, newId("command"), m.id, T0), /CHECK/);
+});
+
+// ---------------------------------------------------------------- stop after save (design r1 C)
+
+async function saving(m: { id: string }) {
+  await w.db.batch([
+    stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, m.id),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, m.id, T0),
+  ]);
+  return command(m.id, "stop-after-save");
+}
+const launch = async (id: string) => ({ ...(await w.db.all<Record<string, unknown>>(`SELECT l.outcome, l.terminate_reason, m.state FROM launches l JOIN machines m ON m.id = l.machine_id WHERE l.machine_id = ?`, [id]))[0] });
+
+test("save-status: the stop-after-save closed, done or failed, ends the machine's saving in the same batch: its launch marked (member-stop), the machine stopping", async () => {
+  for (const save of [{ snapshotId: newId("snapshot") }, { state: "failed", error: "network" }]) {
+    const m = await machine();
+    const id = await saving(m);
+    const r = await status(m.token, id, save);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" }, JSON.stringify(save));
+    const closed = await row(id);
+    assert.deepEqual([closed.done_ms, closed.outcome], [T0, "snapshotId" in save ? "done" : "failed"], "the command closed in the same batch");
+  }
+});
+
+test("heartbeat: once saving before a stop, a new save estimate is ignored, so the final-save deadline stays where the stop fixed it", async () => {
+  const m = await machine();
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 0 WHERE id = ?`, m.id)]);
+  const id = await saving(m);
+  const dirtyBytes = 10 ** 12;
+  assert.ok(finalSaveReserveSeconds(dirtyBytes) > 600, "the estimate asked would stretch the 10-minute reserve");
+  w.clock.t = T0 + 9 * 60_000;
+  const r = await post(m.token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state: "saving", lastSavedAt: null, progress: { bytesDone: 0, bytesTotal: dirtyBytes }, error: null, snapshotId: null, dirtyBytes },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal((await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [m.id]))[0]!.s, 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+});
+
+test("save-status: the close and the end are one batch: a failure ending the saving leaves the command open (500), so the report can be retried", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((s) => s.sql.includes("'member-stop'"))) throw new Error("injected");
+    return real.batch(ss);
+  } };
+  try {
+    assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 500);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.equal((await row(id)).done_ms, null);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 200, "retried");
+  assert.equal((await row(id)).outcome, "done");
+});
+
+test("save-status: a save (Save now) closed while saving before a stop doesn't end it; progress on the stop-after-save doesn't either", async () => {
+  const m = await machine();
+  const save = await command(m.id, "save");
+  const stopSave = await saving(m);
+  assert.equal((await status(m.token, save, { snapshotId: newId("snapshot") })).status, 200);
+  assert.equal((await status(m.token, stopSave, { state: "saving", progress: { bytesDone: 1, bytesTotal: 2 } })).status, 200);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
+  assert.equal((await row(stopSave)).done_ms, null);
+});
+
+test("save-status: once the deadline ended the saving, the agent's late report is refused (its token ended with the launch's mark) and nothing changes", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 401, "the launch is marked to end: its token no longer authenticates");
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+});
+
+test("save-status: a stop-after-save closed for a machine that isn't saving (never, by the stop path) ends nothing", async () => {
+  const m = await machine();
+  const id = await command(m.id, "stop-after-save");
+  assert.equal((await status(m.token, id, { snapshotId: newId("snapshot") })).status, 200);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "running" });
+});
+
+// ---------------------------------------------------------------- the final save's progress and hold (the ruling, Dec 3)
+
+/** A heartbeat while saving, with `bytesDone` uploaded (and an optional measured rate), at the world's time. */
+const beat = (token: string, bytesDone: number, o: { measured?: unknown; state?: string } = {}) =>
+  post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state: o.state ?? "saving", lastSavedAt: null, progress: { bytesDone, bytesTotal: 10 ** 12 }, error: null, snapshotId: null, dirtyBytes: 10 ** 12,
+      ...(o.measured !== undefined ? { measuredBytesPerSecond: o.measured } : {}) },
+  });
+const progress = async (id: string) => (await w.db.all<{ b: number; m: number; i: number }>(`SELECT bytes_done AS b, moved_ms AS m, incarnation AS i FROM save_progress WHERE machine_id = ?`, [id])).map((r) => [r.i, r.b, r.m]);
+/** The machine's base deadline here: its stop at T0 plus the project's 10-minute reserve (its estimate 0). */
+const BASE = T0 + 600_000;
+/** What a machine at the fixtures' rate ($1/h at 30%) is charged a minute. */
+const PER_MIN = fullMinuteCharge({ providerCostPerHour: 1_000_000, marginBps: 3000 });
+/** The machine accruing from its launch (T0), its allocation holding `amount` more than its first 10 minutes (to BASE) cost. */
+async function fund(m: { id: string }, amount: number) {
+  await w.db.batch([
+    stmt(`UPDATE allocations SET amount = ? WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, amount + 10 * PER_MIN, m.id),
+    ...openAccrual(m.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }),
+  ]);
+}
+const holdOf = async (id: string) => (await w.db.all<{ u: number }>(`SELECT until_ms AS u FROM save_holds WHERE machine_id = ?`, [id])).map((r) => r.u);
+
+test("the effective deadline: the base with no movement; a minute past the last movement while it's later; never past the stop's hour", () => {
+  assert.equal(effectiveFinalSaveDeadline(T0, 10, 0, null), BASE);
+  assert.equal(effectiveFinalSaveDeadline(T0, 10, 0, T0 + 100_000), BASE, "moved early: the base stands");
+  assert.equal(effectiveFinalSaveDeadline(T0, 10, 0, T0 + 590_000), T0 + 650_000);
+  assert.equal(effectiveFinalSaveDeadline(T0, 10, 0, T0 + 3_590_000), T0 + 3_600_000, "never past the hour");
+  assert.equal(effectiveFinalSaveDeadline(T0, 10, 7200, null), T0 + 3_600_000);
+});
+
+test("progress: a save that keeps moving runs past its base deadline, ended a minute after it stops moving; a report after that never revives it", async () => {
+  const m = await machine();
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 0 WHERE id = ?`, m.id)]);
+  const id = await saving(m);
+  w.clock.t = T0 + 570_000;
+  assert.equal((await beat(m.token, 5_000_000)).status, 200);
+  assert.deepEqual(await progress(m.id), [[1, 5_000_000, T0 + 570_000]], "when it moved is control's clock");
+  assert.equal(await runSaveDeadlines(w.db, BASE), 0, "moving at the base deadline: not ended");
+  assert.equal((await w.db.all<{ s: string }>(`SELECT state AS s FROM machines WHERE id = ?`, [m.id]))[0]!.s, "saving");
+  // (past the extension, a report with more bytes is never written)
+  w.clock.t = T0 + 630_000;
+  assert.equal((await beat(m.token, 50_000_000)).status, 200);
+  assert.deepEqual(await progress(m.id), [[1, 5_000_000, T0 + 570_000]], "after the effective deadline: no revival");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 630_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+});
+
+test("progress: bytes that stand still, go back, or grow by under a megabyte never move it; per incarnation; only while saving after a stop", async () => {
+  const m = await machine();
+  // (running, not saving: nothing recorded)
+  w.clock.t = T0 + 1000;
+  await beat(m.token, 9_000_000);
+  assert.deepEqual(await progress(m.id), []);
+  await saving(m);
+  w.clock.t = T0 + 10_000;
+  await beat(m.token, 3_000_000);
+  assert.deepEqual(await progress(m.id), [[1, 3_000_000, T0 + 10_000]]);
+  for (const [at, bytes, why] of [[T0 + 20_000, 3_000_000, "unchanged"], [T0 + 30_000, 1_000_000, "backwards"], [T0 + 40_000, 3_999_999, "under a megabyte more"]] as const) {
+    w.clock.t = at;
+    assert.equal((await beat(m.token, bytes)).status, 200, why);
+    assert.deepEqual(await progress(m.id), [[1, 3_000_000, T0 + 10_000]], why);
+  }
+  w.clock.t = T0 + 50_000;
+  await beat(m.token, 4_000_000);
+  assert.deepEqual(await progress(m.id), [[1, 4_000_000, T0 + 50_000]], "a megabyte more: moved");
+  // (the record is the incarnation's own, and only moves forward)
+  await assert.rejects(w.db.batch([stmt(`UPDATE save_progress SET bytes_done = 1 WHERE machine_id = ?`, m.id)]), /only moves forward/);
+});
+
+test("the hour: a save still moving is ended by the last run before the stop's hour (a tick early, never a tick late: Codex 3 on #222), and the progress can't carry it past", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  await w.db.batch([stmt(`INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms) VALUES (?, 1, ?, ?, ?)`, m.id, 10 ** 9, T0 + 3_599_000, T0 + 3_599_000)]);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS), 1, "the run a tick before the hour");
+  // (the tick is the Worker's cron, every minute: wrangler.json "* * * * *")
+  assert.equal(T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS, T0 + 3_540_000);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+});
+
+test("a 3 GiB first save at 14 MB/s completes: heartbeats every 30 s move it, the deadline job never ends or holds it, and its done ends the machine normally (SEC's row)", async () => {
+  const m = await machine({ first: true });
+  const id = await saving(m);
+  const total = 3 * 2 ** 30;
+  let done = 0;
+  for (let t = 30_000; done < total; t += 30_000) {
+    done = Math.min(total, done + 14_000_000 * 30);
+    w.clock.t = T0 + t;
+    assert.equal((await beat(m.token, done)).status, 200);
+    assert.equal(await runSaveDeadlines(w.db, T0 + t), 0, `at ${t / 1000} s`);
+  }
+  assert.ok(w.clock.t - T0 < 300_000, "about 230 s");
+  const r = await status(m.token, id, { snapshotId: newId("snapshot") });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM save_holds WHERE machine_id = ?`, [m.id]), []);
+});
+
+test("a FIRST save past its deadline is held, not ended: the pod kept for a day, an alert, its retry allowed; at the day's end it's ended; a later save isn't held", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const id = await saving(m);
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 1);
+  assert.deepEqual(await w.db.all<Record<string, unknown>>(`SELECT since_ms, until_ms FROM save_holds WHERE machine_id = ?`, [m.id]).then((r) => r.map((x) => ({ ...x }))), [{ since_ms: BASE, until_ms: BASE + SAVE_HOLD_MS }]);
+  assert.equal((await w.db.all<{ s: string }>(`SELECT state AS s FROM machines WHERE id = ?`, [m.id]))[0]!.s, "saving", "still saving: the pod kept");
+  assert.equal((await row(id)).outcome, null, "its stop-after-save still open");
+  assert.ok(alerts.length === 1 && alerts[0]!.includes(m.id) && alerts[0]!.includes("first save"), JSON.stringify(alerts));
+  // (held: not ended again, nor alerted again, before its day's end; a retry may be queued)
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS - 1, (l) => alerts.push(l)), 0);
+  assert.equal(alerts.length, 1);
+  await queueSave(w.db, m.id, 1, BASE + 1000, null);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id])).length, 1, "the retry queued");
+  // (its day ends: ended as any deadline ends, with the "home may be lost" alert)
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS, (l) => alerts.push(l)), 1);
+  const ended = alerts.slice(1);
+  assert.ok(ended.length === 1 && ended[0]!.includes(m.id) && ended[0]!.includes("home may be lost"), JSON.stringify(alerts));
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  // (a machine with a completed save on record: ended at its deadline, never held)
+  const later = await machine();
+  await saving(later);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM save_holds WHERE machine_id = ?`, [later.id]), []);
+  assert.equal((await w.db.all<{ s: string }>(`SELECT state AS s FROM machines WHERE id = ?`, [later.id]))[0]!.s, "stopping");
+});
+
+test("a held save that completes its retry ends normally; a hold is written once and never changed", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const id = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  const r = await status(m.token, id, { snapshotId: newId("snapshot") });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  await assert.rejects(w.db.batch([stmt(`UPDATE save_holds SET until_ms = until_ms + 1 WHERE machine_id = ?`, m.id)]), /never changed/);
+  await assert.rejects(w.db.batch([stmt(`DELETE FROM save_holds WHERE machine_id = ?`, m.id)]), /never removed/);
+  await assert.rejects(w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 2, ?, ?)`, m.id, T0, T0 + SAVE_HOLD_MS + 1)]), /CHECK/, "at most a day");
+});
+
+const memberOf = async (id: string) => (await w.db.all<{ m: string }>(`SELECT member_id AS m FROM machines WHERE id = ?`, [id]))[0]!.m;
+
+test("the hold's money bound (SEC's H1): $X left holds X/rate plus the hour, staff alerted at once with the cost an hour; a spent allocation gets the hour, then the home-may-be-lost alert", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 120 * PER_MIN);
+  await saving(m);
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 1);
+  assert.deepEqual(await holdOf(m.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "two hours' money, plus the hour");
+  assert.ok(alerts.length === 1 && alerts[0]!.includes("only until") && alerts[0]!.includes("$1.31 an hour") /* (1,300,020 micro-dollars, rounded up to the cent) */ && alerts[0]!.includes(await memberOf(m.id)), JSON.stringify(alerts));
+  // a member who blocks their own upload past a spent allocation: the hour, no more
+  assert.equal(SAVE_HOLD_OVERDRAFT_MS, 3_600_000, "the same hour as the extension's");
+  // (overdrawn by five minutes: still the hour, never less)
+  const spent = await machine({ first: true });
+  await fund(spent, -5 * PER_MIN);
+  await saving(spent);
+  const more: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => more.push(l)), 1);
+  assert.deepEqual(await holdOf(spent.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_OVERDRAFT_MS - 1, (l) => more.push(l)), 0);
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_OVERDRAFT_MS, (l) => more.push(l)), 1);
+  assert.deepEqual(await launch(spent.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  assert.ok(more.length === 2 && more[1]!.includes("home may be lost") && more[1]!.includes(await memberOf(spent.id)), JSON.stringify(more));
+});
+
+test("the hold's money bound: holds at once (an outage) each respect their own allocation; one whose balance can't be reckoned gets only the hour", async () => {
+  const a = await machine({ first: true });
+  const b = await machine({ first: true });
+  const c = await machine({ first: true });
+  await fund(a, 180 * PER_MIN);
+  await fund(b, 30 * PER_MIN);
+  await fund(c, 100_000_000);
+  for (const x of [a, b, c]) await saving(x);
+  // (their minutes to BASE billed: what's spent counts as what's pending did)
+  await accrueAll(w.db, BASE);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 3);
+  assert.deepEqual([await holdOf(a.id), await holdOf(b.id), await holdOf(c.id)], [[BASE + 180 * MIN + SAVE_HOLD_OVERDRAFT_MS], [BASE + 30 * MIN + SAVE_HOLD_OVERDRAFT_MS], [BASE + SAVE_HOLD_MS]]);
+  // (the balance unreadable: fail closed to the overdraft)
+  const d = await machine({ first: true });
+  await fund(d, 100_000_000);
+  await saving(d);
+  const broken: Db = { ...w.db, all: (sql: string, p?: unknown[]) => (sql.includes("FROM ledger_entries") ? Promise.reject(new Error("down")) : w.db.all(sql, p as never)) } as Db;
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(broken, BASE, (l) => alerts.push(l)), 1);
+  assert.deepEqual(await holdOf(d.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+  assert.ok(alerts[0]!.includes("couldn't be reckoned"), JSON.stringify(alerts));
+});
+
+test("the hold's money bound on a shared allocation (SEC's R1, R2): another machine's ended, unbilled interval is owed first; two running machines are covered at their summed rate", async () => {
+  const accrue = (x: { id: string }) => openAccrual(x.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 });
+  // R1: a machine that ran 5 minutes on the same allocation, stopped, not yet billed
+  const m = await machine({ first: true });
+  const stopped = await machine({ sharing: m });
+  await fund(m, 125 * PER_MIN);
+  await w.db.batch([...accrue(stopped), ...closeAccrual(stopped.id, 1, T0 + 5 * MIN)]);
+  await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(m.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "its 5 minutes owed first");
+  // R2: two running on one allocation, one held: the money lasts half as long
+  const a = await machine({ first: true });
+  const b = await machine({ sharing: a });
+  await fund(a, 10 * PER_MIN + 240 * PER_MIN);
+  await w.db.batch(accrue(b));
+  await saving(a);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(a.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "at both machines' rate");
+  // (N1: a held machine not accruing can't be reckoned: the hour alone, never the day)
+  const n = await machine({ first: true });
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 100000000 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, n.id)]);
+  await saving(n);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(n.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+});
+
+test("the deadline job's writes re-read that the machine is still due: progress committed after its read keeps the save (no end, no hold) (TESTS' race on #222)", async () => {
+  for (const first of [false, true]) {
+    const m = await machine({ first });
+    await fund(m, 100_000_000);
+    const id = await saving(m);
+    let raced = false;
+    // (the job's due read, then a heartbeat's progress commits before its writes)
+    const racing: Db = {
+      ...w.db,
+      all: async (sql: string, p?: unknown[]) => {
+        const r = await w.db.all(sql, p as never);
+        if (!raced && sql.includes("ORDER BY")) {
+          raced = true;
+          await w.db.batch([saveProgressStmt(m.id, 1, 2_000_000, BASE - 1)]);
+        }
+        return r;
+      },
+    } as Db;
+    assert.equal(await runSaveDeadlines(racing, BASE), 0, `first: ${first}`);
+    assert.ok(raced);
+    assert.deepEqual([(await row(id)).outcome, (await launch(m.id)).state, await holdOf(m.id)], [null, "saving", []], `first: ${first}`);
+    // (and once it stops moving, the job ends or holds it as before)
+    assert.equal(await runSaveDeadlines(w.db, BASE - 1 + 60_000), 1);
+  }
+});
+
+test("a held first save whose retried save completes is the final save: its stop-after-save closes done with that snapshot, and the pod is stopped (Codex 5 on #222)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1, "held");
+  await queueSave(w.db, m.id, 1, BASE + 1000, null);
+  const retry = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.id;
+  const snap = newId("snapshot");
+  const r = await status(m.token, retry, { snapshotId: snap });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual([(await row(stop)).outcome, (await row(stop)).snapshot_id], ["done", snap]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  // (a save completing on a running machine, with no hold, stops nothing)
+  const other = await machine();
+  const save = await command(other.id, "save");
+  assert.equal((await status(other.token, save, { snapshotId: newId("snapshot") })).status, 200);
+  assert.deepEqual(await launch(other.id), { outcome: "enrolled", terminate_reason: null, state: "running" });
+});
+
+test("a FIRST save whose agent reports it failed is held, not ended (as at its deadline); a later save's failure ends it (Codex 6 on #222)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  w.clock.t = BASE;
+  const r = await status(m.token, stop, { state: "failed", error: "network" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual([(await row(stop)).outcome, (await row(stop)).error], ["failed", "network"]);
+  assert.deepEqual(await holdOf(m.id), [BASE + SAVE_HOLD_MS]);
+  assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" }, "the pod kept for a retry");
+  assert.ok(w.alerts.some((l) => l.includes(m.id) && l.includes("failed (network)")), JSON.stringify(w.alerts));
+  await queueSave(w.db, m.id, 1, BASE + 1000, null);
+  // (the deadline job leaves it to its hold, then ends it at the hold's end)
+  assert.equal(await runSaveDeadlines(w.db, BASE + 60_000), 0);
+  await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS);
+  assert.equal((await launch(m.id)).state, "stopping");
+  // (not a first save: its failure ends it, as before)
+  const later = await machine();
+  const s2 = await saving(later);
+  assert.equal((await status(later.token, s2, { state: "failed", error: "network" })).status, 200);
+  assert.deepEqual([await holdOf(later.id), (await launch(later.id)).state], [[], "stopping"]);
+});
+
+test("heartbeat: a measured save rate is optional; one out of range, or not a number, is ignored (never a 400)", async () => {
+  const m = await machine();
+  for (const x of [0, -1, Number.NaN, "fast", 10_000_000_001, 1, 5_000_000, 10_000_000_000]) {
+    const r = await beat(m.token, 0, { measured: x, state: "idle" });
+    assert.equal(r.status, 200, `${String(x)}: ${JSON.stringify(r.json)}`);
+  }
+});
+
+test("a cut save never records a snapshot: the previous one stays the machine's last; a late done naming a new one is refused (SEC's N1 on #180)", async () => {
+  const m = await machine();
+  const prev = newId("snapshot");
+  // (an earlier save of this machine committed prev)
+  await w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, T0 - 5, prev)]);
+  const id = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1, "cut at its deadline (not a first save)");
+  const late = newId("snapshot");
+  assert.equal((await status(m.token, id, { snapshotId: late })).status, 401);
+  const snaps = (await w.db.all<{ s: string | null }>(`SELECT snapshot_id AS s FROM machine_commands WHERE machine_id = ? AND outcome = 'done' ORDER BY done_ms`, [m.id])).map((r) => r.s);
+  assert.deepEqual(snaps, [prev], "only the previous snapshot is on record");
+});
+
+test("progress: a first report under a megabyte doesn't count as movement (it starts at the stop)", async () => {
+  const m = await machine();
+  await saving(m);
+  w.clock.t = T0 + 10_000;
+  await beat(m.token, 999_999);
+  assert.deepEqual(await progress(m.id), [[1, 999_999, T0]]);
+});
+
+test("a machine whose save completed through a command (no heartbeat ever reported it) isn't a first save: ended at its deadline, never held", async () => {
+  const m = await machine({ first: true });
+  await w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, T0 - 5, newId("snapshot"))]);
+  await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM save_holds WHERE machine_id = ?`, [m.id]), []);
+});
+
+test("heartbeat: the measured save rate (SEC's rows): unusable values are ignored (the floor); one above the floor never shortens the reserve; a lower one lengthens it, capped at the hour; another incarnation's report is refused", async () => {
+  const m = await machine();
+  const est = async () => (await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [m.id]))[0]!.s;
+  const dirty = 3 * 10 ** 9;
+  const at = (measured: unknown, dirtyBytes = dirty, incarnation = 1) =>
+    post(m.token, "/v1/agent/heartbeat", {
+      incarnation, uptimeS: 10, idleSince: null,
+      activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+      save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes, ...(measured === undefined ? {} : { measuredBytesPerSecond: measured }) },
+    });
+  let t = T0;
+  const beatAt = async (measured: unknown, dirtyBytes = dirty) => {
+    w.clock.t = t += 1000;
+    assert.equal((await at(measured, dirtyBytes)).status, 200, String(measured));
+    return est();
+  };
+  const floor = finalSaveReserveSeconds(dirty);
+  for (const bad of [0, 0.5, -1, Number.NaN, "fast", 10_000_000_001, undefined]) assert.equal(await beatAt(bad), floor, `ignored: ${String(bad)}`);
+  assert.equal(await beatAt(50_000_000), floor, "above the floor: never shorter");
+  assert.equal(await beatAt(5_000_000), finalSaveReserveSeconds(dirty, 5_000_000));
+  assert.ok(finalSaveReserveSeconds(dirty, 5_000_000) > floor);
+  assert.equal(await beatAt(1, 10 ** 12), 3600, "capped at the hour");
+  w.clock.t = t += 1000;
+  assert.equal((await at(1, dirty, 2)).status, 400, "another incarnation's report is refused");
+  assert.equal(await est(), 3600, "unchanged by it");
+});
+
+test("billing (SEC's condition 2): a save extended past its base deadline is billed, at its launch's pinned rate, to its own allocation", async () => {
+  const m = await machine();
+  const alloc = (await w.db.all<{ a: string }>(`SELECT allocation_id AS a FROM machines WHERE id = ?`, [m.id]))[0]!.a;
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 0 WHERE id = ?`, m.id), ...openAccrual(m.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 })]);
+  await saving(m);
+  w.clock.t = T0 + 590_000;
+  await beat(m.token, 5_000_000);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 0, "extended past the base");
+  await accrueAll(w.db, T0 + 650_000);
+  const charged = await w.db.all<{ allocation_id: string; seconds: number; provider_cost_per_hour: number; margin_bps: number }>(
+    `SELECT allocation_id, SUM(seconds) AS seconds, provider_cost_per_hour, margin_bps FROM ledger_entries WHERE machine_id = ? AND kind = 'compute' GROUP BY allocation_id, provider_cost_per_hour, margin_bps`, [m.id]);
+  assert.deepEqual(charged.map((c) => [c.allocation_id, c.provider_cost_per_hour, c.margin_bps]), [[alloc, 1_000_000, 3000]]);
+  assert.ok(charged[0]!.seconds >= 600, `the extension's minutes billed: ${charged[0]!.seconds}`);
+});
+
+test("the budget hard stop leaves a held first save to its hold (a spent allocation's hour), and ends it after, with the home-may-be-lost alert (Codex 1 on #222 at 653ad5b)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 0);
+  const stop = await saving(m);
+  const alerts: string[] = [];
+  const job = (now: number) => runContainerHardStop({ db: w.db, now, vm: null, elapsedMs: () => 0, alert: (l) => alerts.push(l) });
+  // (the reference: without a hold, the hard stop ends this machine now)
+  const plain = await machine();
+  await fund(plain, 0);
+  await saving(plain);
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 2, "one held, one ended");
+  assert.deepEqual(await holdOf(m.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+  // the same tick, then each minute of the hold: the hard stop leaves it
+  for (const t of [BASE, BASE + 30 * MIN, BASE + SAVE_HOLD_OVERDRAFT_MS - 1]) {
+    await job(t);
+    assert.deepEqual(await launch(m.id), { outcome: "enrolled", terminate_reason: null, state: "saving" }, `at ${(t - BASE) / 1000} s`);
+  }
+  assert.equal(alerts.length, 1, JSON.stringify(alerts));
+  // its hold over (the deadline job not yet run): the hard stop ends it, with the alert
+  assert.equal(await job(BASE + SAVE_HOLD_OVERDRAFT_MS), 1);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "hard-stop", state: "stopping" });
+  assert.equal(alerts.length, 2 as number, JSON.stringify(alerts));
+  assert.ok(alerts[1]!.includes(m.id) && alerts[1]!.includes("home may be lost"), JSON.stringify(alerts));
+  assert.equal((await row(stop)).outcome, null, "its stop-after-save left as it was");
+  // (a hold written between the hard stop's read and its mark: the mark changes nothing, and that's no failure)
+  const raced = await machine({ first: true });
+  await fund(raced, 0);
+  await saving(raced);
+  let wrote = false;
+  const racing: Db = {
+    ...w.db,
+    all: async (sql: string, p?: unknown[]) => {
+      const r = await w.db.all(sql, p as never);
+      // (after the hard stop's read of the live launch, before its mark)
+      if (!wrote && sql.includes("AS held_until") && sql.includes("FROM launches l") && p?.includes(raced.id)) {
+        wrote = true;
+        await w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, raced.id, BASE, BASE + 2 * SAVE_HOLD_OVERDRAFT_MS)]);
+      }
+      return r;
+    },
+  } as Db;
+  const marks: string[] = [];
+  const counting: Db = { ...racing, batch: (ss: Parameters<Db["batch"]>[0]) => (marks.push(ss[0]!.sql), w.db.batch(ss)) } as Db;
+  assert.equal(await runContainerHardStop({ db: counting, now: BASE + SAVE_HOLD_OVERDRAFT_MS + MIN, vm: null, elapsedMs: () => 0 }), 0);
+  assert.ok(wrote);
+  assert.ok(marks.some((x) => x.includes("'hard-stop'")), "its mark was tried, after the hold was written");
+  assert.deepEqual(await launch(raced.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
+});
+
+test("progress: a megabyte exactly a minute after the baseline counts (2 MB at 530 s, 3 MB at 590 s: ended at 650 s, not 600 s) (Codex 5 on #222 at 653ad5b)", async () => {
+  const m = await machine();
+  const id = await saving(m);
+  w.clock.t = T0 + 530_000;
+  await beat(m.token, 2_000_000);
+  w.clock.t = T0 + 590_000;
+  await beat(m.token, 3_000_000);
+  assert.deepEqual(await progress(m.id), [[1, 3_000_000, T0 + 590_000]], "moved at 590 s");
+  assert.equal(await runSaveDeadlines(w.db, BASE), 0, "still moving at 600 s");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 650_000 - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 650_000), 1);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  // (a minute and a millisecond: a new baseline, not movement)
+  w.clock.t = T0;
+  const late = await machine();
+  await saving(late);
+  w.clock.t = T0 + 530_000;
+  await beat(late.token, 2_000_000);
+  w.clock.t = T0 + 590_001;
+  await beat(late.token, 3_000_000);
+  assert.deepEqual(await progress(late.id), [[1, 3_000_000, T0 + 530_000]]);
 });

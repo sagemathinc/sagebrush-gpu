@@ -11,14 +11,16 @@
 
 import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
-import { RunPodAdapter } from "@sbgpu/providers";
+import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
 import type { PlacementDeps } from "./placement.ts";
-import { configFromEnv, createApp, withSecurityHeaders, type AppConfig } from "./app.ts";
-import { runContainerWatchdog, type ContainerDeps } from "./container.ts";
+import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
+import { credentialSecretsOf, runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
+import { r2Config, r2Storage } from "./r2.ts";
 import { runContainerSweep } from "./sweep.ts";
+import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
-import { SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
+import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
@@ -39,6 +41,11 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   SBGPU_INSTALLATION?: unknown;
   /** Our RunPod API key (a secret): only ever given to the RunPod adapter, never logged, returned or put in a pod. */
   RUNPOD_API_KEY?: unknown;
+  /** The storage data plane's R2: the account, the bucket, and a bucket-scoped parent token (r2.ts; the secret is a Worker secret). */
+  R2_ACCOUNT_ID?: unknown;
+  R2_BUCKET?: unknown;
+  R2_PARENT_ACCESS_KEY_ID?: unknown;
+  R2_PARENT_SECRET_ACCESS_KEY?: unknown;
 }
 
 /**
@@ -54,34 +61,126 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
  * release is the configured one when there is one (the watchdog itself never checks it).
  */
 export function cleanupDeps(config: AppConfig, apiKey: unknown, f: typeof fetch): { deps: ContainerDeps } | { unusable: string } {
+  return cleanupDepsFrom(config, runpodProvider(apiKey, f));
+}
+
+/** cleanupDeps over any provider source (the deployed Worker's is RunPod with our key; see WorkerOptions.provider). */
+export function cleanupDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { unusable: string } {
   if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
-  if (typeof apiKey !== "string" || apiKey === "") return { unusable: "RUNPOD_API_KEY is unset" };
-  const on = containerDeps(config, apiKey, f);
-  if ("deps" in on) return on;
-  return { deps: { provider: new RunPodAdapter({ apiKey, fetch: (input, init) => f(input, init) }), expect: { image: "", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };
+  // (the source is asked once: the launch deps, when usable, are built on this same provider)
+  const p = provider();
+  if ("unusable" in p) return p;
+  const on = launchDeps(config, p.provider, expect, orgProvider);
+  if (on !== null && "deps" in on) return on;
+  return { deps: { provider: p.provider, expect: { image: "", launcher: [], bootEnv: BOOT_TOKEN_ENV }, ...(orgProvider ? { orgProvider } : {}) } };
 }
 
 /** A container launch the container watchdog still has to act on: due, so not final (the due index). */
 export const CONTAINER_PENDING_SELECT = `SELECT 1 AS one FROM launches WHERE next_ms IS NOT NULL AND mode = 'container' LIMIT 1`;
 
-/** Placement lists the providers with a launch path: RunPod, in container mode, only when that's on and usable. */
-export function placementDeps(config: AppConfig, apiKey: unknown, f: typeof fetch, clock: () => number): PlacementDeps | null {
-  const d = containerDeps(config, apiKey, f);
-  return "deps" in d && d.deps.provider instanceof RunPodAdapter ? { listers: { runpod: d.deps.provider }, clock } : null;
+export function containerDeps(config: AppConfig, apiKey: unknown, f: typeof fetch): { deps: ContainerDeps } | { off: true } | { unusable: string } {
+  return containerDepsFrom(config, runpodProvider(apiKey, f));
 }
 
-export function containerDeps(config: AppConfig, apiKey: unknown, f: typeof fetch): { deps: ContainerDeps } | { off: true } | { unusable: string } {
-  const c = config.containerLaunch;
-  if (c === null) return { off: true };
-  if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
-  if (typeof apiKey !== "string" || apiKey === "") return { unusable: "RUNPOD_API_KEY is unset" };
+/** Where container mode's provider comes from: a provider, or why there is none. */
+export type ProviderSource = () => { provider: ContainerProvider } | { unusable: string };
+/** What a container launch's pod must show, for this config (the deployed Worker's renders the release's boot command for its origin). */
+export type ExpectSource = (config: AppConfig, c: ContainerLaunchConfig) => ContainerExpect | { unusable: string };
+
+/** The deployed Worker's provider: RunPod, with our key. */
+export function runpodProvider(apiKey: unknown, f: typeof fetch): ProviderSource {
+  return () => {
+    if (typeof apiKey !== "string" || apiKey === "") return { unusable: "RUNPOD_API_KEY is unset" };
+    return { provider: new RunPodAdapter({ apiKey, fetch: (input, init) => f(input, init) }) };
+  };
+}
+
+/** The deployed Worker's expectation: the release's image, and its boot command rendered for the app's origin. */
+export const releaseExpect: ExpectSource = (config, c) => {
   const boot = renderBootCommand({ agentUrl: c.agentUrl, agentSha256: c.agentSha256, controlUrl: config.appOrigin, mode: "container" });
   if (!("argv" in boot)) return { unusable: "the launcher has no argv" };
+  return { image: c.image, launcher: boot.argv, bootEnv: BOOT_TOKEN_ENV, ports: RUNPOD_CONTAINER_PORTS };
+};
+
+/** containerDeps over any provider and expectation source. */
+export function containerDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { off: true } | { unusable: string } {
+  if (config.containerLaunch === null) return { off: true };
+  if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
+  const p = provider();
+  if ("unusable" in p) return p;
+  return launchDeps(config, p.provider, expect, orgProvider) ?? { off: true };
+}
+
+/** Placement lists the providers with a launch path: RunPod, in container mode, only when that's on and usable (its lister is the launch's own provider). */
+export function placementOf(container: ContainerDeps | null, clock: () => number): PlacementDeps | null {
+  return container !== null && container.provider instanceof RunPodAdapter ? { listers: { runpod: container.provider }, clock } : null;
+}
+
+/** placementOf for a config and our RunPod key. */
+export function placementDeps(config: AppConfig, apiKey: unknown, f: typeof fetch, clock: () => number): PlacementDeps | null {
+  const d = containerDeps(config, apiKey, f);
+  return placementOf("deps" in d ? d.deps : null, clock);
+}
+
+/** The provider over an organization's own key (BYO), built per call from the opened key. */
+export type OrgProviderSource = (key: string) => ContainerProvider;
+
+/** The deployed Worker's: RunPod with the organization's key (the key goes into the adapter and nowhere else). */
+export function runpodOrgProvider(f: typeof fetch): OrgProviderSource {
+  return (key) => new RunPodAdapter({ apiKey: key, fetch: (input, init) => f(input, init) });
+}
+
+/** The launch deps on a provider already resolved: null when container launch is off. */
+function launchDeps(config: AppConfig, provider: ContainerProvider, expect: ExpectSource, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { unusable: string } | null {
+  const c = config.containerLaunch;
+  if (c === null) return null;
+  const e = expect(config, c);
+  if ("unusable" in e) return e;
+  return { deps: { provider, expect: e, ...(orgProvider ? { orgProvider } : {}) } };
+}
+
+/** Where the API's container mode comes from: its provider, what its pods must show, and the organizations' own keys' provider. */
+export interface ContainerSources {
+  provider: ProviderSource;
+  expect: ExpectSource;
+  orgProvider: OrgProviderSource;
+}
+
+/** The API's dependencies in this Worker, from its environment and config (by default RunPod with our key, the release's pods). */
+export function apiDeps(
+  env: WorkerEnv,
+  config: AppConfig,
+  now: () => number,
+  waitUntil: (work: Promise<unknown>) => void,
+  log: (line: string) => void,
+  sources: ContainerSources = { provider: runpodProvider(env.RUNPOD_API_KEY, fetch), expect: releaseExpect, orgProvider: runpodOrgProvider(fetch) },
+): Parameters<typeof createApp>[0] {
+  const container = (() => {
+    const d = containerDepsFrom(config, sources.provider, sources.expect, sources.orgProvider);
+    return "deps" in d ? d.deps : null;
+  })();
   return {
-    deps: {
-      provider: new RunPodAdapter({ apiKey, fetch: (input, init) => f(input, init) }),
-      expect: { image: c.image, launcher: boot.argv, bootEnv: BOOT_TOKEN_ENV },
-    },
+    db: d1Db(env.DB),
+    now,
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    config,
+    fetch: (input, init) => fetch(input, init),
+    vm: null,
+    container,
+    // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
+    placement: placementOf(container, now),
+    // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
+    credentialCheck: providerCredentialCheck(fetch),
+    // (the storage data plane's mint: R2's temporary credentials, only with the whole R2 config, set
+    // after its proof rows against real R2; else none, and the route answers unavailable)
+    storage: (() => {
+      const r2 = r2Config(env);
+      return r2 ? r2Storage(r2, now) : null;
+    })(),
+    waitUntil,
+    agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
+    agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
+    alert: (line) => log(`control: alert: ${line}`),
   };
 }
 
@@ -99,36 +198,23 @@ export function guardedWaitUntil(ctx: WorkerContext, log: (line: string) => void
   return (work) => ctx.waitUntil(work.catch((e: unknown) => log(backgroundFailureLine(e))));
 }
 
-/** The API's dependencies in this Worker, from its environment and config. */
-export function apiDeps(env: WorkerEnv, config: AppConfig, now: () => number, waitUntil: (work: Promise<unknown>) => void, log: (line: string) => void): Parameters<typeof createApp>[0] {
-  return {
-    db: d1Db(env.DB),
-    now,
-    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
-    config,
-    fetch: (input, init) => fetch(input, init),
-    vm: null,
-    container: (() => {
-      const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);
-      return "deps" in d ? d.deps : null;
-    })(),
-    // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
-    placement: placementDeps(config, env.RUNPOD_API_KEY, fetch, now),
-    // (row 3 wires the provider checks; until then no provider's keys are accepted)
-    credentialCheck: null,
-    // (the storage data plane's mint: wired with R2's, after its proof rows against real R2)
-    storage: null,
-    waitUntil,
-    agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
-    agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
-    alert: (line) => log(`control: alert: ${line}`),
-  };
-}
-
 export interface WorkerOptions {
   now?: () => number;
   log?: (line: string) => void;
   jobs?: readonly ScheduledJob[];
+  /** The jobs run after the cleanup (default AFTER_CLEANUP_JOBS; none when `jobs` is given: a caller choosing its jobs chooses them all). */
+  lateJobs?: readonly ScheduledJob[];
+  /**
+   * Code-level seams for another entry module (the local full stack's, src/dev/entry-local.ts),
+   * never set by the deployed entry and never switched by an env binding: the config (default
+   * configFromEnv, https only), container mode's provider (default RunPod with RUNPOD_API_KEY)
+   * and what its pods must show (default the release's boot command for the app's origin).
+   */
+  configure?: (env: Record<string, unknown>) => AppConfig;
+  provider?: (env: WorkerEnv) => ProviderSource;
+  expect?: ExpectSource;
+  /** The provider over an organization's own key (default: RunPod with that key). */
+  orgProvider?: OrgProviderSource;
 }
 
 const fail = (status: number, code: ErrorCode, message: string) => json(status, errorBody(code, message));
@@ -137,6 +223,11 @@ export function createWorker(o: WorkerOptions = {}) {
   const now = o.now ?? (() => Date.now());
   const log = o.log ?? ((line: string) => console.error(line));
   const jobs = o.jobs ?? SCHEDULED_JOBS;
+  const lateJobs = o.lateJobs ?? (o.jobs !== undefined ? [] : AFTER_CLEANUP_JOBS);
+  const configure = o.configure ?? configFromEnv;
+  const providerOf = o.provider ?? ((env: WorkerEnv) => runpodProvider(env.RUNPOD_API_KEY, fetch));
+  const expect = o.expect ?? releaseExpect;
+  const orgProviderOf = o.orgProvider ?? runpodOrgProvider(fetch);
   // (one per isolate: the Stripe route's repeated alerts go out once an hour per kind)
   const stripeThrottle = new AlertThrottle();
 
@@ -157,7 +248,7 @@ export function createWorker(o: WorkerOptions = {}) {
       });
     }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
-      return createApp(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log)).fetch(req);
+      return createApp(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log, { provider: providerOf(env), expect, orgProvider: orgProviderOf })).fetch(req);
     }
     const relay = await relayRoute(req, env);
     if (relay) return relay.status === 101 ? relay : withSecurityHeaders(relay);
@@ -170,7 +261,7 @@ export function createWorker(o: WorkerOptions = {}) {
     async fetch(req: Request, env: WorkerEnv, ctx: WorkerContext): Promise<Response> {
       let config: AppConfig;
       try {
-        config = configFromEnv(env as unknown as Record<string, unknown>);
+        config = configure(env as unknown as Record<string, unknown>);
       } catch (e) {
         log(`control: the deploy config is invalid: ${e instanceof Error ? e.message : "?"}`);
         return fail(500, "internal", "the service is misconfigured");
@@ -191,8 +282,20 @@ export function createWorker(o: WorkerOptions = {}) {
       const db: Db = d1Db(env.DB);
       const t = now();
       const began = Date.now();
-      // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land)
-      const jobEnv = { db, now: t, vm: null, elapsedMs: () => Date.now() - began };
+      // (the deploy config, read once for the jobs and the container watchdog below)
+      let config: AppConfig | null = null;
+      try {
+        config = configure(env as unknown as Record<string, unknown>);
+      } catch {
+        // (the fetch path logs a bad config per request; here only when container launch was asked for)
+        if (env.SBGPU_CONTAINER_LAUNCH === "on") log("control: the deploy config is invalid; no container watchdog");
+      }
+      // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land; the key re-check
+      // runs only with a usable config, which carries the credential store's secrets)
+      const jobEnv = {
+        db, now: t, vm: null, elapsedMs: () => Date.now() - began, alert: log,
+        ...(config !== null ? { credentialCheck: providerCredentialCheck(fetch), credentialSecrets: credentialSecretsOf(config) } : {}),
+      };
       const failed: string[] = [];
       for (const job of jobs) {
         try {
@@ -207,15 +310,8 @@ export function createWorker(o: WorkerOptions = {}) {
       // any container launch is still due after they're switched off (off stops new launches, not
       // cleanup). On but unusable: one alert line a run (why nothing launches); due launches that
       // the watchdog can't reach (no installation or key): one alert line a run (why they can't end).
-      let config: AppConfig | null = null;
-      try {
-        config = configFromEnv(env as unknown as Record<string, unknown>);
-      } catch {
-        // (the fetch path logs a bad config per request; here only when container launch was asked for)
-        if (env.SBGPU_CONTAINER_LAUNCH === "on") log("control: the deploy config is invalid; no container watchdog");
-      }
       if (config !== null) {
-        const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);
+        const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
         if ("unusable" in d) log(`control: alert: container launch is on but ${d.unusable}: launches not started`);
         let deps: ContainerDeps | null = "deps" in d ? d.deps : null;
         if (deps === null) {
@@ -226,7 +322,7 @@ export function createWorker(o: WorkerOptions = {}) {
             // (unread: as if there were some, so the watchdog runs or the alert says why it can't)
           }
           if (pending) {
-            const c = cleanupDeps(config, env.RUNPOD_API_KEY, fetch);
+            const c = cleanupDepsFrom(config, providerOf(env), expect, orgProviderOf);
             if ("deps" in c) deps = c.deps;
             else log(`control: alert: container launches are due but ${c.unusable}: they can't be ended`);
           }
@@ -242,6 +338,9 @@ export function createWorker(o: WorkerOptions = {}) {
               expect: live.expect,
               randomBytes: (k) => crypto.getRandomValues(new Uint8Array(k)),
               elapsedMs: () => Date.now() - began,
+              orgProvider: live.orgProvider,
+              credentialSecrets: credentialSecretsOf(config),
+              alert: log,
             });
             if (n > 0) log(`control: container watchdog: ${n}`);
           } catch (e) {
@@ -253,7 +352,7 @@ export function createWorker(o: WorkerOptions = {}) {
         // the cleanup adapter if this deployment has an installation and a key (pods it once
         // launched may outlive the flag). With neither, there is nothing it could end.
         const sweepDeps = deps ?? (() => {
-          const c = cleanupDeps(config, env.RUNPOD_API_KEY, fetch);
+          const c = cleanupDepsFrom(config, providerOf(env), expect, orgProviderOf);
           return "deps" in c ? c.deps : null;
         })();
         if (sweepDeps !== null) {
@@ -267,6 +366,9 @@ export function createWorker(o: WorkerOptions = {}) {
               randomBytes: (k) => crypto.getRandomValues(new Uint8Array(k)),
               elapsedMs: () => Date.now() - began,
               alert: (line) => log(`control: alert: ${line}`),
+              // (each organization's own account too, with its key: #204)
+              orgProvider: sweepDeps.orgProvider,
+              credentialSecrets: credentialSecretsOf(config),
             });
             if (n > 0) log(`control: container sweep: ${n}`);
           } catch (e) {
@@ -292,6 +394,16 @@ export function createWorker(o: WorkerOptions = {}) {
         } catch (e) {
           failed.push("pending top-ups");
           log(`control: scheduled job pending top-ups failed (${e instanceof Error ? e.name : typeof e})`);
+        }
+      }
+      // Last, the jobs whose provider calls may be slow (the key re-check): after every cleanup above.
+      for (const job of lateJobs) {
+        try {
+          const n = await job.run(jobEnv);
+          if (n > 0) log(`control: ${job.name}: ${n}`);
+        } catch (e) {
+          failed.push(job.name);
+          log(`control: scheduled job ${job.name} failed (${e instanceof Error ? e.name : typeof e})`);
         }
       }
       if (failed.length) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);

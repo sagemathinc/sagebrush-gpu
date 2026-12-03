@@ -532,9 +532,9 @@ test("list: one entry per accepted provider, none where unset; running machines 
       stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, a, proj, holder, T0),
       stmt(`INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms) VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'starting', 1, ?)`, m, proj, a, holder, T0),
       stmt(
-        `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
-         VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, 'creating', ?, ?)`,
-        m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? p.orgId : null, T0, T0,
+        `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, credential_id, credential_version, outcome, next_ms, created_ms)
+         VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, ?, ?, 'creating', ?, ?)`,
+        m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? p.orgId : null, account === "org" ? v1.id : null, account === "org" ? 1 : null, T0, T0,
       ),
     ]);
     if (outcome === "terminated") await w.db.batch([stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 1, 1000, 0)`, m), stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'abort', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0, m)]);
@@ -590,4 +590,91 @@ test("config: the store's two secrets are read from the environment as set (pars
   const none = configFromEnv({ ...base, CREDENTIAL_KEKS: 7, CREDENTIAL_FINGERPRINT_KEY: null });
   assert.equal("credentialKeks" in none, false);
   assert.equal("credentialFingerprintKey" in none, false);
+});
+
+// ---------------------------------------------------------------- a key in use (0042's pin)
+
+/** A launch on the organization's own account, started on `key` (0042), with `outcome`. */
+async function pinnedLaunch(p: Owner, key: { id: string; version: number }, outcome: "creating" | "terminate" | "terminated" = "creating") {
+  const [proj, a, m, holder] = [newId("project"), newId("allocation"), newId("machine"), newId("member")];
+  await w.db.batch([
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'P', ?, ?, 0, ?)`, proj, p.orgId, T0, T0 + 1, T0),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, 0, ?)`, a, proj, holder, T0),
+    stmt(`INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms) VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'starting', 1, ?)`, m, proj, a, holder, T0),
+    stmt(
+      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, credential_id, credential_version, outcome, next_ms, created_ms)
+       VALUES (?, 1, 'container', 'runpod', ?, 'org', 'org', ?, ?, ?, 'creating', ?, ?)`,
+      m, "a".repeat(64), p.orgId, key.id, key.version, T0, T0,
+    ),
+  ]);
+  await setOutcome(m, outcome);
+  return m;
+}
+async function setOutcome(m: string, outcome: "creating" | "terminate" | "terminated") {
+  if (outcome === "creating") return;
+  await w.db.batch([stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) SELECT ?, 1, 1000, 0 WHERE NOT EXISTS (SELECT 1 FROM launch_rates WHERE machine_id = ?)`, m, m)]);
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'abort', next_ms = ? WHERE machine_id = ? AND outcome <> 'terminate'`, T0, m)]);
+  if (outcome === "terminated") await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0, m)]);
+}
+
+test("replace: refused while a launch started on this key hasn't ended (terminate still needs it); nothing asked, used or changed; once it has ended, replaced", async () => {
+  const p = await owner();
+  const v1 = await setKey(p);
+  const m = await pinnedLaunch(p, v1);
+  await assure(p);
+  checker.calls.length = 0;
+  for (const outcome of ["creating", "terminate"] as const) {
+    await setOutcome(m, outcome);
+    const before = await state();
+    refused(await put(p, KEY2, { id: v1.id, version: 1 }), "machinesRunning", outcome);
+    assert.equal(await state(), before, `${outcome}: nothing changed, the assurance and the quota unused`);
+    assert.deepEqual(checker.calls, [], `${outcome}: the provider never asked`);
+  }
+  // (another organization's live launch on another key doesn't hold this one; the removal stays break-glass)
+  await setOutcome(m, "terminated");
+  const r = await put(p, KEY2, { id: v1.id, version: 1 });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual([(r.json as { id: string }).id, (r.json as { version: number }).version], [v1.id, 2]);
+});
+
+test("replace: a launch pinned to the key between the check and the swap refuses it in the swap; the key unchanged", async () => {
+  const p = await owner();
+  const v1 = await setKey(p);
+  await assure(p);
+  const real = w.deps.db;
+  let pinned = false;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (!pinned && ss.some((s) => s.sql.includes("UPDATE provider_credentials SET version = version + 1"))) {
+      pinned = true;
+      w.deps.db = real;
+      await pinnedLaunch(p, v1);
+      w.deps.db = this;
+    }
+    return real.batch(ss);
+  } };
+  try {
+    refused(await put(p, KEY2, { id: v1.id, version: 1 }), "machinesRunning");
+  } finally {
+    w.deps.db = real;
+  }
+  assert.equal(pinned, true);
+  assert.deepEqual((await rows()).map((r) => r.version), [1]);
+});
+
+test("replace: naming another organization's key, or a stale version, is busy whether or not launches are pinned to it; only the own current key says machinesRunning (Codex on #207)", async () => {
+  const p = await owner();
+  const q = await owner();
+  const theirs = await setKey(q);
+  const mine = await setKey(p);
+  // (each refused replace uses a check of p's hourly quota: the cases are the leak's, within it)
+  await assure(p);
+  refused(await put(p, KEY2, { id: theirs.id, version: 1 }), "busy", "another organization's key, no launch");
+  await pinnedLaunch(q, theirs);
+  await pinnedLaunch(p, mine);
+  await assure(p);
+  refused(await put(p, KEY2, { id: theirs.id, version: 1 }), "busy", "another organization's key, a launch pinned to it");
+  await assure(p);
+  refused(await put(p, KEY2, { id: mine.id, version: 2 }), "busy", "a stale version of the own key");
+  await assure(p);
+  refused(await put(p, KEY2, { id: mine.id, version: 1 }), "machinesRunning", "the own current key");
 });

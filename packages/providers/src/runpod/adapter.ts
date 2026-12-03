@@ -21,6 +21,7 @@ import type {
   OfferQuery,
   ProviderAdapter,
   ProviderMachineStatus,
+  SshEndpoint,
   StockLevel,
 } from "../types.ts";
 import { gpuFromRunPod, gpuToRunPod, runpodCountry } from "./catalog.ts";
@@ -155,14 +156,92 @@ function volumeGb(mounts: unknown): number {
 }
 
 /**
- * RunPod settings that differ from our launch shape: Secure Cloud, no SSH endpoint, no template,
- * no global networking. Missing or malformed values are reported too.
- *
- * RunPod reports a basic SSH proxy route for every pod, whatever we ask for. A non-null `proxy`
- * is accepted only with `direct` null, no exposed ports and `startSsh` not true (SEC, Nov 25): the
- * route then reaches no sshd, since our launcher replaces the image's start script. The exact
- * command (drift.ts) and the probe's port-22 checks bind the rest.
+ * The ports every container pod exposes, exactly (drift and control's first-running check hold a
+ * pod to them): the agent host's listener (7780/http, end-to-end encrypted, so RunPod's HTTP proxy
+ * is only a pipe) and the pod's own sshd (22/tcp), started by our agent after enroll with keys only
+ * and only the student's keys. Under the Dec 2 model the pod is its user's; RunPod's own SSH setup
+ * (`startSsh`, which injects the account owner's keys as PUBLIC_KEY) stays off.
  */
+export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
+
+/** The pod id the key check deletes: not one RunPod issues (theirs are 14 lowercase letters and digits). */
+export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
+
+/**
+ * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
+ * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
+ * and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
+ */
+export const RUNPOD_MIN_CUDA = "12.2";
+
+/**
+ * The host RAM floor, in GB per GPU (ruling, Dec 3): the save engine buffers up to about 768 MiB of packs in flight,
+ * so no pod is placed on a host with less than this. The create body asks RunPod for it (`gpu.minRamPerGpu`, v2's
+ * name for v1's minRAMPerGPU: a placement filter). A pod reporting less (`gpu.memory`, RunPod's v2 OpenAPI: total
+ * system RAM in GB across the GPUs) is only an ADVISORY for staff until G6b's paid smoke confirms that field on a
+ * live pod (gpu4's ruling): a misread would end healthy pods.
+ */
+export const RUNPOD_MIN_RAM_GB = 16;
+
+/** "major.minor" as [major, minor], or null for anything else. */
+function cudaOf(v: string): [number, number] | null {
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})$/.exec(v);
+  return m === null ? null : [Number(m[1]), Number(m[2])];
+}
+
+/** A published SSH endpoint: a hostname or IP and a TCP port; null for anything else. */
+function sshEndpointOf(x: unknown): SshEndpoint | null {
+  if (!isObject(x)) return null;
+  const host = x["host"];
+  const port = x["port"];
+  if (typeof host !== "string" || !sshHostOk(host) || !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null;
+  return { host, port: port as number };
+}
+
+/**
+ * A DNS name, a dotted-quad IPv4 or an IPv6 literal, and nothing else (so never a leading "-", and
+ * never a colon-only string like ":::"): what an ssh line can carry as its host.
+ */
+function sshHostOk(host: string): boolean {
+  if (host.length < 1 || host.length > 253) return false;
+  if (host.includes(":")) {
+    // (not "::", the unspecified address, which nothing listens on)
+    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;
+    try {
+      // WHATWG URL parsing is the IPv6 grammar: it throws on anything else
+      return new URL(`http://[${host}]/`).hostname !== "";
+    } catch {
+      return false;
+    }
+  }
+  const labels = host.split(".");
+  if (labels.every((l) => /^[0-9]+$/.test(l))) {
+    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);
+  }
+  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));
+}
+
+/**
+ * RunPod settings that differ from our launch shape: Secure Cloud, no template, no global
+ * networking, SSH only as our launch has it, and a host CUDA version at our floor or above.
+ * Missing or malformed values are reported too.
+ *
+ * SSH (Dec 2 model, superseding SEC Nov 25's "no sshd"): `startSsh` must be absent or false, even with
+ * no route reported. The `direct`
+ * route is accepted when it's a well-formed endpoint (RunPod's mapping of our 22/tcp, to the sshd
+ * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
+ * which accepts only the student's keys. Exposed ports are held exactly by drift.
+ */
+/** The pod's RAM against the floor, as an advisory (never drift; see RUNPOD_MIN_RAM_GB): absent or null means not placed yet. */
+function advisories(pod: Record<string, unknown>): string[] {
+  const g = isObject(pod["gpu"]) ? pod["gpu"] : {};
+  const mem = g["memory"];
+  if (mem === undefined || mem === null) return [];
+  const n = typeof g["count"] === "number" && Number.isSafeInteger(g["count"]) && g["count"] > 0 ? g["count"] : 1;
+  if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) return ["memory:unreadable"];
+  return mem < RUNPOD_MIN_RAM_GB * n ? ["memory:below"] : [];
+}
+
 function unexpectedSettings(pod: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (pod["cloud"] !== "SECURE") out.push(`cloud:${typeof pod["cloud"] === "string" ? pod["cloud"] : UNREADABLE}`);
@@ -171,17 +250,25 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
   else {
     // A closed object: exactly the two known endpoints. Any other key drifts, whatever its value.
     for (const k of ["proxy", "direct"]) if (!Object.hasOwn(ssh, k)) out.push(`ssh:${k}:${UNREADABLE}`);
-    const ports = pod["ports"];
-    const proxyOk =
-      ssh["direct"] === null && Array.isArray(ports) && ports.length === 0 && (pod["startSsh"] === undefined || pod["startSsh"] === false);
+    const proxyOk = pod["startSsh"] === undefined || pod["startSsh"] === false;
+    // RunPod's own SSH setup on is drift whatever the routes say (it may report no route yet)
+    if (!proxyOk) out.push("startSsh");
     for (const k of Object.keys(ssh)) {
       if (k !== "proxy" && k !== "direct") {
         out.push(`ssh:${k}`);
         continue;
       }
-      if (ssh[k] === null || (k === "proxy" && proxyOk)) continue;
+      if (ssh[k] === null || (k === "proxy" && proxyOk) || (k === "direct" && proxyOk && sshEndpointOf(ssh[k]) !== null)) continue;
       out.push(`ssh:${k}`);
     }
+  }
+  // The host's CUDA version, once RunPod reports one (absent or null: not placed yet)
+  const cuda = pod["cudaVersion"];
+  if (cuda !== undefined && cuda !== null) {
+    const have = typeof cuda === "string" ? cudaOf(cuda) : null;
+    const floor = cudaOf(RUNPOD_MIN_CUDA)!;
+    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);
+    else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push("cudaVersion:below");
   }
   if (pod["template"] !== null) out.push(`template:${typeof pod["template"] === "string" ? pod["template"] : UNREADABLE}`);
   const gn = pod["globalNetworking"];
@@ -230,6 +317,8 @@ export function podStatus(pod: unknown, observedAt: string): ProviderMachineStat
     command,
     providerCostPerHour: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? usdToMicros(cost) : null,
     observedAt,
+    sshEndpoint: isObject(pod["ssh"]) ? sshEndpointOf(pod["ssh"]["direct"]) : null,
+    advisories: advisories(pod),
   };
 }
 
@@ -313,6 +402,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     provider: "runpod",
     selfIdentity: { env: "RUNPOD_POD_ID" },
     bootDelivery: { kind: "env", name: BOOT_TOKEN_ENV },
+    exposedPorts: RUNPOD_CONTAINER_PORTS,
   };
 
   readonly #apiKey: string;
@@ -439,7 +529,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA, minRamPerGpu: RUNPOD_MIN_RAM_GB },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,
@@ -447,7 +537,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       env: { [BOOT_TOKEN_ENV]: spec.bootToken },
       entrypoint: [...spec.launcher],
       cmd: [],
-      ports: [],
+      ports: [...RUNPOD_CONTAINER_PORTS],
       startSsh: false,
       startJupyter: false,
     };
@@ -508,6 +598,31 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       );
     }
     return { providerMachineId: status.providerMachineId, status };
+  }
+
+  /**
+   * Whether this API key can run our launches, for an organization's own key (BYO) at set time (a scheduled
+   * re-check is a later row). It reads (lists one pod) and writes (deletes a pod id no pod can have, which a key allowed
+   * to delete answers with 404), and never creates or changes anything. "rejected": RunPod refuses the
+   * key (401 or 403) on either call; "error": anything else that isn't the two expected answers, so a
+   * key is never called good or bad on an answer we don't understand. (Checked live on Dec 2: list 200,
+   * the unknown id 404, a bad key 401 on both.)
+   */
+  async checkKey(): Promise<"ok" | "rejected" | "error"> {
+    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === "auth" || e.kind === "forbidden");
+    try {
+      const { json } = await this.#call("GET", "/v2/pods?limit=1");
+      if (!isObject(json) || !Array.isArray(json["pods"])) return "error";
+    } catch (e) {
+      return refused(e) ? "rejected" : "error";
+    }
+    try {
+      await this.#call("DELETE", `/v2/pods/${KEY_CHECK_POD_ID}`);
+      return "error"; // (a pod with that id can't exist: deleting one is an answer we don't understand)
+    } catch (e) {
+      if (e instanceof ProviderError && e.kind === "not_found") return "ok";
+      return refused(e) ? "rejected" : "error";
+    }
   }
 
   async status(providerMachineId: string): Promise<ProviderMachineStatus> {

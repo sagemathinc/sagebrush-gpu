@@ -25,6 +25,7 @@ import type { LaunchSpec, ProviderErrorKind, ProviderMachineStatus } from "@sbgp
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
+import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { closeAccrual } from "./ledger.ts";
 import { failStartStmts } from "./start.ts";
 import { BOOT_TOKEN_TTL_MS, CREATE_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, withDeadline, type JobEnv } from "./vm.ts";
@@ -37,8 +38,8 @@ export interface ContainerProvider {
   status(providerMachineId: string): Promise<ProviderMachineStatus>;
   /** Idempotent; throws when the provider can't confirm the request was taken. */
   terminate(providerMachineId: string): Promise<void>;
-  /** Every pod of ours (by name), in any state; throws rather than return part of the list. */
-  listMachines(): Promise<ProviderMachineStatus[]>;
+  /** Every pod of ours (by name), in any state; throws rather than return part of the list (and, once `shouldStop` says so, before its next page). */
+  listMachines(opts?: { shouldStop?: () => boolean }): Promise<ProviderMachineStatus[]>;
 }
 
 /** What a container must show to be first seen running: the release's image and launcher, and only the token's variable. */
@@ -47,12 +48,21 @@ export interface ContainerExpect {
   launcher: readonly string[];
   /** The boot token's variable, the only env name the pod may have. */
   bootEnv: string;
+  /** The ports the pod exposes, exactly, in any order (none when absent). */
+  ports?: readonly string[];
 }
 
 /** What the app holds for container mode: the adapter, and what its pods must show. */
 export interface ContainerDeps {
   provider: ContainerProvider;
   expect: ContainerExpect;
+  /** The provider over an organization's own key (BYO); absent, such launches have none. */
+  orgProvider?: ((key: string) => ContainerProvider) | undefined;
+}
+
+/** The credential store's secrets, as the app's config carries them (the seal's environment is the app's origin). */
+export function credentialSecretsOf(config: { appOrigin: string; credentialKeks?: string | undefined; credentialFingerprintKey?: string | undefined }): CredentialSecrets {
+  return { env: config.appOrigin, CREDENTIAL_KEKS: config.credentialKeks, CREDENTIAL_FINGERPRINT_KEY: config.credentialFingerprintKey };
 }
 
 export interface ContainerEnv {
@@ -66,6 +76,60 @@ export interface ContainerEnv {
   randomBytes(n: number): Uint8Array;
   /** Milliseconds since the run began (the watchdog's budget). */
   elapsedMs(): number;
+  /**
+   * An organization's own key (BYO): the provider over that key, and the store it's opened from. Absent,
+   * a launch on an organization's account has no provider (it stays due; never ours instead).
+   */
+  orgProvider?: ((key: string) => ContainerProvider) | undefined;
+  credentialSecrets?: CredentialSecrets | undefined;
+  /** An operator alert line (the Worker's log); absent, none. */
+  alert?: ((line: string) => void) | undefined;
+}
+
+/**
+ * The provider for a call about this launch: the account it pinned at its intent (launches.account_kind,
+ * account_org_id), never the organization's current mode. Ours is `env.provider`. An organization's is
+ * its own RunPod key, opened for this call only (credentials.ts) whatever the key's status now: a key
+ * that turned rejected stops new launches (admission) but never cuts off the pods it already made. No
+ * key on file, or no org adapter here: null, which the caller treats as unavailable. Never ours instead.
+ * The key opened is exactly the one the launch pinned (0042: credential_id, at credential_version).
+ */
+export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<ContainerProvider | null> {
+  const r = await resolveProvider(env, machineId, incarnation, o);
+  return "provider" in r ? r.provider : null;
+}
+
+/**
+ * providerFor, with why there is none: "gone" when the launch's account has no key on file (the organization
+ * removed it) or the launch is unknown; "unavailable" when this deployment can't open the key right now (no
+ * credential store, no org adapter, or a key that doesn't open), which a caller retries rather than refuses. A launch's
+ * pinned key at another version (a fault: a replacement is refused while it lives), or an organization's launch with
+ * no pin, is unavailable with an alert: never another key, never ours, and never read as ended (sec2 on #207).
+ */
+export async function resolveProvider(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<{ provider: ContainerProvider } | { missing: "gone" | "unavailable" }> {
+  const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null; credential_id: string | null; credential_version: number | null }>(
+    `SELECT provider, account_kind, account_org_id, credential_id, credential_version FROM launches WHERE machine_id = ? AND incarnation = ?`,
+    [machineId, incarnation],
+  ))[0];
+  if (!l || l.provider !== "runpod") return { missing: "gone" };
+  if (l.account_kind === "platform") return env.provider ? { provider: env.provider } : { missing: "gone" };
+  if (l.account_kind !== "org" || l.account_org_id === null) return { missing: "gone" };
+  if (!env.orgProvider || !env.credentialSecrets) return { missing: "unavailable" };
+  if (l.credential_id === null || l.credential_version === null) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} is on an organization's account with no pinned key; it stays unavailable`);
+    return { missing: "unavailable" };
+  }
+  // (a new pod only on a usable key: one paused since admission creates nothing; calls about pods it already
+  // made open it whatever its status, so those are never cut off; sec2 B1)
+  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), {
+    anyStatus: !o.forCreate,
+    pinned: { id: l.credential_id, version: l.credential_version },
+  });
+  if (opened.ok) return { provider: env.orgProvider(opened.key) };
+  if (opened.reason === "mismatch") {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation}'s pinned key ${l.credential_id} v${l.credential_version} is at another version on file; it stays unavailable`);
+  }
+  return { missing: opened.reason === "no-credential" ? "gone" : "unavailable" };
 }
 
 /** The connect window: enroll within this of first running, or the pod is ended. */
@@ -92,6 +156,8 @@ export interface ContainerIntent {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key the launch is made with, as admitted (0042 checks it at the intent). */
+  credential?: { id: string; version: number };
   /** The offer's pinned rate: what the launch bills at, whenever its accrual opens. */
   rate: { providerCostPerHour: number; marginBps: number };
   createdMs: number;
@@ -104,13 +170,14 @@ export async function recordContainerIntent(db: Db, i: ContainerIntent): Promise
     {
       // (the account: ours is the platform's; an organization's key is that organization's, the
       // machine's at the intent, read in this same statement)
-      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
+      // (an organization's key, as admitted, only when there is one: 0042 refuses an organization's launch without it)
+      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms)
             VALUES (?, ?, 'container', 'runpod', ?, ?, ?,
               CASE WHEN ? = 'org' THEN (SELECT p.org_id FROM machines m JOIN projects p ON p.id = m.project_id WHERE m.id = ?) END,
-              'creating', ?, ?)`,
+              ${i.credential ? "?, ?, " : ""}'creating', ?, ?)`,
       params: [
         i.machineId, i.incarnation, i.agentSha256, i.credentialKind, i.credentialKind === "org" ? "org" : "platform",
-        i.credentialKind, i.machineId, i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
+        i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
       ],
     },
     {
@@ -186,12 +253,20 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * in one guarded batch. The launch moves to issued (or stays issued) with first running and its
  * connect deadline, and the token gets its 120 s window. It only moves earlier: a sample no
  * earlier than the recorded one changes nothing ("kept"), and so does a launch that isn't
- * creating or issued with this id, or a revoked token.
+ * creating or issued with this id, or a revoked token. "first" when none was recorded before (of
+ * two overlapping reads, only the one committed first), "earlier" when it moved an earlier one back.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"recorded" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
   try {
-    await db.batch([
+    const r = await db.batch([
+      // (changes nothing: counts 1 only when no first running was recorded yet, read in the same batch)
+      {
+        sql: `UPDATE launches SET first_running_ms = first_running_ms
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
+                AND first_running_ms IS NULL`,
+        params: [machineId, incarnation, providerMachineId],
+      },
       {
         sql: `UPDATE launches SET first_running_ms = ?, outcome = 'issued', next_ms = ?, watchdog_version = watchdog_version + 1
               WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
@@ -206,7 +281,7 @@ export async function recordFirstRunning(db: Db, machineId: string, incarnation:
       },
       TOOK,
     ]);
-    return "recorded";
+    return r[0]!.changes === 1 ? "first" : "earlier";
   } catch {
     return "kept";
   }
@@ -234,7 +309,7 @@ export async function containerRow(db: Db, machineId: string, incarnation: numbe
  * this incarnation). "unavailable" if the whole list can't be read, or the name can't be built.
  */
 async function podsNamed(env: ContainerEnv, machineId: string, incarnation: number): Promise<string[] | "unavailable"> {
-  const p = env.provider;
+  const p = await providerFor(env, machineId, incarnation);
   if (!p || env.installation === null) return "unavailable";
   let name: string;
   try {
@@ -340,7 +415,7 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   } catch {
     return false;
   }
-  const p = env.provider;
+  const p = await providerFor(env, r.machine_id, r.incarnation);
   if (!p) return true; // (no adapter: the row stays due)
   // the cleanup ids: those held now and any an earlier attempt kept (unread: the row stays due)
   let cleanup: string[];
@@ -401,6 +476,32 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
 }
 
 /**
+ * A launch marked to end before any create was sent (no provider at the create): terminated at once, its start
+ * failed and its liability released, only while it still has no pod id and no cleanup ids. Best effort: a launch
+ * this doesn't end stays due for the watchdog. Only safe where no create was sent: it closes the accrual without
+ * asking any provider, so keep launchContainer's no-provider path its one caller (SEC's N1 on #207).
+ */
+async function endUncreated(env: ContainerEnv, machineId: string, incarnation: number): Promise<void> {
+  const at = env.clock();
+  try {
+    await env.db.batch([
+      {
+        sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate' AND provider_machine_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM launch_cleanup WHERE machine_id = ? AND incarnation = ?)`,
+        params: [at, machineId, incarnation, machineId, incarnation],
+      },
+      TOOK,
+      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [machineId, incarnation] },
+      ...failStartStmts(machineId, incarnation),
+      ...closeAccrual(machineId, incarnation, at),
+    ]);
+  } catch {
+    // (left due: the watchdog ends it, or alerts)
+  }
+}
+
+/**
  * Held pods that could be neither recorded nor confirmed gone (every write failed, and no exact
  * status read them terminated): the only record of them is this error's ids. The caller must keep
  * them and retry or report them. The launch's boot token may not be revoked either.
@@ -443,20 +544,36 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     if (!r) return false;
     if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;
   }
+  await handOver(env, machineId, incarnation, heldIds);
+  return false;
+}
+
+/**
+ * Hands pod ids the caller holds over to launch_cleanup, so whoever claims the launch later (the
+ * watchdog, at the latest at the create deadline) ends them by id. Only if nothing can be written
+ * are they ended here, each dropped only once its exact status reads terminated. Throws
+ * HeldPodsUnknown with the ids it could neither record nor confirm gone.
+ */
+async function handOver(env: ContainerEnv, machineId: string, incarnation: number, heldIds: readonly string[]): Promise<void> {
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
-  if (held.length === 0) return false;
-  try {
-    await env.db.batch(
-      held.map((id) => ({
-        sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-        params: [machineId, incarnation, id],
-      })),
-    );
-    return false;
-  } catch {
-    // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
+  if (held.length === 0) return;
+  // (tried as many times as abandonContainer writes held ids in all: once with each claim, then
+  // once by themselves, so no path gives up on them sooner)
+  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {
+    try {
+      await env.db.batch(
+        held.map((id) => ({
+          sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+          params: [machineId, incarnation, id],
+        })),
+      );
+      return;
+    } catch {
+      // (nothing durable yet: tried again, then the last chance to end them, each kept until its
+      // own status proves it gone)
+    }
   }
-  const p = env.provider;
+  const p = await providerFor(env, machineId, incarnation);
   const left: string[] = [];
   for (const id of held) {
     if (p) await withDeadline(() => p.terminate(id), undefined);
@@ -464,7 +581,6 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     if (s === "unavailable" || s.providerMachineId !== id || s.state !== "terminated") left.push(id);
   }
   if (left.length > 0) throw new HeldPodsUnknown(machineId, incarnation, left);
-  return false;
 }
 
 export interface ContainerLaunch {
@@ -472,6 +588,8 @@ export interface ContainerLaunch {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key, as admitted. */
+  credential?: { id: string; version: number };
   rate: { providerCostPerHour: number; marginBps: number };
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
@@ -522,6 +640,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       incarnation: l.incarnation,
       agentSha256: l.agentSha256,
       credentialKind: l.credentialKind,
+      ...(l.credential ? { credential: l.credential } : {}),
       rate: l.rate,
       createdMs: env.clock(),
       tokenSha256: await sha256Hex(token),
@@ -529,8 +648,15 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   } catch {
     return "not-started";
   }
-  const p = env.provider;
-  if (!p) return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed")) ? "abandoned" : "unknown";
+  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });
+  if (!p) {
+    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (no create was ever sent, so no pod can exist under the name: ended here, as the watchdog ends a launch it
+    // confirms gone. Else a launch whose account can't be opened (its key removed) would wait for a provider that
+    // never comes, its start never failing (Codex on #207))
+    await endUncreated(env, l.machineId, l.incarnation);
+    return "abandoned";
+  }
   type Created = { id: string } | { error: unknown } | "late";
   const created = await withDeadline<Created>(
     () => p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e })),
@@ -548,25 +674,24 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       // create deadline, with the valid ids kept as cleanup ids so a renamed pod is ended by its id too)
       const valid = e.machinesLeft.filter((id) => PROVIDER_ID.test(id));
       if (valid.length < e.machinesLeft.length) {
-        if (valid.length > 0) {
-          const kept = await env.db
-            .batch(valid.map((id) => ({ sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, params: [l.machineId, l.incarnation, id] })))
-            .then(() => true, () => false);
-          // (nothing durable: the last chance to end them, as abandonContainer's)
-          if (!kept) for (const id of valid) await withDeadline(() => p.terminate(id), undefined);
-        }
+        await handOver(env, l.machineId, l.incarnation, valid);
         return "unknown";
       }
-      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) ? "abandoned" : "unknown";
+      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
     const won = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (with whether a stop was recorded for it: a stop the member asked for while this refusal was ending
+    // the launch is written only while its machine is still starting, so it is seen here, after the
+    // terminated read that failed the machine, or it came too late to be this start's)
     const r = (
       await env.db
-        .all<{ outcome: string; terminate_reason: string | null }>(
-          `SELECT outcome, terminate_reason FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
+        .all<{ outcome: string; terminate_reason: string | null; stopped: number }>(
+          `SELECT outcome, terminate_reason,
+             EXISTS (SELECT 1 FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation) AS stopped
+           FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
           [l.machineId, l.incarnation],
         )
         .catch(() => [])
@@ -581,13 +706,29 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // only when this refusal ended it: a stop committed while the create was pending (its reason
     // kept) ends the start, with no fallback
     if (r?.outcome !== "terminated") return "unknown";
-    return r.terminate_reason === "create-failed" ? "next-offer" : "abandoned";
+    return r.terminate_reason === "create-failed" && r.stopped === 0 ? "next-offer" : "abandoned";
   }
   // a reply whose id isn't a provider id is malformed: what was created is unknown (the watchdog
   // finds any pod by its name at the create deadline), never a refusal that ends the launch
   if (typeof created.id !== "string" || !PROVIDER_ID.test(created.id)) return "unknown";
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
-  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) ? "abandoned" : "unknown";
+  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
+}
+
+/**
+ * A late create's pods, for a launch already ended by someone else (a member's stop the watchdog completed
+ * while the create was pending): no claim is left to win. The launch is abandoned when it reads terminated:
+ * its pods are then proved gone, the held ones too. A terminated launch takes no cleanup ids (the schema
+ * refuses them), so abandonContainer's hand-over ended each by its id and confirmed it by its own status, or
+ * threw; and one recorded before the end is ended by the watchdog before it may mark the launch terminated.
+ */
+async function goneAfterEnd(env: ContainerEnv, l: Pick<ContainerLaunch, "machineId" | "incarnation">): Promise<boolean> {
+  const r = (
+    await env.db
+      .all<{ outcome: string }>(`SELECT outcome FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [l.machineId, l.incarnation])
+      .catch(() => [])
+  )[0];
+  return r?.outcome === "terminated";
 }
 
 /** Same strings in the same order. */
@@ -597,17 +738,32 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * One observation of a creating or issued container launch: a fresh provider read, verified
- * (the expected pod; when running, the release's image and launcher, the token's variable as the
- * only env name, no ports and no other settings). Running and verified records first running at
+ * (the expected pod; when running, the machine's GPU type, count and data center as admitted, so
+ * the project's locality, the release's image and launcher, the token's variable as the only env
+ * name, no ports and no other settings). A running pod whose data center isn't reported yet is
+ * still pending: its place is never assumed. Running and verified records first running at
  * control time after the read. A pod that exited, or doesn't match, ends the launch.
  */
-export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended"> {
+export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended" | "gone" | "refused"> {
   const r = await containerRow(env.db, machineId, incarnation);
-  const p = env.provider;
-  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "unavailable";
+  const resolved = await resolveProvider(env, machineId, incarnation);
+  // (an organization's key this deployment can't open right now: retried, never refused)
+  if (r && "missing" in resolved && resolved.missing === "unavailable" && (r.outcome === "creating" || r.outcome === "issued")) return "unavailable";
+  const p = "provider" in resolved ? resolved.provider : null;
+  // (no launch left to observe: not this incarnation's, past issued, or no pod id or adapter)
+  if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "gone";
   const id = r.provider_machine_id;
-  const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
-  if (s === "unavailable") return "unavailable";
+  // (only a read that failed for now is unavailable: transient, rate-limited, or no answer at all
+  // (outcome_unknown: a read's network failure or deadline). Any other provider error, an answer
+  // naming another pod for one, is refused, and nothing changes)
+  const s = await withDeadline<ProviderMachineStatus | "unavailable" | "refused">(
+    () => p.status(id).catch((e: unknown) => {
+      if (e instanceof ProviderError && e.kind !== "transient" && e.kind !== "rate_limited" && e.kind !== "outcome_unknown") return "refused" as const;
+      throw e;
+    }),
+    "unavailable",
+  );
+  if (s === "unavailable" || s === "refused") return s;
   const at = env.clock(); // (control time, after the read)
   if (s.providerMachineId !== id || s.machineId !== machineId) {
     await terminateContainerAttempt(env, r, "provider-facts");
@@ -618,18 +774,34 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.state !== "running") return "pending";
+  // where and what it runs: as the machine was admitted (its offer, inside the project's policy)
+  const m = (await env.db.all<{ gpu_type: string; gpu_count: number; data_center: string }>(
+    `SELECT gpu_type, gpu_count, data_center FROM machines WHERE id = ? AND incarnation = ?`,
+    [machineId, incarnation],
+  ))[0];
+  // (no machine at this incarnation: not this launch's to record)
+  if (!m) return "gone";
   const e = env.expect;
+  // (every fact it reports is checked first: a known mismatch ends the launch even while its data
+  // center isn't reported yet; only a pod matching in everything else waits for its place)
   const ok =
+    (s.dataCenter === null || s.dataCenter === m.data_center) &&
+    s.gpuType === m.gpu_type &&
+    s.gpuCount === m.gpu_count &&
     s.image === e.image &&
     sameList(s.command, e.launcher) &&
     sameList(s.envNames, [e.bootEnv]) &&
-    s.exposedPorts.length === 0 &&
+    sameList([...s.exposedPorts].sort(), [...(e.ports ?? [])].sort()) &&
     s.unexpectedSettings.length === 0;
   if (!ok) {
     await terminateContainerAttempt(env, r, "provider-facts");
     return "ended";
   }
-  await recordFirstRunning(env.db, machineId, incarnation, id, at);
+  if (s.dataCenter === null) return "pending";
+  // (advisories never end a machine; said once, when it's first seen running)
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "first" && s.advisories && s.advisories.length > 0) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
+  }
   return "running";
 }
 
@@ -652,14 +824,32 @@ export const CONTAINER_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
  * first running), which is exactly `next_ms <= now`. A creating launch whose id was never
  * recorded (a lost reply, a crash) first gets it from the provider's list by its name, with the
  * same id batch and its pinned rate, so its accrual opens as it would have; two pods with the
- * name are both ended. At most WATCHDOG_BATCH a run, none claimed past the budget. Returns how
- * many it attempted.
+ * name are both ended. WATCHDOG_BATCH new ones at a time, a batch after another while one comes back
+ * full, until none are due or the budget is spent (none claimed past it), each launch at most once a run:
+ * a burst of ends due at once (a full batch of saves at their stop's hour) all go in the run that
+ * marked them, never the next minute's. Returns how many it attempted.
  */
 export async function runContainerWatchdog(env: ContainerEnv): Promise<number> {
-  const rows = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), WATCHDOG_BATCH]);
+  let attempted = 0;
+  const seen = new Set<string>();
+  for (;;) {
+    // (past those already taken this run that are still due: a batch more; each claim checks the budget)
+    const limit = seen.size + WATCHDOG_BATCH;
+    const batch = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), limit]);
+    const rows = batch.filter((r) => !seen.has(`${r.machine_id}/${r.incarnation}`));
+    if (rows.length === 0) break;
+    attempted += await watchdogRows(env, rows, seen);
+    if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+  }
+  return attempted;
+}
+
+/** One batch of the container watchdog's rows, each marked seen: how many it attempted. */
+async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow & { reason: string }>, seen: Set<string>): Promise<number> {
   let attempted = 0;
   for (const row of rows) {
     if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+    seen.add(`${row.machine_id}/${row.incarnation}`);
     let r: ContainerRow = row;
     let reason = row.reason;
     if (r.outcome === "creating" && r.provider_machine_id === null) {

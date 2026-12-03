@@ -1,8 +1,12 @@
 // Enroll: a machine's boot token, exchanged once for its first agent token. VM mode (design r3,
 // SEC clear): the token was issued at the announce. Container mode (the container-launch design
 // r2.1, step 5, SEC clear): the token was made at the intent, and its window opens when control
-// first sees the pod running. Every request ends one of three ways:
+// first sees the pod running. Every request ends one of four ways:
 // - refused: one fixed 403, and nothing changes (the token stays usable while it's valid);
+// - not ready (container mode only): 503 notReady with Retry-After, only once every check up to the
+//   fresh provider read has passed, that read doesn't show the pod running yet or failed for now, and
+//   the token is still eligible as the read left it. Nothing changes; the agent retries (#165). It
+//   tells nothing to anyone without the token, the pod's id and the pinned agent;
 // - a definitive failure: one batch first uses the token and marks the launch to terminate
 //   (a second use of a real token, a failing gate report, provider facts that disagree, a
 //   signing failure after the commit), and only then is the provider called. Still the 403;
@@ -13,13 +17,14 @@
 // the eradication report in place of the gate's, and its fresh read comes before the window: a
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
-import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
-import type { Ctx, Handlers } from "./app.ts";
+import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
+import { hostOf } from "./host.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
-import { terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
-import { containerRow, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
+import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
+import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
 export const HEARTBEAT_SECONDS = 30;
@@ -30,6 +35,7 @@ const AGENT_TOKEN_TTL_S = 3600;
 type EnrollFailure = "second-enroll" | "gate-failed" | "provider-facts" | "sign-failed" | "eradication-failed";
 
 const REFUSED = () => new HttpError("forbidden", "refused");
+const NOT_READY = () => new HttpError("notReady", "not running yet: retry", { "retry-after": String(ENROLL_RETRY_AFTER_SECONDS) });
 
 const PRINTABLE = /^[\x21-\x7e]{1,64}$/;
 const HOSTNAME = /^[A-Za-z0-9.-]{1,253}$/;
@@ -195,8 +201,12 @@ export const ENROLL_HANDLERS: Handlers = {
     // 5. a fresh provider read: unavailable is retryable (token untouched); a disagreeing answer is definitive
     const vm = deps.vm;
     const facts = vm ? await withDeadline<InstanceFacts>(() => vm.instanceFacts(providerMachineId), "unavailable") : "unavailable";
+    // (VM mode never answers notReady: the VM adapter's facts are "unavailable" for a refusal and a
+    // failed read alike, so it can't tell one that may pass on a retry; refused, as before)
     if (facts === "unavailable") throw REFUSED();
     if (facts.state !== "active" || !facts.exclusive || facts.ipv4 !== r.ipv4) return definitiveFailure(ctx, r, "provider-facts", null);
+    // (the answer's settings, read before the commit: a failure here leaves the token unused)
+    const host = await hostOf(deps.db, r.machine_id);
     // 6. the enroll batch, eligibility bound again at a fresh time; all or nothing
     const at = deps.now();
     try {
@@ -233,7 +243,7 @@ export const ENROLL_HANDLERS: Handlers = {
       const enrolled = (await deps.db.all<TokenRow>(TOKEN_SELECT, [hash]))[0] ?? r;
       return definitiveFailure(ctx, enrolled, "sign-failed", null);
     }
-    return json(200, enrolledBody(ctx, r, agentToken, claims, at));
+    return json(200, enrolledBody(ctx, r, agentToken, claims, at, host));
   },
 };
 
@@ -242,20 +252,41 @@ function policyOf(r: { policy_json: string; final_save_reserve_minutes: number }
   return { ...mergePolicy(DEFAULT_POLICY, JSON.parse(r.policy_json) as Partial<ProjectPolicy>), finalSaveReserveMinutes: r.final_save_reserve_minutes };
 }
 
-/** The enroll response, both modes. */
-function enrolledBody(ctx: Ctx, r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number }, agentToken: string, claims: AgentClaims, at: number): AgentEnrollResponse {
+/**
+ * The machine's relay URL, from the configured app origin only (never the request): wss for an
+ * https origin, which is all configFromEnv accepts; ws only for the local full stack's http
+ * loopback origin, which only its dev entry module can configure.
+ */
+export function relayUrlFor(appOrigin: string, machineId: string): string {
+  const u = new URL(appOrigin);
+  return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
+}
+
+/** The enroll response, both modes; `host` is the machine's own member's fleet and SSH keys (host.ts), read before the commit. */
+function enrolledBody(
+  ctx: Ctx,
+  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number },
+  agentToken: string,
+  claims: AgentClaims,
+  at: number,
+  host: Awaited<ReturnType<typeof hostOf>>,
+): AgentEnrollResponse {
   const policy = policyOf(r);
   return {
     machineId: r.machine_id,
     agentToken,
     agentTokenExpiresAt: toIso(claims.exp * 1000),
     incarnation: r.incarnation,
-    relayUrl: `wss://${new URL(ctx.deps.config.appOrigin).host}/api/relay/v1/peer?machine=${r.machine_id}`,
+    relayUrl: relayUrlFor(ctx.deps.config.appOrigin, r.machine_id),
     heartbeatSeconds: HEARTBEAT_SECONDS,
     idle: { minutes: policy.idleStopMinutes, gpuUtilThresholdPct: IDLE_GPU_UTIL_PCT },
     maxSessionEndsAt: toIso(at + policy.maxSessionMinutes * 60_000),
     setupScript: policy.setupScript,
     workspace: { restore: true },
+    // (always none: the agent makes a fresh machine-id for each pod; machineId is the stable key)
+    hostMachineId: null,
+    fleet: host.fleet,
+    sshPublicKeys: host.sshPublicKeys,
   };
 }
 
@@ -308,6 +339,7 @@ interface ContainerTokenRow {
   agent_sha256: string;
   outcome: string;
   watchdog_version: number;
+  created_ms: number;
   machine_state: string;
   machine_incarnation: number;
   policy_json: string;
@@ -315,7 +347,7 @@ interface ContainerTokenRow {
 }
 
 const CONTAINER_TOKEN_SELECT = `SELECT b.token_sha256, b.machine_id, b.incarnation, b.issued_ms, b.expires_ms, b.used_ms,
-       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version,
+       v.provider, v.provider_machine_id, v.agent_sha256, v.outcome, v.watchdog_version, v.created_ms,
        m.state AS machine_state, m.incarnation AS machine_incarnation, p.policy_json, p.final_save_reserve_minutes
      FROM boot_tokens b
      JOIN launches v ON v.machine_id = b.machine_id AND v.incarnation = b.incarnation
@@ -324,10 +356,19 @@ const CONTAINER_TOKEN_SELECT = `SELECT b.token_sha256, b.machine_id, b.incarnati
      WHERE b.token_sha256 = ? AND b.mode = 'container' AND v.mode = 'container'`;
 
 function containerEnv(ctx: Ctx): ContainerEnv | null {
-  const c = ctx.deps.container;
+  return containerEnvFor(ctx.deps);
+}
+
+/** The container env enroll's calls run in: the app's container deps, with the org adapter and the credential store's secrets (BYO). */
+export function containerEnvFor(deps: Pick<AppDeps, "container" | "db" | "config" | "now" | "randomBytes">): ContainerEnv | null {
+  const c = deps.container;
   if (!c) return null;
-  const { deps } = ctx;
-  return { db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0 };
+  return {
+    db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0,
+    orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),
+    // (the Worker's log is the console)
+    alert: (line) => console.error(line),
+  };
 }
 
 /**
@@ -390,9 +431,20 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   if (!req.eradicated) return containerFailure(ctx, env, r, "eradication-failed");
   // 5. a fresh provider read, verified (the pod, its image, launcher, env names and settings),
   // which records first running (the token's window) if it is the earliest seen. Not running
-  // yet, or unavailable, is retryable (the token untouched); a pod that disagrees or exited was
-  // ended by the read (its token revoked first)
+  // yet, or unavailable, is notReady (the token untouched); a pod that disagrees or exited was
+  // ended by the read (its token revoked first), and a launch gone meanwhile is refused
   const seen = await observeContainer(env, r.machine_id, r.incarnation);
+  if (seen === "pending" || seen === "unavailable") {
+    // (notReady only while the token is still eligible as the read left it: unused, its launch
+    // still creating (before its create deadline) or issued for that pod, and its window, once
+    // opened, begun and not over)
+    const t = await read();
+    const at = deps.now();
+    const still = t !== undefined && t.used_ms === null && state(t) && t.provider_machine_id === r.provider_machine_id &&
+      (t.outcome !== "creating" || at < t.created_ms + CREATE_DEADLINE_MS) &&
+      (t.expires_ms === null || (t.issued_ms !== null && t.issued_ms <= at && at < t.expires_ms));
+    throw still ? NOT_READY() : REFUSED();
+  }
   if (seen !== "running") throw REFUSED();
   // 6. the window and the state again, as the read left them (the token used meanwhile is a second use)
   const t = await read();
@@ -402,6 +454,8 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   if (!state(t) || t.outcome !== "issued" || t.provider_machine_id !== r.provider_machine_id) throw REFUSED();
   if (t.issued_ms === null || t.expires_ms === null || !(t.issued_ms <= now && now < t.expires_ms)) throw REFUSED();
   const providerMachineId = t.provider_machine_id as string;
+  // (the answer's settings, read before the commit: a failure here leaves the token unused)
+  const host = await hostOf(deps.db, t.machine_id);
   // 7. the enroll batch, eligibility bound again at a fresh time; all or nothing
   const at = deps.now();
   const policy = policyOf(t);
@@ -438,5 +492,5 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
   } catch {
     return containerFailure(ctx, env, (await read()) ?? t, "sign-failed");
   }
-  return json(200, enrolledBody(ctx, t, agentToken, claims, at));
+  return json(200, enrolledBody(ctx, t, agentToken, claims, at, host));
 }

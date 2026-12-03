@@ -220,6 +220,12 @@ export function PauseBanner({ store, nav }: { store: Store; nav?: Nav | undefine
 export function StartPanel({ store }: { store: Store }): VNode {
   const items = store.gpuTypes.value;
   const labels = store.labels.value;
+  if (store.unavailable.value.has("gpuTypes") || store.unavailable.value.has("quotes")) {
+    return html`<section class="card">
+      <h2>Start a machine</h2>
+      <p>Machines: coming soon. Starting GPU machines isn't available on this server yet.</p>
+    </section>`;
+  }
   return html`<section class="card">
     <h2>Start a machine</h2>
     ${items.length === 0
@@ -261,6 +267,9 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     ${m.stopReason && (m.state === "stopped" || m.state === "saving" || m.state === "stopping")
       ? html`<p class="small">${stopReasonText(m.stopReason, labels)}</p>`
       : null}
+    ${m.state === "saving" && m.saveHeldUntil
+      ? html`<p class="warn small">The first save didn't finish. The machine is kept until ${new Date(m.saveHeldUntil).toLocaleString()} so you can try Save now again; after that, unsaved work is lost.</p>`
+      : null}
     ${m.finalSaveIncomplete ? html`<p class="warn small">The final save didn't finish; work after the last save was lost.</p>` : null}
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
     ${m.error ? html`<p class="warn small">${m.error}</p>` : null}
@@ -285,8 +294,13 @@ export function MachineList({ store }: { store: Store }): VNode {
   return html`<section>
     <h2>Your machines${cut ? ` (${machines.length}+)` : ""}</h2>
     ${cut ? html`<p class="warn small">${`Showing your first ${machines.length} machines; you have more than one page load reads.`}</p>` : null}
+    ${store.unavailable.value.has("machines")
+      ? html`<p class="muted">Machine list: coming soon. It isn't available on this server yet.</p>`
+      : null}
     ${machines.length === 0
-      ? html`<p class="muted">None yet. Start one above.</p>`
+      ? store.unavailable.value.has("machines")
+        ? null
+        : html`<p class="muted">None yet. Start one above.</p>`
       : html`<ul class="cards">${machines.map((m) => html`<${MachineCard} key=${m.id} store=${store} machine=${m} labels=${labels} now=${now} />`)}</ul>`}
   </section>`;
 }

@@ -16,7 +16,7 @@
 import { isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
 import { placementPolicy } from "@sbgpu/providers";
 import type { Ctx, Handlers } from "./app.ts";
-import { launchContainer, type ContainerEnv } from "./container.ts";
+import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
 import { listPlacement } from "./placement.ts";
@@ -95,12 +95,17 @@ export const START_HANDLERS: Handlers = {
       expect: container.expect,
       randomBytes: deps.randomBytes,
       elapsedMs: () => 0,
+      // (a start on the organization's own key (BYOK) is created on that key, opened for this call only)
+      orgProvider: container.orgProvider,
+      credentialSecrets: credentialSecretsOf(deps.config),
+      alert: (line) => deps.alert(line),
     };
     const outcome = await launchContainer(env, {
       machineId: a.machineId,
       incarnation: a.incarnation,
       agentSha256: launch.agentSha256,
       credentialKind: a.credentialKind,
+      ...(a.credentialKind === "org" ? { credential: a.credential } : {}),
       rate: a.rate,
       spec: {
         machineId: a.machineId,
@@ -116,6 +121,6 @@ export const START_HANDLERS: Handlers = {
     if (outcome === "next-offer") throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
     const row = await rowOf(deps.db, a.machineId);
     if (!row) throw new HttpError("internal", "the admitted machine can't be read");
-    return json(200, machineView(row));
+    return json(200, machineView(row, true, deps.now()));
   },
 };

@@ -4,6 +4,7 @@
 // with the texts reaching the caller from D1 as from the sqlite harness.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { jwtVerify } from "jose";
 import { newId, signToken, storagePrefix, type AgentClaims, type Key } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, stmt, type D1Like, type Db } from "./db.ts";
@@ -22,6 +23,8 @@ const PINS = JSON.stringify({ k1: KP.pub });
 const SIGNER = (await loadAgentSigner(JSON.stringify(KP.priv), "k1", PINS))!;
 const KEYS = (await loadAgentPublicKeys(PINS))!;
 const H = "a".repeat(64);
+// (a fake R2 config: the Worker signs with it locally, and nothing calls R2)
+const R2 = { accountId: "0123456789abcdef0123456789abcdef", bucket: "sbgpu-test", parentAccessKeyId: "parent-key-id", parentSecretAccessKey: "parent-secret" };
 
 let w: World;
 let mf: StartedWorker;
@@ -30,6 +33,7 @@ before(async () => {
   mf = await startWorker({ entry: "packages/control/src/entry.ts", d1Databases: ["DB"], migrations: { DB: ["packages/control/migrations"] }, bindings: {
     APP_ORIGIN: "https://gpu.example.com", MACHINE_DOMAIN: "m.example.com",
     AGENT_SIGNING_JWK: JSON.stringify(KP.priv), AGENT_SIGNING_KID: "k1", AGENT_PUBLIC_KEYS: PINS,
+    R2_ACCOUNT_ID: R2.accountId, R2_BUCKET: R2.bucket, R2_PARENT_ACCESS_KEY_ID: R2.parentAccessKeyId, R2_PARENT_SECRET_ACCESS_KEY: R2.parentSecretAccessKey,
   } });
   db = d1Db((await mf.mf.getD1Database("DB")) as unknown as D1Like);
   // (a test world for its app, helpers and clock, its database D1; its org and project seeded there as world() seeds them)
@@ -89,7 +93,7 @@ test("on D1: a save credential is minted and recorded for the machine's member; 
   const m = await machine();
   const r = await ask(m.token, { incarnation: 1, purpose: "save" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(r.json.prefix, storagePrefix(w.projectId, m.memberId));
+  assert.equal(r.json.prefix, storagePrefix(w.projectId, m.memberId, m.id));
   const rows = (await db.all<{ purpose: string; access_key_id: string }>(`SELECT purpose, access_key_id FROM storage_mints WHERE machine_id = ?`, [m.id])).map((x) => ({ ...x }));
   assert.deepEqual(rows, [{ purpose: "save", access_key_id: r.json.accessKeyId }]);
   const ins = (expires: number, purpose = "save") => db.batch([stmt(
@@ -102,13 +106,25 @@ test("on D1: a save credential is minted and recorded for the machine's member; 
   assert.match(await failure(db.batch([stmt(`INSERT OR REPLACE INTO storage_mints (rowid, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (1, ?, 1, 'save', 'k2', ?, ?)`, m.id, T0, T0 + 1)])), /a kept row is never replaced/);
 });
 
-test("through the deployed Worker, where no storage is wired: unavailable, nothing minted or recorded", async () => {
+test("through the deployed Worker with R2 configured: an R2 temporary credential, signed locally for the machine's prefix and the purpose's actions, recorded", async () => {
   // (the Worker's own clock is the real one: a token issued now)
   const m = await machine("running", Date.now());
   const res = (await mf.mf.dispatchFetch("https://gpu.example.com/v1/agent/storage-credentials", {
     method: "POST", headers: { authorization: `Bearer ${m.token}`, "content-type": "application/json" }, body: JSON.stringify({ incarnation: 1, purpose: "save" }),
   })) as unknown as Response;
-  const body = JSON.parse(await res.text()) as Record<string, unknown> & { error?: { code: string } };
-  assert.deepEqual([res.status, body.error?.code, "accessKeyId" in body], [503, "unavailable", false]);
-  assert.deepEqual(await db.all(`SELECT 1 FROM storage_mints WHERE machine_id = ?`, [m.id]), []);
+  const body = JSON.parse(await res.text()) as Record<string, string>;
+  assert.equal(res.status, 200, JSON.stringify(body));
+  const prefix = storagePrefix(w.projectId, m.memberId, m.id);
+  assert.deepEqual([body.endpoint, body.bucket, body.prefix, body.accessKeyId], [`https://${R2.accountId}.r2.cloudflarestorage.com`, R2.bucket, prefix, R2.parentAccessKeyId]);
+  const session = atob(body.sessionToken!);
+  assert.ok(session.startsWith("jwt/"));
+  const jwt = session.slice(4);
+  const { payload } = await jwtVerify(jwt, new TextEncoder().encode(R2.parentSecretAccessKey), { algorithms: ["HS256"] });
+  assert.deepEqual(
+    [payload.bucket, payload.actions, payload.paths, payload.sub, payload.iss, payload.aud, payload.exp! - payload.iat!],
+    [R2.bucket, ["GetObject", "HeadObject", "ListObjectsV2", "PutObject"], { prefixPaths: ["data/", "index/", "snapshots/", "keys/"].map((d) => prefix + d), objectPaths: [`${prefix}config`] }, R2.accountId, R2.parentAccessKeyId, `${R2.accountId}.r2.cloudflarestorage.com`, 900],
+  );
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jwt))), (x) => x.toString(16).padStart(2, "0")).join("");
+  assert.equal(body.secretAccessKey, digest);
+  assert.deepEqual((await db.all<{ access_key_id: string }>(`SELECT access_key_id FROM storage_mints WHERE machine_id = ?`, [m.id])).map((r) => r.access_key_id), [R2.parentAccessKeyId]);
 });

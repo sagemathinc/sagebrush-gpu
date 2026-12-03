@@ -17,6 +17,7 @@ import {
   type ProjectRole,
   type Quote,
   type SignInOutcome,
+  type SignOutResponse,
   type SpendMeter,
   type UpdateProjectRequest,
   type ErrorCode,
@@ -47,6 +48,8 @@ export interface StoreOptions {
   monotonic?: () => number;
   /** The reauth window's timer (default the real one). */
   timers?: PollTimers;
+  /** A top-level navigation (default location.assign): sign-out's WorkOS logout. */
+  navigate?: (url: string) => void;
 }
 
 /**
@@ -54,6 +57,26 @@ export interface StoreOptions {
  * project, and a bound on what one refresh can fetch. Past it the page says so.
  */
 export const MAX_LIST_PAGES = 25;
+
+/** WorkOS's session logout endpoint, exactly (https, its API host, that path): the only place sign-out navigates to. */
+export function isWorkosLogout(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.host === "api.workos.com" && u.pathname === "/user_management/sessions/logout" && u.username === "" && u.password === "";
+  } catch {
+    return false;
+  }
+}
+
+/** The message control answers for a route it declares but doesn't implement yet (control's app.ts, its dispatch). */
+export const NOT_IMPLEMENTED_MESSAGE = "not implemented yet";
+
+/** True for that answer: a 404 notFound with exactly that message (a missing project or machine is a different notFound). */
+export function isNotImplemented(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "notFound" && err.status === 404 && err.message === NOT_IMPLEMENTED_MESSAGE;
+}
+
+const NO_GPU_TYPES: { items: PriceListItem[]; asOf: string; paused: ProviderPause[] } = { items: [], asOf: "", paused: [] };
 
 /** Poll fast while something is changing, slowly otherwise. */
 export const FAST_POLL_MS = 2_000;
@@ -85,6 +108,12 @@ export class Store {
   readonly orgProjects = signal<Project[]>([]);
   readonly meters = signal<SpendMeter[]>([]);
   readonly machines = signal<Machine[]>([]);
+  /**
+   * Features this server declares but doesn't implement yet ("gpuTypes", "quotes", "machines"): their
+   * routes answer 404 "not implemented yet". The page renders everything else and shows these
+   * as coming soon, instead of failing as a whole.
+   */
+  readonly unavailable = signal<ReadonlySet<string>>(new Set());
   readonly gpuTypes = signal<PriceListItem[]>([]);
   readonly quotes = signal<Readonly<Record<string, Quote>>>({});
   /** The last start refused in words the page can show (startRefusalText), beside its GPU type. */
@@ -248,10 +277,27 @@ export class Store {
   }
 
   async signOut(): Promise<void> {
-    const ok = await this.#act("signout", () => this.client.call("signOut", { body: {} }));
+    // (not through #act: a navigation while it's pending must not drop control's answer, and the logout URL
+    // in it; a second click while one is pending does nothing, rather than ending the session here early)
+    if (this.busy.value.has("signout")) return;
+    this.busy.value = new Set([...this.busy.value, "signout"]);
+    let ok: SignOutResponse | null = null;
+    try {
+      ok = await this.client.call("signOut", { body: {} });
+    } catch (err) {
+      // (a 401: the session had already ended, so there's nothing to report)
+      if (!(err instanceof ApiError && err.code === "unauthenticated")) this.error.value = err instanceof Error ? err.message : String(err);
+    } finally {
+      const next = new Set(this.busy.value);
+      next.delete("signout");
+      this.busy.value = next;
+    }
     this.#endSession();
-    // Only this site's session ends; the person stays signed in to Sagebrush.
     if (ok != null) this.signInNotice.value = "signedOut";
+    // Then this site's WorkOS session too (when control names it), so the next sign-in asks for a method again.
+    // Only WorkOS's own logout endpoint is followed, whatever else control's answer says.
+    const url = ok?.logoutUrl;
+    if (typeof url === "string" && isWorkosLogout(url)) (this.#options.navigate ?? ((u: string) => window.location.assign(u)))(url);
   }
 
   // ---------------------------------------------------------------- organization
@@ -330,6 +376,7 @@ export class Store {
     if (this.projectId.value !== projectId) {
       batch(() => {
         this.projectId.value = projectId;
+        this.unavailable.value = new Set(); // (each project's marks are its own)
         this.project.value = null;
         this.meters.value = [];
         this.machines.value = [];
@@ -353,7 +400,7 @@ export class Store {
         const params = { projectId };
         const [project, gpuTypes] = await Promise.all([
           this.client.call("getProject", { params }),
-          this.client.call("listGpuTypes", { params }),
+          this.#optional("gpuTypes", generation, () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
         ]);
         if (generation !== this.#generation) return;
         batch(() => {
@@ -366,6 +413,53 @@ export class Store {
       }
     });
   }
+
+  /**
+   * A call for `feature`: on "not implemented yet" it answers `fallback` and marks the feature unavailable; any other
+   * error still throws. Only an answer for the current navigation (`generation`) may change the marks.
+   */
+  async #optional<T>(feature: string, generation: number, call: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      const result = await call();
+      if (generation === this.#generation && this.unavailable.value.has(feature)) {
+        const next = new Set(this.unavailable.value);
+        next.delete(feature);
+        this.unavailable.value = next;
+      }
+      return result;
+    } catch (err) {
+      if (!isNotImplemented(err)) throw err;
+      if (generation === this.#generation && !this.unavailable.value.has(feature)) this.unavailable.value = new Set([...this.unavailable.value, feature]);
+      return fallback;
+    }
+  }
+
+  /**
+   * One quote per GPU type. A real error from any of them throws at once (it isn't hidden by another's
+   * "not implemented yet", nor held back by a quote still pending); otherwise the first "not implemented yet" throws.
+   */
+  #quotes(params: { projectId: string }, types: readonly PriceListItem[]): Promise<Quote[]> {
+    return new Promise((resolve, reject) => {
+      const out: Quote[] = new Array(types.length);
+      let left = types.length;
+      let notImplemented: unknown = null;
+      if (left === 0) return resolve(out);
+      types.forEach((t, i) => {
+        this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }).then(
+          (q) => {
+            out[i] = q;
+            if (--left === 0) (notImplemented === null ? resolve(out) : reject(notImplemented));
+          },
+          (err) => {
+            if (!isNotImplemented(err)) return reject(err);
+            notImplemented ??= err;
+            if (--left === 0) reject(notImplemented);
+          },
+        );
+      });
+    });
+  }
+
 
   /** Reload what changes over time: meters, machines and quotes. */
   refresh(): Promise<void> {
@@ -431,10 +525,10 @@ export class Store {
     const staff = this.isStaff.value;
     const [spend, machines, quotes, prices, memberSaves, teamSaves, managed] = await Promise.all([
       this.client.call("getSpend", { params }),
-      this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })),
-      Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
+      this.#optional("machines", generation, () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), { items: this.machines.value, truncated: this.truncated.value.has("machines") }),
+      this.#optional("quotes", generation, () => this.#quotes(params, gpuTypes), []),
       // (for the paused providers: a pause can begin or end while the page is open)
-      this.client.call("listGpuTypes", { params }),
+      this.#optional("gpuTypes", generation, () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
       this.#readSaves(projectId, "member"),
       this.#readSaves(projectId, "team"),
       staff
@@ -442,17 +536,27 @@ export class Store {
             this.client.call("getProject", { params }),
             this.#allPages((cursor) => this.client.call("listMembers", { params, query: cursor === undefined ? {} : { cursor } })),
             this.client.call("listTeams", { params }),
-            this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })),
+            this.#optional("machines", generation, () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })), { items: this.allMachines.value, truncated: this.truncated.value.has("allMachines") }),
           ])
         : null,
     ]);
     if (generation !== this.#generation) return; // navigated meanwhile
+    // The GPU list came back after being unavailable (or empty) at open: publish it and quote it now,
+    // rather than leaving the panel on "no GPU types" until the page is reopened.
+    let recovered: PriceListItem[] | null = null;
+    let recoveredQuotes = quotes;
+    if (gpuTypes.length === 0 && prices.items.length > 0) {
+      recovered = prices.items;
+      recoveredQuotes = await this.#optional("quotes", generation, () => this.#quotes(params, prices.items), []);
+      if (generation !== this.#generation) return; // navigated meanwhile
+    }
     batch(() => {
+      if (recovered) this.gpuTypes.value = recovered;
       this.meters.value = spend.meters;
       this.machines.value = machines.items;
       const cut = new Set<string>();
       if (machines.truncated) cut.add("machines");
-      this.quotes.value = Object.fromEntries(quotes.map((q) => [q.gpuType, q]));
+      this.quotes.value = Object.fromEntries(recoveredQuotes.map((q) => [q.gpuType, q]));
       this.paused.value = prices.paused;
       this.#publishSaves(memberSaves);
       this.#publishSaves(teamSaves);

@@ -6,7 +6,10 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import type { AgentAbortRequest, AgentEnrollRequest, AgentHeartbeatRequest, AgentSaveStatusRequest, SaveStatus } from "@sbgpu/api";
-import { AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS, finalSaveReserveSeconds } from "@sbgpu/api";
+import {
+  AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS,
+  FINAL_SAVE_PROGRESS_BYTES, FINAL_SAVE_PROGRESS_WINDOW_SECONDS, finalSaveMayContinue, finalSaveReserveSeconds,
+} from "@sbgpu/api";
 import { ENV_COPY_ALLOWLIST, ENV_FIXED } from "./boot/boot.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("../agent/sbgpu-agent/", import.meta.url));
@@ -92,13 +95,22 @@ print(json.dumps([P.MAX_TOKENS, P.TOKEN_MAX, P.REMOTE_ID_RE.pattern]))
 });
 
 test("the agent's drain budget is the ledger's final-save reserve", () => {
-  const sizes = [0, 1, 19_999_999, 20_000_000, 20_000_001, 123_456_789_012, 1e15];
+  const sizes = [0, 1, 9_999_999, 10_000_000, 10_000_001, 35_389_999_999, 35_399_999_999, 35_400_000_000, 123_456_789_012, 1e15];
+  const measured = [null, 1, 0.5, 16_661.112962345884, 5_000_000, 9_999_999.5, 9_999_999, 10_000_000, 50_000_000, 0, -1];
+  const steps: [number, number, number][] = [[0, 100, 0], [99, 100, 0], [100, 100, 0], [100, 100, 999_999], [100, 100, 1_000_000],
+    [3599, 100, 5e9], [3600, 100, 5e9], [-1, 100, 5e9]];
   const got = py(`
 import json
 from sbgpu_agent import provision as P
-print(json.dumps([[P.FINAL_SAVE_BYTES_PER_SECOND, P.FINAL_SAVE_FIXED_SECONDS, P.FINAL_SAVE_MAX_SECONDS],
-                  [P.final_save_reserve_seconds(n) for n in ${JSON.stringify(sizes)}]]))
-`) as [number[], number[]];
-  assert.deepEqual(got[0], [FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS]);
+print(json.dumps([[P.FINAL_SAVE_BYTES_PER_SECOND, P.FINAL_SAVE_FIXED_SECONDS, P.FINAL_SAVE_MAX_SECONDS,
+                   P.FINAL_SAVE_PROGRESS_BYTES, P.FINAL_SAVE_PROGRESS_WINDOW_SECONDS],
+                  [P.final_save_reserve_seconds(n) for n in ${JSON.stringify(sizes)}],
+                  [P.final_save_reserve_seconds(10 ** 10, m) for m in json.loads('${JSON.stringify(measured)}')],
+                  [P.final_save_may_continue(*s) for s in ${JSON.stringify(steps)}]]))
+`) as [number[], number[], number[], boolean[]];
+  assert.deepEqual(got[0], [FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS,
+    FINAL_SAVE_PROGRESS_BYTES, FINAL_SAVE_PROGRESS_WINDOW_SECONDS]);
   assert.deepEqual(got[1], sizes.map((n) => finalSaveReserveSeconds(n)));
+  assert.deepEqual(got[2], measured.map((m) => finalSaveReserveSeconds(1e10, m ?? undefined)));
+  assert.deepEqual(got[3], steps.map(([e, r, m]) => finalSaveMayContinue(e, r, m)));
 });

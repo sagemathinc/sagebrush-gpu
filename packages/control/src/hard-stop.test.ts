@@ -7,10 +7,11 @@ import { machineName, nameFields } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
+import { runSaveDeadlines } from "./commands.ts";
 import { HARD_STOP_PERIODS, runContainerHardStop } from "./hard-stop.ts";
 import { containerHardStop, SCHEDULED_JOBS } from "./jobs.ts";
 import { accrueAll, findHardStops } from "./ledger.ts";
-import type { JobEnv } from "./vm.ts";
+import { WATCHDOG_BATCH, type JobEnv } from "./vm.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -90,7 +91,7 @@ async function container(amount: number, upTo: "creating" | "issued" | "enrolled
   rp.owner.set(pid, machineId);
   assert.equal(await recordContainerId(w.db, machineId, 1, pid), "recorded");
   if (upTo === "creating") return { machineId, pid, allocationId };
-  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "recorded");
+  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "first");
   if (upTo === "enrolled") {
     const at = T0 + 2000;
     await w.db.batch([
@@ -304,4 +305,60 @@ test("a mark batch that fails with the launch still live at its version is a sto
 test("the hard stop is scheduled", () => {
   assert.ok(SCHEDULED_JOBS.includes(containerHardStop));
   assert.equal(containerHardStop.run, runContainerHardStop);
+});
+
+test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end by the hour, none a minute late (Codex 2 on #222 at 653ad5b)", async () => {
+  assert.equal(WATCHDOG_BATCH, 20);
+  const stopAt = T0 + 15_000;
+  const ms: { machineId: string; pid: string }[] = [];
+  for (let i = 0; i <= WATCHDOG_BATCH; i++) {
+    const c = await container(10_000_000);
+    await w.db.batch([
+      stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, c.machineId),
+      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, c.machineId, stopAt),
+      stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'stop-after-save', ?)`, newId("command"), c.machineId, stopAt),
+      // (a later save, still moving: only the hour ends it)
+      stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_last_ms, dirty_bytes) VALUES (?, 0, ?, 0, 'idle', ?, 0)`, c.machineId, T0, T0),
+      stmt(`INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms) VALUES (?, 1, ?, ?, ?)`, c.machineId, 10 ** 9, stopAt + 3_590_000, stopAt + 3_590_000),
+    ]);
+    ms.push(c);
+  }
+  // (the cron's last run before the hour: 15 s before it; the deadline job, then the watchdog, as the Worker runs them)
+  w.clock.t = stopAt + 3_585_000;
+  assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
+  assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
+  assert.deepEqual(new Set(rp.terminated), new Set(ms.map((c) => c.pid)));
+  for (const c of ms) assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["terminated", "stopped"]);
+  const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
+  assert.ok(ended[0]!.t <= stopAt + 3_600_000, `billed to ${ended[0]!.t - stopAt} ms after the stop`);
+});
+
+test("the container watchdog: launches still due after their attempt (not yet confirmed gone) never crowd out one behind them in the same run", async () => {
+  const sticky = new Set<string>();
+  const terminate = rp.terminate.bind(rp);
+  rp.terminate = async (id) => {
+    if (sticky.has(id)) return void rp.terminated.push(id);
+    await terminate(id);
+  };
+  const mark = (machineId: string, at: number) => w.db.batch([
+    stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, at, machineId),
+    stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, machineId),
+  ]);
+  const stuck: string[] = [];
+  for (let i = 0; i < WATCHDOG_BATCH; i++) {
+    const c = await container(10_000_000);
+    sticky.add(c.pid);
+    await mark(c.machineId, T0 + 10_000);
+    stuck.push(c.machineId);
+  }
+  // (one behind them marked in this same run, at its time, as the deadline job marks: tied with the attempted ones'
+  // new next_ms, and after them in the order (a later version))
+  w.clock.t = T0 + 30_000;
+  const behind = await container(10_000_000);
+  await mark(behind.machineId, w.clock.t);
+  await w.db.batch([stmt(`UPDATE launches SET watchdog_version = watchdog_version + 10 WHERE machine_id = ?`, behind.machineId)]);
+  assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1, "each once");
+  assert.equal(rp.terminated.filter((x) => x === behind.pid).length, 1);
+  assert.equal((await launch(behind.machineId)).outcome, "terminated");
+  assert.ok((await Promise.all(stuck.map(launch))).every((l) => l.outcome === "terminate" && l.next_ms === w.clock.t), "the others still due, attempted once");
 });
