@@ -251,8 +251,10 @@ def bundle_problems(b):
     if re.search(r"^SHA=[0-9a-f]{40}", b["dev_sh"], re.M) or 'SHA=${GPU_D1_SHA:-}' not in b["dev_sh"]:
         p.append("gpu-d1-dev.sh must take SHA from GPU_D1_SHA (no fixed DEV pin)")
     code = "\n".join(l for l in b["deploy"].splitlines() if not l.lstrip().startswith("#"))
-    for need in ('git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die',
-                 'if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then',
+    for need in ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null',
+                 'unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_DIR GIT_WORK_TREE',
+                 'git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main',
+                 'git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main',
                  'die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"'):
         if need not in code:
             p.append(f"dev-deploy.sh must deploy DEV only from origin/main (missing: {need[:50]})")
@@ -276,10 +278,11 @@ def bundle_mutants(b):
     m.append(("a migration edited after the pin", {**b, "files": {**b["files"], sorted(b["files"])[0]: "0" * 64}}))
     m.append(("a new migration on main", {**b, "files": {**b["files"], "0099_new.sql": "1" * 64}}))
     m.append(("a fixed DEV pin again", {**b, "dev_sh": b["dev_sh"].replace("SHA=${GPU_D1_SHA:-}", "SHA=" + "a" * 40, 1)}))
-    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace("if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then", "if true; then", 1)}))
-    m.append(("the check trusts the checkout's origin", {**b, "deploy": b["deploy"].replace("if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then", "if git merge-base --is-ancestor HEAD origin/main; then", 1)}))
+    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace('git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'true', 1)}))
+    m.append(("the check uses the moving HEAD", {**b, "deploy": b["deploy"].replace('git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'git merge-base --is-ancestor HEAD origin/main', 1)}))
     m.append(("a real run off main only warns", {**b, "deploy": b["deploy"].replace('die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"', 'echo "warning: not on main"', 1)}))
-    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace("git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die", "git fetch -q origin main || die", 1)}))
+    m.append(("main fetched with the user's git config", {**b, "deploy": b["deploy"].replace("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null", "true", 1)}))
+    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace('git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main', 'git -C "$g" fetch -q "$(git remote get-url origin)" +refs/heads/main:refs/heads/main', 1)}))
     m.append(("the apply run without the deployed commit", {**b, "deploy": b["deploy"].replace('GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 'DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 1)}))
     m.append(("SHA256SUMS changed without the carried hash", {**b, "sha256sums": b["sha256sums"] + b"\n"}))
     m.append(("a bundle file edited", {**b, "listed": {**b["listed"], "gpu-d1-lib.sh": "f" * 64}}))
@@ -357,6 +360,28 @@ def callback_rows():
     return [(n, loc, want, subprocess.run([sys.executable, "-I", "-c", code, loc]).returncode) for n, loc, want in rows]
 
 
+def offmain_real_run():
+    """A real run (not --dry-run) from a throwaway commit that isn't on main must die at the main-only gate, before
+    anything else. Needs the network (the canonical fetch); without it the row is reported as skipped, not passed."""
+    with tempfile.TemporaryDirectory() as t:
+        wt = os.path.join(t, "wt")
+        subprocess.run(["git", "-C", ROOT, "worktree", "add", "-q", "--detach", wt, "HEAD"], check=True, capture_output=True)
+        try:
+            subprocess.run(["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                            "--allow-empty", "-m", "off-main fixture"], check=True, capture_output=True)
+            env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET)}
+            env.update({"DEV_SECRETS_DIR": os.path.join(t, "absent"), "DEV_CF_TOKEN_FILE": os.path.join(t, "absent")})
+            r = subprocess.run(["bash", os.path.join(wt, "scripts", "dev-deploy.sh")], cwd=wt, env=env, capture_output=True,
+                               text=True, timeout=300)
+            out = r.stdout + r.stderr
+        finally:
+            subprocess.run(["git", "-C", ROOT, "worktree", "remove", "--force", wt], capture_output=True)
+    if "fetching main from github.com/sagemathinc/sagebrush-gpu" in out:
+        return "skip", out
+    ok = r.returncode == 1 and "isn't a commit on main: deploy DEV only from main" in out and "missing secret file" not in out
+    return ("ok" if ok else "fail"), out
+
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -398,6 +423,9 @@ def main():
         name, loc, want, got = row
         if got != want:
             fails.append(f"callback check {name}: exit {got}, wanted {want}")
+    om, omout = offmain_real_run()
+    if om == "fail":
+        fails.append(f"a real run off main didn't die at the main-only gate:\n{omout[-500:]}")
     sr = smoke_rows()
     for name, answers, want in sr:
         rc, out = smoke(answers)
@@ -440,7 +468,7 @@ def main():
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(sr)} smoke rows, {len(rows)} dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(sr)} smoke rows, {len(rows)} dry-run rows, off-main real run: {om})")
     sys.exit(1 if fails else 0)
 
 

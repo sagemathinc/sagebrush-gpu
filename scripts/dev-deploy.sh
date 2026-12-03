@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DEV deploy of sagebrush-gpu control at https://gpu-dev.sagebrush.space, from this checkout.
 #
-#   scripts/dev-deploy.sh --dry-run     # prints every step and deploys nothing; it only fetches main into a private ref (refs/sbgpu/deploy-main)
+#   scripts/dev-deploy.sh --dry-run     # prints every step and deploys nothing; it only fetches main into a throwaway temp repository
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
 #   scripts/dev-deploy.sh --ci          # the GitHub workflow (.github/workflows/dev-deploy.yml): the saved DEV token from
@@ -120,15 +120,27 @@ if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
 HEAD_SHA=$(git rev-parse HEAD)
-# (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD must be a commit on main, freshly fetched;
+# (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD_SHA must be a commit on main, freshly fetched;
 # the migrations are then checked against SUMS.dev at this commit, with no separate pin to move)
-# (main from the canonical repository into a private ref: never this checkout's origin, which could be a fork or a
-# hand-moved tracking ref)
-git fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/sbgpu/deploy-main || die "fetching main from github.com/sagemathinc/sagebrush-gpu"
-if git merge-base --is-ancestor HEAD refs/sbgpu/deploy-main; then
+# (main is fetched from the canonical repository into a fresh, throwaway bare repository with no git config at all
+# (no system, global or GIT_CONFIG_* settings, so no url.insteadOf or remote can redirect it), and HEAD_SHA, saved
+# above and the commit the migrations get, must be an ancestor of it there: a commit not on main isn't even in it)
+on_main() {
+  local g rc; g=$(mktemp -d) || return 2
+  ( unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_DIR GIT_WORK_TREE
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    git init -q --bare "$g" && git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main || exit 2
+    git -C "$g" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null && git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main )
+  rc=$?; rm -rf "$g"; return $rc
+}
+on_main; MAINRC=$?
+if [ "$MAINRC" = 0 ]; then
   echo "  deploying commit $HEAD_SHA (on main)"
 elif [ "$DRY" = 1 ]; then
-  echo "  note: HEAD $HEAD_SHA isn't on main (a real run refuses it)"
+  [ "$MAINRC" = 2 ] && echo "  note: couldn't fetch main from github.com/sagemathinc/sagebrush-gpu (a real run refuses)" \
+    || echo "  note: HEAD $HEAD_SHA isn't on main (a real run refuses it)"
+elif [ "$MAINRC" = 2 ]; then
+  die "fetching main from github.com/sagemathinc/sagebrush-gpu"
 else
   die "HEAD $HEAD_SHA isn't a commit on main: deploy DEV only from main"
 fi
@@ -634,7 +646,7 @@ if [ "$DRY" = 1 ]; then
   [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_SMOKE=$R2_SMOKE, R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
   echo "  would check: the app page (200 HTML), the API (/v1/me answers 401 JSON), D1 (d1_migrations has every pinned file),"
   echo "  WorkOS sign-in (/v1/auth/start redirects to WorkOS with this origin's callback); R2: SKIP (control has no R2 binding yet)"
-  echo; echo "DRY RUN: nothing was deployed (only main was fetched into refs/sbgpu/deploy-main)."
+  echo; echo "DRY RUN: nothing was deployed (only main was fetched, into a throwaway temp repository)."
   exit 0
 fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
