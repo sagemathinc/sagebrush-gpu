@@ -520,7 +520,8 @@ test("a FIRST save past its deadline is held, not ended: the pod kept for a day,
   assert.equal((await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id])).length, 1, "the retry queued");
   // (its day ends: ended as any deadline ends, with the "home may be lost" alert)
   assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS, (l) => alerts.push(l)), 1);
-  assert.ok(alerts.length === 2 && alerts[1]!.includes(m.id) && alerts[1]!.includes("home may be lost"), JSON.stringify(alerts));
+  const ended = alerts.slice(1);
+  assert.ok(ended.length === 1 && ended[0]!.includes(m.id) && ended[0]!.includes("home may be lost"), JSON.stringify(alerts));
   assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
   assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
   // (a machine with a completed save on record: ended at its deadline, never held)
