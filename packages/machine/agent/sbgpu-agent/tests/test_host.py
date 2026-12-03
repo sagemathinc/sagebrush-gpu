@@ -40,11 +40,17 @@ STAND_IN = textwrap.dedent('''\
             say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
         if mode == "exits":
             sys.exit(17)
+        if mode == "up-then-exits":  # (says its state, then exits at once)
+            say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
         time.sleep(30); sys.exit(0)  # (silent: never says its state)
     fp = a[a.index("--fleet") + 1]
     code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
     if fp == "paired":
         print(code, flush=True); print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "paired-v-true":  # (malformed: v must be the integer 1)
+        print('{"v":true,"paired":true}', flush=True); sys.exit(0)
+    if fp == "paired-one":  # (malformed: paired must be true itself)
+        print('{"v":1,"paired":1}', flush=True); sys.exit(0)
     if fp == "already":
         print('{"v":1,"paired":true}', flush=True); sys.exit(0)
     if fp == "fails":
@@ -348,6 +354,57 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class PairCodexTest(unittest.TestCase):
+    """Codex on #221 at e5f820b: F2, a slow report held the group past the deadline; F3, paired records with v true or
+    paired 1 were taken."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+
+    def pair(self, fp, report, deadline_s=20):
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=lambda fp: None,
+                         agent=self.agent)
+
+    def test_a_slow_report_does_not_hold_the_group_past_the_deadline(self):
+        seen = []
+        t0 = time.monotonic()
+
+        def slow_report(code=None, fpr=None, expires=None, paired=False):
+            time.sleep(max(0.0, t0 + 1.6 - time.monotonic()))  # (the report returns 0.6 s after the 1 s deadline)
+            with open(os.path.join(self.tmp, "grandchild")) as f:
+                g = int(f.read())
+            try:
+                with open("/proc/%d/stat" % g, "rb") as f:
+                    st = f.read()
+                seen.append(st[st.rfind(b")") + 2:].split()[0])
+            except OSError:
+                seen.append(b"gone")
+        self.assertFalse(self.pair("hangs", slow_report, deadline_s=1.0))
+        self.assertIn(seen[0], (b"Z", b"gone"), "the group was still running after the deadline")
+
+    def test_malformed_paired_records_are_not_paired(self):
+        for fp in ("paired-v-true", "paired-one"):
+            reports = []
+            self.assertFalse(self.pair(fp, lambda *a, **k: reports.append((a, k))), fp)
+            self.assertEqual(reports, [], fp)
+
+    def test_the_record_checks_are_strict_about_types(self):
+        for line in ('{"v":true,"paired":true}', '{"v":1,"paired":1}', '{"v":1.0,"paired":true}',
+                     '{"v":1,"paired":true,"x":0}', '{"v":"1","paired":true}'):
+            self.assertFalse(host.is_paired_line(line), line)
+        self.assertTrue(host.is_paired_line('{"v":1,"paired":true}'))
+        code = '"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq","expires_ms":%d}' % (NOW_MS + 60_000)
+        self.assertIsNotNone(host.pairing_line('{"v":1,%s}' % code, NOW_MS))
+        for v in ("true", "1.0", '"1"'):
+            self.assertIsNone(host.pairing_line('{"v":%s,%s}' % (v, code), NOW_MS), v)
+            self.assertIsNone(host.run_status('{"v":%s,"state":"PAIRED"}' % v), v)
+
+
 class RunTest(unittest.TestCase):
     """The host's own start (Codex on #221 at 7abc99f, F1: a host that failed or exited at once went unnoticed)."""
 
@@ -380,6 +437,18 @@ class RunTest(unittest.TestCase):
                 self.run_host(mode, ready_s)
             self.assertLess(time.monotonic() - t0, 10, mode)
             self.assertEqual(set(owned.OWNED) - self.before, set(), mode)  # (its group killed and reaped)
+
+    def test_up_then_exited_before_it_was_taken_fails_the_start(self):
+        # (Codex on #221 at e5f820b, F1: the state was said, but the host had exited before the start read it)
+        def popen_then_exit(*a, **k):
+            proc = owned.Popen(*a, **k)
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)  # (it has exited, not reaped, before run reads)
+            return proc
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("up-then-exits")
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), popen=popen_then_exit, switch=False, agent=self.agent, ready_s=20)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_missing_command_fails_the_start(self):
         with self.assertRaises(host.HostError):

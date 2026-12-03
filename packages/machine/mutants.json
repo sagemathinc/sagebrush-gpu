@@ -5341,13 +5341,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    p = o.get(\"pairing\") if isinstance(o, dict) and o.get(\"v\") == 1 else None",
+  "old": "    p = o.get(\"pairing\") if _v1(o) else None",
   "new": "    p = o.get(\"pairing\") if isinstance(o, dict) else None",
   "note": "host: any version's code line is relayed"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    return isinstance(o, dict) and o == {\"v\": 1, \"paired\": True}",
+  "old": "    return _v1(o) and sorted(o) == [\"paired\", \"v\"] and o[\"paired\"] is True",
   "new": "    return isinstance(o, dict) and o.get(\"paired\") is True",
   "note": "host: any paired-ish line counts"
  },
@@ -5377,8 +5377,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            os.killpg(proc.pid, signal.SIGKILL)",
-  "new": "            os.kill(proc.pid, signal.SIGKILL)",
+  "old": "        try:\n            os.killpg(proc.pid, signal.SIGKILL)",
+  "new": "        try:\n            os.kill(proc.pid, signal.SIGKILL)",
   "note": "host: only the leader is killed, a grandchild holds the pipe"
  },
  {
@@ -5533,7 +5533,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    if not isinstance(o, dict) or o.get(\"v\") != 1:\n        return None",
+  "old": "    if not _v1(o):\n        return None",
   "new": "    if not isinstance(o, dict):\n        return None",
   "note": "host: any version's state counts"
  },
@@ -5545,8 +5545,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if status == \"up\":\n                return proc",
-  "new": "            if status in (\"up\", None):\n                return proc",
+  "old": "            if status == \"up\":\n                if _exited(proc):",
+  "new": "            if status in (\"up\", None):\n                if _exited(proc):",
   "note": "host: any line is a start"
  },
  {
@@ -5608,5 +5608,35 @@
   "old": "            return  # (already reaped: it has exited)",
   "new": "            await asyncio.sleep(every)\n            continue",
   "note": "serve: a reaped service is watched forever"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if _exited(proc):\n                    break  # (it said its state, then exited before the start took it: not a start)\n",
+  "new": "",
+  "note": "host: a start said by a host that has already exited is taken (Codex F1 on #221)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    killer.start()\n",
+  "new": "",
+  "note": "host: the pairing deadline waits for a slow report (Codex F2 on #221)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return isinstance(o, dict) and type(o.get(\"v\")) is int and o[\"v\"] == 1",
+  "new": "    return isinstance(o, dict) and o.get(\"v\") == 1",
+  "note": "host: v true or 1.0 taken as version 1 (Codex F3 on #221)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return _v1(o) and sorted(o) == [\"paired\", \"v\"] and o[\"paired\"] is True",
+  "new": "    return isinstance(o, dict) and o == {\"v\": 1, \"paired\": True}",
+  "note": "host: paired 1 taken as paired (Codex F3 on #221)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if ends_in_a_number(host):",
+  "new": "    if False:",
+  "note": "host: a fleet host ending in a number taken as written (Codex F4 on #221)"
  }
 ]

@@ -52,6 +52,8 @@ FINGERPRINT_RE = re.compile(r"[\x21-\x7e]{1,128}")  # (@sbgpu/api isFingerprint)
 #  in one, or a bracketed IPv6 address; a port only when it isn't 443, with no leading zero)
 ORIGIN_RE = re.compile(r"https://(?:([a-z0-9!\"$&'()*+,;=_`{}~.-]+)|\[([0-9a-f:]+)\])(?::(0|[1-9][0-9]{0,4}))?")
 ORIGIN_MAX = 256
+DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
+HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
 RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
@@ -117,6 +119,11 @@ def iso_ms(ms):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000)
 
 
+def _v1(o):
+    """A record of version 1: an object whose "v" is the integer 1 (not true, not 1.0)."""
+    return isinstance(o, dict) and type(o.get("v")) is int and o["v"] == 1
+
+
 def pairing_line(line, now_ms):
     """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to an hour from now), or
     None for any other line."""
@@ -124,7 +131,7 @@ def pairing_line(line, now_ms):
         o = json.loads(line)
     except ValueError:
         return None
-    p = o.get("pairing") if isinstance(o, dict) and o.get("v") == 1 else None
+    p = o.get("pairing") if _v1(o) else None
     if not isinstance(p, dict):
         return None
     code, fp, exp = p.get("code"), p.get("host_fingerprint"), p.get("expires_ms")
@@ -139,7 +146,7 @@ def is_paired_line(line):
         o = json.loads(line)
     except ValueError:
         return False
-    return isinstance(o, dict) and o == {"v": 1, "paired": True}
+    return _v1(o) and sorted(o) == ["paired", "v"] and o["paired"] is True
 
 
 def write_motd(fingerprint, path=MOTD):
@@ -168,6 +175,19 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
     end, buf, paired = clock() + deadline_s, b"", False
+    # (the deadline kills the group on its own: a report that is slow to return can't hold the command past it)
+    lock, reaped = threading.Lock(), []
+
+    def at_deadline():
+        with lock:
+            if not reaped and proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+    killer = threading.Timer(deadline_s, at_deadline)
+    killer.daemon = True
+    killer.start()
     try:
         while True:
             left = end - clock()
@@ -205,6 +225,9 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
     finally:
         if proc.returncode is None:
             _kill_group(proc)
+        with lock:
+            reaped.append(True)
+        killer.cancel()
         proc.stdout.close()
     if paired and code == 0:
         report(paired=True)
@@ -218,7 +241,7 @@ def run_status(line):
         o = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(o, dict) or o.get("v") != 1:
+    if not _v1(o):
         return None
     if "refused" in o or "failed" in o:
         return "failed"
@@ -262,6 +285,8 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 break  # (its output ended: it exited, or closed it)
             status = run_status(line)
             if status == "up":
+                if _exited(proc):
+                    break  # (it said its state, then exited before the start took it: not a start)
                 return proc
             if status == "failed":
                 break
@@ -272,6 +297,16 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     if not reader.is_alive():
         proc.stdout.close()
     raise HostError("host_failed")
+
+
+def _exited(proc):
+    """Whether the process has ended, without reaping it (main.serve's watcher waits on it later)."""
+    if proc.returncode is not None:
+        return True
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
 
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
@@ -305,7 +340,25 @@ def is_origin(x):
             return url_ipv6(ipaddress.IPv6Address(m.group(2))) == m.group(2)
         except ValueError:
             return False
+    host = m.group(1)
+    if ends_in_a_number(host):  # (URL parses it as IPv4 and writes it as a dotted quad: only that spelling is an origin)
+        parts = host.split(".")
+        return len(parts) == 4 and all(DECIMAL_OCTET_RE.fullmatch(p) and int(p) <= 255 for p in parts)
     return True
+
+
+def ends_in_a_number(host):
+    """The URL standard's "ends in a number" test: the last label (after one trailing dot) is all digits, or 0x and
+    hex digits.  Such a host is parsed as IPv4, whatever its other labels are."""
+    parts = host.split(".")
+    if parts[-1] == "":
+        if len(parts) == 1:
+            return False
+        parts.pop()
+    last = parts[-1]
+    if last != "" and last.isascii() and last.isdigit():
+        return True
+    return HEX_NUMBER_RE.fullmatch(last) is not None
 
 
 def url_ipv6(addr):
