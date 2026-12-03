@@ -1,5 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 
 import { MOCK_LIMITS, startMockTerminal } from "./mock-terminal.ts";
 
@@ -210,9 +211,8 @@ test("output credit: a page that doesn't ack stalls the writer at the high-water
   const bytes = () => Buffer.byteLength(a.out, "latin1");
   const start = bytes();
   const n = 2_000_000;
-  // (the counted letter, C, comes from tr's octal, so the echoed command has none; BEGIN and END bracket the run's
-  // own output, as the prompt and the escape sequences before it vary from host to host)
-  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%s\\n' ND\n`);
+  // (the run's own output, between its tagged marks: see runCommand)
+  a.type(runCommand(n));
   // No terminal acks: output stops near 256 KiB, and stays there; the writer is blocked, not skipped.
   let last = -1;
   await a.until(() => {
@@ -224,11 +224,11 @@ test("output credit: a page that doesn't ack stalls the writer at the high-water
   await new Promise((r) => setTimeout(r, 500));
   const stalledAt = bytes() - start;
   assert.ok(stalledAt <= MOCK_LIMITS.creditHigh + 1024, `sent ${stalledAt} bytes without acks`);
-  assert.equal(a.out.includes("\nEND"), false);
+  assert.equal(ended(a.out), false);
   // Ack as the output is read: the rest of it arrives, none of it skipped while paused.
   const acker = setInterval(() => a.closed === null && a.send({ t: "ack", upto: bytes() }), 20);
   try {
-    await a.until(() => a.out.includes("\nEND"), 30_000);
+    await a.until(() => ended(a.out), 30_000);
   } finally {
     clearInterval(acker);
   }
@@ -247,9 +247,8 @@ async function stalledPage(n: number): Promise<{ a: Client; session: string }> {
   a.send({ t: "open", rows: 24, cols: 80 });
   await a.until(() => a.msgs.some((m) => m.t === "live"));
   const session = a.msgs.find((m) => m.t === "opened")!.session as string;
-  // (BEGIN and END bracket the run's own output: what the shell writes before it, its prompt and the escape
-  // sequences the host's shell setup adds, varies from host to host and may hold the letter counted)
-  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%s\\n' ND\n`);
+  // (the run's own output, between its tagged marks: see runCommand)
+  a.type(runCommand(n));
   let last = -1;
   await a.until(() => {
     const now = Buffer.byteLength(a.out, "latin1");
@@ -288,28 +287,38 @@ async function attachAnother(session: string): Promise<{ b: Client; replay: stri
 
 const letters = (s: string) => s.length - s.replace(/C/g, "").length;
 /**
- * The letters of the run's own output: from the end of its BEGIN line (the prompt may come first on that line) to its
- * END line.  BEGIN must end its line and END must be its line, so text that only contains the word (a prompt such as
- * "[BEGIN session] CCC", the typed printf) is not taken for a marker; the BEGIN is the last one before the END.
+ * The run's marks carry a tag drawn for this test process, so no text from the host (a startup banner, a prompt,
+ * "[BEGIN session] CCC", "ENDPOINT ready", a bare END line) can be taken for one; the typed command builds them with
+ * printf, so its echo holds neither (Codex on #230, rounds 1 and 2).
  */
+const TAG = randomBytes(6).toString("hex");
+const BEGIN_MARK = `BEGIN-${TAG}`;
+const END_MARK = `END-${TAG}`;
+/** The run: its BEGIN mark, n letters C (from tr's octal, so the echoed command has none), then its END mark. */
+const runCommand = (n: number) =>
+  `printf 'BE%sN-%s\\n' GI ${TAG}; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD-%s\\n' N ${TAG}\n`;
+/** Whether the run's END mark has arrived. */
+const ended = (s: string) => s.includes("\n" + END_MARK);
+
+/** The letters of the run's own output: from the end of its BEGIN mark's line to its END mark. */
 const runLetters = (s: string) => {
-  const endAt = s.search(/\nEND(?=\r?(?:\n|$))/);  // (its line end may not have been read yet)
-  assert.ok(endAt >= 0, "no END line");
-  let start = -1;
-  for (const m of s.slice(0, endAt).matchAll(/BEGIN\r?\n/g)) start = m.index! + m[0].length;
-  assert.ok(start >= 0, "no BEGIN line before the END line");
-  return letters(s.slice(start, endAt));
+  const endAt = s.indexOf("\n" + END_MARK);
+  assert.ok(endAt >= 0, "no END mark");
+  const m = new RegExp(`${BEGIN_MARK}\\r?\\n`).exec(s.slice(0, endAt));
+  assert.ok(m, "no BEGIN mark before the END mark");
+  return letters(s.slice(m.index + m[0].length, endAt));
 };
 
-test("runLetters counts between the marker lines only (Codex on #230: a prompt saying [BEGIN session] CCC)", () => {
-  const run = "BEGIN\r\n" + "C".repeat(5) + "\r\nEND\r\n";
-  assert.equal(runLetters("[BEGIN session] CCCCCCCCCC\r\n$ printf 'BE%sN\\n' GI ...\r\n" + run + "$ "), 5);
-  assert.equal(runLetters("BEGIN\r\nCCC\r\n[BEGIN] CC\r\n" + run), 5);  // (an earlier BEGIN line: the last one counts)
-  assert.equal(runLetters("$ " + run), 5);  // (the prompt first on the BEGIN line, as the terminal shows it)
-  assert.equal(runLetters(run.slice(0, -2)), 5);  // (END as the last thing read so far)
-  assert.equal(runLetters(run.slice(0, -1)), 5);  // (END and its \r, the \n not read yet)
-  assert.equal(runLetters("x [END] CC\r\n" + run), 5);  // (END inside a line is not the end)
-  assert.throws(() => runLetters("[BEGIN] CCC\r\nEND\r\n"), /no BEGIN line/);
+test("runLetters and ended see only the run's own marks (Codex on #230: startup BEGIN, END and ENDPOINT lines)", () => {
+  const run = `${BEGIN_MARK}\r\n` + "C".repeat(5) + `\r\n${END_MARK}\r\n`;
+  const startup = "[BEGIN session] CCCCCCCCCC\r\nbanner\r\nENDPOINT ready\r\nEND\r\nBEGIN\r\nCC\r\n";
+  assert.equal(ended(startup + "$ "), false); // (no startup line ends the run)
+  assert.equal(ended(startup + run), true);
+  assert.equal(runLetters(startup + "$ " + run + "$ "), 5); // (the prompt first on the BEGIN mark's line, too)
+  assert.equal(runLetters(run.slice(0, -2)), 5); // (the END mark as the last thing read so far)
+  assert.throws(() => runLetters(startup), /no END mark/);
+  assert.throws(() => runLetters(`${END_MARK}\r\n` + run.slice(run.indexOf("C"))), /no BEGIN mark/);
+  assert.equal(runCommand(5).includes(BEGIN_MARK) || runCommand(5).includes(END_MARK), false); // (its echo holds neither)
 });
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
@@ -322,10 +331,10 @@ test("output credit: while the page is paused the PTY isn't read, so a page atta
   await new Promise((r) => setTimeout(r, 500)); // (time enough for the whole run, were it read)
   const { b, replay, stop } = await attachAnother(session);
   try {
-    assert.equal(replay.includes("\nEND"), false, "the paused output was read into the ring");
+    assert.equal(ended(replay), false, "the paused output was read into the ring");
     assert.ok(letters(replay) < 512 * 1024, `${letters(replay)} letters read while paused`);
     // The new page acks: the rest arrives after its replay, nothing doubled or skipped.
-    await b.until(() => b.out.includes("\nEND"), 30_000);
+    await b.until(() => ended(b.out), 30_000);
   } finally {
     stop();
   }
@@ -344,8 +353,8 @@ test("output credit: with no page attached the output is read into the ring, so 
   await new Promise((r) => setTimeout(r, 1_000));
   const { b, replay, stop } = await attachAnother(session);
   stop();
-  assert.ok(replay.includes("\nEND"), "the run didn't finish while no page was attached");
-  assert.ok(replay.includes("BEGIN"), "the run's start isn't in the replay");
+  assert.ok(ended(replay), "the run didn't finish while no page was attached");
+  assert.ok(replay.includes(BEGIN_MARK), "the run's start isn't in the replay");
   assert.equal(runLetters(replay), n);
   b.type("exit 0\n");
   await b.until(() => b.msgs.some((m) => m.t === "exit"));
