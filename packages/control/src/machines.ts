@@ -328,9 +328,19 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
         nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
-      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
       stopMachineStmt(r.id, r.incarnation),
-      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),
+      // The stop's record, in the same batch as its mark, as one decision: written when this batch marked the launch
+      // (member-stop), or when the launch is already ending while its machine still starts (a refused create's own
+      // end began after the stop's read: Codex at f5d38b4), so a fallback to another offer reads it; never twice.
+      stmt(
+        `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
+         SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)
+           AND EXISTS (SELECT 1 FROM launches l JOIN machines m ON m.id = l.machine_id AND m.incarnation = l.incarnation
+                       WHERE l.machine_id = ? AND l.incarnation = ? AND l.mode = 'container' AND l.outcome = 'terminate'
+                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,
+        r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,
+      ),
+      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
     ]);
     return true;
   } catch (e) {

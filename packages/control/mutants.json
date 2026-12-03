@@ -9807,8 +9807,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n      stopMachineStmt",
-  "new": "      stopMachineStmt",
+  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n    ]);\n    return true;\n  } catch (e) {\n    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;\n    // (re-read",
+  "new": "    ]);\n    return true;\n  } catch (e) {\n    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;\n    // (re-read",
   "note": "the mark's guard dropped"
  },
  {
@@ -9819,8 +9819,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),",
-  "new": "byStaff ? 1 : 0, 0, nowMs),",
+  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
+  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
   "note": "skip_save not recorded"
  },
  {
@@ -10675,8 +10675,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "now.incarnation === r.incarnation && now.state !== r.state",
-  "new": "now.incarnation === r.incarnation && now.state === r.state",
+  "old": "now.incarnation === r.incarnation && (now.state !== r.state ||",
+  "new": "now.incarnation === r.incarnation && (now.state === r.state ||",
   "note": "a stop that lost the race to a state change isn't re-read"
  },
  {
@@ -10699,8 +10699,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "now.incarnation === r.incarnation && now.state !== r.state",
-  "new": "now.incarnation === r.incarnation && now.state === \"saving\"",
+  "old": "now.incarnation === r.incarnation && (now.state !== r.state ||",
+  "new": "now.incarnation === r.incarnation && (now.state === \"saving\" ||",
   "note": "a stop that lost the race to enrollment is swallowed"
  },
  {
@@ -12376,5 +12376,17 @@
   "old": "           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,",
   "new": "           AND (? IS NOT NULL OR ? IS NOT NULL)`,",
   "note": "Codex at f590d0a (3): a retried stop writes a second record (500)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
+  "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
+  "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
+  "new": "                         AND (l.terminate_reason = 'member-stop' OR m.state IN ('starting', 'running')))`,",
+  "note": "a stop recorded for a running machine whose launch ends for another reason"
  }
 ]
