@@ -180,23 +180,29 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
     lock, reaped = threading.Lock(), []
 
     def at_deadline():
-        with lock:
+        with lock:  # (the reaps below hold it too: once the child is reaped, its group id is never signalled)
             if not reaped and proc.returncode is None:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
+
+    def kill_and_reap():
+        with lock:
+            _kill_group(proc)
+            reaped.append(True)
     killer = threading.Timer(deadline_s, at_deadline)
     killer.daemon = True
     killer.start()
+    poller = select.poll()  # (poll, not select: any descriptor number, 1024 and up included)
+    poller.register(proc.stdout.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
     try:
         while True:
             left = end - clock()
             if left <= 0:
-                _kill_group(proc)
+                kill_and_reap()
                 return False
-            r, _, _ = select.select([proc.stdout], [], [], min(left, 1.0))
-            if not r:
+            if not poller.poll(int(min(left, 1.0) * 1000) + 1):
                 continue
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk:
@@ -205,27 +211,32 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
                 if len(raw) > LINE_MAX:  # (a whole line past the limit is refused as a partial one is)
-                    _kill_group(proc)
+                    kill_and_reap()
                     return False
                 line = raw.decode("utf-8", "replace")
                 code = pairing_line(line, now_ms())
                 if code is not None:
+                    if clock() >= end:  # (no report begins at or after the deadline)
+                        kill_and_reap()
+                        return False
                     report(*code)
                     motd(code[1])
                 elif is_paired_line(line):
                     paired = True
             if len(buf) > LINE_MAX:
-                _kill_group(proc)
+                kill_and_reap()
                 return False
         left = end - clock()
         try:
-            code = proc.wait(max(0.0, left))
+            with lock:
+                code = proc.wait(max(0.0, left))
+                reaped.append(True)
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
+            kill_and_reap()
             return False
     finally:
         if proc.returncode is None:
-            _kill_group(proc)
+            kill_and_reap()
         with lock:
             reaped.append(True)
         killer.cancel()

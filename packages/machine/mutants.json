@@ -5371,8 +5371,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if left <= 0:\n                _kill_group(proc)\n                return False",
-  "new": "            if left <= -3600:\n                _kill_group(proc)\n                return False",
+  "old": "            if left <= 0:\n                kill_and_reap()\n                return False",
+  "new": "            if left <= -3600:\n                kill_and_reap()\n                return False",
   "note": "host: the deadline isn't kept"
  },
  {
@@ -5668,5 +5668,35 @@
   "old": "            if read_at >= end:",
   "new": "            if read_at > end:",
   "note": "host: a state read exactly at the deadline is taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if gate is not None:\n            gate.begin_stop()",
+  "new": "        if False:\n            gate.begin_stop()",
+  "note": "serve: the member gate stays open through the drain (Codex round 3 on #221, item 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            with lock:\n                code = proc.wait(max(0.0, left))\n                reaped.append(True)",
+  "new": "            code = proc.wait(max(0.0, left))\n            reaped.append(True)",
+  "note": "host: the pairing's ordinary reap outside the deadline's lock (Codex round 3 on #221, item 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    def kill_and_reap():\n        with lock:\n            _kill_group(proc)\n            reaped.append(True)",
+  "new": "    def kill_and_reap():\n        _kill_group(proc)\n        reaped.append(True)",
+  "note": "host: the pairing's kill and reap outside the deadline's lock"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    if clock() >= end:  # (no report begins at or after the deadline)",
+  "new": "                    if False:",
+  "note": "host: a report begins after the pairing deadline (Codex round 3 on #221, item 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if not poller.poll(int(min(left, 1.0) * 1000) + 1):",
+  "new": "            if not select.select([proc.stdout], [], [], min(left, 1.0))[0]:",
+  "note": "host: select for the pairing's output (descriptors 1024 and up fail; Codex round 3 on #221, item 4)"
  }
 ]

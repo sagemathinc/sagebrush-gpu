@@ -65,6 +65,12 @@ STAND_IN = textwrap.dedent('''\
         print('{"v":true,"paired":true}', flush=True); sys.exit(0)
     if fp == "paired-one":  # (malformed: paired must be true itself)
         print('{"v":1,"paired":1}', flush=True); sys.exit(0)
+    if fp == "two-codes":  # (two code lines in one write, then it stays)
+        sys.stdout.write(code + "\\n" + code + "\\n"); sys.stdout.flush(); time.sleep(60); sys.exit(0)
+    if fp == "closes-then-ends":  # (closes its output at once, then ends on its own a little later)
+        os.close(1); time.sleep(0.2); sys.exit(0)
+    if fp == "code-then-ends":  # (a code, then it ends on its own a little later)
+        print(code, flush=True); time.sleep(0.6); sys.exit(0)
     if fp == "already":
         print('{"v":1,"paired":true}', flush=True); sys.exit(0)
     if fp == "fails":
@@ -417,6 +423,96 @@ class PairCodexTest(unittest.TestCase):
         for v in ("true", "1.0", '"1"'):
             self.assertIsNone(host.pairing_line('{"v":%s,%s}' % (v, code), NOW_MS), v)
             self.assertIsNone(host.run_status('{"v":%s,"state":"PAIRED"}' % v), v)
+
+
+class PairRound3Test(unittest.TestCase):
+    """Codex round 3 on #221 at 5f9254a: 2, the deadline's signal racing the reap; 3, a report begun after the
+    deadline; 4, the pipe at descriptor 1024 and up."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+
+    def pair(self, fp, report, deadline_s=20, popen=owned.Popen):
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         popen=popen, switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=lambda fp: None,
+                         agent=self.agent)
+
+    def test_the_deadlines_signal_never_follows_the_reap(self):
+        # (the timer's signal is held until the reap could have happened: it must still come before it, never after)
+        import threading
+        reaped = threading.Event()
+        signals = []
+
+        class Reaping(owned.Popen):
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                reaped.set()
+                return out
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            if threading.current_thread() is not threading.main_thread():
+                reaped.wait(1.0)  # (a reap that can happen while the timer is between its check and its signal does)
+                signals.append(reaped.is_set())
+                return
+            return real_killpg(pgid, sig)
+        with mock.patch.object(os, "killpg", killpg):  # (the report keeps the main thread busy as the timer fires)
+            self.assertFalse(self.pair("code-then-ends", lambda *a, **k: time.sleep(0.5), deadline_s=0.3, popen=Reaping))
+        self.assertEqual(signals, [False])  # (the timer signalled, and before the reap)
+
+    def test_the_ordinary_reap_never_comes_between_the_timers_check_and_signal(self):
+        # (the command ends on its own, after EOF; the timer, made to fire early, is between its check and its signal)
+        import threading
+        reaped = threading.Event()
+        signals = []
+
+        class Reaping(owned.Popen):
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                reaped.set()
+                return out
+
+        def killpg(pgid, sig):
+            if threading.current_thread() is not threading.main_thread():
+                reaped.wait(1.0)
+                signals.append(reaped.is_set())
+        real_timer = threading.Timer
+        early = lambda interval, fn: real_timer(0.1, fn)  # noqa: E731
+        with mock.patch.object(os, "killpg", killpg), mock.patch.object(host.threading, "Timer", early):
+            self.assertFalse(self.pair("closes-then-ends", lambda *a, **k: None, deadline_s=5, popen=Reaping))
+        self.assertNotIn(True, signals)  # (never a signal after the reap: either before it, or none once reaped)
+
+    def test_no_report_begins_after_the_deadline(self):
+        reports = []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(0.65)  # (the first report returns after the 0.45 s deadline)
+        self.assertFalse(self.pair("two-codes", slow, deadline_s=0.45))
+        self.assertEqual(len(reports), 1)
+
+    def test_a_pipe_at_descriptor_1024_and_up(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1100:
+            self.skipTest("the descriptor limit is below 1100")
+        if soft != resource.RLIM_INFINITY and soft < 1100:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1100, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+
+        class High(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                fd = os.dup2(self.stdout.fileno(), 1050)
+                self.stdout.close()
+                self.stdout = os.fdopen(fd, "rb", buffering=0)
+        reports = []
+        self.assertTrue(self.pair("paired", lambda *a, **k: reports.append((a, k)), popen=High))
+        self.assertEqual(reports[-1], ((), {"paired": True}))
 
 
 class StopWhilePairingTest(unittest.TestCase):

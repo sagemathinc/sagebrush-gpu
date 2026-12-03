@@ -540,6 +540,30 @@ class StopPathsTest(unittest.TestCase):
                                  (name, container))
 
     @aio
+    async def test_the_gate_closes_before_the_drain(self):
+        # (Codex round 3 on #221 at 5f9254a, 1: a start still pairing during the drain must see the stop and run no host)
+        from sbgpu_agent import provision as prov
+        seen = []
+
+        class Life:
+            gate = prov.MemberGate()
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                pass
+        life = Life()
+        real = main.drain_sessions
+
+        async def drain(*a, **k):
+            seen.append(life.gate.closing)
+            return await real(*a, **k)
+        with mock.patch.object(main, "drain_sessions", drain):
+            await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=life)
+        self.assertEqual(seen, [True])
+
+    @aio
     async def test_the_member_is_set_up_beside_the_heartbeats_and_stopped_before_everything_else(self):
         # (container mode: lifecycle.start runs in a thread while heartbeats go on; at the stop, lifecycle.stop runs
         # after the terminals' drain and before the container-wide stop, exactly once)

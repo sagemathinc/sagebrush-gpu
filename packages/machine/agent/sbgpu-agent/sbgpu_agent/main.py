@@ -363,6 +363,9 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
         # container-wide stop whatever happens before it, a cleanup error or a cancellation included; it is called
         # synchronously, so nothing can come between; only then does an earlier error go on)
         drained = False  # (the final save only after the drain ran to its end and left no process)
+        gate = getattr(lifecycle, "gate", None)
+        if gate is not None:
+            gate.begin_stop()  # (from the stop's first moment: no member process starts, a start still pairing runs no host)
         try:
             try:
                 client.terms.stop_all()
