@@ -9516,20 +9516,20 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",
+  "old": "FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n",
+  "new": "FROM machine_commands c WHERE machine_id = ? AND incarnation = ?\n",
   "note": "closed commands delivered"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms DESC, id",
+  "old": "     ORDER BY created_ms, id`,\n    [machineId, incarnation, nowMs, nowMs],",
+  "new": "     ORDER BY created_ms DESC, id`,\n    [machineId, incarnation, nowMs, nowMs],",
   "note": "newest first"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL ORDER BY created_ms, id",
+  "old": "FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n",
+  "new": "FROM machine_commands c WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL\n",
   "note": "another incarnation's commands delivered"
  },
  {
@@ -9660,8 +9660,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
-  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "old": "     ORDER BY created_ms, id`,\n    [machineId, incarnation, nowMs, nowMs],",
+  "new": "     ORDER BY id`,\n    [machineId, incarnation, nowMs, nowMs],",
   "note": "delivered in id order, not by creation"
  },
  {
@@ -10474,8 +10474,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'",
-  "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'",
+  "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'\n         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL",
+  "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'\n         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL",
   "note": "the deadline reported as another failure"
  },
  {
@@ -12181,8 +12181,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due4 })]);",
-  "new": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?)\", params: due4 })]);",
+  "old": "      const held = await db.batch(holdStmts(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due4 }));",
+  "new": "      const held = await db.batch(holdStmts(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?)\", params: due4 }));",
   "note": "the hold not re-guarded: a raced save held"
  },
  {
@@ -12247,7 +12247,7 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "  for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));\n  let perMinute = 0;",
+  "old": "  for (const x of list) if (!isRunning(x.m)) owed = checkedAdd(owed, pendingCharge(x.m));\n  let perMinute = 0;",
   "new": "  let perMinute = 0;",
   "note": "an ended interval's pending charge not owed (SEC's R1)"
  },
@@ -12264,7 +12264,7 @@
   "note": "a held machine not accruing reckoned as covered (SEC's N1)"
  },
  {
-  "file": "src/commands.ts",
+  "file": "src/ledger.ts",
   "old": "export const SAVE_DEADLINE_TICK_MS = 60_000;",
   "new": "export const SAVE_DEADLINE_TICK_MS = 120_000;",
   "note": "two ticks early"
@@ -12373,8 +12373,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
-  "new": "                           AND c.created_ms >= sh.since_ms)",
+  "old": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "                           AND c.done_ms >= sh.since_ms)",
   "note": "a retry done after the hold's end counts as the final save"
  },
  {
@@ -12397,21 +12397,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "AND rc.outcome = 'done' AND rc.created_ms >= h.since_ms)`;",
-  "new": "AND rc.outcome = 'done')`;",
-  "note": "a save asked for before the stop closes the final save (Codex 2 at 0139043)"
- },
- {
-  "file": "src/commands.ts",
   "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
   "new": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ? + 60000`;",
   "note": "cut a tick early: a save finishing before the hour is lost (the amended condition 2)"
- },
- {
-  "file": "src/machines.ts",
-  "old": "                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
-  "new": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
-  "note": "the view counts a pre-stop save reported during the hold as the final save"
  },
  {
   "file": "src/commands.ts",
@@ -12496,5 +12484,41 @@
   "old": "CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(",
   "new": "CASE WHEN 0 THEN ${stopCapSql(",
   "note": "no cap read for open intervals"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}",
+  "new": "       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND 0 AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}",
+  "note": "a final save first delivered past the hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "rc.op = 'save' AND rc.outcome = 'done')`;",
+  "new": "rc.op = 'save' AND rc.outcome = 'done' AND rc.created_ms >= h.since_ms)`;",
+  "note": "a retry stamped before the hold isn't the final save"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "    const running = open.filter((x) => asOfCap(x.m) === x.m);",
+  "new": "    const running = open;",
+  "note": "a capped machine reckoned as running"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "    if (stop) stops.push({ allocationId, machineIds: open.map((x) => x.m.id), unspent, threshold });",
+  "new": "    if (stop) stops.push({ allocationId, machineIds: running.map((x) => x.m.id), unspent, threshold });",
+  "note": "a capped machine never hard-stopped"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "x.m.id === runningId ? x.m : asOfCap(x.m)",
+  "new": "asOfCap(x.m)",
+  "note": "the machine to hold reckoned as capped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "AND c.done_ms < sh.until_ms)",
+  "note": "a save done before the hold counted as its retry"
  }
 ]

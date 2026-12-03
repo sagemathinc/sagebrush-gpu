@@ -35,9 +35,15 @@ const SAFE = 9007199254740991;
  * heartbeat that carries it.
  */
 export async function deliverCommands(db: Db, machineId: string, incarnation: number, nowMs: number): Promise<AgentCommand[]> {
+  // (a final save never first delivered at or past its deadline, unless held: nothing STARTS past the hour (the
+  // amended condition 2; Codex 1 on #248). One already delivered keeps being answered, as it may be in flight.)
   const open = await db.all<{ id: string; op: AgentCommandOp; delivered_ms: number | null }>(
-    `SELECT id, op, delivered_ms FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id`,
-    [machineId, incarnation],
+    `SELECT id, op, delivered_ms FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
+       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}
+         LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
+         WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))
+     ORDER BY created_ms, id`,
+    [machineId, incarnation, nowMs, nowMs],
   );
   const first = open.filter((c) => c.delivered_ms === null);
   if (first.length > 0) {
@@ -197,12 +203,13 @@ function holdStmts(machineId: string, incarnation: number, nowMs: number, untilM
 const HELD_SQL = `EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ? AND h.until_ms > ?)`;
 
 /**
- * A retry under a live hold, completed: the save command `id` of the machine at that incarnation, done, and asked
- * for during the hold (created at or after its start). A save asked for before the stop whose report arrives late
- * never counts as the final save: its snapshot predates the stop (params: id, incarnation, now, command id).
+ * A retry under a live hold, completed: the save command `id` of the machine at that incarnation, done. Every save
+ * asked for before the hold was closed when it was written (holdStmts), so its late report changes nothing; any
+ * save done under a live hold is a retry, whatever its request's clock read (one stamped a millisecond before the
+ * hold, inserted after it, is one: Codex 3 on #248) (params: id, incarnation, now, command id).
  */
 const HELD_RETRY_SQL = `EXISTS (SELECT 1 FROM save_holds h JOIN machine_commands rc ON rc.machine_id = h.machine_id AND rc.incarnation = h.incarnation
-  WHERE h.machine_id = ? AND h.incarnation = ? AND h.until_ms > ? AND rc.id = ? AND rc.op = 'save' AND rc.outcome = 'done' AND rc.created_ms >= h.since_ms)`;
+  WHERE h.machine_id = ? AND h.incarnation = ? AND h.until_ms > ? AND rc.id = ? AND rc.op = 'save' AND rc.outcome = 'done')`;
 
 /** Machines a run of the deadline job ends, at most. */
 export const SAVE_DEADLINE_BATCH = 100;

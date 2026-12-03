@@ -108,7 +108,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        s.by_staff, s.skip_save,
        CASE WHEN EXISTS (SELECT 1 FROM save_holds sh JOIN machine_commands c ON c.machine_id = sh.machine_id AND c.incarnation = sh.incarnation
                          WHERE sh.machine_id = m.id AND sh.incarnation = m.incarnation AND c.op = 'save' AND c.outcome = 'done'
-                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)
+                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)
             THEN 'done'
             ELSE (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') END AS final_save,
        (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,

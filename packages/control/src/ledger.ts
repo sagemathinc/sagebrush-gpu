@@ -403,6 +403,18 @@ export interface HardStop {
 }
 
 /**
+ * A machine whose open interval has its stop's billing cap (stopCapSql) can be charged no further than the cap: for
+ * the money reckonings it is as if ended there (its exact pending charge), never a running machine (Codex 6 on #248).
+ * Others as they are.
+ */
+function asOfCap(m: LedgerMachine): LedgerMachine {
+  const last = m.intervals.at(-1);
+  if (!last || last.endMs !== null || last.capMs == null) return m;
+  return { ...m, intervals: [...m.intervals.slice(0, -1), { ...last, endMs: last.capMs, capMs: null }] };
+}
+const isRunning = (m: LedgerMachine) => m.intervals.at(-1)?.endMs === null;
+
+/**
  * How long from `nowMs` what an allocation has left covers its running machines, at their open placements' rates,
  * in whole minutes (ms; 0 when nothing is left), with what they cost an hour together, reckoned as findHardStops does: its amount less what's billed,
  * every ended interval's pending charge and the running machines' unbilled time to now (each minute in full).
@@ -410,14 +422,15 @@ export interface HardStop {
  * fails closed. (The first-save hold's money bound, commands.ts.)
  */
 export async function allocationCoverMs(db: Db, allocationId: string, nowMs: number, runningId?: string): Promise<{ coverMs: number; perHour: number }> {
-  const list = await loadUnbilled(db, allocationId);
+  // (the machine about to be held is reckoned running: its hold, written next, lifts its cap)
+  const list = (await loadUnbilled(db, allocationId)).map((x) => ({ ...x, m: x.m.id === runningId ? x.m : asOfCap(x.m) }));
   const amount = list[0]?.row.amount ?? (await db.all<{ amount: number }>(`SELECT amount FROM allocations WHERE id = ?`, [allocationId]))[0]?.amount;
   if (amount === undefined) throw new RangeError("no such allocation");
   const spent = (await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]))[0]?.spent ?? 0;
-  const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);
+  const running = list.filter((x) => isRunning(x.m));
   if (runningId !== undefined && !running.some((x) => x.m.id === runningId)) throw new RangeError("the machine isn't accruing");
   let owed = spent;
-  for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));
+  for (const x of list) if (!isRunning(x.m)) owed = checkedAdd(owed, pendingCharge(x.m));
   let perMinute = 0;
   if (running.length > 0) {
     const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));
@@ -455,22 +468,26 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
   }
   const stops: HardStop[] = [];
   for (const [allocationId, list] of byAllocation) {
-    const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);
-    if (running.length === 0) continue;
+    // (every open interval may be stopped; one past its stop's cap counts only what's left to the cap, Codex 6 on #248)
+    const open = list.filter((x) => isRunning(x.m));
+    if (open.length === 0) continue;
+    const running = open.filter((x) => asOfCap(x.m) === x.m);
     let unspent: number | null = null;
     let threshold: number | null = null;
     let stop = true;
     try {
       const spentRows = await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]);
       let pending = 0;
-      for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) pending = checkedAdd(pending, pendingCharge(x.m));
+      for (const x of list) if (!isRunning(x.m)) pending = checkedAdd(pending, pendingCharge(x.m));
       const amount = list[0]!.row.amount;
       // refunds can make spent negative, so the subtraction is checked too: a result past
       // the safe range lands in the fail-closed path below
       unspent = checkedAdd(amount, -checkedAdd(spentRows[0]?.spent ?? 0, pending));
-      const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));
+      // (the window from the running machines' oldest billed boundary: a capped one's own is behind theirs, and its
+      // charge is counted to its cap below)
+      const w0 = Math.min(...(running.length > 0 ? running : open).map((x) => x.m.billedThroughMs));
       const unbilled = Math.ceil((nowMs - w0) / 1000);
-      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(...running.map((x) => x.row.save_estimate_seconds)));
+      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(...open.map((x) => x.row.save_estimate_seconds)));
       let window = 0;
       for (const [name, v] of [["unbilled", unbilled], ["check", opts.checkIntervalSeconds], ["safety", opts.safetySeconds], ["reserve", reserve]] as const) {
         checkMs(name, v);
@@ -478,12 +495,13 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
       }
       let t = 0;
       for (const x of running) t = checkedAdd(t, runningBound(x.m, w0, window));
+      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, pendingCharge(asOfCap(x.m)));
       threshold = t;
       stop = unspent < threshold;
     } catch {
       stop = true;
     }
-    if (stop) stops.push({ allocationId, machineIds: running.map((x) => x.m.id), unspent, threshold });
+    if (stop) stops.push({ allocationId, machineIds: open.map((x) => x.m.id), unspent, threshold });
   }
   return stops;
 }

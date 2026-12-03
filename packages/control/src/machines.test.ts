@@ -935,8 +935,10 @@ test("view: a held first save whose retry completed within its hold is complete,
     ["retried within", since + 1000, since + 60_000, false],
     ["retried after", since + 1000, until, true],
     ["never retried", since + 1000, null, true],
-    // (Codex 2 on #222 at 0139043: a save asked for before the stop, reporting during the hold, isn't the final save)
-    ["asked before the stop, done within", T0 - 10_000, since + 60_000, true],
+    // (a save done before the hold isn't its retry. One asked for before the stop can't report during the hold: the
+    // hold closed it when written (Codex 1 on #248). Any save done within the hold is its retry (Codex 3 on #248))
+    ["done before the hold", T0 - 10_000, since - 1, true],
+    ["asked a moment before the hold, done within", since - 1, since + 60_000, false],
   ];
   for (const [why, createdMs, doneMs, incomplete] of cases) {
     const id = await machine(a.memberId, "enrolled", { first: true });
