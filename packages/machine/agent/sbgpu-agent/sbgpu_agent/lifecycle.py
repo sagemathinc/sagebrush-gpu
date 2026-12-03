@@ -25,8 +25,10 @@ class Lifecycle:
     --provisioned`, is the Dec 8 fallback and needs control's provision handler)."""
 
     def __init__(self, control, incarnation, restore=None, save=None, ensure_member=prov.ensure_member,
-                 provision=None, stop_daemon=prov.stop, processes=prov.member_processes, sweep=prov.sweep_member):
+                 provision=None, stop_daemon=prov.stop, processes=prov.member_processes, sweep=prov.sweep_member,
+                 host_stop=None):
         self.control, self.incarnation = control, incarnation
+        self.host_stop = host_stop  # (the agent host's own stop and final save: host.host_stopper)
         self.restore, self.save = restore, save
         self.ensure_member, self.provision, self.stop_daemon, self.processes = (ensure_member, provision, stop_daemon,
                                                                                processes)
@@ -100,6 +102,15 @@ class Lifecycle:
             started = self._started
         if started and not self._settled.wait(wait_s):
             return None  # (a start still running: saving beside it could save a home being written)
+        if self.daemon is not None and self.member is not None and self.host_stop is not None:
+            # (the agent host saves the home itself, as it stops: it may save only with the one final save claimed and
+            # the terminals drained; then whatever of the member's is left is ended, as for any member service)
+            may_save = drained and self.gate.claim_final_save()
+            try:
+                return self.host_stop(self.daemon, self.member, may_save)
+            finally:
+                self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
+                self.sweep(self.member.uid, processes=self.processes)
         if self.daemon is not None and self.member is not None:
             self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
         if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):

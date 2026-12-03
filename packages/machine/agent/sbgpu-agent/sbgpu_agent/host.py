@@ -423,6 +423,52 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
     return start
 
 
+UNKNOWN_DIRTY_RESERVE_S = 600  # (the final save's reserve while its size is unknown; it goes on past it while it moves)
+
+
+def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop=None):
+    """For the life cycle (Lifecycle(host_stop=...)): the host's stop with its final save.  With `may_save`, control's
+    purpose-"final" credential (checked) goes to the host, the deadline the earlier of the stop's hour and the
+    credential's expiry less a minute; without it, or if control refuses, the host gets none and saves nothing.
+    Its progress and result reach the heartbeat (hooks["save"]) as the save's state."""
+    from sbgpu_agent import s3
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    check = check or s3.credentials
+    stop = stop or hoststop.stop_and_save
+
+    def report(state, progress=None, error=None):
+        cb = (hooks or {}).get("save")
+        if cb is not None:
+            cb(state, progress, error)
+
+    def run_stop(daemon, member, may_save):
+        started = now_ms()
+        deadline = started + prov.FINAL_SAVE_MAX_SECONDS * 1000
+        cred = None
+        if may_save:
+            try:
+                answer = control.storage_credentials(incarnation, "final")
+                c = check(answer, "final")
+                expires = getattr(c, "expires_at", None)
+                if expires is not None:
+                    deadline = min(deadline, int(expires * 1000) - 60_000)
+                cred = answer
+            except Exception:
+                cred = None  # (no credential: the host has nothing to save with, and says so)
+        if cred is not None:
+            report("saving", {"bytesDone": 0, "bytesTotal": None})
+        result = stop(daemon, member, cred, deadline, UNKNOWN_DIRTY_RESERVE_S,
+                      on_progress=lambda done: report("saving", {"bytesDone": done, "bytesTotal": None}))
+        if result["state"] == "saved":
+            report("idle")
+        elif result["state"] == "nothing":
+            report("idle")
+        else:
+            report("failed", None, result.get("word") or "deadline")
+        return result
+    return run_stop
+
+
 def restore_credential_writer(control, incarnation, path=None, check=None):
     """For the launcher: control's purpose-"restore" credential, checked, written for the host (hoststop's file).
     A refusal or a malformed answer fails the start (HostError restore_credential): the host must never start a
@@ -518,6 +564,7 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     from sbgpu_agent.lifecycle import Lifecycle
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+                                    host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
                                                        enrolled.get("fleet"), hooks=hooks,
                                                        restore_credential=restore_credential_writer(

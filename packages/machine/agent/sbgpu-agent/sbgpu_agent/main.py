@@ -513,6 +513,7 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     hooks = getattr(life, "hooks", None)
     if isinstance(hooks, dict):  # (the host's restore, as the heartbeat's save state)
         hooks["restore"] = lambda line: agent.report_save(*hoststop.restore_save(line))
+        hooks["save"] = agent.report_save  # (the host's final save at the stop)
     return asyncio.run(serve(agent, enrolled["relayUrl"], container, stop_everything=stop_everything,
                              cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake, lifecycle=life))
 

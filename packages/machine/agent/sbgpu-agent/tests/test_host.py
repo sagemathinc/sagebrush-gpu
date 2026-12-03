@@ -438,7 +438,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None},
                                                 lifecycle=life), "life")
         self.assertEqual(made["incarnation"], 3)
-        self.assertEqual(sorted(made), ["ensure_member", "incarnation", "provision"])
+        self.assertEqual(sorted(made), ["ensure_member", "host_stop", "incarnation", "provision"])  # (the host saves)
         with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))

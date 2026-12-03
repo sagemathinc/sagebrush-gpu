@@ -228,6 +228,47 @@ class StopTest(unittest.TestCase):
         self.assertFalse(gate.claim_final_save())
 
 
+class HostStopTest(unittest.TestCase):
+    """The agent host saves the home itself as it stops (G3b): the life cycle gives it the one final save only when
+    it is claimed and the terminals drained, then ends what is left of the member's."""
+
+    def started(self, order, calls):
+        lc = life([(200, {"kind": "token", "token": "tok", "handoff": 1}), (200, {"kind": "enrolled", "remoteId": "rA_9"})],
+                  order)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or order.append("host-stop") \
+            or {"state": "saved" if may_save else "nothing"}
+        lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+        lc.start()
+        del order[:]
+        return lc
+
+    def test_the_host_saves_then_the_rest_is_ended(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
+        self.assertEqual(lc.stop(), {"state": "nothing"})  # (a second stop: the one final save is used up)
+        self.assertEqual(calls[-1], ("daemon", False))
+
+    def test_no_save_when_the_terminals_didnt_drain(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        lc.stop(drained=False)
+        self.assertEqual(calls, [("daemon", False)])
+
+    def test_the_rest_is_ended_even_when_the_host_stop_fails(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+
+        def boom(daemon, member, may_save):
+            raise RuntimeError("x")
+        lc.host_stop = boom
+        with self.assertRaises(RuntimeError):
+            lc.stop()
+        self.assertEqual(order, ["daemon-stopped", "sweep"])
+
+
 class StopDuringStartTest(unittest.TestCase):
     """A stop that arrives while the member is being set up (Codex F1, SEC A L1): nothing of the member's starts after
     it, a service that came up meanwhile is ended before the save, and the one final save never runs beside a writer."""

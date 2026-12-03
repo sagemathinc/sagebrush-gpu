@@ -93,6 +93,65 @@ class RestoreSaveTest(unittest.TestCase):
             self.assertIsNone(hoststop.restore_save(other), other)
 
 
+class HostStopperTest(unittest.TestCase):
+    """host.host_stopper: the final credential, the deadline and the result as the heartbeat's save state."""
+
+    def run_stop(self, may_save, answer=CRED, refuse=False, result=None, expires_s=1_800_000_000 + 1800):
+        asked, stopped, reports = [], [], []
+
+        class C:
+            def storage_credentials(self, incarnation, purpose):
+                asked.append((incarnation, purpose))
+                if refuse:
+                    raise RuntimeError("409")
+                return answer
+
+        class Checked:
+            expires_at = expires_s
+
+        def stop(daemon, member, cred, deadline, reserve, on_progress=None):
+            stopped.append((cred, deadline, reserve))
+            on_progress(5)
+            return result or {"state": "saved", "record": {"snapshot": "s"}}
+        from sbgpu_agent import host
+        run = host.host_stopper(C(), 7, hooks={"save": lambda *a: reports.append(a)},
+                                now_ms=lambda: 1_800_000_000_000, check=lambda a, p: Checked(), stop=stop)
+        out = run("daemon", member("/home/x"), may_save)
+        return out, asked, stopped, reports
+
+    def test_a_save_with_the_final_credential(self):
+        out, asked, stopped, reports = self.run_stop(True)
+        self.assertEqual(asked, [(7, "final")])
+        cred, deadline, reserve = stopped[0]
+        self.assertIs(cred, CRED)
+        self.assertEqual(deadline, 1_800_000_000_000 + 1800_000 - 60_000)  # (the credential's expiry less a minute)
+        self.assertEqual(reserve, host_mod().UNKNOWN_DIRTY_RESERVE_S)
+        self.assertEqual(reports, [("saving", {"bytesDone": 0, "bytesTotal": None}, None),
+                                   ("saving", {"bytesDone": 5, "bytesTotal": None}, None), ("idle", None, None)])
+
+    def test_the_hour_bounds_a_longer_credential(self):
+        _, _, stopped, _ = self.run_stop(True, expires_s=1_800_000_000 + 7200)
+        self.assertEqual(stopped[0][1], 1_800_000_000_000 + 3600_000)
+
+    def test_no_save_no_credential(self):
+        for kw in ({"may_save": False}, {"may_save": True, "refuse": True}):
+            out, asked, stopped, reports = self.run_stop(result={"state": "nothing"}, **kw)
+            self.assertIsNone(stopped[0][0], kw)
+            self.assertEqual(reports[-1], ("idle", None, None))
+        self.assertEqual(self.run_stop(False)[1], [])  # (no save: control isn't even asked)
+
+    def test_a_failed_or_cut_save_is_the_heartbeats_failure(self):
+        self.assertEqual(self.run_stop(True, result={"state": "failed", "word": "storage"})[3][-1],
+                         ("failed", None, "storage"))
+        self.assertEqual(self.run_stop(True, result={"state": "cut", "done_bytes": 1})[3][-1],
+                         ("failed", None, "deadline"))
+
+
+def host_mod():
+    from sbgpu_agent import host
+    return host
+
+
 class SaveClockTest(unittest.TestCase):
     """sec2's F1 rows for the extension (on #208), here on the host's done_bytes."""
 
