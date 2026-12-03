@@ -423,7 +423,7 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
     return start
 
 
-UNKNOWN_DIRTY_RESERVE_S = 600  # (the final save's reserve while its size is unknown; it goes on past it while it moves)
+SAVE_INCOMPLETE = "save_incomplete"  # (the heartbeat's save.error for a save cut at its stall or its cap)
 
 
 def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop=None):
@@ -457,14 +457,15 @@ def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop
                 cred = None  # (no credential: the host has nothing to save with, and says so)
         if cred is not None:
             report("saving", {"bytesDone": 0, "bytesTotal": None})
-        result = stop(daemon, member, cred, deadline, UNKNOWN_DIRTY_RESERVE_S,
-                      on_progress=lambda done: report("saving", {"bytesDone": done, "bytesTotal": None}))
+        result = stop(daemon, member, cred, deadline,
+                      on_progress=lambda done, stalled: report("saving", {"bytesDone": done, "bytesTotal": None}))
+        result = dict(result, attempted=cred is not None)  # (a save was given its credential: unsaved means held)
         if result["state"] == "saved":
             report("idle")
         elif result["state"] == "nothing":
             report("idle")
         else:
-            report("failed", None, result.get("word") or "deadline")
+            report("failed", None, result.get("word") or SAVE_INCOMPLETE)
         return result
     return run_stop
 

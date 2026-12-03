@@ -109,9 +109,9 @@ class HostStopperTest(unittest.TestCase):
         class Checked:
             expires_at = expires_s
 
-        def stop(daemon, member, cred, deadline, reserve, on_progress=None):
-            stopped.append((cred, deadline, reserve))
-            on_progress(5)
+        def stop(daemon, member, cred, deadline, on_progress=None):
+            stopped.append((cred, deadline))
+            on_progress(5, False)
             return result or {"state": "saved", "record": {"snapshot": "s"}}
         from sbgpu_agent import host
         run = host.host_stopper(C(), 7, hooks={"save": lambda *a: reports.append(a)},
@@ -122,10 +122,9 @@ class HostStopperTest(unittest.TestCase):
     def test_a_save_with_the_final_credential(self):
         out, asked, stopped, reports = self.run_stop(True)
         self.assertEqual(asked, [(7, "final")])
-        cred, deadline, reserve = stopped[0]
+        cred, deadline = stopped[0]
         self.assertIs(cred, CRED)
         self.assertEqual(deadline, 1_800_000_000_000 + 1800_000 - 60_000)  # (the credential's expiry less a minute)
-        self.assertEqual(reserve, host_mod().UNKNOWN_DIRTY_RESERVE_S)
         self.assertEqual(reports, [("saving", {"bytesDone": 0, "bytesTotal": None}, None),
                                    ("saving", {"bytesDone": 5, "bytesTotal": None}, None), ("idle", None, None)])
 
@@ -144,7 +143,7 @@ class HostStopperTest(unittest.TestCase):
         self.assertEqual(self.run_stop(True, result={"state": "failed", "word": "storage"})[3][-1],
                          ("failed", None, "storage"))
         self.assertEqual(self.run_stop(True, result={"state": "cut", "done_bytes": 1})[3][-1],
-                         ("failed", None, "deadline"))
+                         ("failed", None, "save_incomplete"))
 
 
 def host_mod():
@@ -153,45 +152,34 @@ def host_mod():
 
 
 class SaveClockTest(unittest.TestCase):
-    """sec2's F1 rows for the extension (on #208), here on the host's done_bytes."""
+    """@sagebrush's revised ruling on #253: the agent never ends a save for being slow; only the ceiling (the
+    credential's end) does.  stalled() is control's test, for the logs and UI only.  Fake clock."""
 
     MB = prov.FINAL_SAVE_PROGRESS_BYTES
 
-    def test_within_the_reserve(self):
-        c = hoststop.SaveClock(reserve=100, started=0)
-        self.assertTrue(c.may_continue(99.9))
-        self.assertFalse(c.may_continue(100))  # (no progress at all: it ends at its reserve)
+    def test_a_slow_or_stalled_save_goes_on_to_the_ceiling(self):
+        c = hoststop.SaveClock(started=0, ceiling=3600)
+        c.progress(10, 5)  # (5 bytes, then nothing at all)
+        self.assertTrue(c.stalled(600))
+        self.assertTrue(c.may_continue(3599))  # (stalled, but never ended by the agent)
+        self.assertFalse(c.may_continue(3600))
 
-    def test_past_the_reserve_while_it_moves(self):
-        c = hoststop.SaveClock(reserve=100, started=0)
-        t = 0
-        while t <= 600:
+    def test_stalled_is_controls_test(self):
+        c = hoststop.SaveClock(started=0, ceiling=3600)
+        self.assertFalse(c.stalled(59))  # (not before a whole window)
+        self.assertTrue(c.stalled(60))
+        for t in range(0, 300, 10):
             c.progress(t, (t // 10 + 1) * self.MB)  # (1 MB every 10 s)
-            t += 10
-        self.assertTrue(c.may_continue(600))
-
-    def test_a_stall_ends_it(self):
-        c = hoststop.SaveClock(reserve=100, started=0)
-        c.progress(50, 10 * self.MB)
-        self.assertTrue(c.may_continue(105))  # (10 MB in the last 60 s)
-        self.assertFalse(c.may_continue(111))  # (nothing since t=50: the window has passed it)
-
-    def test_never_past_the_hour_nor_the_ceiling(self):
-        c = hoststop.SaveClock(reserve=100, started=0)
-        for t in range(0, 3700, 10):
-            c.progress(t, (t + 10) * self.MB)
-        self.assertTrue(c.may_continue(prov.FINAL_SAVE_MAX_SECONDS - 1))
-        self.assertFalse(c.may_continue(prov.FINAL_SAVE_MAX_SECONDS))
-        d = hoststop.SaveClock(reserve=100, started=0, ceiling=50)
-        self.assertFalse(d.may_continue(50))  # (the stop's own ceiling first)
+        self.assertFalse(c.stalled(290))
+        self.assertTrue(c.stalled(360))  # (nothing since 290: the window has passed it)
 
     def test_figures_that_go_back_or_arent_counts_move_nothing(self):
-        c = hoststop.SaveClock(reserve=100, started=0)
+        c = hoststop.SaveClock(started=0, ceiling=3600)
         c.progress(10, 5 * self.MB)
         for bad in (5 * self.MB, 4 * self.MB, 0, -1, 1.5e9, True, None, "9999999999"):
             c.progress(90, bad)
         self.assertEqual(c.done, 5 * self.MB)
-        self.assertFalse(c.may_continue(100))  # (nothing moved in [40, 100]: ends at its reserve)
+        self.assertTrue(c.stalled(100))
 
 
 # (a stand-in `host --user run`: up at once; at SIGTERM it saves as its HOME/save-mode file says, its lines on stderr)
@@ -239,7 +227,7 @@ class StopAndSaveTest(unittest.TestCase):
         self.cred_path = os.path.join(self.tmp, "shm", "sagebrush-host", "save.json")
         self.before = set(owned.OWNED)
 
-    def stop(self, mode, reserve=30, credential=CRED, deadline_ms=None):
+    def stop(self, mode, credential=CRED, deadline_ms=None):
         with open(os.path.join(self.tmp, "save-mode"), "w") as f:
             f.write(mode)
         proc = host.run(member(self.tmp), switch=False, agent=self.agent)
@@ -247,9 +235,9 @@ class StopAndSaveTest(unittest.TestCase):
         now = int(time.time() * 1000)
         try:
             result = hoststop.stop_and_save(proc, member(self.tmp), credential,
-                                            deadline_ms if deadline_ms is not None else now + 3600_000, reserve,
-                                            on_progress=seen.append, stop_path=self.stop_path,
-                                            credential_path=self.cred_path, grace=2)
+                                            deadline_ms if deadline_ms is not None else now + 3600_000,
+                                            on_progress=lambda done, stalled: seen.append(done),
+                                            stop_path=self.stop_path, credential_path=self.cred_path, grace=1)
         finally:
             prov.stop(proc, grace=2)  # (as the life cycle's stop does next: reaped, its output closed)
         self.assertFalse(os.path.exists(self.cred_path))  # (the credential never outlives the stop)
@@ -268,22 +256,24 @@ class StopAndSaveTest(unittest.TestCase):
         self.assertEqual(self.stop("fails")[0], {"state": "failed", "word": "storage"})
         self.assertEqual(self.stop("nothing")[0], {"state": "nothing"})
 
-    def test_a_save_that_moves_goes_past_its_reserve(self):
+    def test_a_long_save_goes_on(self):
         t0 = time.monotonic()
-        result, seen = self.stop("moves", reserve=1)
+        result, seen = self.stop("moves")
         self.assertEqual(result["state"], "saved")
         self.assertGreater(time.monotonic() - t0, 2.5)
         self.assertEqual(len(seen), 15)
 
-    def test_a_stalled_save_is_cut_at_its_reserve(self):
-        # (the cut: the host's group killed mid-save; the previous snapshot stays the latest)
+    def test_a_stalled_save_goes_on_to_its_ceiling_then_is_cut(self):
+        # (never ended for being slow; at the ceiling (the credential's end) plus grace, the host's group is killed
+        # and the previous snapshot stays the latest)
         t0 = time.monotonic()
-        result, _ = self.stop("stalls", reserve=1)
+        result, _ = self.stop("stalls", deadline_ms=int(time.time() * 1000) + 1500)
         self.assertEqual(result, {"state": "cut", "done_bytes": 10})
-        self.assertLess(time.monotonic() - t0, 5)
+        self.assertGreater(time.monotonic() - t0, 2.4)  # (1.5 s to the ceiling, 1 s grace)
+        self.assertLess(time.monotonic() - t0, 6)
 
     def test_the_ceiling_cuts_even_a_moving_save(self):
-        result, _ = self.stop("moves", reserve=30, deadline_ms=int(time.time() * 1000) + 1000)
+        result, _ = self.stop("moves", deadline_ms=int(time.time() * 1000) + 500)
         self.assertEqual(result["state"], "cut")
 
     def test_a_host_that_dies_without_a_result(self):

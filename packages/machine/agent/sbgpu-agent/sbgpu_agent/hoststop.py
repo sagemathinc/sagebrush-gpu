@@ -4,15 +4,15 @@ one save path in a container, into the machine's rustic repo at p/<project>/m/<m
 Before the host's SIGTERM the agent writes, as the member:
 - the stop file, STOP_FILE: {"v":1,"stop":{"deadline_at_ms":<epoch ms>,"uploads":16}}, the hard ceiling (the stop
   plus at most an hour); the host reads it once, deletes it, and stops its engine a little before it;
-- the final save's credential, SAVE_CREDENTIAL on tmpfs: control's purpose-"final" credential, which lives as long
-  as the reserve; the host reads it once and deletes it.
+- the final save's credential, SAVE_CREDENTIAL on tmpfs: control's purpose-"final" credential (to the stop's hard
+  ceiling, at most an hour); the host reads it once and deletes it.
 Both are written whole (a temporary file in the same directory, then a rename), the member's, 0600.
 
 The host then says, on stderr, one JSON object a line among others: {"v":1,"saving":{"done_bytes":N,...}} every few
 seconds, then exactly one of {"v":1,"saved":{...}} (exit 0), {"v":1,"save_failed":"<word>"} (exit 4) or
-{"v":1,"saved":null} (exit 0: nothing to save to).  The agent gives the save its reserve (provision's
-final_save_reserve_seconds) and more while it moves (final_save_may_continue), never past the ceiling; then it
-kills the host's group, and the previous snapshot stays the latest."""
+{"v":1,"saved":null} (exit 0: nothing to save to).  The agent never ends a save for being slow (@sagebrush's revised
+ruling on #253: control decides, under its own rules); only past the ceiling, when the credential has ended, does it
+kill the host's group, and the previous snapshot stays the latest."""
 
 import json
 import os
@@ -109,13 +109,15 @@ def save_line(line):
 
 
 class SaveClock:
-    """The final save's time: its reserve, more while it moves (at least FINAL_SAVE_PROGRESS_BYTES in the last
-    FINAL_SAVE_PROGRESS_WINDOW_SECONDS, on the agent's own clock), never past FINAL_SAVE_MAX_SECONDS nor the stop's
-    ceiling.  Only done_bytes that go forward count: a figure that stands still, goes back or isn't a count moves
-    nothing."""
+    """The final save's clock, on the agent's own time (@sagebrush's revised ruling on #253: control decides).  The
+    save goes on until its ceiling, the stop file's deadline (the stop's hour, or the final credential's end, the
+    earlier), and is never ended for being slow: control's deadline and its rules (a first save held, a later one
+    ended at its deadline) decide that.  stalled() is control's own test, for the logs and the UI only: less than
+    FINAL_SAVE_PROGRESS_BYTES uploaded in the last FINAL_SAVE_PROGRESS_WINDOW_SECONDS.  Only done_bytes that go
+    forward count: a figure that stands still, goes back or isn't a count moves nothing."""
 
-    def __init__(self, reserve, started, ceiling=None):
-        self.reserve, self.started, self.ceiling = reserve, started, ceiling
+    def __init__(self, started, ceiling):
+        self.started, self.ceiling = started, ceiling
         self.done = 0
         self.samples = [(started, 0)]  # ((time, done_bytes) as done grew)
 
@@ -134,10 +136,12 @@ class SaveClock:
                 before = d
         return self.done - before
 
+    def stalled(self, now):
+        return now - self.started >= prov.FINAL_SAVE_PROGRESS_WINDOW_SECONDS and \
+            self.moved(now) < prov.FINAL_SAVE_PROGRESS_BYTES
+
     def may_continue(self, now):
-        if self.ceiling is not None and now >= self.ceiling:
-            return False
-        return prov.final_save_may_continue(now - self.started, self.reserve, self.moved(now))
+        return now < self.ceiling
 
 
 LINE_WAIT_S = 1.0  # (how long the stop waits for a save line before looking at its clock again)
@@ -150,16 +154,17 @@ def _unlink(path):
         pass
 
 
-def stop_and_save(proc, member, credential, deadline_at_ms, reserve, now_ms=None, clock=time.monotonic,
+def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=time.monotonic,
                   grace=prov.STOP_GRACE_S, on_progress=None, stop_path=STOP_FILE, credential_path=SAVE_CREDENTIAL):
     """The host's stop with its final save.  `credential` is control's purpose-"final" answer (already checked), or
-    None for no save (the host then has nothing to save with and says so).  `deadline_at_ms` is the hard ceiling;
-    `reserve` the save's time (final_save_reserve_seconds).  `on_progress(done_bytes)` hears each saving line.
+    None for no save (the host then has nothing to save with and says so).  `deadline_at_ms` is the hard ceiling (the
+    host stops its engine a little before it); `on_progress(done_bytes, stalled)` hears each saving line.
 
     The stop file and the credential first, then SIGTERM to the host's leader (the host ends its own tree).  The
-    save's lines are read (proc.save_lines, run's) until its result, while its clock allows; past that the host's
-    whole group is killed while its leader is unreaped (the group id still the host's), and the save is "cut": the
-    previous snapshot stays the latest.  Returns {"state": "saved"|"nothing"|"failed"|"cut", ...}; the credential
+    save's lines are read (proc.save_lines, run's) until its result, however slow, up to the ceiling plus `grace`
+    (the host has stopped by then: its credential has ended); past that the host's whole group is killed while its
+    leader is unreaped (the group id still the host's), and the save is "cut": the previous snapshot stays the
+    latest, and control decides what follows.  Returns {"state": "saved"|"nothing"|"failed"|"cut", ...}; the credential
     file never outlives the stop."""
     now_ms = now_ms or (lambda: int(time.time() * 1000))
     try:
@@ -167,7 +172,7 @@ def stop_and_save(proc, member, credential, deadline_at_ms, reserve, now_ms=None
             write_credential(member, credential, path=credential_path)
         write_stop_file(member, deadline_at_ms, path=stop_path)
         started = clock()
-        sc = SaveClock(reserve, started, ceiling=started + max(0, deadline_at_ms - now_ms()) / 1000)
+        sc = SaveClock(started, started + max(0, deadline_at_ms - now_ms()) / 1000 + grace)
         if proc.returncode is None:
             try:
                 os.kill(proc.pid, signal.SIGTERM)
@@ -184,9 +189,10 @@ def stop_and_save(proc, member, credential, deadline_at_ms, reserve, now_ms=None
                 break
             kind, value = save_line(line)
             if kind == "saving":
-                sc.progress(clock(), value)
+                now = clock()
+                sc.progress(now, value)
                 if on_progress is not None:
-                    on_progress(value)
+                    on_progress(value, sc.stalled(now))
             elif kind == "saved":
                 result = {"state": "saved", "record": value}
             elif kind == "nothing":

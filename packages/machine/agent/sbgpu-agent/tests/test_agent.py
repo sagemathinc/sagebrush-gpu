@@ -435,6 +435,39 @@ class StartTest(unittest.TestCase):
                                    dict(ENROLLED, fleet=None))
         self.assertEqual(life.hooks, {})
 
+    def test_an_unfinished_final_save_holds_the_machine_until_control_stops_it(self):
+        # (@sagebrush's ruling on #253: never destroy the pod on a save cut at its stall or cap: the agent keeps
+        # beating, its save failed save_incomplete, until a stop command; only then the container-wide stop)
+        self.fs.boot()
+        events = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return {"state": "cut", "attempted": True}
+        beats = [(200, {"commands": []})] * 2 + [(200, {"commands": [{"id": "c1", "op": "stop"}]})]
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": beats,
+                               "/v1/agent/save-status": [(200, {})]})
+        code = main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                          sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                          stop_everything=lambda: events.append("stop-everything") or [], lifecycle=Life)
+        paths = [c[0] for c in control.calls]
+        self.assertGreater(paths.count("/v1/agent/heartbeat"), 1)  # (it kept beating after the stop's save)
+        self.assertEqual(events, ["stop-everything"])  # (only once the hold ended)
+        self.assertEqual(code, 0)
+
+    def test_unsaved(self):
+        self.assertTrue(main.unsaved({"state": "cut", "attempted": True}))
+        self.assertTrue(main.unsaved({"state": "failed", "word": "storage", "attempted": True}))
+        for done in ({"state": "saved", "attempted": True}, {"state": "nothing", "attempted": True},
+                     {"state": "cut", "attempted": False}, {"state": "failed"}, None, "cut"):
+            self.assertFalse(main.unsaved(done), done)
+
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
         # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)
         self.fs.boot(mode="vm")

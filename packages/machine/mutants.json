@@ -4981,8 +4981,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                    await stop_member(lifecycle, err, drained)\n",
-  "new": "                    pass\n",
+  "old": "                    result = await stop_member(lifecycle, err, drained)\n",
+  "new": "                    result = None\n",
   "note": "serve: no member stop or final save"
  },
  {
@@ -5047,8 +5047,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            finally:\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
-  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n            finally:\n                pass\n",
+  "old": "            finally:\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
+  "new": "            except BaseException:\n                raise\n            else:\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
   "note": "serve: a drain failure skips the member's stop and final save"
  },
  {
@@ -5059,8 +5059,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
-  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "old": "                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
+  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
   "note": "serve: the container-wide stop before the member's stop"
  },
  {
@@ -5563,8 +5563,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            except queue.Empty:\n                break  # (no state in time)",
-  "new": "            except queue.Empty:\n                return proc",
+  "old": "                if clock() >= end:\n                    break  # (no line in time)",
+  "new": "                if clock() >= end:\n                    return proc",
   "note": "host: a silent host counts as started"
  },
  {
@@ -5743,8 +5743,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            return do_run(member, guard=lambda: unless_stopping(g)), None",
-  "new": "            return do_run(member, guard=contextlib.nullcontext), None",
+  "old": "            kw = {\"guard\": lambda: unless_stopping(g), \"stopping\": lambda: g.closing}",
+  "new": "            kw = {\"guard\": contextlib.nullcontext, \"stopping\": lambda: g.closing}",
   "note": "host: the launcher passes no stop guard"
  },
  {
@@ -5839,8 +5839,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "        if self.ceiling is not None and now >= self.ceiling:",
-  "new": "        if self.ceiling is not None and now > self.ceiling + 3600:",
+  "old": "        return now < self.ceiling",
+  "new": "        return True",
   "note": "hoststop: the ceiling isn't kept"
  },
  {
@@ -5869,9 +5869,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "                sc.progress(clock(), value)",
+  "old": "                sc.progress(now, value)",
   "new": "                pass",
-  "note": "hoststop: progress doesn't extend the save"
+  "note": "hoststop: progress isn't recorded"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
@@ -5953,7 +5953,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            report(\"failed\", None, result.get(\"word\") or \"deadline\")",
+  "old": "            report(\"failed\", None, result.get(\"word\") or SAVE_INCOMPLETE)",
   "new": "            report(\"idle\")",
   "note": "host: a failed or cut save is reported idle"
  },
@@ -6004,5 +6004,47 @@
   "old": "{\"incarnation\": incarnation, \"purpose\": purpose})",
   "new": "{\"purpose\": purpose})",
   "note": "control: the credential request without its incarnation"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "        sc = SaveClock(started, started + max(0, deadline_at_ms - now_ms()) / 1000 + grace)",
+  "new": "        sc = SaveClock(started, started + 5)",
+  "note": "hoststop: a slow save is ended by the agent (a fixed limit, not the ceiling)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            self.moved(now) < prov.FINAL_SAVE_PROGRESS_BYTES",
+  "new": "            self.moved(now) <= 0",
+  "note": "hoststop: stalled isn't control's 1 MB test"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "        return now - self.started >= prov.FINAL_SAVE_PROGRESS_WINDOW_SECONDS and \\",
+  "new": "        return now - self.started >= 0 and \\",
+  "note": "hoststop: stalled before a whole window"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                    if container and unsaved(result):",
+  "new": "                    if False:",
+  "note": "serve: an unfinished final save ends the pod (no hold)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    return isinstance(result, dict) and result.get(\"attempted\") is True and result.get(\"state\") in (\"cut\", \"failed\")",
+  "new": "    return isinstance(result, dict) and result.get(\"state\") in (\"cut\", \"failed\")",
+  "note": "serve: a save never attempted (no credential) holds the pod"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    agent.stop_requested = False\n",
+  "new": "",
+  "note": "serve: the hold returns at once (the stop flag still set)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        result = dict(result, attempted=cred is not None)",
+  "new": "        result = dict(result, attempted=True)",
+  "note": "host: a save without a credential counts as attempted"
  }
 ]

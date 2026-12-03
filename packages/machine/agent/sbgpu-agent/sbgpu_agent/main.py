@@ -295,6 +295,20 @@ async def stop_member(lifecycle, err, drained):
         break
     if cancelled is not None:
         raise cancelled
+    return done.result() if done.done() and not done.cancelled() and done.exception() is None else None
+
+
+def unsaved(result):
+    """Whether the stop's final save was attempted and didn't finish (cut at its stall or cap, or failed)."""
+    return isinstance(result, dict) and result.get("attempted") is True and result.get("state") in ("cut", "failed")
+
+
+async def hold(agent):
+    """@sagebrush's ruling on #253: a final save that didn't finish never ends in the pod's destruction.  The agent
+    stays up and keeps beating (its save state says failed, with why), so control keeps the pod and its data and
+    alerts the operator, until control or the operator stops it (a stop or revoke command, or a refusal)."""
+    agent.stop_requested = False
+    return await asyncio.to_thread(agent.run)
 
 
 async def serve(agent, relay_url, container, stop_everything=proctree.stop_everything, cwd="/root", err=None,
@@ -387,7 +401,10 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 drained = not sessions_left and not groups_left
             finally:
                 if lifecycle is not None:
-                    await stop_member(lifecycle, err, drained)
+                    result = await stop_member(lifecycle, err, drained)
+                    if container and unsaved(result):
+                        err("Final save didn't finish: holding the machine and its data.\n")
+                        await hold(agent)
         finally:
             if container:
                 host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)
