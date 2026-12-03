@@ -1,0 +1,51 @@
+name: dev-deploy
+# DEV (https://gpu-dev.sagebrush.space) is deployed from main: on every push to main, and on demand (Actions -> dev-deploy
+# -> Run workflow, from main). The Cloudflare token is the "dev" environment's secret CLOUDFLARE_GPU_DEV_TOKEN; the
+# environment lets only main deploy, so a branch's edited copy of this file never gets it. Never runs for pull requests.
+# Checked by scripts/test-dev-deploy.py (triggers, where the secret goes, no inputs in run: lines, pinned actions).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      owner:
+        description: "Also set up the DEV test orgs with this sign-in email as their owner (optional; first run only)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: dev-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # (the full history: the deploy checks the migrations pin is in it, and exports the pinned files)
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # (the only step with the token; dev-deploy.sh moves it out of the environment at once, so the UI install and
+      # build it runs never see it, and checks, never writes, the Worker's secrets and the WorkOS redirect)
+      - name: Deploy
+        env:
+          CLOUDFLARE_GPU_DEV_TOKEN: ${{ secrets.CLOUDFLARE_GPU_DEV_TOKEN }}
+          DEV_WORKOS_CLIENT_ID: client_01M7CB1DZV2VJEV3A8PBP62ZVN
+          OWNER: ${{ github.event_name == 'workflow_dispatch' && inputs.owner || '' }}
+        run: |
+          if [ -n "$OWNER" ]; then
+            bash scripts/dev-deploy.sh --ci --owner "$OWNER"
+          else
+            bash scripts/dev-deploy.sh --ci
+          fi
+      - name: Signed-out smoke
+        env:
+          WORKOS_CLIENT_ID: client_01M7CB1DZV2VJEV3A8PBP62ZVN
+        run: bash scripts/dev-smoke.sh --public https://gpu-dev.sagebrush.space

@@ -3,6 +3,7 @@
 # Run at the end of scripts/dev-deploy.sh, or alone:
 #
 #   scripts/dev-smoke.sh https://gpu-dev.sagebrush.space
+#   scripts/dev-smoke.sh --public https://gpu-dev.sagebrush.space   # signed out, no credentials: the UI, API and sign-in checks only
 #
 # Checks: the app origin serves the UI; the API answers (a signed-out /v1/me is 401 JSON, not 500
 # "misconfigured", so the Worker's config parsed); D1 is reachable and migrated; the DEV R2 bucket takes a
@@ -16,12 +17,15 @@
 #                dev-deploy.sh passes its generated one, which carries the real D1 database id
 #   D1_NAME      the D1 database (default: sbgpu-control)
 #   R2_BUCKET    the DEV bucket (required for the R2 check; the check FAILs if unset)
+#   WORKOS_CLIENT_ID  the DEV WorkOS client id (public); when unset, read from WORKOS_FILE
 #   WORKOS_FILE  the DEV WorkOS secret file (default: /run/secrets/cocalc/workos)
 set -uo pipefail
 
+public=0
+if [[ "${1:-}" == "--public" ]]; then public=1; shift; fi
 origin="${1:-}"
 if [[ ! "$origin" =~ ^https://[a-z0-9.-]+$ ]]; then
-  echo "usage: $0 https://<app host>" >&2
+  echo "usage: $0 [--public] https://<app host>" >&2
   exit 2
 fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,6 +52,9 @@ else
 fi
 
 # 3. D1: reachable, and migrated (the orgs table exists).
+if [[ $public -eq 1 ]]; then
+  echo "SKIP  d1 and r2 (--public: signed out, no credentials)"
+else
 d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json ${config[@]+"${config[@]}"} \
   --command "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'orgs'" 2>&1)"
 if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; r=json.loads(sys.stdin.read()); sys.exit(0 if r[0]["results"][0]["n"]==1 else 1)' <<<"$d1out" 2>/dev/null; then
@@ -81,18 +88,19 @@ else
   (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote ${config[@]+"${config[@]}"} >/dev/null 2>&1) || true
   rm -f "$probe" "$back"
 fi
+fi
 
 # 5. Sign-in: /v1/auth/start redirects to WorkOS's authorize URL with our client id and our callback.
 loc="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$origin/v1/auth/start" 2>/dev/null || echo "000")"
-if python3 -I - "$loc" "$origin" "$workos_file" <<'EOF'
+if python3 -I - "$loc" "$origin" "$workos_file" "${WORKOS_CLIENT_ID:-}" <<'EOF'
 import sys, urllib.parse
 status, _, url = sys.argv[1].partition(" ")
-origin, secret = sys.argv[2], sys.argv[3]
-client = ""
-for line in open(secret):
-    k, sep, v = line.partition("=")
-    if sep and k.strip() == "WORKOS_CLIENT_ID":
-        client = v.strip()
+origin, secret, client = sys.argv[2], sys.argv[3], sys.argv[4]
+if not client:
+    for line in open(secret):
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == "WORKOS_CLIENT_ID":
+            client = v.strip()
 u = urllib.parse.urlsplit(url)
 q = urllib.parse.parse_qs(u.query)
 ok = (status in ("302", "303") and u.scheme == "https" and u.hostname is not None and u.hostname.endswith("workos.com")
