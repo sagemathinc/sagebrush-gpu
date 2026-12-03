@@ -4,6 +4,13 @@ Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent a
 
 **Agents deploying DEV:** when the saved DEV deploy token exists at `/run/secrets/cocalc/cloudflare-gpu-dev` (one line, the token only), `scripts/dev-deploy.sh` uses it, and no one signs in: skip steps 1 and 4 below. The token's permissions: account-scoped Workers Scripts Edit, D1 Edit, Account Settings Read and Workers R2 Storage **Read** (the deploy reads the existing DEV bucket's info; with this token the smoke checks the bucket is reachable and reports its R2 write round trip as SKIP, which still runs on the cf-login path); zone sagebrush.space Workers Routes Edit; no DNS Edit (the custom domain already exists); expiry 400 days or less. If wrangler ever needs more, the run fails closed at that step. Create it with an expiry of **400 days or less** (about a year) (the script refuses a token with no expiry or a later one; the cap returns to 30 days when DEV and PROD get separate accounts, #225) and, ideally, Client IP Address Filtering pinned to the deploying host's egress address, so a copied token is useless elsewhere. The script never prints it, keeps it out of the UI install and build, and doesn't delete it.
 
+**Automatic DEV deploys (GitHub):** `.github/workflows/dev-deploy.yml` deploys DEV on every push to main (so after every merge), and on demand: Actions -> dev-deploy -> Run workflow, from main, with an optional owner email that sets up the DEV test orgs (step 6c; first run only). It runs `scripts/dev-deploy.sh --ci` and then a signed-out smoke (`scripts/dev-smoke.sh --public`).
+- The token is the **"dev" environment's** secret `CLOUDFLARE_GPU_DEV_TOKEN`, with the same permissions and expiry rule as the saved token above. The environment lets only main deploy, so no branch's copy of the workflow can read it.
+- `--ci` never writes the Worker's secrets or WorkOS's redirect. A deploy from the host sets those once; `--ci` fails if any is missing.
+- A failure fails the run visibly. The merging agent reads the run's log and reports.
+- **Setup, once (William): one paste.** Open https://github.com/sagemathinc/sagebrush-gpu/settings/environments/29382244212/edit, then Environment secrets -> Add environment secret. Name it `CLOUDFLARE_GPU_DEV_TOKEN` and paste the token. **Never add it as a repository secret:** every branch could read that.
+- **Check after the paste:** `gh secret list -R sagemathinc/sagebrush-gpu` must NOT list `CLOUDFLARE_GPU_DEV_TOKEN`, and `gh secret list -R sagemathinc/sagebrush-gpu --env dev` must.
+
 1. **Sign in to Cloudflare** (a browser window opens; click Allow, signed in to the account that owns `sagebrush.space`):
    ```
    cf auth login

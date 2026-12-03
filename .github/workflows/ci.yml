@@ -12,8 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # (the first parent too: the migration-order check compares this commit with it)
-          fetch-depth: 2
+          # (the full history: the migration-order check compares this commit with its first parent, and the DEV
+          # deploy's dry-run rows check the migrations pin is in it)
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

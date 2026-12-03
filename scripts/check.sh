@@ -8,4 +8,5 @@ pnpm exec tsc -b
 node packages/machine/scripts/gen-bootstrap.ts --check
 node --test --test-reporter=dot "packages/*/src/**/*.test.ts"
 python3 -I scripts/test-mutants.py
+python3 -I scripts/test-dev-deploy.py
 python3 -I scripts/test-token-expiry.py
