@@ -509,13 +509,12 @@ test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget an
 // ---------------------------------------------------------------- each organization's own account (BYO, #204)
 
 /** A byok organization with a sealed RunPod key (status `status`), a project and a member; launches on its own account. */
-async function byok(status = "ok") {
+async function byok(status = "ok", KEY = "rpa_ORGKEY0123456789abcdefghijklmnop") {
   const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 3)).toString("base64");
   const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 190 - i)).toString("base64");
   const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
   const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
   const [userId, credId, orgId, projectId] = [newId("user"), newId("credential"), newId("org"), newId("project")];
-  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
   const sealed = await sealCredential(keys, { env: "test", orgId, provider: "runpod", credentialId: credId, version: 1 }, KEY);
   await w.db.batch([
     stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'B', 'byok', 0, ?)`, orgId, T0),
@@ -611,4 +610,16 @@ test("BYO sweep: without the org adapter or the store, only our account is swept
   await runContainerSweep(b.orgEnv({ credentialSecrets: undefined }));
   assert.deepEqual(b.org.terminated, []);
   assert.deepEqual(b.keysSeen, []);
+});
+
+test("BYO sweep: on one organization's account, a pod named for ANOTHER organization's launch is an orphan there", async () => {
+  const a = await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
+  const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
+  const bm = await b.orgLaunch("bpod");
+  a.org.add("bpod-on-a", machineName("test", bm, 1));
+  const byKey = new Map([["rpa_KEYAAAA0123456789abcdefghijklmnop", a.org], ["rpa_KEYBBBB0123456789abcdefghijklmnop", b.org]]);
+  await runContainerSweep(a.orgEnv({ orgProvider: (k) => byKey.get(k)! }));
+  assert.deepEqual(a.org.terminated, ["bpod-on-a"]);
+  assert.deepEqual(b.org.terminated, []);
+  assert.ok(alerts.some((x) => /bpod-on-a on organization .*another-account; ended/.test(x)), alerts.join(" | "));
 });
