@@ -71,6 +71,8 @@ STAND_IN = textwrap.dedent('''\
         os.close(1); time.sleep(0.2); sys.exit(0)
     if fp == "code-then-ends":  # (a code, then it ends on its own a little later)
         print(code, flush=True); time.sleep(0.6); sys.exit(0)
+    if fp == "paired-then-closes":  # (paired, then it closes its output and ends a little later, with 0)
+        print('{"v":1,"paired":true}', flush=True); os.close(1); time.sleep(0.6); sys.exit(0)
     if fp == "code-then-closes":  # (a code, then it closes its output and stays)
         print(code, flush=True); os.close(1); time.sleep(60); sys.exit(0)
     if fp == "already":
@@ -600,6 +602,28 @@ class PairRound3Test(unittest.TestCase):
         self.assertLess(took, 0.5)
         self.assertEqual(done, [False])  # (quiesced: its exit status is not the pairing's to read)
         procs[0].wait(5)
+
+    def test_a_quiesced_pairing_reads_no_exit_status(self):
+        # (tests4 on #221 at 04bc681: quiesced after its output ended and before it exited, the pairing must not read
+        # the status of a child the container-wide stop reaped (a stale 0) and report the host paired)
+        import threading
+        procs, reports, done = [], [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        t = threading.Thread(target=lambda: done.append(
+            self.pair("paired-then-closes", lambda *a, **k: reports.append((a, k)), deadline_s=5, popen=Kept)))
+        t.start()
+        time.sleep(0.3)  # (its output closed: the pairing waits for its exit)
+        host.quiesce_pairings()
+        os.kill(procs[0].pid, 9)  # (the container-wide stop ends and reaps it; this test's own child)
+        os.waitpid(procs[0].pid, 0)
+        t.join(5)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
+        self.assertEqual(done, [False])
+        self.assertEqual(reports, [])
 
     def test_no_paired_report_after_the_deadline(self):
         # (cx3 on #221 at 6552433: the command paired and ended in time, but the start got to it only after the deadline)
