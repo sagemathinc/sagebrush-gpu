@@ -34,7 +34,10 @@ const SAFE = 9007199254740991;
  */
 export async function deliverCommands(db: Db, machineId: string, incarnation: number, nowMs: number): Promise<AgentCommand[]> {
   const open = await db.all<{ id: string; op: AgentCommandOp; delivered_ms: number | null }>(
-    `SELECT id, op, delivered_ms FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id`,
+    // (a save is held back while the home isn't restored (G13r): it would commit a partial home, Codex 3 on #252)
+    `SELECT id, op, delivered_ms FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
+       AND NOT (op = 'save' AND EXISTS (SELECT 1 FROM machines m WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${notRestoredSql("m")}))
+     ORDER BY created_ms, id`,
     [machineId, incarnation],
   );
   const first = open.filter((c) => c.delivered_ms === null);

@@ -242,7 +242,7 @@ test("delivery: a command marked by another heartbeat between the read and the m
   let raced = false;
   w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
     const out = await real.all<T>(sql, p);
-    if (!raced && sql.includes("FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL")) {
+    if (!raced && sql.includes("FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL")) {
       raced = true;
       await real.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
     }
@@ -730,6 +730,65 @@ test("heartbeat: the restore states (G13r) and the engine's snapshot ids, exactl
     w.clock.t += 1000;
     assert.equal((await hb(save)).status, 400, JSON.stringify(save));
   }
+});
+
+test("a restore's bytes are never a final save's progress: reported while saving before a stop, they don't extend its deadline; a save's own do (Codex 1 on #252)", async () => {
+  for (const state of ["restoring", "saving"] as const) {
+    const m = await machine();
+    await fund(m, 100_000_000);
+    await saving(m);
+    w.clock.t = BASE - 30_000;
+    const r = await post(m.token, "/v1/agent/heartbeat", {
+      incarnation: 1, uptimeS: 10, idleSince: null,
+      activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+      save: { state, lastSavedAt: null, progress: { bytesDone: 5_000_000, bytesTotal: null }, error: null, snapshotId: null, dirtyBytes: 0 },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(await runSaveDeadlines(w.db, BASE), state === "restoring" ? 1 : 0, state);
+  }
+});
+
+test("a save queued before the first report isn't delivered while the home is restoring or awaiting its key; once restored, it is (Codex 3 on #252)", async () => {
+  const m = await machine();
+  await queueSave(w.db, m.id, 1, T0, null);
+  const hb = (state: string) => post(m.token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error: state === "failed" ? "restoring" : null, snapshotId: null, dirtyBytes: 0 },
+  });
+  for (const state of ["awaiting_key", "restoring", "failed"]) {
+    w.clock.t += 1000;
+    const r = await hb(state);
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], state);
+  }
+  w.clock.t += 1000;
+  assert.deepEqual(((await hb("idle")).json as { commands: Array<{ op: string }> }).commands.map((c) => c.op), ["save"]);
+});
+
+test("0044 over a populated 0043: kept command rows and heartbeat rows keep their rowids (0033), with their values (Codex 6 on #252)", async () => {
+  const org = newId("org"), P = newId("project"), M = newId("member"), mch = newId("machine");
+  const [c41, c90] = [newId("command"), newId("command")];
+  const u = await world({
+    upgrade: {
+      at: "0044",
+      seed(raw) {
+        raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
+        raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
+        raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
+        raw.prepare(
+          `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 1, 0)`,
+        ).run(mch, P, M);
+        raw.prepare(`INSERT INTO machine_commands (rowid, id, machine_id, incarnation, op, created_ms) VALUES (41, ?, ?, 1, 'save', 5)`).run(c41, mch);
+        raw.prepare(`INSERT INTO machine_commands (rowid, id, machine_id, incarnation, op, created_ms) VALUES (90, ?, ?, 1, 'stop-after-save', 6)`).run(c90, mch);
+        raw.prepare(`INSERT INTO machine_heartbeats (rowid, machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (7, ?, 1, 9, 0, 'idle', 0)`).run(mch);
+      },
+    },
+  });
+  const cmds = await u.db.all<{ r: number; id: string; op: string; created_ms: number }>(`SELECT rowid AS r, id, op, created_ms FROM machine_commands WHERE machine_id = ? ORDER BY rowid`, [mch]);
+  assert.deepEqual(cmds.map((x) => ({ ...x })), [{ r: 41, id: c41, op: "save", created_ms: 5 }, { r: 90, id: c90, op: "stop-after-save", created_ms: 6 }]);
+  const hb = await u.db.all<{ r: number; last_ms: number }>(`SELECT rowid AS r, last_ms FROM machine_heartbeats WHERE machine_id = ?`, [mch]);
+  assert.deepEqual(hb.map((x) => ({ ...x })), [{ r: 7, last_ms: 9 }]);
 });
 
 test("save-status: a save's snapshot may be the engine's id (64 lowercase hex), recorded on its command; a progress with its total unknown is accepted", async () => {

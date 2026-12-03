@@ -178,7 +178,8 @@ export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_
 export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_total">, stage: Machine["startStage"]): number | null {
   if (stage !== "restoring" || r.save_bytes_done === null || r.save_bytes_total === null) return null;
   if (r.save_bytes_total === 0) return 100;
-  return Math.max(0, Math.min(100, Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)));
+  // (exact integers: a float rounds a byte short of the total up to 100%, Codex 4 on #252)
+  return Math.max(0, Math.min(100, Number((BigInt(r.save_bytes_done) * 100n) / BigInt(r.save_bytes_total))));
 }
 
 export function machineView(r: Row, own: boolean, nowMs: number): Machine {
@@ -285,7 +286,7 @@ function saveFlag(ctx: Ctx): boolean {
  * Stop one machine (its current incarnation). True if this call asked for the stop (a mark, or a
  * start that never launched failed); false if it was already ending or ended (nothing written).
  */
-export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean, retried = false): Promise<boolean> {
   // (a start whose launch is already ending (its create refused, say) still records the member's stop, while
   // its machine is starting: so the start ends there, with no fallback to another offer (launchContainer
   // reads the stop after the launch is terminated, which fails the machine in the same batch). Once the
@@ -343,7 +344,13 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       return true;
     } catch (e) {
       // (it moved on first: another stop, or a mark; answered as it is)
-      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
+      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) {
+        // (a restore report committed after the read (its guard): stopped as it now is, once, so the answer never
+        // says stopping with nothing stopped (Codex 2 on #252); otherwise it moved on first, answered as it is)
+        if (retried) return false;
+        const again = await stopRowOf(db, r.id);
+        return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+      }
       throw e;
     }
   }

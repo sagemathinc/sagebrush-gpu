@@ -967,6 +967,8 @@ test("view: the start stage (G13r): provisioning, then booting, before enroll; a
     ["restoring", 5, null, "restoring", null, false],
     ["restoring", 50, 200, "restoring", 25, false],
     ["restoring", 199, 200, "restoring", 99, false],
+    // (exact: a byte short of the total is 99%, never a float's 100: Codex 4 on #252)
+    ["restoring", 9007199254740989, 9007199254740990, "restoring", 99, false],
     ["restoring", 0, 0, "restoring", 100, false],
     ["idle", null, null, null, null, true],
   ];
@@ -1040,4 +1042,28 @@ test("a home not yet restored (G13r: restoring, awaiting the key, or its restore
     assert.deepEqual(await commands(id), ["save", "stop-after-save"], st);
     assert.equal((await state(id)).s, "saving", st);
   }
+});
+
+test("a stop whose read says restored, losing to a restore report committed before its write, still stops the machine (as a mark, no final save): never 200 with nothing stopped (Codex 2 on #252)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled", { first: true });
+  const db = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...db, batch: async (ss) => {
+    if (!raced && ss.some((x) => x.sql.includes("SET state = 'saving'"))) {
+      raced = true;
+      await db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'restoring', 0)`, id, T0 + 5000)]);
+    }
+    return db.batch(ss);
+  } } as typeof db;
+  try {
+    assert.equal((await stop(a.cookie, id)).res.status, 200);
+  } finally {
+    w.deps.db = db;
+  }
+  assert.ok(raced);
+  const st = (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  assert.deepEqual({ ...st }, { s: "stopping", o: "terminate" });
+  assert.deepEqual((await w.db.all(`SELECT op FROM machine_commands WHERE machine_id = ?`, [id])).length, 0, "no final save");
+  assert.equal((await stops(id)).length, 1);
 });

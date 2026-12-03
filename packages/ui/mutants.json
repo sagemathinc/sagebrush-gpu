@@ -4539,5 +4539,11 @@
   "old": "${m.startFailure ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
   "new": "${m.startFailure === \"createDeadline\" || m.startFailure === \"podExited\" ? html`<p class=\"warn small\">${startFailureText(m, store.billingMode.value)}</p>` : null}",
   "note": "the card explains only the two older start failures"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
+  "new": "  if (p == null || p.bytesTotal == null) return null;",
+  "note": "a restore labelled as a save"
  }
 ]

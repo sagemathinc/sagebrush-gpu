@@ -118,6 +118,10 @@ test("save percent", () => {
   assert.equal(at(0, 0), 100);
   assert.equal(at(2000, 1000), 100);
   assert.equal(at(-5, 1000), 0);
+  // (a restore's progress is never a save's: no save percent (Codex 5 on #252))
+  for (const state of ["restoring", "awaiting_key", "idle", "failed"] as const) {
+    assert.equal(savePercent(machine({ save: { ...machine().save, state, progress: { bytesDone: 50, bytesTotal: 200 } } })), null, state);
+  }
 });
 
 test("formatBytes", () => {

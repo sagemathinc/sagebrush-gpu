@@ -193,7 +193,8 @@ export const HEARTBEAT_HANDLERS: Handlers = {
         // (the agent's own measured rate, when usable, only lowers the assumed rate below the floor: within the hour)
         params: [finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined), c.mch, c.inc],
       },
-      saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now),
+      // (upload progress only from a save's report: a restore's bytes never extend a final save, Codex 1 on #252)
+      ...(r.saveState === "saving" ? [saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now)] : []),
       {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,
         params: [now + HEARTBEAT_LOST_MS, c.mch, c.inc, now + HEARTBEAT_LOST_MS],

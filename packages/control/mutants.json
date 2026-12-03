@@ -12898,5 +12898,35 @@
   "old": "  if (restoring.length > 0) throw new HttpError(\"invalidState\", \"this machine's files aren't restored yet, so there's nothing to save\");",
   "new": "",
   "note": "the refusal doesn't say why"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"saving\" ? [saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now)] : []),",
+  "new": "      saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now),",
+  "note": "a restore's bytes extend a final save"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "       AND NOT (op = 'save' AND EXISTS (SELECT 1 FROM machines m WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${notRestoredSql(\"m\")}))",
+  "new": "       AND NOT (op = 'save' AND 0)",
+  "note": "a save delivered mid-restore"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "Number((BigInt(r.save_bytes_done) * 100n) / BigInt(r.save_bytes_total))",
+  "new": "Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)",
+  "note": "a float percent"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (retried) return false;\n        const again = await stopRowOf(db, r.id);",
+  "new": "        return false;\n        const again = await stopRowOf(db, r.id);",
+  "note": "a stop that loses to a restore report stops nothing"
+ },
+ {
+  "file": "migrations/0044_restore_stage.sql",
+  "old": "INSERT INTO machine_commands (\"rowid\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"rowid__0044\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
+  "new": "INSERT INTO machine_commands (\"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
+  "note": "0044 renumbers kept command rows"
  }
 ]

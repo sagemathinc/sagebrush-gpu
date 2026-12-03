@@ -9,7 +9,8 @@
 -- Every heartbeat value is the pod's (its user's) report: untrusted input, bounded here and in heartbeat.ts.
 --
 -- Each table is rebuilt as 0032 rebuilds one: its rows held aside, the table dropped and created again under its
--- own name with the new CHECKs, the rows put back column by column, its index recreated. The triggers on it
+-- own name with the new CHECKs, the rows put back column by column with their rowids (kept rows keep their identity,
+-- 0033), its index recreated. The triggers on it
 -- (nothing else names these tables) are dropped first and recreated last, from their exact text. Foreign keys
 -- are checked at the end of the migration's transaction. (The hex check is one short pattern: D1 refuses a GLOB
 -- over 50 bytes, 0032.)
@@ -27,7 +28,7 @@ DROP TRIGGER machine_commands_open_moved;
 DROP TRIGGER machine_commands_rowid_fixed;
 
 -- machine_heartbeats: save_state and the progress CHECK
-CREATE TABLE machine_heartbeats__0044 AS SELECT "machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes" FROM machine_heartbeats;
+CREATE TABLE machine_heartbeats__0044 AS SELECT rowid AS "rowid__0044", "machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes" FROM machine_heartbeats;
 DROP TABLE machine_heartbeats;
 CREATE TABLE machine_heartbeats (
   machine_id TEXT NOT NULL REFERENCES machines (id),
@@ -49,11 +50,11 @@ CREATE TABLE machine_heartbeats (
   CHECK ((save_bytes_total IS NULL OR save_bytes_done IS NOT NULL) AND (save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done <= save_bytes_total)),
   PRIMARY KEY (machine_id, incarnation)
 ) STRICT;
-INSERT INTO machine_heartbeats ("machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes") SELECT "machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes" FROM machine_heartbeats__0044;
+INSERT INTO machine_heartbeats ("rowid", "machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes") SELECT "rowid__0044", "machine_id", "incarnation", "last_ms", "uptime_s", "last_terminal_input_ms", "last_jupyter_activity_ms", "gpu_util_pct", "gpu_mem_used_mib", "idle_since_ms", "save_state", "save_last_ms", "save_bytes_done", "save_bytes_total", "save_error", "save_snapshot_id", "dirty_bytes" FROM machine_heartbeats__0044 ORDER BY "rowid__0044";
 DROP TABLE machine_heartbeats__0044;
 
 -- machine_commands: snapshot_id
-CREATE TABLE machine_commands__0044 AS SELECT "id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id" FROM machine_commands;
+CREATE TABLE machine_commands__0044 AS SELECT rowid AS "rowid__0044", "id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id" FROM machine_commands;
 DROP TABLE machine_commands;
 CREATE TABLE machine_commands (
   id TEXT PRIMARY KEY CHECK (length(id) = 24 AND id GLOB 'cmd_*'),
@@ -75,7 +76,7 @@ CREATE TABLE machine_commands (
   CHECK (outcome IS NOT 'done' OR (snapshot_id IS NOT NULL AND error IS NULL)),
   CHECK (outcome IS NOT 'failed' OR (error IS NOT NULL AND snapshot_id IS NULL))
 ) STRICT;
-INSERT INTO machine_commands ("id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id") SELECT "id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id" FROM machine_commands__0044;
+INSERT INTO machine_commands ("rowid", "id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id") SELECT "rowid__0044", "id", "machine_id", "incarnation", "op", "created_ms", "name", "delivered_ms", "done_ms", "outcome", "error", "snapshot_id" FROM machine_commands__0044 ORDER BY "rowid__0044";
 DROP TABLE machine_commands__0044;
 CREATE UNIQUE INDEX machine_commands_open ON machine_commands (machine_id, incarnation, op) WHERE done_ms IS NULL;
 
