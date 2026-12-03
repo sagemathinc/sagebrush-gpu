@@ -55,6 +55,17 @@ export interface StoreOptions {
  */
 export const MAX_LIST_PAGES = 25;
 
+/** The message control answers for a route it declares but doesn't implement yet (control's app.ts, its dispatch). */
+export const NOT_IMPLEMENTED_MESSAGE = "not implemented yet";
+
+/** True for that answer: a 404 notFound with exactly that message (a missing project or machine is a different notFound). */
+export function isNotImplemented(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "notFound" && err.status === 404 && err.message === NOT_IMPLEMENTED_MESSAGE;
+}
+
+const NO_GPU_TYPES: { items: PriceListItem[]; asOf: string; paused: ProviderPause[] } = { items: [], asOf: "", paused: [] };
+const NO_PAGES: { items: Machine[]; truncated: boolean } = { items: [], truncated: false };
+
 /** Poll fast while something is changing, slowly otherwise. */
 export const FAST_POLL_MS = 2_000;
 export const SLOW_POLL_MS = 15_000;
@@ -85,6 +96,12 @@ export class Store {
   readonly orgProjects = signal<Project[]>([]);
   readonly meters = signal<SpendMeter[]>([]);
   readonly machines = signal<Machine[]>([]);
+  /**
+   * Features this server declares but doesn't implement yet ("gpuTypes", "machines"): their
+   * routes answer 404 "not implemented yet". The page renders everything else and shows these
+   * as coming soon, instead of failing as a whole.
+   */
+  readonly unavailable = signal<ReadonlySet<string>>(new Set());
   readonly gpuTypes = signal<PriceListItem[]>([]);
   readonly quotes = signal<Readonly<Record<string, Quote>>>({});
   /** The last start refused in words the page can show (startRefusalText), beside its GPU type. */
@@ -353,7 +370,7 @@ export class Store {
         const params = { projectId };
         const [project, gpuTypes] = await Promise.all([
           this.client.call("getProject", { params }),
-          this.client.call("listGpuTypes", { params }),
+          this.#optional("gpuTypes", () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
         ]);
         if (generation !== this.#generation) return;
         batch(() => {
@@ -365,6 +382,23 @@ export class Store {
         if (generation === this.#generation) throw err;
       }
     });
+  }
+
+  /** A call for `feature`: on "not implemented yet" it answers `fallback` and marks the feature unavailable; any other error still throws. */
+  async #optional<T>(feature: string, call: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      const result = await call();
+      if (this.unavailable.value.has(feature)) {
+        const next = new Set(this.unavailable.value);
+        next.delete(feature);
+        this.unavailable.value = next;
+      }
+      return result;
+    } catch (err) {
+      if (!isNotImplemented(err)) throw err;
+      if (!this.unavailable.value.has(feature)) this.unavailable.value = new Set([...this.unavailable.value, feature]);
+      return fallback;
+    }
   }
 
   /** Reload what changes over time: meters, machines and quotes. */
@@ -431,10 +465,10 @@ export class Store {
     const staff = this.isStaff.value;
     const [spend, machines, quotes, prices, memberSaves, teamSaves, managed] = await Promise.all([
       this.client.call("getSpend", { params }),
-      this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })),
-      Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
+      this.#optional("machines", () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), NO_PAGES),
+      this.#optional("gpuTypes", () => Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))), []),
       // (for the paused providers: a pause can begin or end while the page is open)
-      this.client.call("listGpuTypes", { params }),
+      this.#optional("gpuTypes", () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
       this.#readSaves(projectId, "member"),
       this.#readSaves(projectId, "team"),
       staff
@@ -442,7 +476,7 @@ export class Store {
             this.client.call("getProject", { params }),
             this.#allPages((cursor) => this.client.call("listMembers", { params, query: cursor === undefined ? {} : { cursor } })),
             this.client.call("listTeams", { params }),
-            this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })),
+            this.#optional("machines", () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })), NO_PAGES),
           ])
         : null,
     ]);

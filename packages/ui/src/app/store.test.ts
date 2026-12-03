@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createClient } from "../client.ts";
 import { mockFetch } from "../mock/fetch.ts";
 import { seedDemo, type Demo } from "../mock/seed.ts";
-import { FAST_POLL_MS, MAX_LIST_PAGES, SLOW_POLL_MS, Store } from "./store.ts";
+import { FAST_POLL_MS, isNotImplemented, MAX_LIST_PAGES, NOT_IMPLEMENTED_MESSAGE, SLOW_POLL_MS, Store } from "./store.ts";
 import { controllable, signInAs } from "./testkit.ts";
 
 const MIN = 60_000;
@@ -692,4 +692,63 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(await t.store.deleteTeam(teamId), true);
   assert.equal(t.store.teams.value.some((x) => x.id === teamId), false);
   assert.equal(await t.store.deleteTeam(teamId), false);
+});
+
+/** The demo's mock, except that `missing` routes answer as control does for a declared route with no handler yet. */
+function withMissingRoutes(demo: Demo, missing: RegExp) {
+  const inner = mockFetch(demo.backend);
+  return async (input: string, init: RequestInit) =>
+    missing.test(`${init.method ?? "GET"} ${new URL(input, "https://mock.invalid").pathname}`)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+}
+
+test("a server without the GPU types, quotes or machines routes still opens the project, with those marked unavailable", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/(gpu-types|quote|machines)\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.owner);
+  await store.openProject(demo.projectId);
+  assert.equal(store.project.value?.name, "Fine-tuning lab");
+  assert.equal(store.error.value, null);
+  assert.deepEqual([...store.unavailable.value].sort(), ["gpuTypes", "machines"]);
+  assert.deepEqual(store.gpuTypes.value, []);
+  assert.deepEqual(store.machines.value, []);
+  assert.ok(store.meters.value.length > 0, "the meters still load");
+  assert.ok(store.members.value.length > 0, "a manager's members still load");
+  // a poll is fine too
+  assert.equal(await store.poll(), true);
+  assert.equal(store.error.value, null);
+});
+
+test("only the 'not implemented yet' 404 is tolerated: any other error on those routes still shows", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: "project not found" } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.error.value, "project not found");
+  assert.equal(store.unavailable.value.size, 0);
+  assert.equal(isNotImplemented(new Error(NOT_IMPLEMENTED_MESSAGE)), false);
+});
+
+test("a feature marked unavailable becomes available again once its route answers", async () => {
+  const demo = seedDemo();
+  let missing = true;
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    missing && /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  missing = false;
+  await store.openProject(demo.projectId);
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.ok(store.gpuTypes.value.length > 0);
 });
