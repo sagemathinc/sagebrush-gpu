@@ -235,3 +235,14 @@ test("the image has the user sagebrush (1000) with sudo, the host's state direct
   assert.match(smoke, /\[ "\$node_version" = v22\.23\.5 \]/);
   assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.a0279a8 \]/);
 });
+
+test("the smoke test runs sagebrush-agent from the path the Dockerfile installs it at, with node on its PATH", () => {
+  // (Codex on #215: a clean PATH without the link's directory would never find the command)
+  const link = /ln -s \/opt\/sagebrush-agent\/bin\/sagebrush-agent\.mjs (\S+)/.exec(instructions.join("\n"));
+  assert.ok(link, "the Dockerfile links sagebrush-agent");
+  const run = /^agent_usage="\$\(env -i PATH=(\S+) HOME=\/tmp (\S+) host --help 2>&1 \|\| true\)"$/m.exec(read("smoke.sh"));
+  assert.ok(run, "smoke.sh runs sagebrush-agent host --help in a clean environment");
+  assert.equal(run[2], link[1]);
+  assert.ok(run[1]!.split(":").includes("/opt/node/bin")); // (its shebang is #!/usr/bin/env node)
+  assert.match(DOCKERFILE, /tar -xJf node\.tar\.xz -C \/opt\/node /);
+});
