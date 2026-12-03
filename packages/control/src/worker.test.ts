@@ -12,7 +12,7 @@ import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
 import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil, runpodOrgProvider } from "./worker.ts";
 import type { ContainerProvider } from "./container.ts";
-import { PRUNE_BATCH } from "./jobs.ts";
+import { AFTER_CLEANUP_JOBS, PRUNE_BATCH, credentialRecheck } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
 import { credentialKeys, sealCredential } from "./credential-seal.ts";
 
@@ -386,6 +386,29 @@ test("scheduled: the container watchdog runs only when container launch is on an
   const bad: string[] = [];
   await createWorker({ now: () => 123, log: (l) => bad.push(l), jobs: [] }).scheduled({ scheduledTime: 0, cron: "" }, { DB: recordingD1().d1, MACHINE_DOMAIN: "m.example.com", SBGPU_CONTAINER_LAUNCH: "on" } as never, { waitUntil() {} });
   assert.deepEqual(bad, ["control: the deploy config is invalid; no container watchdog"]);
+});
+
+test("scheduled: the late jobs (the key re-check) run after the container watchdog, so slow provider checks never take its time; a late job failing fails the run by name (Codex HOLD 1 on the re-check)", async () => {
+  assert.deepEqual(AFTER_CLEANUP_JOBS, [credentialRecheck]);
+  const r = recordingD1();
+  const seen: boolean[] = [];
+  const logs: string[] = [];
+  await withRunPod(() =>
+    assert.rejects(
+      createWorker({
+        now: () => 123,
+        log: (l) => logs.push(l),
+        jobs: [],
+        lateJobs: [
+          { name: "late", run: async () => (seen.push(r.sqls.includes(CONTAINER_WATCHDOG_SELECT)), 0) },
+          { name: "late failing", run: async () => { throw new Error("secret detail"); } },
+        ],
+      }).scheduled({ scheduledTime: 0, cron: "" }, { DB: r.d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k" } as never, { waitUntil() {} }),
+      /scheduled jobs failed: late failing$/,
+    ),
+  );
+  assert.deepEqual(seen, [true], "the watchdog had already read its due launches");
+  assert.deepEqual(logs, ["control: scheduled job late failing failed (Error)"]);
 });
 
 test("scheduled: switched off, the container watchdog still runs while a container launch is due; if it can't, one alert line a run", async () => {

@@ -19,7 +19,7 @@ import { runContainerSweep } from "./sweep.ts";
 import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
-import { SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
+import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
@@ -145,6 +145,8 @@ export interface WorkerOptions {
   now?: () => number;
   log?: (line: string) => void;
   jobs?: readonly ScheduledJob[];
+  /** The jobs run after the cleanup (default AFTER_CLEANUP_JOBS; none when `jobs` is given: a caller choosing its jobs chooses them all). */
+  lateJobs?: readonly ScheduledJob[];
   /**
    * Code-level seams for another entry module (the local full stack's, src/dev/entry-local.ts),
    * never set by the deployed entry and never switched by an env binding: the config (default
@@ -164,6 +166,7 @@ export function createWorker(o: WorkerOptions = {}) {
   const now = o.now ?? (() => Date.now());
   const log = o.log ?? ((line: string) => console.error(line));
   const jobs = o.jobs ?? SCHEDULED_JOBS;
+  const lateJobs = o.lateJobs ?? (o.jobs !== undefined ? [] : AFTER_CLEANUP_JOBS);
   const configure = o.configure ?? configFromEnv;
   const providerOf = o.provider ?? ((env: WorkerEnv) => runpodProvider(env.RUNPOD_API_KEY, fetch));
   const expect = o.expect ?? releaseExpect;
@@ -356,6 +359,16 @@ export function createWorker(o: WorkerOptions = {}) {
         } catch (e) {
           failed.push("pending top-ups");
           log(`control: scheduled job pending top-ups failed (${e instanceof Error ? e.name : typeof e})`);
+        }
+      }
+      // Last, the jobs whose provider calls may be slow (the key re-check): after every cleanup above.
+      for (const job of lateJobs) {
+        try {
+          const n = await job.run(jobEnv);
+          if (n > 0) log(`control: ${job.name}: ${n}`);
+        } catch (e) {
+          failed.push(job.name);
+          log(`control: scheduled job ${job.name} failed (${e instanceof Error ? e.name : typeof e})`);
         }
       }
       if (failed.length) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
