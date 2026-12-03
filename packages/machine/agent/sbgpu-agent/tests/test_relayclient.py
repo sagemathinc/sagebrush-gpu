@@ -540,6 +540,47 @@ class StopPathsTest(unittest.TestCase):
                                  (name, container))
 
     @aio
+    async def test_the_gate_is_closed_before_the_relay_is_awaited(self):
+        # (Codex round 4 on #221 at 6552433, 1: the gate stayed open while serve() waited for the relay to end)
+        from sbgpu_agent import provision as prov
+        seen = []
+
+        class Life:
+            gate = prov.MemberGate()
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                pass
+        life = Life()
+
+        async def run(client, stop):
+            await stop.wait()
+            seen.append(life.gate.closing)  # (the moment the relay leg learns of the stop)
+        with mock.patch.object(main.RelayClient, "run", run):
+            await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], lifecycle=life)
+        self.assertEqual(seen, [True])
+
+    @aio
+    async def test_pairings_are_quiesced_before_the_container_wide_stop(self):
+        # (Codex round 4, 2: the container-wide stop reaps a pairing's child; its timer must signal nothing after)
+        events = []
+
+        class Life:
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                pass
+        with mock.patch.object(main.host, "quiesce_pairings", lambda: events.append("quiesce")):
+            for container in (True, False):
+                events.clear()
+                await self.serve([(200, {"commands": [{"id": "c1", "op": "stop"}]})], container=container,
+                                 lifecycle=Life(), events=events)
+                self.assertEqual(events, ["quiesce", "stop-everything"] if container else [], container)
+
+    @aio
     async def test_the_gate_closes_before_the_drain(self):
         # (Codex round 3 on #221 at 5f9254a, 1: a start still pairing during the drain must see the stop and run no host)
         from sbgpu_agent import provision as prov

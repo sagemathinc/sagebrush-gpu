@@ -1243,13 +1243,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            if container:\n                try:\n                    left = stop_everything()",
+  "old": "            if container:\n                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)\n                try:\n                    left = stop_everything()",
   "new": "            if True:\n                try:\n                    left = stop_everything()",
   "note": "agent relay: serve: stop_everything in VM mode too"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            if container:\n                try:\n                    left = stop_everything()",
+  "old": "            if container:\n                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)\n                try:\n                    left = stop_everything()",
   "new": "            if False:\n                try:\n                    left = stop_everything()",
   "note": "agent relay: serve: stop_everything never"
  },
@@ -1309,8 +1309,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        finally:\n            if container:\n                try:\n                    left = stop_everything()",
-  "new": "        except BaseException:\n            raise\n        if True:\n            if container:\n                try:\n                    left = stop_everything()",
+  "old": "        finally:\n            if container:\n                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)\n                try:\n                    left = stop_everything()",
+  "new": "        except BaseException:\n            raise\n        if True:\n            if container:\n                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)\n                try:\n                    left = stop_everything()",
   "note": "agent relay: serve: a cleanup error or cancellation skips stop_everything"
  },
  {
@@ -5671,9 +5671,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        if gate is not None:\n            gate.begin_stop()",
+  "old": "        if gate is not None:\n            gate.begin_stop()  # (the stop's first moment, before the relay and heartbeats are awaited: no host from now)",
   "new": "        if False:\n            gate.begin_stop()",
-  "note": "serve: the member gate stays open through the drain (Codex round 3 on #221, item 1)"
+  "note": "serve: the member gate stays open while the relay is awaited and through the drain (Codex rounds 3 and 4 on #221, item 1)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -5704,5 +5704,17 @@
   "old": "        if clock() >= end:\n            return False  # (no report begins at or after the deadline, the paired one included)\n",
   "new": "",
   "note": "host: the paired report begins after the pairing deadline (cx3 on #221 at 6552433)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)\n",
+  "new": "",
+  "note": "serve: pairings not quiesced before the container-wide stop (Codex round 4 on #221, item 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        with lock:\n            reaped.append(True)\n\n\ndef pair(",
+  "new": "        with lock:\n            pass\n\n\ndef pair(",
+  "note": "host: quiesce_pairings marks nothing"
  }
 ]

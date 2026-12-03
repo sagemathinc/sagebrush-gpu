@@ -486,6 +486,43 @@ class PairRound3Test(unittest.TestCase):
             self.assertFalse(self.pair("closes-then-ends", lambda *a, **k: None, deadline_s=5, popen=Reaping))
         self.assertNotIn(True, signals)  # (never a signal after the reap: either before it, or none once reaped)
 
+    def test_a_quiesced_pairing_signals_nothing_after_another_reap(self):
+        # (Codex round 4 on #221 at 6552433, 2: the pairing still pending, the container-wide stop kills and reaps its
+        # child itself; the pairing's timer must then signal nothing)
+        import threading
+        signals, procs = [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            if threading.current_thread().name.startswith("Thread") and threading.current_thread() is not runner[0]:
+                signals.append(pgid)  # (the timer's signal)
+                return
+            return real_killpg(pgid, sig)
+        reports, done, runner = [], [], []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(1.5)  # (the pairing is held here, past its 0.6 s deadline, and never reaps on its own)
+        with mock.patch.object(os, "killpg", killpg):
+            t = threading.Thread(target=lambda: done.append(self.pair("hangs", slow, deadline_s=0.6, popen=Kept)))
+            runner.append(t)
+            t.start()
+            for _ in range(100):
+                if reports:
+                    break
+                time.sleep(0.02)
+            host.quiesce_pairings()  # (the container-wide stop is about to reap everything)
+            real_killpg(procs[0].pid, 9)
+            os.waitpid(procs[0].pid, 0)  # (it reaps the child itself, as stop_everything does)
+            t.join(10)
+        self.assertEqual(signals, [])
+        self.assertEqual(done, [False])
+
     def test_no_paired_report_after_the_deadline(self):
         # (cx3 on #221 at 6552433: the command paired and ended in time, but the start got to it only after the deadline)
         class PausedReap(owned.Popen):

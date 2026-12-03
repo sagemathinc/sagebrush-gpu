@@ -163,6 +163,21 @@ def _kill_group(proc):
     proc.wait()
 
 
+_PAIRINGS = {}  # (each running pairing's (lock, reaped), by the lock's id: quiesce_pairings() marks them reaped)
+_PAIRINGS_LOCK = threading.Lock()
+
+
+def quiesce_pairings():
+    """Before the container-wide stop reaps everything: every pairing still running is marked reaped under its own
+    lock, so its deadline timer never signals a group whose leader someone else has reaped (and whose id may be
+    reused)."""
+    with _PAIRINGS_LOCK:
+        live = list(_PAIRINGS.values())
+    for lock, reaped in live:
+        with lock:
+            reaped.append(True)
+
+
 def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monotonic, now_ms=None,
          deadline_s=PAIR_DEADLINE_S, motd=write_motd, agent=AGENT):
     """Pair the host with the member's fleet.  `report(code, fingerprint, expires_at)` relays a code;
@@ -178,6 +193,9 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
     end, buf, paired = clock() + deadline_s, b"", False
     # (the deadline kills the group on its own: a report that is slow to return can't hold the command past it)
     lock, reaped = threading.Lock(), []
+    entry = (lock, reaped)
+    with _PAIRINGS_LOCK:
+        _PAIRINGS[id(lock)] = entry
 
     def at_deadline():
         with lock:  # (the reaps below hold it too: once the child is reaped, its group id is never signalled)
@@ -240,6 +258,8 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
         with lock:
             reaped.append(True)
         killer.cancel()
+        with _PAIRINGS_LOCK:
+            _PAIRINGS.pop(id(lock), None)
         proc.stdout.close()
     if paired and code == 0:
         if clock() >= end:
