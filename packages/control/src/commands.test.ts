@@ -765,12 +765,12 @@ test("a save queued before the first report isn't delivered while the home is re
   assert.deepEqual(((await hb("idle")).json as { commands: Array<{ op: string }> }).commands.map((c) => c.op), ["save"]);
 });
 
-test("0044 over a populated 0043: kept command rows and heartbeat rows keep their rowids (0033), with their values (Codex 6 on #252)", async () => {
+test("0046 over a populated 0045: kept command rows and heartbeat rows keep their rowids (0033), with their values (Codex 6 on #252)", async () => {
   const org = newId("org"), P = newId("project"), M = newId("member"), mch = newId("machine");
   const [c41, c90] = [newId("command"), newId("command")];
   const u = await world({
     upgrade: {
-      at: "0044",
+      at: "0046",
       seed(raw) {
         raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
         raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
@@ -799,7 +799,7 @@ test("save-status: a save's snapshot may be the engine's id (64 lowercase hex), 
   assert.equal((await status(m.token, id, { snapshotId: HEX.toUpperCase() })).status, 400, "not lowercase hex");
   assert.equal((await status(m.token, id, { snapshotId: HEX })).status, 200);
   assert.deepEqual([(await row(id)).outcome, (await row(id)).snapshot_id], ["done", HEX]);
-  // (the CHECK (0044), the same two shapes and nothing else)
+  // (the CHECK (0046), the same two shapes and nothing else)
   const set = (v: string) => w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, T0 - 5, v)]);
   for (const bad of [HEX.toUpperCase(), HEX.slice(1), HEX + "0", "g" + HEX.slice(1), "é" + HEX.slice(2), "snp_" + "x".repeat(19), "snp_" + "x".repeat(21)]) {
     await assert.rejects(set(bad), /CHECK/, bad);

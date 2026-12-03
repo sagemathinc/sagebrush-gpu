@@ -422,7 +422,7 @@ test("schema (0013): the due time only moves later; a report only gives way to a
   await assert.rejects(w.db.batch([stmt(`UPDATE launches SET outcome = 'enrolled', terminate_reason = NULL, next_ms = NULL WHERE machine_id = ?`, m.machineId)]), /CHECK/);
 });
 
-test("schema (0013, 0044): heartbeat rows are bounded; the rebuild refuses existing launches", async () => {
+test("schema (0013, 0046): heartbeat rows are bounded; the rebuild refuses existing launches", async () => {
   const l = await enrolled();
   const ins = (over: Record<string, unknown>) => {
     const v = { machine_id: l.machineId, incarnation: 1, last_ms: 0, uptime_s: 0, save_state: "idle", dirty_bytes: 0, ...over };
@@ -438,7 +438,7 @@ test("schema (0013, 0044): heartbeat rows are bounded; the rebuild refuses exist
     { machine_id: newId("machine") },
   ]) await assert.rejects(ins(bad), JSON.stringify(bad).slice(0, 60));
   await ins({ save_error: "x".repeat(200), save_bytes_done: 1, save_bytes_total: 1 });
-  // (0044: the restore states, done bytes with the total unknown, and the engine's 64-hex snapshot id)
+  // (0046: the restore states, done bytes with the total unknown, and the engine's 64-hex snapshot id)
   await w.db.batch([{ sql: `DELETE FROM machine_heartbeats WHERE machine_id = ?`, params: [l.machineId] }]);
   await ins({ save_state: "restoring", save_bytes_done: 5 });
   await w.db.batch([{ sql: `DELETE FROM machine_heartbeats WHERE machine_id = ?`, params: [l.machineId] }]);

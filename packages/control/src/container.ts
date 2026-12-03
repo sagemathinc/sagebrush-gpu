@@ -21,7 +21,7 @@
 //   batch and retried by id until each reads terminated. Only the provider confirming the pods
 //   gone marks the launch terminated and closes the accrual.
 
-import type { LaunchSpec, ProviderErrorKind, ProviderMachineStatus } from "@sbgpu/providers";
+import type { LaunchSpec, ProviderErrorKind, ProviderMachineStatus, SshEndpoint } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
@@ -256,8 +256,22 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * creating or issued with this id, or a revoked token. "first" when none was recorded before (of
  * two overlapping reads, only the one committed first), "earlier" when it moved an earlier one back.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"first" | "earlier" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number, ssh: SshEndpoint | null = null): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
+  // where the pod's sshd is published, when the provider reports it: both parts in one statement, the latest
+  // reading kept (by its own control time: an older one committing later changes nothing; of two in one
+  // millisecond, the later commit) (a mapping can be assigned after the first running read, when the window below is already
+  // open and its batch changes nothing), never cleared by a read without one; a failed write only loses the line
+  if (ssh !== null) {
+    await db
+      .run(
+        `UPDATE launches SET ssh_host = ?, ssh_port = ?, ssh_at_ms = ?
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
+           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,
+        [ssh.host, ssh.port, atMs, machineId, incarnation, providerMachineId, atMs],
+      )
+      .catch(() => undefined);
+  }
   try {
     const r = await db.batch([
       // (changes nothing: counts 1 only when no first running was recorded yet, read in the same batch)
@@ -799,7 +813,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
   }
   if (s.dataCenter === null) return "pending";
   // (advisories never end a machine; said once, when it's first seen running)
-  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "first" && s.advisories && s.advisories.length > 0) {
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) === "first" && s.advisories && s.advisories.length > 0) {
     env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
   }
   return "running";

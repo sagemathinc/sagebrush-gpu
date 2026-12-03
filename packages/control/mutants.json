@@ -11536,8 +11536,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"first\" && s.advisories && s.advisories.length > 0) {",
-  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) && s.advisories && s.advisories.length > 0) {",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) === \"first\" && s.advisories && s.advisories.length > 0) {",
+  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) && s.advisories && s.advisories.length > 0) {",
   "note": "advisories said at every read, not once"
  },
  {
@@ -12714,6 +12714,84 @@
   "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
  },
  {
+  "file": "src/container.ts",
+  "old": "  if (ssh !== null) {\n    await db\n      .run(",
+  "new": "  if (false) {\n    await db\n      .run(",
+  "note": "the sshd endpoint never recorded"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) === \"first\"",
+  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, null)) === \"first\"",
+  "note": "first running drops the endpoint"
+ },
+ {
+  "file": "migrations/0045_launch_ssh_endpoint.sql",
+  "old": " AND ssh_host NOT GLOB '*[^A-Za-z0-9.:-]*' AND substr(ssh_host, 1, 1) <> '-'));",
+  "new": " AND substr(ssh_host, 1, 1) <> '-'));",
+  "note": "an ssh host with any characters"
+ },
+ {
+  "file": "migrations/0045_launch_ssh_endpoint.sql",
+  "old": "ssh_port BETWEEN 1 AND 65535));",
+  "new": "ssh_port BETWEEN 0 AND 65536));",
+  "note": "an ssh port out of range"
+ },
+ {
+  "file": "migrations/0045_launch_ssh_endpoint.sql",
+  "old": " AND substr(ssh_host, 1, 1) <> '-'));",
+  "new": "));",
+  "note": "a stored ssh host may start with a dash"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "new": "    sshEndpoint: r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "note": "the ssh line shown for a machine not running (ended, stopped, or before enrollment)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "new": "    sshEndpoint: null,",
+  "note": "the recorded ssh line never shown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "note": "another pod's ssh endpoint recorded (sec2 N1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "note": "the ssh endpoint recorded after the launch moved on (sec2 N1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "           AND (ssh_at_ms IS NULL OR ? IS NOT NULL)`,",
+  "note": "an older ssh reading replaces a newer one (Codex at 222fa75)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      .catch(() => undefined);\n  }\n  try {",
+  "new": "  }\n  try {",
+  "note": "a failed ssh endpoint write fails the observation (Codex at 222fa75)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "sshEndpoint: r.state === \"running\" && r.enrolled === 1",
+  "new": "sshEndpoint: r.enrolled === 1",
+  "note": "the ssh line shown while saving (Codex at 222fa75)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "note": "a same-millisecond later ssh reading is dropped (Codex final)"
+ },
+ {
   "file": "src/heartbeat.ts",
   "old": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\", \"awaiting_key\"] as const;",
   "new": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"awaiting_key\"] as const;",
@@ -12846,19 +12924,19 @@
   "note": "progress hidden while the total is unknown"
  },
  {
-  "file": "migrations/0044_restore_stage.sql",
+  "file": "migrations/0046_restore_stage.sql",
   "old": "'failed', 'restoring', 'awaiting_key')",
   "new": "'failed', 'restoring')",
   "note": "awaiting_key refused by the CHECK"
  },
  {
-  "file": "migrations/0044_restore_stage.sql",
+  "file": "migrations/0046_restore_stage.sql",
   "old": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done <= save_bytes_total)",
   "new": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done IS NOT NULL)",
   "note": "the CHECK lets done pass the total"
  },
  {
-  "file": "migrations/0044_restore_stage.sql",
+  "file": "migrations/0046_restore_stage.sql",
   "old": "OR (length(CAST(snapshot_id AS BLOB)) = 64 AND snapshot_id NOT GLOB '*[^0-9a-f]*')",
   "new": "OR (length(CAST(snapshot_id AS BLOB)) = 64)",
   "note": "the CHECK takes any 64 bytes"
@@ -12924,7 +13002,7 @@
   "note": "a stop that loses to a restore report stops nothing"
  },
  {
-  "file": "migrations/0044_restore_stage.sql",
+  "file": "migrations/0046_restore_stage.sql",
   "old": "INSERT INTO machine_commands (\"rowid\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"rowid__0044\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
   "new": "INSERT INTO machine_commands (\"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
   "note": "0044 renumbers kept command rows"
