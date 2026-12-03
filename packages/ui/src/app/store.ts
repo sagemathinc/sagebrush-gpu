@@ -47,6 +47,8 @@ export interface StoreOptions {
   monotonic?: () => number;
   /** The reauth window's timer (default the real one). */
   timers?: PollTimers;
+  /** A top-level navigation (default location.assign): sign-out's WorkOS logout. */
+  navigate?: (url: string) => void;
 }
 
 /**
@@ -250,8 +252,11 @@ export class Store {
   async signOut(): Promise<void> {
     const ok = await this.#act("signout", () => this.client.call("signOut", { body: {} }));
     this.#endSession();
-    // Only this site's session ends; the person stays signed in to Sagebrush.
     if (ok != null) this.signInNotice.value = "signedOut";
+    // Then this site's WorkOS session too (when control names it), so the next sign-in asks for a method again.
+    // Only an https URL control gave us is followed.
+    const url = ok?.logoutUrl;
+    if (typeof url === "string" && url.startsWith("https://")) (this.#options.navigate ?? ((u: string) => window.location.assign(u)))(url);
   }
 
   // ---------------------------------------------------------------- organization

@@ -61,6 +61,11 @@ export interface Ok {
   ok: true;
 }
 
+/** Sign-out: ours has ended; `logoutUrl`, when present, is where the page sends the browser to end the WorkOS session too. */
+export interface SignOutResponse extends Ok {
+  logoutUrl?: string;
+}
+
 // Request bodies that are not objects of their own.
 export interface CreateProjectRequest {
   name: string;
@@ -116,7 +121,7 @@ export interface Endpoints {
   // (sign-in goes through WorkOS AuthKit: the browser navigates to startSignIn, never fetches it; see signin.ts)
   startSignIn: { method: "GET"; path: "/v1/auth/start"; params: {}; query: { return?: string; reauth?: "1" }; body: undefined; response: Redirect };
   signInCallback: { method: "GET"; path: "/v1/auth/callback"; params: {}; query: { code?: string; state?: string; error?: string }; body: undefined; response: Redirect };
-  signOut: { method: "POST"; path: "/v1/auth/sign-out"; params: {}; query: {}; body: {}; response: Ok };
+  signOut: { method: "POST"; path: "/v1/auth/sign-out"; params: {}; query: {}; body: {}; response: SignOutResponse };
   getMe: { method: "GET"; path: "/v1/me"; params: {}; query: { orgId?: OrgId }; body: undefined; response: Me };
   getMyFleet: { method: "GET"; path: "/v1/me/fleet"; params: {}; query: {}; body: undefined; response: FleetSetting };
   putMyFleet: { method: "PUT"; path: "/v1/me/fleet"; params: {}; query: {}; body: FleetSetting; response: FleetSetting };

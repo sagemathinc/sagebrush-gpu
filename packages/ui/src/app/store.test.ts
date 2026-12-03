@@ -693,3 +693,24 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(t.store.teams.value.some((x) => x.id === teamId), false);
   assert.equal(await t.store.deleteTeam(teamId), false);
 });
+
+test("sign-out follows control's WorkOS logout URL (an https one only), after our session has ended", async () => {
+  for (const [answer, expect] of [
+    ["https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x", "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x"],
+    ["javascript:alert(1)", null],
+    [undefined, null],
+  ] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    const fetchFn = async (input: string, init: RequestInit) =>
+      /\/v1\/auth\/sign-out$/.test(new URL(input, "https://mock.invalid").pathname)
+        ? Response.json(answer === undefined ? { ok: true } : { ok: true, logoutUrl: answer })
+        : inner(input, init);
+    const went: string[] = [];
+    const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now(), { navigate: (u) => went.push(u) });
+    await signInAs(store, demo.backend, demo.emails.member);
+    await store.signOut();
+    assert.equal(store.me.value, null, "signed out here first");
+    assert.deepEqual(went, expect === null ? [] : [expect]);
+  }
+});

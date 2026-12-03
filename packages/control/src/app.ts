@@ -28,7 +28,7 @@ import {
 import type { Db } from "./db.ts";
 import { SIGN_IN_HANDLERS, authConfigFromEnv, revalidate, type AuthConfig, type SessionRow } from "./auth.ts";
 import { HttpError, SECURITY_HEADERS, SESSION_COOKIE, base64url, cookieValue, json, sessionCookie, sha256Hex } from "./http.ts";
-import type { Fetch } from "./workos.ts";
+import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
 import type { ContainerDeps } from "./container.ts";
 import { ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
@@ -359,8 +359,15 @@ async function buildMe(db: Db, userId: string): Promise<Me> {
 
 const AUTH_HANDLERS: Handlers = {
   async signOut(ctx) {
+    // Our session ends first, whatever else happens. Then, when it has a WorkOS session id (from our row, never
+    // from the request), the page is told where to send the browser to end that one too, so the next sign-in
+    // asks again (sessions are per client: other apps in the environment keep theirs).
+    const rows = await ctx.deps.db.all<{ workos_sid: string | null }>(`SELECT workos_sid FROM sessions WHERE id_sha256 = ?`, [ctx.sessionHash]);
     await ctx.deps.db.run(`UPDATE sessions SET revoked_ms = ? WHERE id_sha256 = ? AND revoked_ms IS NULL`, [ctx.deps.now(), ctx.sessionHash]);
-    return json(200, { ok: true }, { "set-cookie": sessionCookie("", 0) });
+    const sid = rows[0]?.workos_sid ?? null;
+    const auth = ctx.deps.config.auth;
+    const body = auth && sid ? { ok: true as const, logoutUrl: logoutUrl(auth.workos, sid, `${ctx.deps.config.appOrigin}/`) } : { ok: true as const };
+    return json(200, body, { "set-cookie": sessionCookie("", 0) });
   },
 
   async getMe(ctx) {
