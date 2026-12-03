@@ -12802,5 +12802,23 @@
   "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
   "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
   "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(a.credentialKind === \"org\" ? { credential: a.credential } : {}),",
+  "new": "",
+  "note": "a byok start launched without its pinned key"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      orgProvider: container.orgProvider,",
+  "new": "",
+  "note": "the start route can't open an organization's key"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      credentialSecrets: credentialSecretsOf(deps.config),",
+  "new": "",
+  "note": "the start route has no credential secrets"
  }
 ]

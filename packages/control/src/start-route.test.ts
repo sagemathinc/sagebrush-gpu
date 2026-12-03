@@ -10,7 +10,8 @@ import { ProviderError, nameFields, type LaunchSpec, type Offer, type OfferQuery
 import { stmt } from "./db.ts";
 import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { failStaleStarts } from "./start.ts";
-import { T0, call, person, world, type World } from "./testing/world.ts";
+import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
+import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
 const LAUNCHER = ["/opt/sbgpu/launcher", "--boot"];
@@ -200,4 +201,33 @@ test("the watchdog and stale-start cleanup never create: a lost create and a pod
   assert.equal(rp.specs.length, 2, "no create beyond the starts' own");
   const states = await w.db.all<{ state: string }>(`SELECT state FROM machines ORDER BY id`);
   assert.deepEqual(states.map((m) => m.state), ["failed", "failed"], "both ended by cleanup, neither relaunched");
+});
+
+test("start, byok: an organization on its own key starts on that key (opened for the call), at margin 0, pinned on the launch; our provider never creates", async () => {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+  const org = new FakeRunPod();
+  const opened: string[] = [];
+  w = await world({
+    byok: true,
+    credentialSecrets: { keks: `k1:${kek}`, fingerprintKey: fpk },
+    container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" }, orgProvider: (k) => (opened.push(k), org) },
+    placement: { listers: { runpod: rp }, clock: () => w.clock.t },
+  });
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex") } };
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
+  // (the organization's key, sealed for real, as a replacement (version 2) of the world's placeholder)
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const keys = (await credentialKeys(`k1:${kek}`, fpk))!;
+  const sealed = await sealCredential(keys, { env: ORIGIN, orgId: w.orgId, provider: "runpod", credentialId: w.credential!.id, version: 2 }, KEY);
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2, sealed = ?, nonce = ?, kek_version = ?, fingerprint = ? WHERE id = ?`, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), w.credential!.id)]);
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  const m = r.json as unknown as Machine;
+  assert.deepEqual([m.state, m.pricePerHour], ["starting", { providerCost: COST, margin: 0, total: COST }]);
+  assert.deepEqual([org.specs.length, rp.specs.length], [1, 0], "created on the organization's key, never ours");
+  assert.ok(opened.length > 0 && opened.every((k) => k === KEY));
+  const l = (await w.db.all<Record<string, unknown>>(`SELECT credential_kind, account_kind, credential_id, credential_version, outcome FROM launches WHERE machine_id = ?`, [m.id]))[0];
+  assert.deepEqual({ ...l }, { credential_kind: "org", account_kind: "org", credential_id: w.credential!.id, credential_version: 2, outcome: "creating" });
 });
