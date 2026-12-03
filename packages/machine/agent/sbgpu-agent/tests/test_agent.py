@@ -407,7 +407,9 @@ class StartTest(unittest.TestCase):
             def stop(self, drained=True):
                 pass
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})] * 2})
-        loop_class = type(asyncio.new_event_loop())
+        probe = asyncio.new_event_loop()
+        loop_class = type(probe)
+        probe.close()  # (only its class is wanted: an unclosed loop warns later, inside another test)
         with mock.patch.object(loop_class, "add_signal_handler", capture):
             main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                        sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1000,
