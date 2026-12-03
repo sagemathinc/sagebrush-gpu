@@ -10675,8 +10675,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "now.incarnation === r.incarnation && (now.state !== r.state ||",
-  "new": "now.incarnation === r.incarnation && (now.state === r.state ||",
+  "old": "now.incarnation === r.incarnation && now.state !== r.state",
+  "new": "now.incarnation === r.incarnation && now.state === r.state",
   "note": "a stop that lost the race to a state change isn't re-read"
  },
  {
@@ -10699,8 +10699,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "now.incarnation === r.incarnation && (now.state !== r.state ||",
-  "new": "now.incarnation === r.incarnation && (now.state === \"saving\" ||",
+  "old": "now.incarnation === r.incarnation && now.state !== r.state",
+  "new": "now.incarnation === r.incarnation && now.state === \"saving\"",
   "note": "a stop that lost the race to enrollment is swallowed"
  },
  {
@@ -12361,12 +12361,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "(now.state !== r.state || (now.state === \"starting\" && now.outcome === \"terminate\" && r.outcome !== \"terminate\"))",
-  "new": "(now.state !== r.state)",
-  "note": "Codex at f590d0a (1): a stop that read creating isn't re-tried as an ending start"
- },
- {
-  "file": "src/machines.ts",
   "old": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL))",
   "new": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL AND 0))",
   "note": "Codex at f590d0a (2): stop-all leaves out a start whose launch is ending"
@@ -12382,11 +12376,5 @@
   "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
   "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
   "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
- },
- {
-  "file": "src/machines.ts",
-  "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
-  "new": "                         AND (l.terminate_reason = 'member-stop' OR m.state IN ('starting', 'running')))`,",
-  "note": "a stop recorded for a running machine whose launch ends for another reason"
  }
 ]

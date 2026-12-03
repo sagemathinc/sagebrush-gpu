@@ -345,10 +345,10 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
-    // (re-read: a machine that moved on is stopped as it now is; so is a start whose launch began ending
-    // meanwhile (its create refused, say): its stop is still recorded while it starts, so no fallback follows)
+    // (re-read: a machine that moved on is stopped as it now is; a start whose launch began ending meanwhile had
+    // its stop recorded by the batch above)
     const now = await stopRowOf(db, r.id);
-    return now !== null && now.incarnation === r.incarnation && (now.state !== r.state || (now.state === "starting" && now.outcome === "terminate" && r.outcome !== "terminate"))
+    return now !== null && now.incarnation === r.incarnation && now.state !== r.state
       ? stopOne(db, now, nowMs, byStaff, skipSave)
       : false;
   }
