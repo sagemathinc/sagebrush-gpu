@@ -56,9 +56,18 @@ else
   fail "d1" "$d1 not reachable, or its orgs table is missing"
 fi
 
-# 4. R2: a probe object goes in, comes back byte for byte, and is removed.
+# 4. R2: a probe object goes in, comes back byte for byte, and is removed. With R2_SMOKE=read (a deploy token
+# with R2 Read only, e.g. the saved DEV token), only the bucket is checked to be reachable, and the write check is
+# reported as SKIP (not PASS): nothing is written.
 if [[ -z "${R2_BUCKET:-}" ]]; then
   fail "r2" "R2_BUCKET is unset"
+elif [[ "${R2_SMOKE:-}" == "read" ]]; then
+  if (cd "$here/packages/control" && $wrangler r2 bucket info "$R2_BUCKET" ${config[@]+"${config[@]}"} >/dev/null 2>&1); then
+    pass "r2: $R2_BUCKET reachable (bucket info)"
+    echo "SKIP r2 write: put/get round trip not run (the saved DEV token has R2 Read only; it runs on the cf-login path)"
+  else
+    fail "r2" "$R2_BUCKET not reachable with the deploy token"
+  fi
 else
   probe="$(mktemp)"; back="$(mktemp)"
   key="smoke/$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"

@@ -5546,18 +5546,6 @@
   "note": "the sweep without the installation"
  },
  {
-  "file": "src/sweep.ts",
-  "old": "    if (spent()) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
-  "new": "    if (false) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
-  "note": "the time budget ignored"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "  const spent = () => env.elapsedMs() >= WATCHDOG_BUDGET_MS;",
-  "new": "  const spent = () => env.elapsedMs() > WATCHDOG_BUDGET_MS;",
-  "note": "one terminate at the spent budget"
- },
- {
   "file": "src/auth.ts",
   "old": "challenge: await sha256B64url(st.v), reauth });",
   "new": "challenge: st.v, reauth });"
@@ -11419,12 +11407,6 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "              orgProvider: live.orgProvider,\n              credentialSecrets: credentialSecretsOf(config),\n",
-  "new": "              orgProvider: live.orgProvider,\n",
-  "note": "T4: watchdog has no credential secrets"
- },
- {
-  "file": "src/worker.ts",
   "old": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV }, ...(orgProvider ? { orgProvider } : {}) } };",
   "new": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };",
   "note": "T4: cleanup-only deps drop the org adapter"
@@ -11662,6 +11644,114 @@
   "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
   "new": "",
   "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    if (status === \"error\") {",
+  "new": "    if (false) {",
+  "note": "a provider's outage pauses every organization's launches"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "(() => c.check(k.provider, key), \"error\",",
+  "new": "(() => c.check(k.provider, key), \"rejected\",",
+  "note": "a check that throws or is late rejects the key"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "{ anyStatus: true, pinned: { id: k.id, version: k.version } }",
+  "new": "{ anyStatus: false, pinned: { id: k.id, version: k.version } }",
+  "note": "a rejected key never re-checked (never recovers)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    env.alert?.(`control: alert: ${unanswered.length} organization key(s)",
+  "new": "    void (`control: alert: ${unanswered.length} organization key(s)",
+  "note": "an indefinite re-check raises no alert"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    if (elapsed() >= RECHECK_BUDGET_MS) break;",
+  "new": "",
+  "note": "no run budget (Codex HOLD 1)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "  if (c.providers.length === 0 || !env.credentialSecrets.CREDENTIAL_KEKS || !env.credentialSecrets.CREDENTIAL_FINGERPRINT_KEY) return 0;",
+  "new": "  if (c.providers.length === 0) return 0;",
+  "note": "no store: still reads and alerts (Codex HOLD 4)"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
+  "new": "AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ? + 1e12)`,",
+  "note": "an older answer replaces a newer one (Codex HOLD 2)"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([credentialRecheck]);",
+  "new": "export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([]);",
+  "note": "the key re-check never scheduled"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  const lateJobs = o.lateJobs ?? (o.jobs !== undefined ? [] : AFTER_CLEANUP_JOBS);",
+  "new": "  const lateJobs: readonly ScheduledJob[] = [];",
+  "note": "the late jobs never run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "AND (last_checked_ms IS NULL OR last_checked_ms <= ?)\n",
+  "new": "AND (last_checked_ms IS NULL OR last_checked_ms <= ? OR 1)\n",
+  "note": "every key checked every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ?`,",
+  "note": "turns by the last answer, not the last attempt (TESTS' row on #217)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)) DESC, id LIMIT ?`,",
+  "note": "the most recently attempted first"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "       AND COALESCE(${attempted}, 0) <= ?\n",
+  "new": "       AND COALESCE(${attempted}, 0) <= ? + 1e12\n",
+  "note": "no retry spacing: unanswered keys retried every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "      await recordAttempt(db, { orgId: k.org_id, provider: k.provider, id: k.id, version: k.version }, now);\n",
+  "new": "",
+  "note": "an unanswered attempt not recorded: it holds the batch (Codex HOLD 3)"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,",
+  "new": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND 0`,",
+  "note": "the attempt never written"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (spent()) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
+  "new": "    if (false) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
+  "note": "the time budget ignored"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  const spent = () => env.elapsedMs() >= WATCHDOG_BUDGET_MS;",
+  "new": "  const spent = () => env.elapsedMs() > WATCHDOG_BUDGET_MS;",
+  "note": "one terminate at the spent budget"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              orgProvider: live.orgProvider,\n              credentialSecrets: credentialSecretsOf(config),\n",
+  "new": "              orgProvider: live.orgProvider,\n",
+  "note": "T4: watchdog has no credential secrets"
  },
  {
   "file": "src/sweep.ts",
