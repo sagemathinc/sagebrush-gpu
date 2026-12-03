@@ -65,6 +65,11 @@ DEV_PROJECT_ID=prj_dev00000000000000001
 DEV_USER_ID=usr_dev00000000000000001
 DEV_MEMBER_ID=mbr_dev00000000000000001
 DEV_ALLOC_ID=alc_dev00000000000000001
+# the DEV BYO org's (byok: its own RunPod key, set by its owner in the UI; billing mode is fixed once set, 0011)
+DEV_BYO_ORG_ID=org_dev00000000000000002
+DEV_BYO_PROJECT_ID=prj_dev00000000000000002
+DEV_BYO_MEMBER_ID=mbr_dev00000000000000002
+DEV_BYO_ALLOC_ID=alc_dev00000000000000002
 
 die() { echo "FAILED: $*" >&2; exit 1; }
 step() { echo; echo "== $*"; }
@@ -418,8 +423,9 @@ fi
 # ---------------------------------------------------------------- 6c. DEV test org (--owner only)
 # Admission (control/src/auth.ts) lets in a user an operator created for a verified email. Creating orgs is an
 # operator's job, outside the API (dev/seed.ts writes the same rows for the local demo). So this writes, in one
-# idempotent D1 batch: the DEV test org (resold, on our provider), the owner's user and org ownership, a class
-# project with a budget from the org's credit, the owner as the project's owner, and the owner's allocation.
+# idempotent D1 batch: the DEV test org (resold, on our provider) and the DEV BYO org (byok: launches only on its
+# own RunPod key, which its owner sets in the UI), each with the owner's org ownership, a class project with a
+# budget from the org's credit, the owner as the project's owner, and the owner's allocation; and the owner's user.
 # Fixed ids; every row is INSERT ... WHERE NOT EXISTS, so a rerun changes nothing. The org's balances are set in
 # the org's own INSERT (credit, less the project's budget), one statement, so no rerun can credit twice even if
 # the file isn't applied atomically; the credit_events rows are the record of it. The email is the only input and is never stored in the repo. Money is integer micro-USD (DEV ledger only:
@@ -427,31 +433,35 @@ fi
 if [ -n "$OWNER" ]; then
   step "6c. DEV test org: $OWNER as its owner"
   if [ "$DRY" = 1 ]; then
-    echo "  would write, once: org $DEV_ORG_ID (DEV test org), user + org owner $OWNER, project $DEV_PROJECT_ID (DEV class),"
-    echo "  \$40 org credit, a \$40 project budget, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
+    echo "  would write, once: org $DEV_ORG_ID (DEV test org, resold) and org $DEV_BYO_ORG_ID (DEV BYO org, byok), user + org owner $OWNER,"
+    echo "  in each a project (DEV class) with \$40 org credit, a \$40 budget, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
   else
     # The fixed ids belong to one owner. Before writing anything, refuse an owner other than the one already there
     # (a typo'd first run, say): a rerun would otherwise fail part-way on a fixed id, after some rows were written.
     HELD=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command \
-      "SELECT email FROM users WHERE id = '$DEV_USER_ID' UNION SELECT email FROM members WHERE id = '$DEV_MEMBER_ID' UNION SELECT u.email FROM org_members om JOIN users u ON u.id = om.user_id WHERE om.org_id = '$DEV_ORG_ID'" \
+      "SELECT email FROM users WHERE id = '$DEV_USER_ID' UNION SELECT email FROM members WHERE id IN ('$DEV_MEMBER_ID', '$DEV_BYO_MEMBER_ID') UNION SELECT u.email FROM org_members om JOIN users u ON u.id = om.user_id WHERE om.org_id IN ('$DEV_ORG_ID', '$DEV_BYO_ORG_ID')" \
       | python3 -I -c 'import json,sys; print(" ".join(sorted({r["email"] for x in json.load(sys.stdin) for r in x["results"]})))') \
       || die "reading the DEV test org's current owner"
     if [ -n "$HELD" ] && [ "$HELD" != "$OWNER" ]; then
       die "the DEV test org is already set up for: $HELD. Run again with that --owner; changing the owner is an operator job (scripts/DEV-DEPLOY-RUNBOOK.md)"
     fi
     python3 -I - "$TMP/bootstrap.sql" "$OWNER" "$DEV_ORG_ID" "$DEV_PROJECT_ID" "$DEV_USER_ID" "$DEV_MEMBER_ID" "$DEV_ALLOC_ID" \
-      "$(date -u +%s)000" <<'EOF' || die "writing the bootstrap SQL"
+      "$(date -u +%s)000" "$DEV_BYO_ORG_ID" "$DEV_BYO_PROJECT_ID" "$DEV_BYO_MEMBER_ID" "$DEV_BYO_ALLOC_ID" <<'EOF' || die "writing the bootstrap SQL"
 import re, sys
 out, email, org, prj, usr, mbr, alc, now = sys.argv[1:9]
+byo = sys.argv[9:13]
 assert re.fullmatch(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", email) and len(email) <= 254
 now = int(now); credit = 40_000_000; budget = 40_000_000; alloc = 20_000_000; ends = now + 60 * 86_400_000
 q = lambda v: "'" + str(v).replace("'", "''") + "'"
 e = q(email)
-sql = f"""
-INSERT INTO orgs (id, name, billing_mode, margin_bps, total_credit, unassigned_credit, created_ms)
-  SELECT {q(org)}, 'DEV test org', 'resold', 0, {credit}, {credit - budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)});
+users = f"""
 INSERT INTO users (id, email, name, created_ms)
   SELECT {q(usr)}, {e}, 'DEV owner', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {e});
+"""
+def org_sql(org, name, mode, prj, mbr, alc):
+  return f"""
+INSERT INTO orgs (id, name, billing_mode, margin_bps, total_credit, unassigned_credit, created_ms)
+  SELECT {q(org)}, {q(name)}, {q(mode)}, 0, {credit}, {credit - budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)});
 INSERT INTO org_members (org_id, user_id, role)
   SELECT {q(org)}, id, 'owner' FROM users WHERE email = {e}
     AND NOT EXISTS (SELECT 1 FROM org_members WHERE org_id = {q(org)} AND user_id = users.id);
@@ -470,12 +480,14 @@ INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated
   SELECT {q(alc)}, {q(prj)}, 'member', m.id, {alloc}, {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {e}
     AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
 """
+# (the resold org, then the byok one: a byok org runs at margin 0 and holds no key until its owner sets one)
+sql = users + org_sql(org, "DEV test org", "resold", prj, mbr, alc) + org_sql(byo[0], "DEV BYO org", "byok", byo[1], byo[2], byo[3])
 open(out, "w").write(sql)
 EOF
     wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/bootstrap.sql" >/dev/null \
       || die "the DEV test org bootstrap failed (every row is idempotent and the balances are set once: run again)"
     rm -f "$TMP/bootstrap.sql"
-    echo "  bootstrap: org $DEV_ORG_ID, project $DEV_PROJECT_ID, owner $OWNER (sign in again on $ORIGIN)"
+    echo "  bootstrap: org $DEV_ORG_ID (resold), project $DEV_PROJECT_ID; org $DEV_BYO_ORG_ID (byok), project $DEV_BYO_PROJECT_ID; owner $OWNER (sign in again on $ORIGIN)"
   fi
 fi
 
