@@ -36,6 +36,8 @@ STAND_IN = textwrap.dedent('''\
             say('{"v":1,"failed":"error"}'); time.sleep(30); sys.exit(17)
         if mode == "refused":
             say('{"v":1,"refused":"identity_broken"}'); sys.exit(3)
+        if mode == "noise-then-refused":  # (lines that aren't a state come first: none of them is a start)
+            say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
         if mode == "exits":
             sys.exit(17)
         time.sleep(30); sys.exit(0)  # (silent: never says its state)
@@ -371,7 +373,8 @@ class RunTest(unittest.TestCase):
             prov.stop(proc, grace=2)
 
     def test_a_failure_a_refusal_an_exit_or_silence_fails_the_start(self):
-        for mode, ready_s in (("failed", 20), ("refused", 20), ("exits", 20), ("silent", 1.0)):
+        for mode, ready_s in (("failed", 20), ("refused", 20), ("noise-then-refused", 20), ("exits", 20),
+                              ("silent", 1.0)):
             t0 = time.monotonic()
             with self.assertRaises(host.HostError, msg=mode):
                 self.run_host(mode, ready_s)
