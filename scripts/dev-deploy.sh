@@ -33,7 +33,10 @@ OWNER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
-    --owner) [ $# -ge 2 ] || { echo "usage: $0 [--dry-run] [--owner EMAIL]" >&2; exit 2; }; OWNER="$2"; shift ;;
+    # (a value is required, never another option; one --owner only; a newline is refused, not stripped)
+    --owner) [[ $# -ge 2 && -n "$2" && "$2" != -* && "$2" != *$'\n'* && -z "$OWNER" ]] \
+               || { echo "usage: $0 [--dry-run] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
+             OWNER="$2"; shift ;;
     *) echo "usage: $0 [--dry-run] [--owner EMAIL]" >&2; exit 2 ;;
   esac
   shift
@@ -74,7 +77,7 @@ CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
 TOKEN_ID=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }   # (step 1 extends it to delete the deploy token)
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
 trap cleanup EXIT
 # (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
@@ -127,7 +130,7 @@ revoke() {
   TOKEN_ID=""
 }
 cleanup() {
-  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"
   # (a pasted token has no id here and no expiry from the link: its owner deletes it)
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
@@ -427,6 +430,15 @@ if [ -n "$OWNER" ]; then
     echo "  would write, once: org $DEV_ORG_ID (DEV test org), user + org owner $OWNER, project $DEV_PROJECT_ID (DEV class),"
     echo "  \$40 org credit, a \$40 project budget, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
   else
+    # The fixed ids belong to one owner. Before writing anything, refuse an owner other than the one already there
+    # (a typo'd first run, say): a rerun would otherwise fail part-way on a fixed id, after some rows were written.
+    HELD=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command \
+      "SELECT email FROM users WHERE id = '$DEV_USER_ID' UNION SELECT email FROM members WHERE id = '$DEV_MEMBER_ID' UNION SELECT u.email FROM org_members om JOIN users u ON u.id = om.user_id WHERE om.org_id = '$DEV_ORG_ID'" \
+      | python3 -I -c 'import json,sys; print(" ".join(sorted({r["email"] for x in json.load(sys.stdin) for r in x["results"]})))') \
+      || die "reading the DEV test org's current owner"
+    if [ -n "$HELD" ] && [ "$HELD" != "$OWNER" ]; then
+      die "the DEV test org is already set up for: $HELD. Run again with that --owner; changing the owner is an operator job (scripts/DEV-DEPLOY-RUNBOOK.md)"
+    fi
     python3 -I - "$TMP/bootstrap.sql" "$OWNER" "$DEV_ORG_ID" "$DEV_PROJECT_ID" "$DEV_USER_ID" "$DEV_MEMBER_ID" "$DEV_ALLOC_ID" \
       "$(date -u +%s)000" <<'EOF' || die "writing the bootstrap SQL"
 import re, sys
