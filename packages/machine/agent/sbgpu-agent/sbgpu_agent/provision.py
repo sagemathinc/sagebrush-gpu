@@ -24,6 +24,7 @@ gives, then stops the daemon (SIGTERM, then SIGKILL).  status() reads `sagebrush
 heartbeat's dirtyBytes and the save report.  Every read of the daemon's output is bounded in size and time."""
 
 import json
+import math
 import os
 import re
 import select
@@ -45,9 +46,11 @@ STOP_GRACE_S = 10
 MAX_TOKENS = 3  # (handoffs in all, the first included; then the machine is replaced)
 REMOTE_ID_RE = re.compile(r"r[A-Za-z0-9_-]{1,127}")
 # The final-save reserve, as @sbgpu/api's reserve.ts has it (agent.test.ts pins the three to it).
-FINAL_SAVE_BYTES_PER_SECOND = 20_000_000
+FINAL_SAVE_BYTES_PER_SECOND = 10_000_000
 FINAL_SAVE_FIXED_SECONDS = 60
 FINAL_SAVE_MAX_SECONDS = 3600
+FINAL_SAVE_PROGRESS_BYTES = 1_000_000
+FINAL_SAVE_PROGRESS_WINDOW_SECONDS = 60
 
 # What the daemon's exit code means for the agent (PROVISIONED r2, "Exit codes").
 OUTCOMES = {
@@ -562,11 +565,31 @@ def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, p
     return obj if isinstance(obj, dict) else None
 
 
-def final_save_reserve_seconds(dirty):
-    """@sbgpu/api's finalSaveReserveSeconds: the time a final save of `dirty` bytes is given."""
+def _finite(x):
+    return type(x) is int or (type(x) is float and math.isfinite(x))
+
+
+def final_save_reserve_seconds(dirty, measured=None):
+    """@sbgpu/api's finalSaveReserveSeconds: the time a final save of `dirty` bytes is given, at the floor rate or the
+    pod's own `measured` rate (bytes/s) when that is lower."""
     if not _nonneg(dirty):
         return FINAL_SAVE_MAX_SECONDS
-    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // FINAL_SAVE_BYTES_PER_SECOND), FINAL_SAVE_MAX_SECONDS)
+    # (a measured rate rounded down to whole bytes a second, at least 1, as @sbgpu/api does: the ceiling is then exact
+    # integer arithmetic, which never overflows, whatever the size)
+    rate = max(1, math.floor(measured)) if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND \
+        else FINAL_SAVE_BYTES_PER_SECOND
+    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // rate), FINAL_SAVE_MAX_SECONDS)
+
+
+def final_save_may_continue(elapsed, reserve, moved):
+    """@sbgpu/api's finalSaveMayContinue: within its reserve a final save goes on; past it only while at least
+    FINAL_SAVE_PROGRESS_BYTES were uploaded in the last FINAL_SAVE_PROGRESS_WINDOW_SECONDS, and never past
+    FINAL_SAVE_MAX_SECONDS.  A stalled save ends at its reserve."""
+    if not _finite(elapsed) or elapsed < 0 or elapsed >= FINAL_SAVE_MAX_SECONDS:
+        return False
+    if elapsed < reserve:
+        return True
+    return _finite(moved) and moved >= FINAL_SAVE_PROGRESS_BYTES
 
 
 def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRACE_S, processes=None,
