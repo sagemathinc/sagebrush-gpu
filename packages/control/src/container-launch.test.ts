@@ -902,6 +902,23 @@ test("first running: a verified read, timed by control after the read; the launc
   assert.deepEqual([t.issued_ms, t.expires_ms, t.used_ms], [T0 + 5000, T0 + 5000 + 120_000, null]);
 });
 
+test("first running with an advisory (e.g. RAM below the floor): still running, never ended; said once to staff", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  rp.run("pod1");
+  rp.override = { advisories: ["memory:below"] };
+  const lines: string[] = [];
+  const e = { ...env(), alert: (l: string) => lines.push(l) };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(e, m, 1), "running");
+  assert.equal((await launch(m)).outcome, "issued");
+  assert.deepEqual(lines, [`control: alert: launch ${m}/1 (pod pod1) is running with advisories: memory:below`]);
+  // (a later read says nothing more)
+  await observeContainer(e, m, 1);
+  assert.equal(lines.length, 1);
+  rp.override = {};
+});
+
 test("first running only moves earlier: an older sample committing after a newer one wins; a later one changes nothing", async () => {
   const m = await machine();
   await launchContainer(env(), req(m));

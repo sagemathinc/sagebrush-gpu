@@ -7569,13 +7569,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -11770,5 +11770,17 @@
   "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
   "new": "",
   "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"recorded\" && s.advisories && s.advisories.length > 0) {",
+  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) !== \"never\" && s.advisories && s.advisories.length > 0) {",
+  "note": "advisories said at every read, not once"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(\", \")}`);\n",
+  "new": "",
+  "note": "advisories never said to staff"
  }
 ]

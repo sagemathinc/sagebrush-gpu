@@ -5848,12 +5848,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },",
-  "new": "      gpu: { id: gpuId, count: spec.gpuCount },",
-  "note": "the CUDA floor not asked for at create"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "export const RUNPOD_MIN_CUDA = \"12.2\";",
   "new": "export const RUNPOD_MIN_CUDA = \"12.0\";",
   "note": "a CUDA floor below the image's driver"
@@ -5944,12 +5938,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "    else if (mem < RUNPOD_MIN_RAM_GB * n) out.push(\"memory:below\");\n",
-  "new": "",
-  "note": "a host below the RAM floor accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "mem < RUNPOD_MIN_RAM_GB * n",
   "new": "mem < RUNPOD_MIN_RAM_GB",
   "note": "the RAM floor not scaled by the GPU count"
@@ -5962,20 +5950,38 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "    if (typeof mem !== \"number\" || !Number.isFinite(mem) || mem < 0) out.push(`memory:${UNREADABLE}`);\n    else if",
-  "new": "    if (false) out.push(`memory:${UNREADABLE}`);\n    else if",
-  "note": "unreadable pod RAM accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "  if (mem !== undefined && mem !== null) {",
-  "new": "  if (mem !== undefined) {",
-  "note": "a not-yet-placed (null) RAM drifts"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "? g[\"count\"] : 1;",
   "new": "? g[\"count\"] : 0;",
   "note": "an unreadable count holds the pod to no RAM floor"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  return mem < RUNPOD_MIN_RAM_GB * n ? [\"memory:below\"] : [];",
+  "new": "  return [];",
+  "note": "a host below the RAM floor not advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (typeof mem !== \"number\" || !Number.isFinite(mem) || mem < 0) return [`memory:${UNREADABLE}`];\n",
+  "new": "",
+  "note": "unreadable pod RAM not advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (mem === undefined || mem === null) return [];",
+  "new": "  if (mem === undefined) return [];",
+  "note": "a not-yet-placed (null) RAM advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "? g[\"count\"] : 1;\n  if (typeof mem",
+  "new": "? g[\"count\"] : 0;\n  if (typeof mem",
+  "note": "an unreadable count holds the pod to no RAM floor"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    advisories: advisories(pod),\n",
+  "new": "",
+  "note": "advisories never reported"
  }
 ]

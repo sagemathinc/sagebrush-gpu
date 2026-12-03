@@ -701,7 +701,10 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.dataCenter === null) return "pending";
-  await recordFirstRunning(env.db, machineId, incarnation, id, at);
+  // (advisories never end a machine; said once, when it's first seen running)
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "recorded" && s.advisories && s.advisories.length > 0) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
+  }
   return "running";
 }
 

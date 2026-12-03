@@ -1001,21 +1001,18 @@ test("checkKey: RunPod refusing the key, on either call, is rejected; any other 
   }
 });
 
-test("the host RAM floor (ruling Dec 3): asked for at create per GPU, and a pod reporting less drifts", async () => {
+test("the host RAM floor (ruling Dec 3): asked for at create per GPU; a pod reporting less is an ADVISORY, never drift (gpu4, until G6b)", async () => {
   assert.equal(RUNPOD_MIN_RAM_GB, 16);
   const { a } = adapter([]);
   assert.equal((a.createBody({ ...spec, gpuCount: 4 }).gpu as Record<string, unknown>)["minRamPerGpu"], 16, "per GPU: RunPod scales it by the count");
-  const at = (memory: unknown, count: unknown = 1) => podStatus({ ...POD, gpu: { ...(POD["gpu"] as object), count, memory } }, "t").unexpectedSettings;
-  for (const [ok, n] of [[16, 1], [50, 1], [64, 4], [503, 8], [undefined, 1], [null, 1]] as const) assert.deepEqual(at(ok, n), [], `${String(ok)} x ${n}`);
-  for (const [low, n] of [[15, 1], [0, 1], [63, 4], [127.9, 8]] as const) assert.deepEqual(at(low, n), ["memory:below"], `${low} x ${n}`);
-  for (const bad of ["50", -1, Number.NaN, {}, [50]]) assert.deepEqual(at(bad), [`memory:${UNREADABLE}`], JSON.stringify(bad));
+  const st = (memory: unknown, count: unknown = 1) => podStatus({ ...POD, gpu: { ...(POD["gpu"] as object), count, memory } }, "t");
+  for (const [ok, n] of [[16, 1], [50, 1], [64, 4], [503, 8], [undefined, 1], [null, 1]] as const) assert.deepEqual(st(ok, n).advisories, [], `${String(ok)} x ${n}`);
+  for (const [low, n] of [[15, 1], [0, 1], [63, 4], [127.9, 8]] as const) assert.deepEqual(st(low, n).advisories, ["memory:below"], `${low} x ${n}`);
+  for (const bad of ["50", -1, Number.NaN, {}, [50]]) assert.deepEqual(st(bad).advisories, [`memory:${UNREADABLE}`], JSON.stringify(bad));
   // (an unreadable count holds the pod to one GPU's floor, never to none)
-  assert.deepEqual(at(15, "4"), ["memory:below"]);
-  // a create reply on a host below the floor is a spec mismatch with the pod's id, in fixed words
+  assert.deepEqual(st(15, "4").advisories, ["memory:below"]);
+  // never drift: the settings stay clean, and a create reply at 8 GB is a launch, not a spec mismatch
+  assert.deepEqual(st(8).unexpectedSettings, []);
   const b = adapter([{ status: 201, body: { ...POD, gpu: { ...(POD["gpu"] as object), memory: 8 } } }]);
-  await assert.rejects(
-    b.a.launch(spec),
-    (e: unknown) =>
-      e instanceof ProviderError && e.kind === "spec_mismatch" && e.providerMachineId === POD["id"] && JSON.stringify(e.drift) === JSON.stringify(["unexpectedSettings:memory:below"]),
-  );
+  assert.equal((await b.a.launch(spec)).providerMachineId, POD["id"]);
 });
