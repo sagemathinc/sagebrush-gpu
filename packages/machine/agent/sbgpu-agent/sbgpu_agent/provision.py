@@ -131,6 +131,18 @@ class MemberGate:
         with self._lock:
             self._closing = True
 
+    def unless_closing(self):
+        """A block that begin_stop() waits for: entered with True while the gate isn't closing (the lock held to the
+        block's end, so a stop that begins meanwhile comes after it), or False once it is.  Keep the block short:
+        begin_stop() runs on the agent's event loop."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def held():
+            with self._lock:
+                yield not self._closing
+        return held()
+
     @property
     def closing(self):
         with self._lock:

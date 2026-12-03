@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from sbgpu_agent import main, owned, proctree, provision, terminal  # noqa: E402
+from sbgpu_agent import host, main, owned, proctree, provision, terminal  # noqa: E402
 
 LINUX = sys.platform.startswith("linux")
 
@@ -202,10 +202,12 @@ class EverySpawnIsOwnedTest(unittest.TestCase):
                    provision.drain):
             self.assertIn(owned.Popen, fn.__defaults__, fn.__name__)
         self.assertIs(main.gpu_info.__defaults__[0], owned.run)
+        for fn in (host.pair, host.run):  # (the agent host's pairing and the host itself)
+            self.assertIn(owned.Popen, fn.__defaults__, fn.__name__)
 
     def test_no_plain_subprocess_start_left(self):
         here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sbgpu_agent")
-        for mod in (main, proctree, provision, terminal):
+        for mod in (host, main, proctree, provision, terminal):
             with open(os.path.join(here, os.path.basename(mod.__file__))) as f:
                 src = f.read()
             for plain in ("subprocess.run(", "subprocess.Popen(", "=subprocess.run", "=subprocess.Popen"):
