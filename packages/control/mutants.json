@@ -3827,18 +3827,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    if (e instanceof ProviderError && e.kind === \"outcome_unknown\") return \"unknown\";\n",
-  "new": "",
-  "note": "a lost reply treated as a definitive failure"
- },
- {
-  "file": "src/container.ts",
-  "old": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\", e.machinesLeft);",
-  "new": "await abandonContainer(env, l.machineId, l.incarnation, \"create-failed\");",
-  "note": "a refused pod not ended by its id"
- },
- {
-  "file": "src/container.ts",
   "old": "if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === \"recorded\") return \"created\";",
   "new": "await recordContainerId(env.db, l.machineId, l.incarnation, created.id); if (Math.random() < 2) return \"created\";",
   "note": "a refused id batch reported created"
@@ -4148,24 +4136,6 @@
   "old": "const ABANDON_CLAIM_TRIES = 2;",
   "new": "const ABANDON_CLAIM_TRIES = 1;",
   "note": "no second claim after a failed one"
- },
- {
-  "file": "src/container.ts",
-  "old": "  if (held.length === 0) return;\n  try {",
-  "new": "  return;\n  try {",
-  "note": "held ids dropped when no claim is won"
- },
- {
-  "file": "src/container.ts",
-  "old": "    );\n    return;\n  } catch {\n    // (nothing durable",
-  "new": "    );\n  } catch {\n    // (nothing durable",
-  "note": "a handed-over pod also ended unrecorded"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return;\n  }",
-  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return;\n  }",
-  "note": "a failed claim taken for a won one"
  },
  {
   "file": "src/container.ts",
@@ -7458,13 +7428,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -8171,12 +8141,6 @@
   "file": "src/stripe-reconcile.ts",
   "old": " || m === `D1_ERROR: ${r}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)`",
   "new": ""
- },
- {
-  "file": "src/container.ts",
-  "old": "\"create-failed\", e.machinesLeft);",
-  "new": "\"create-failed\", [e.providerMachineId]);",
-  "note": "G03-1: the container path ends only the first pod"
  },
  {
   "file": "src/sweep.ts",
@@ -9798,21 +9762,9 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n      stopMachineStmt",
-  "new": "      stopMachineStmt",
-  "note": "the mark's guard dropped"
- },
- {
-  "file": "src/machines.ts",
   "old": "      stopMachineStmt(r.id, r.incarnation),\n",
   "new": "",
   "note": "the machine stays running"
- },
- {
-  "file": "src/machines.ts",
-  "old": "byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),",
-  "new": "byStaff ? 1 : 0, 0, nowMs),",
-  "note": "skip_save not recorded"
  },
  {
   "file": "src/machines.ts",
@@ -12412,5 +12364,353 @@
   "old": "paths: storageLayout(r.prefix) })",
   "new": "paths: { prefixPaths: [r.prefix], objectPaths: [] } })",
   "note": "the whole machine prefix, not rustic's layout (G3b)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),\n    ]);\n    return true;\n  } catch (e) {\n    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;\n    // (re-read",
+  "new": "    ]);\n    return true;\n  } catch (e) {\n    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;\n    // (re-read",
+  "note": "the mark's guard dropped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
+  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
+  "note": "skip_save not recorded"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (held.length === 0) return;\n  // (tried",
+  "new": "  return;\n  // (tried",
+  "note": "held ids dropped when no claim is won"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      );\n      return;\n    } catch {\n      // (nothing durable yet",
+  "new": "      );\n    } catch {\n      // (nothing durable yet",
+  "note": "a handed-over pod also ended unrecorded"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\")) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "note": "a refused pod not ended by its id"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\", valid.slice(0, 1))) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "note": "G03-1: the container path ends only the first pod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
+  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
+  "note": "a failed claim taken for a won one"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "new": "",
+  "note": "a lost reply treated as a definitive failure"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"unplaceable\"])",
+  "note": "forbidden not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"forbidden\"])",
+  "note": "unplaceable not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"unplaceable\", \"forbidden\"])",
+  "note": "no capacity not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\", \"rate_limited\"])",
+  "note": "a rate limit a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
+  "new": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"transient\", \"invalid_request\",",
+  "note": "a 5xx definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"insufficient_funds\", \"not_found\"]);",
+  "new": "\"insufficient_funds\", \"not_found\", \"outcome_unknown\"]);",
+  "note": "an unknown outcome definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"insufficient_funds\", \"not_found\"]);",
+  "new": "\"insufficient_funds\", \"not_found\", \"unknown\"]);",
+  "note": "an unrecognised error definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
+  "new": "new Set([...NEXT_OFFER_KINDS, \"invalid_request\",",
+  "note": "a rate limit not definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "new": "    if (e instanceof ProviderError && !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "note": "a foreign error definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
+  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
+  "note": "every definitive refusal a next offer"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const providers = [...new Set(policy.allowedProviders)].filter((p) => deps.listers[p] !== undefined).sort();",
+  "new": "  const providers = (Object.keys(deps.listers) as ProviderId[]).filter((p) => deps.listers[p] !== undefined).sort();",
+  "note": "providers the policy disallows listed"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": ".filter((p) => deps.listers[p] !== undefined).sort();",
+  "new": ".filter((p) => deps.listers[p] !== undefined);",
+  "note": "unavailable providers unordered"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "(Array.isArray(x) ? [...x] : \"unavailable\")",
+  "new": "(Array.isArray(x) ? [...x] : [])",
+  "note": "a nonsense answer taken as empty"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "offerAdmissible(o) && o.provider === p) offers.push(o);",
+  "new": "offerAdmissible(o)) offers.push(o);",
+  "note": "another provider's offers kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const ranked = gpuType === null ? rankAllowed(offers, policy, gpuCount) : rankOffers(offers, policy, { gpuType, gpuCount });",
+  "new": "  const ranked = rankAllowed(offers, policy, gpuCount);",
+  "note": "the GPU type ignored"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const listedAtMs = deps.clock();\n",
+  "new": "  const listedAtMs = 0;\n",
+  "note": "not stamped with the clock"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "listOffers({ gpuCount })",
+  "new": "listOffers({ gpuCount: 1 })",
+  "note": "providers always asked for one GPU"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n  const listedAtMs = deps.clock();\n",
+  "new": "  const listedAtMs = deps.clock();\n  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n",
+  "note": "the stamp taken before the reads"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "if (offerAdmissible(o) && o.provider === p)",
+  "new": "if (typeof o === \"object\" && o !== null && o.provider === p)",
+  "note": "an entry admission wouldn't accept is ranked"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);",
+  "new": "    else offers.push(...list.filter((o) => o.provider === p));",
+  "note": "the whole list spread as arguments"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "typeof x.dataCenter === \"string\" && DATA_CENTER.test(x.dataCenter) &&",
+  "new": "typeof x.dataCenter === \"string\" &&",
+  "note": "HOLD 1: placement ranks a malformed data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
+  "new": "    ]);\n  }\n  return true;\n}",
+  "note": "a failed final write rejects the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
+  "new": "typeof x.stock === \"string\"",
+  "note": "any stock label is admissible"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
+  "new": "    return \"next-offer\";",
+  "note": "a stop committed during the create still falls back"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (r === undefined) return \"unknown\";",
+  "note": "next-offer before the launch reads terminated"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
+  "new": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"unknown\";",
+  "note": "a stopped start reads unknown"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    if (seen.has(key)) return false;\n",
+  "new": "",
+  "note": "duplicate offers kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "JSON.stringify([o.provider, o.gpuType, o.gpuCount, o.dataCenter])",
+  "new": "JSON.stringify([o.provider, o.gpuType, o.gpuCount])",
+  "note": "one offer per GPU type, whatever the data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
+  "new": "    return \"abandoned\";",
+  "note": "never a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!won && r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (!won) return \"unknown\";",
+  "note": "a completed stop reads unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (typeof created.id !== \"string\" || !PROVIDER_ID.test(created.id)) return \"unknown\";\n",
+  "new": "",
+  "note": "a malformed id ends the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "if (!policy.allowedGpuTypes.includes(o.gpuType) || ",
+  "new": "if (",
+  "note": "a GPU type the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || !policy.allowedProviders.includes(o.provider) || ",
+  "new": " || ",
+  "note": "a provider the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || typeof o.country !== \"string\" || !countryAllowed(locality, o.country as CountryCode)) {",
+  "new": ") {",
+  "note": "a country the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    return refuse(\"offerNotAllowed\");",
+  "new": "    return refuse(\"overPolicyPrice\");",
+  "note": "the wrong refusal"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      if (valid.length < e.machinesLeft.length) {",
+  "new": "      if (valid.length === 0) {",
+  "note": "a refusal naming a malformed id ends the launch"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ? AND 0`, [JSON.stringify(DEMO_POLICY)",
+  "note": "an old demo keeps the empty policy"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
+  "note": "a changed demo policy is overwritten"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        await handOver(env, l.machineId, l.incarnation, valid);\n        return \"unknown\";",
+  "new": "        return \"unknown\";",
+  "note": "a malformed id's valid neighbour is never kept for cleanup"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "new": "  for (let i = 0; i < 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "note": "a cleanup write that fails once isn't tried again"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "new": "  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {\n    try {\n      await env.db.batch(\n        held.map",
+  "note": "handOver gives up sooner than the abandon path"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
+  "new": "return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "note": "Codex at 2c60b1a (1): a recorded stop still falls back"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.state === \"starting\" && r.outcome === \"terminate\" && r.launch_mode === \"container\") {",
+  "new": "  if (false) {",
+  "note": "Codex at 2c60b1a (1): a stop during a refused create's end not recorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'starting')",
+  "new": "         SELECT ?, ?, ?, ?, ? WHERE ? IS NOT NULL AND ? IS NOT NULL",
+  "note": "a stop recorded after the start's machine failed"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\", valid)) ? \"abandoned\"",
+  "note": "Codex at 2c60b1a (2): a refused pod after a completed stop is unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", [created.id])) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\", [created.id])) ? \"abandoned\"",
+  "note": "Codex at 2c60b1a (2): a created pod after a completed stop is unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  return r?.outcome === \"terminated\";\n}",
+  "new": "  return r !== undefined;\n}",
+  "note": "a late pod abandoned though its launch isn't terminated"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL))",
+  "new": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL AND 0))",
+  "note": "Codex at f590d0a (2): stop-all leaves out a start whose launch is ending"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,",
+  "new": "           AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "note": "Codex at f590d0a (3): a retried stop writes a second record (500)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
+  "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
+  "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
  }
 ]

@@ -72,9 +72,9 @@ test("a mock pod launches, is recorded, and passes first-running verification af
   assert.deepEqual({ ...l }, { outcome: "issued", provider_machine_id: "mock-runpod-0001" });
 });
 
-test("the failure knobs: no capacity abandons the launch; a lost reply leaves it unknown (the pod exists); a pod that exits ends it", async () => {
+test("the failure knobs: no capacity is next-offer once the launch reads terminated; a lost reply leaves it unknown (the pod exists); a pod that exits ends it", async () => {
   m.fail("no_capacity");
-  assert.equal(await launchContainer(env(), req(await machine())), "abandoned");
+  assert.equal(await launchContainer(env(), req(await machine())), "next-offer");
   m.fail("lost_reply");
   assert.equal(await launchContainer(env(), req(await machine())), "unknown");
   assert.equal(m.pods("runpod").length, 1);

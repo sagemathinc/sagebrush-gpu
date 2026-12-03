@@ -29,6 +29,7 @@ import {
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
 import { admitStart } from "./start.ts";
+import { stopOne } from "./machines.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -43,7 +44,9 @@ class FakeRunPod implements ContainerProvider {
   pods = new Map<string, ProviderMachineStatus>();
   n = 0;
   /** What the next create does. */
-  mode: "ok" | "lost" | "definitive" | "rejected" | "renamed" | "duplicate" | "several" = "ok";
+  mode: "ok" | "lost" | "definitive" | "rejected" | "renamed" | "duplicate" | "several" | "throws" = "ok";
+  /** The kind a "definitive" create refuses with. */
+  refusal: ProviderError["kind"] = "no_capacity";
   specs: LaunchSpec[] = [];
   terminated: string[] = [];
   /** Called at each terminate, before it takes effect (to see what the database held then). */
@@ -53,6 +56,8 @@ class FakeRunPod implements ContainerProvider {
   terminateFaults: Array<"throw" | "hang" | "early"> = [];
   listFails = false;
   statusFails = false;
+  /** A hook run at the start of each create (e.g. a stop committed while the create is pending). */
+  duringLaunch: (() => Promise<unknown>) | null = null;
   /** A hook run during a status read (to move the clock while the read is in flight). */
   duringStatus: (() => void) | null = null;
   override: Partial<ProviderMachineStatus> = {};
@@ -82,6 +87,7 @@ class FakeRunPod implements ContainerProvider {
   }
   async launch(spec: LaunchSpec): Promise<{ providerMachineId: string }> {
     this.specs.push(spec);
+    await this.duringLaunch?.();
     switch (this.mode) {
       case "ok":
         return { providerMachineId: this.pod(spec.machineId, "provisioning", spec.name) };
@@ -93,7 +99,9 @@ class FakeRunPod implements ContainerProvider {
         this.pod(spec.machineId, "provisioning", spec.name);
         throw new ProviderError("runpod", "outcome_unknown", "2 pods carry the machine");
       case "definitive":
-        throw new ProviderError("runpod", "no_capacity", "no instances available");
+        throw new ProviderError("runpod", this.refusal, this.refusal === "no_capacity" ? "no instances available" : "refused");
+      case "throws":
+        throw new TypeError("not the adapter's error");
       case "several": {
         // (a lost create's recovery found two; neither carries the name, so only their ids end them)
         const ids = [this.pod("renamed"), this.pod("renamed")];
@@ -586,6 +594,7 @@ test("lost reply: at the create deadline the watchdog finds the pod by name, ope
 test("a definitive create failure: abandoned with the token revoked, and zero accruals, ever", async () => {
   const m = await machine();
   rp.mode = "definitive";
+  rp.refusal = "invalid_request";
   assert.equal(await launchContainer(env(), req(m)), "abandoned");
   assert.equal((await launch(m)).outcome, "terminated", "a fresh list showed no pod: confirmed");
   assert.notEqual((await token(m)).used_ms, null);
@@ -601,6 +610,43 @@ test("a definitive create failure: abandoned with the token revoked, and zero ac
   assert.equal(await runContainerWatchdog(env()), 1);
   assert.equal((await launch(m2)).outcome, "terminated");
   assert.equal((await accruals(m2)).length, 0);
+});
+
+test("a create's outcome by its error: only the provider's definitive refusals end the launch, and only an offer-specific one says to try the next offer; anything else is unknown, the launch kept", async () => {
+  const cases: Array<[ProviderError["kind"] | "throws", "next-offer" | "abandoned" | "unknown"]> = [
+    ["no_capacity", "next-offer"],
+    ["unplaceable", "next-offer"],
+    ["forbidden", "next-offer"],
+    ["rate_limited", "abandoned"],
+    ["invalid_request", "abandoned"],
+    ["auth", "abandoned"],
+    ["insufficient_funds", "abandoned"],
+    ["not_found", "abandoned"],
+    ["transient", "unknown"],
+    ["outcome_unknown", "unknown"],
+    ["unknown", "unknown"],
+    ["throws", "unknown"],
+  ];
+  for (const [kind, outcome] of cases) {
+    rp = new FakeRunPod();
+    const m = await machine();
+    if (kind === "throws") rp.mode = "throws";
+    else {
+      rp.mode = "definitive";
+      rp.refusal = kind;
+    }
+    assert.equal(await launchContainer(env(), req(m)), outcome, kind);
+    const l = await launch(m);
+    if (outcome === "unknown") {
+      // kept: still creating, due at its create deadline, its token pending; nothing ended
+      assert.deepEqual([l.outcome, l.next_ms, (await token(m)).used_ms], ["creating", T0 + CREATE_DEADLINE_MS, null], kind);
+    } else {
+      // ended as before: the token used, the launch confirmed gone by a fresh list, no accrual
+      assert.equal(l.outcome, "terminated", kind);
+      assert.notEqual((await token(m)).used_ms, null, kind);
+      assert.equal((await accruals(m)).length, 0, kind);
+    }
+  }
 });
 
 test("an accrual the ledger refuses for good: the pod waits for it 30 minutes from the intent (watchdog retries), then is ended by its id", async () => {
@@ -758,7 +804,7 @@ test("every claim failing while a renamed pod is held: its id handed over alone,
   const m = await machine();
   rp.mode = "renamed";
   rp.terminated = [];
-  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(2) }, req(m)), "abandoned");
+  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(2) }, req(m)), "unknown"); // (no claim won: not an end recorded)
   assert.deepEqual(await cleanupIds(m), ["pod1"], "the held id is durable though no claim was won");
   assert.deepEqual(rp.terminated, [], "not ended unrecorded while its id could be kept");
   assert.equal((await launch(m)).outcome, "creating");
@@ -779,7 +825,7 @@ test("every claim failing while a renamed pod is held: its id handed over alone,
   // and with nothing writable at all, the held pod is ended here and dropped once its own status reads terminated
   const m2 = await machine();
   rp.terminated = [];
-  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(Infinity) }, req(m2)), "abandoned");
+  assert.equal(await launchContainer({ ...env(), db: flakyCleanup(Infinity) }, req(m2)), "unknown");
   assert.deepEqual(rp.terminated, ["pod2"]);
   assert.equal(rp.pods.size, 0);
   assert.deepEqual(await cleanupIds(m2), []);
@@ -1124,6 +1170,299 @@ test("the watchdogs keep to their mode; the container search is a range scan of 
   assert.deepEqual((await w.db.all(`SELECT * FROM launches WHERE machine_id = ?`, [v])).map((r) => ({ ...(r as object) })), before);
 });
 
+/** The db, with every termination claim batch failing `n` times (the first statement moves the launch to terminate). */
+function failingClaims(n: number): ContainerEnv["db"] {
+  const db = w.db;
+  return {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("THEN 'terminate'") && n-- > 0 ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+}
+
+test("next-offer only once the refused launch's end is durable: with every claim failing it is unknown (the token still pending), with a claim won it is next-offer (the token used)", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(Infinity) }, req(m)), "unknown");
+  assert.equal((await launch(m)).outcome, "creating");
+  assert.equal((await token(m)).used_ms, null, "the token isn't revoked, so no second offer may start");
+  const m2 = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(1) }, req(m2)), "next-offer", "the second claim try wins");
+  assert.notEqual((await token(m2)).used_ms, null);
+});
+
+test("Codex HOLD 2/3 (r2): next-offer only once the refused launch reads terminated; abandoned only once its claim is written", async () => {
+  // a capacity refusal with the pod list unreadable: the claim is won (the token revoked) but the
+  // pods can't be confirmed gone, so the launch is still terminate and its machine still holds the allocation
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  rp.listFails = true;
+  const m = await machine();
+  assert.equal(await launchContainer(env(), req(m)), "unknown");
+  assert.equal((await launch(m)).outcome, "terminate");
+  assert.notEqual((await token(m)).used_ms, null, "the token is revoked all the same");
+  rp.listFails = false;
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with the list readable, absence is confirmed");
+  assert.equal((await launch(m2)).outcome, "terminated");
+  // a definitive refusal that isn't next-offer (a rate limit) with every claim failing: not abandoned
+  rp.refusal = "rate_limited";
+  const m3 = await machine();
+  assert.equal(await launchContainer({ ...env(), db: failingClaims(Infinity) }, req(m3)), "unknown");
+  assert.equal((await launch(m3)).outcome, "creating");
+  assert.equal((await token(m3)).used_ms, null);
+  const m4 = await machine();
+  assert.equal(await launchContainer(env(), req(m4)), "abandoned", "with the claim written, it is abandoned");
+});
+
+/** The db, with every final "terminated" write failing. */
+function failingFinal(): ContainerEnv["db"] {
+  const db = w.db;
+  return {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("SET outcome = 'terminated'") ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+}
+
+test("Codex HOLD 1 (r3): a failed final write doesn't reject the launch: capacity is unknown, a rate limit abandoned, and the watchdog finishes it", async () => {
+  rp.mode = "definitive";
+  for (const [refusal, outcome] of [["no_capacity", "unknown"], ["rate_limited", "abandoned"]] as const) {
+    rp.refusal = refusal;
+    const m = await machine();
+    assert.equal(await launchContainer({ ...env(), db: failingFinal() }, req(m)), outcome, refusal);
+    assert.equal((await launch(m)).outcome, "terminate", "claimed, not yet marked terminated");
+    assert.notEqual((await token(m)).used_ms, null, "the token is revoked");
+    assert.equal(await runContainerWatchdog(env()), 1, "still due: the watchdog retries it");
+    assert.equal((await launch(m)).outcome, "terminated");
+  }
+});
+
+test("Codex HOLD 1 (r4): a stop committed while the create is pending ends the start: a capacity refusal then is abandoned, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  rp.duringLaunch = () =>
+    w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [m]);
+  assert.equal(await launchContainer(env(), req(m)), "abandoned");
+  const r = (await w.db.all<{ outcome: string; terminate_reason: string }>(`SELECT outcome, terminate_reason FROM launches WHERE machine_id = ?`, [m]))[0]!;
+  assert.deepEqual([r.outcome, r.terminate_reason], ["terminated", "member-stop"]);
+  rp.duringLaunch = null;
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "without the stop, the refusal's own end is next-offer");
+});
+
+test("Codex HOLD 3 (r5): a stop whose cleanup completed before the refusal returned: abandoned, never unknown, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  rp.duringLaunch = () =>
+    w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+  assert.equal(await launchContainer(env(), req(m)), "abandoned");
+  assert.equal((await launch(m)).outcome, "terminated");
+});
+
+/** A member's stop of machine `m` (incarnation 1), as the stop route asks it of a starting machine whose launch is ending. */
+const memberStop = (m: string) =>
+  stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "terminate", launch_mode: "container" } as never, w.clock.t, false, false);
+
+test("Codex at 2c60b1a (1): a stop asked while a refused create's own end is in flight is recorded and ends the start: abandoned, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  // (the refusal's claim (create-failed) is written; the stop comes before the launch reads terminated)
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) stopped = await memberStop(m);
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true, "the stop was recorded, while the machine was starting");
+  assert.equal((await launch(m)).terminate_reason, "create-failed");
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+  // (once the machine has failed, a stop is too late for this start: nothing written)
+  assert.equal(await memberStop(m), false);
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with no stop, the refusal's own end is next-offer");
+  // (a stop after that start's machine failed is too late for it, though none was recorded: nothing written)
+  assert.equal(await memberStop(m2), false);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m2])).length, 0);
+});
+
+test("Codex at f590d0a (1): a stop that read the launch as creating, written after the refusal's claim, is still recorded and ends the start: abandoned", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        // (the stop read the launch before the refusal's claim: its row says creating)
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) {
+          stopped = await stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "creating", launch_mode: "container" } as never, w.clock.t, false, false);
+        }
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+});
+
+test("Codex at 2c60b1a (2): a stop completed before the create returned, then a reply naming a pod (created, or refused as drift): abandoned once that pod reads terminated", async () => {
+  for (const mode of ["ok", "rejected"] as const) {
+    rp.mode = mode;
+    const m = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+    assert.equal(await launchContainer(env(), req(m)), "abandoned", mode);
+    rp.duringLaunch = null;
+    assert.equal((await launch(m)).outcome, "terminated");
+    assert.ok([...rp.pods.values()].every((p) => p.machineId !== m), "the late pod was ended by its id");
+    // (a pod that can't be confirmed gone, and can't be handed over to a launch already terminated, is reported: HeldPodsUnknown)
+    const m2 = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m2]);
+    rp.statusFails = true;
+    await assert.rejects(launchContainer(env(), req(m2)), HeldPodsUnknown, mode);
+    rp.statusFails = false;
+    rp.duringLaunch = null;
+  }
+});
+
+test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
+  for (const id of [" ", "", "has space", "x".repeat(300)]) {
+    const m = await machine();
+    const ok = rp.launch.bind(rp);
+    rp.launch = async (spec) => (await ok(spec), { providerMachineId: id });
+    assert.equal(await launchContainer(env(), req(m)), "unknown", JSON.stringify(id));
+    rp.launch = ok;
+    assert.equal((await launch(m)).outcome, "creating");
+    assert.equal((await token(m)).used_ms, null);
+  }
+});
+
+test("Codex HOLD 1 (r6): a refused create whose error names a malformed id is unknown; the watchdog finds the pod by its name at the create deadline", async () => {
+  for (const bad of [" ", "has space"]) {
+    const m = await machine();
+    let made = "";
+    rp.launch = async (spec) => {
+      made = rp.pod(spec.machineId, "running", spec.name); // (the pod exists, by its name)
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, bad); // (the only id it names is malformed)
+    };
+    assert.equal(await launchContainer(env(), req(m)), "unknown", JSON.stringify(bad));
+    assert.equal((await launch(m)).outcome, "creating");
+    assert.equal((await token(m)).used_ms, null);
+    w.clock.t += CREATE_DEADLINE_MS;
+    assert.equal(await runContainerWatchdog(env()), 1);
+    assert.equal((await launch(m)).outcome, "terminated");
+    assert.ok(rp.terminated.includes(made) && !rp.pods.has(made), "the pod found by its name is ended");
+  }
+});
+
+test("Codex HOLD 1 (r7): a refusal naming a malformed id beside a valid one ends the valid one by its id (in either order), never leaving it running", async () => {
+  for (const order of ["blank-first", "valid-first"] as const) {
+    const m = await machine();
+    let made = "";
+    rp.launch = async () => {
+      made = rp.pod("renamed"); // (renamed: no list finds it by the launch's name; only its id ends it)
+      const ids = order === "blank-first" ? [" ", made] : [made, " "];
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, ids[0]!, null, null, ids.slice(1));
+    };
+    assert.equal(await launchContainer(env(), req(m)), "unknown", order);
+    assert.equal((await launch(m)).outcome, "creating", `${order}: the allocation stays held`);
+    // the watchdog ends the renamed pod by its kept id at the deadline
+    w.clock.t += CREATE_DEADLINE_MS;
+    await runContainerWatchdog(env());
+    assert.ok(rp.terminated.includes(made) && !rp.pods.has(made), `${order}: the valid id is ended`);
+  }
+});
+
+test("Codex HOLD 1 (r8): a refusal naming a blank id and a valid one: unknown, the allocation held; at the deadline the watchdog ends both pods (the valid by id, the other by name)", async () => {
+  for (const order of ["blank-first", "valid-first"] as const) {
+    const m = await machine();
+    let known = "";
+    let named = "";
+    rp.launch = async (spec) => {
+      known = rp.pod("renamed"); // (renamed: only its id ends it)
+      named = rp.pod(spec.machineId, "running", spec.name); // (reported with a blank id: only its name finds it)
+      const ids = order === "blank-first" ? [" ", known] : [known, " "];
+      throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, ids[0]!, null, null, ids.slice(1));
+    };
+    assert.equal(await launchContainer(env(), req(m)), "unknown", order);
+    assert.equal((await launch(m)).outcome, "creating", order);
+    assert.equal((await token(m)).used_ms, null, order);
+    w.clock.t += CREATE_DEADLINE_MS;
+    await runContainerWatchdog(env());
+    assert.ok(!rp.pods.has(known) && !rp.pods.has(named), `${order}: both pods ended`);
+    assert.equal((await launch(m)).outcome, "terminated", order);
+  }
+});
+
+test("Codex (r9, via #159): a malformed id beside a renamed pod's valid one, with the cleanup write and the terminate both failing: the id is never lost (HeldPodsUnknown names it)", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.failTerminates = 1;
+  const db = w.db;
+  const failCleanup: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  await assert.rejects(launchContainer({ ...env(), db: failCleanup }, req(m)), (e) => e instanceof HeldPodsUnknown && e.providerMachineIds.includes(known));
+  assert.ok(rp.pods.has(known), "still running, and named in the error for the caller to keep");
+  assert.equal((await launch(m)).outcome, "creating", "the allocation stays held");
+  // with the write working, the renamed pod is kept for the watchdog
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m2])).map((r) => r.provider_machine_id), [known]);
+});
+
+test("Codex HOLD 2 (r9, r10): cleanup writes that fail twice are tried again: the renamed pod's id is kept, and the watchdog ends it by id at the deadline", async () => {
+  const m = await machine();
+  let known = "";
+  rp.launch = async () => {
+    known = rp.pod("renamed");
+    throw new ProviderError("runpod", "spec_mismatch", "drift", null, null, " ", null, null, [known]);
+  };
+  rp.terminateFaults = ["early"]; // (an immediate terminate would return without ending it)
+  let fails = 2; // (as many as the abandon path survives: its two claim writes)
+  const db = w.db;
+  const flaky: ContainerEnv["db"] = {
+    all: (sql, params) => db.all(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    batch: (ss) => (ss[0]?.sql.includes("INSERT INTO launch_cleanup") && fails-- > 0 ? Promise.reject(new Error("write lost")) : db.batch(ss)),
+  };
+  assert.equal(await launchContainer({ ...env(), db: flaky }, req(m)), "unknown");
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM launch_cleanup WHERE machine_id = ?`, [m])).map((r) => r.provider_machine_id), [known]);
+  w.clock.t += CREATE_DEADLINE_MS;
+  rp.terminateFaults = [];
+  await runContainerWatchdog(env());
+  assert.ok(!rp.pods.has(known), "the renamed pod is ended by its kept id");
+});
+
 test("byok: a launch on the organization's key, as admitted (version 2), is created on that key and its intent pins exactly it", async () => {
   const f = await byokFixture("ok", 2);
   const m = await f.machine();
@@ -1163,6 +1502,8 @@ test("byok, end to end (sec2 H1 on #207): a start admitted on the organization's
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'TEST', ?)`, newId("creditEvent"), orgId, 200_000_000, T0),
     stmt(`UPDATE projects SET budget = budget + ? WHERE id = ?`, 200_000_000, f.projectId),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), orgId, 200_000_000, f.projectId, T0),
+    // (the offer inside the project's policy: admission checks the offer against it, #114)
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedGpuTypes: ["A40"], allowedProviders: ["runpod"] }), f.projectId),
   ]);
   await addMember(w, email, "member", { projectId: f.projectId, allocation: 100_000_000 });
   await signIn(w, email);
