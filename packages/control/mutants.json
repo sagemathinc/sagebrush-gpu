@@ -12106,5 +12106,41 @@
   "old": "  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {\n    try {\n      await env.db.batch(\n        held.map",
   "new": "  for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {\n    try {\n      await env.db.batch(\n        held.map",
   "note": "handOver gives up sooner than the abandon path"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
+  "new": "return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "note": "Codex at 2c60b1a (1): a recorded stop still falls back"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.state === \"starting\" && r.outcome === \"terminate\" && r.launch_mode === \"container\") {",
+  "new": "  if (false) {",
+  "note": "Codex at 2c60b1a (1): a stop during a refused create's end not recorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'starting')",
+  "new": "         SELECT ?, ?, ?, ?, ? WHERE ? IS NOT NULL AND ? IS NOT NULL",
+  "note": "a stop recorded after the start's machine failed"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l, valid)) ? \"abandoned\"",
+  "new": "\"create-failed\", valid)) ? \"abandoned\"",
+  "note": "Codex at 2c60b1a (2): a refused pod after a completed stop is unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"create-failed\", [created.id])) || (await goneAfterEnd(env, l, [created.id])) ? \"abandoned\"",
+  "new": "\"create-failed\", [created.id])) ? \"abandoned\"",
+  "note": "Codex at 2c60b1a (2): a created pod after a completed stop is unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (s === \"unavailable\" || s.providerMachineId !== id || s.state !== \"terminated\") return false;\n  }\n  return true;\n}",
+  "new": "    if (s === \"unavailable\") continue;\n  }\n  return true;\n}",
+  "note": "a late pod abandoned without its status read"
  }
 ]

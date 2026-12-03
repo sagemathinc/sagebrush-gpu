@@ -252,6 +252,19 @@ function saveFlag(ctx: Ctx): boolean {
  * start that never launched failed); false if it was already ending or ended (nothing written).
  */
 export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+  // (a start whose launch is already ending (its create refused, say) still records the member's stop, while
+  // its machine is starting: so the start ends there, with no fallback to another offer (launchContainer
+  // reads the stop after the launch is terminated, which fails the machine in the same batch). Once the
+  // machine has failed, the stop is too late for this start: nothing is written.)
+  if (r.state === "starting" && r.outcome === "terminate" && r.launch_mode === "container") {
+    const w = await db.run(
+      `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
+         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'starting')
+       ON CONFLICT DO NOTHING`,
+      [r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation],
+    );
+    return w.changes === 1;
+  }
   if (!LIVE.includes(r.state) || r.outcome === "terminate" || r.outcome === "terminated") return false;
   if (r.outcome === null) {
     // admitted, but no launch intent yet: it never launches (its liability is released), only while

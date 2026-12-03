@@ -669,16 +669,21 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
         await handOver(env, l.machineId, l.incarnation, valid);
         return "unknown";
       }
-      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) ? "abandoned" : "unknown";
+      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) || (await goneAfterEnd(env, l, valid)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
     const won = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (with whether a stop was recorded for it: a stop the member asked for while this refusal was ending
+    // the launch is written only while its machine is still starting, so it is seen here, after the
+    // terminated read that failed the machine, or it came too late to be this start's)
     const r = (
       await env.db
-        .all<{ outcome: string; terminate_reason: string | null }>(
-          `SELECT outcome, terminate_reason FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
+        .all<{ outcome: string; terminate_reason: string | null; stopped: number }>(
+          `SELECT outcome, terminate_reason,
+             EXISTS (SELECT 1 FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation) AS stopped
+           FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
           [l.machineId, l.incarnation],
         )
         .catch(() => [])
@@ -693,13 +698,36 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // only when this refusal ended it: a stop committed while the create was pending (its reason
     // kept) ends the start, with no fallback
     if (r?.outcome !== "terminated") return "unknown";
-    return r.terminate_reason === "create-failed" ? "next-offer" : "abandoned";
+    return r.terminate_reason === "create-failed" && r.stopped === 0 ? "next-offer" : "abandoned";
   }
   // a reply whose id isn't a provider id is malformed: what was created is unknown (the watchdog
   // finds any pod by its name at the create deadline), never a refusal that ends the launch
   if (typeof created.id !== "string" || !PROVIDER_ID.test(created.id)) return "unknown";
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
-  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) ? "abandoned" : "unknown";
+  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) || (await goneAfterEnd(env, l, [created.id])) ? "abandoned" : "unknown";
+}
+
+/**
+ * A late create's pods, for a launch already ended by someone else (a member's stop the watchdog completed
+ * while the create was pending): no claim is left to win, so the launch is abandoned only when it reads
+ * terminated and each pod's own status reads terminated (each asked to end first; ending is idempotent).
+ * Any other answer leaves it "unknown" (the ids are handed over, and the sweep ends a pod left by its name).
+ */
+async function goneAfterEnd(env: ContainerEnv, l: Pick<ContainerLaunch, "machineId" | "incarnation">, ids: readonly string[]): Promise<boolean> {
+  const r = (
+    await env.db
+      .all<{ outcome: string }>(`SELECT outcome FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [l.machineId, l.incarnation])
+      .catch(() => [])
+  )[0];
+  if (r?.outcome !== "terminated" || ids.length === 0) return false;
+  const p = await providerFor(env, l.machineId, l.incarnation, {}).catch(() => null);
+  if (!p) return false;
+  for (const id of ids) {
+    await withDeadline(() => p.terminate(id), undefined);
+    const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
+    if (s === "unavailable" || s.providerMachineId !== id || s.state !== "terminated") return false;
+  }
+  return true;
 }
 
 /** Same strings in the same order. */

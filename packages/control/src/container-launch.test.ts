@@ -29,6 +29,7 @@ import {
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
 import { admitStart } from "./start.ts";
+import { stopOne } from "./machines.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -1197,6 +1198,59 @@ test("Codex HOLD 3 (r5): a stop whose cleanup completed before the refusal retur
     w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
   assert.equal(await launchContainer(env(), req(m)), "abandoned");
   assert.equal((await launch(m)).outcome, "terminated");
+});
+
+/** A member's stop of machine `m` (incarnation 1), as the stop route asks it of a starting machine whose launch is ending. */
+const memberStop = (m: string) =>
+  stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "terminate", launch_mode: "container" } as never, w.clock.t, false, false);
+
+test("Codex at 2c60b1a (1): a stop asked while a refused create's own end is in flight is recorded and ends the start: abandoned, never next-offer", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  // (the refusal's claim (create-failed) is written; the stop comes before the launch reads terminated)
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) stopped = await memberStop(m);
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true, "the stop was recorded, while the machine was starting");
+  assert.equal((await launch(m)).terminate_reason, "create-failed");
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+  // (once the machine has failed, a stop is too late for this start: nothing written)
+  assert.equal(await memberStop(m), false);
+  const m2 = await machine();
+  assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with no stop, the refusal's own end is next-offer");
+});
+
+test("Codex at 2c60b1a (2): a stop completed before the create returned, then a reply naming a pod (created, or refused as drift): abandoned once that pod reads terminated", async () => {
+  for (const mode of ["ok", "rejected"] as const) {
+    rp.mode = mode;
+    const m = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+    assert.equal(await launchContainer(env(), req(m)), "abandoned", mode);
+    rp.duringLaunch = null;
+    assert.equal((await launch(m)).outcome, "terminated");
+    assert.ok([...rp.pods.values()].every((p) => p.machineId !== m), "the late pod was ended by its id");
+    // (a pod that can't be confirmed gone stays unknown)
+    const m2 = await machine();
+    rp.duringLaunch = () =>
+      w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m2]);
+    rp.statusFails = true;
+    assert.equal(await launchContainer(env(), req(m2)), "unknown", mode);
+    rp.statusFails = false;
+    rp.duringLaunch = null;
+  }
 });
 
 test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
