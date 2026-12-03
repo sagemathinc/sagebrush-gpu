@@ -487,7 +487,9 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
       // charge is counted to its cap below)
       const w0 = Math.min(...(running.length > 0 ? running : open).map((x) => x.m.billedThroughMs));
       const unbilled = Math.ceil((nowMs - w0) / 1000);
-      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(...open.map((x) => x.row.save_estimate_seconds)));
+      // (the final-save reserve is the running machines': a capped one's own save is already under way, its charge
+      // counted below; its estimate never widens another's window, Codex 3 on #248 at e137d5b)
+      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(0, ...(running.length > 0 ? running : open).map((x) => x.row.save_estimate_seconds)));
       let window = 0;
       for (const [name, v] of [["unbilled", unbilled], ["check", opts.checkIntervalSeconds], ["safety", opts.safetySeconds], ["reserve", reserve]] as const) {
         checkMs(name, v);
@@ -495,7 +497,9 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
       }
       let t = 0;
       for (const x of running) t = checkedAdd(t, runningBound(x.m, w0, window));
-      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, pendingCharge(asOfCap(x.m)));
+      // (a capped one: what it can still be charged in the same window, never past its cap: the smaller of the two, so a
+      // save just begun counts the window, not the whole hour to its cap; Codex 1 on #248 at e137d5b)
+      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));
       threshold = t;
       stop = unspent < threshold;
     } catch {
