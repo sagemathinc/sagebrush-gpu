@@ -326,6 +326,9 @@ export function createWorker(o: WorkerOptions = {}) {
               randomBytes: (k) => crypto.getRandomValues(new Uint8Array(k)),
               elapsedMs: () => Date.now() - began,
               alert: (line) => log(`control: alert: ${line}`),
+              // (each organization's own account too, with its key: #204)
+              orgProvider: sweepDeps.orgProvider,
+              credentialSecrets: credentialSecretsOf(config),
             });
             if (n > 0) log(`control: container sweep: ${n}`);
           } catch (e) {

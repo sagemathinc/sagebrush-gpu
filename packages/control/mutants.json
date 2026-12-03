@@ -11683,8 +11683,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");\n",
-  "new": "  if (ours === \"unavailable\") return 0;\n",
+  "old": "    st.problems.push(\"the pod list couldn't be read\");\n    st.allListed = false;\n",
+  "new": "    st.allListed = false;\n",
   "note": "an unread list passes silently"
  },
  {
@@ -11842,5 +11842,29 @@
   "old": "    const from = orgs.length === 0 ? 0 : new DataView(env.randomBytes(4).buffer).getUint32(0) % orgs.length;",
   "new": "    const from = 0;",
   "note": "BYO sweep: the org order never rotates"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st);",
+  "new": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st);\n  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");",
+  "note": "BYO sweep: an unread list of ours blocks the orgs' cleanup"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    st.problems.push(\"the pod list couldn't be read\");\n    st.allListed = false;\n",
+  "new": "    st.problems.push(\"the pod list couldn't be read\");\n",
+  "note": "BYO sweep: attempts forgotten after our list failed"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              orgProvider: sweepDeps.orgProvider,\n",
+  "new": "",
+  "note": "BYO sweep: the scheduled sweep has no org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              credentialSecrets: credentialSecretsOf(config),\n            });",
+  "new": "            });",
+  "note": "BYO sweep: the scheduled sweep has no credential store"
  }
 ]

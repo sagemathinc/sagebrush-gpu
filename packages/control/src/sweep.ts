@@ -107,8 +107,11 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   const listedAt = env.clock();
   const st: RunState = { problems: [], foreign: 0, attempted: 0, ended: 0, waiting: 0, mostAttempts: 0, kept: new Set(), live: new Set(), allListed: true, tried: null, stop: false };
   const ours = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => p.listMachines(), "unavailable");
-  if (ours === "unavailable") throw new Error("the pod list couldn't be read");
-  await sweepList(env, p, { kind: "platform" }, ours, st);
+  // (an unreadable list of ours fails the run, but only after the organizations' accounts, which don't depend on it)
+  if (ours === "unavailable") {
+    st.problems.push("the pod list couldn't be read");
+    st.allListed = false;
+  } else await sweepList(env, p, { kind: "platform" }, ours, st);
   if (env.orgProvider && env.credentialSecrets) {
     let orgs: Array<{ org_id: string }> = [];
     try {

@@ -722,3 +722,13 @@ test("BYO sweep: when the time runs out each run, the starting organization rota
   }
   assert.equal(new Set(opened).size, 3);
 });
+
+test("BYO sweep: our list unreadable still sweeps the organizations' accounts, then fails the run by name, forgetting nothing (Codex 5)", async () => {
+  const b = await byok();
+  b.org.add("orgorph", machineName("test", newId("machine"), 1));
+  rp.listFails = true;
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'unseen', 1, ?)`, [w.clock.t - 1]);
+  await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
+  assert.deepEqual(b.org.terminated, ["orgorph"]);
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'unseen'`)).length, 1);
+});

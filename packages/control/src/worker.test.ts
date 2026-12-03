@@ -589,3 +589,38 @@ test("BYO: the deployed org adapter is RunPod with exactly the organization's ke
   await a.status("podxyz");
   assert.deepEqual(seen, ["Bearer rpa_ORGKEY0123456789abcdefghijklmnop"]);
 });
+
+test("BYO: the scheduled orphan sweep lists each organization's own account with its key (Codex 1)", async () => {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 9)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 240 - i)).toString("base64");
+  const SECRETS = { CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(SECRETS.CREDENTIAL_KEKS, SECRETS.CREDENTIAL_FINGERPRINT_KEY))!;
+  const ORG = "org_0a7km2x6veews5590ctk";
+  const CRED = "crd_0a7km2x6veews5590ctk";
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: BASE_VARS.APP_ORIGIN, orgId: ORG, provider: "runpod", credentialId: CRED, version: 1 }, KEY);
+  // (no container launch is due: only the sweep runs)
+  const answer = (sql: string): unknown[] => {
+    if (/SELECT DISTINCT org_id FROM provider_credentials/.test(sql)) return [{ org_id: ORG }];
+    if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql)) return [{ id: CRED, version: 1, sealed: sealed.sealed, nonce: sealed.nonce, kek_version: sealed.kekVersion, status: "ok" }];
+    return [];
+  };
+  const d1 = {
+    prepare: (sql: string) => ({ bind: () => ({ all: async () => ({ results: answer(sql) }), run: async () => ({ meta: { changes: 0 } }) }) }),
+    batch: async () => [],
+  };
+  for (const launch of ["on", "off"]) {
+    const keysSeen: string[] = [];
+    const listed: string[] = [];
+    const orgProvider = (k: string) => {
+      keysSeen.push(k);
+      return new Proxy({}, { get: (_t, name) => (name === "then" ? undefined : async () => { listed.push(String(name)); return []; }) }) as unknown as ContainerProvider;
+    };
+    const env: Record<string, unknown> = { DB: d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: launch, SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k", ...SECRETS };
+    await withRunPod(async () => {
+      await createWorker({ now: () => 10 ** 12, log: () => {}, jobs: [], orgProvider }).scheduled({ scheduledTime: 0, cron: "" }, env as never, { waitUntil() {} }).catch(() => {});
+    });
+    assert.deepEqual(keysSeen, [KEY], `${launch}: the org's key opened for the sweep`);
+    assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
+  }
+});
