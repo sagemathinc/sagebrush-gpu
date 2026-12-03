@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
-import { SAVE_DEADLINE_BATCH, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
+import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
 import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopOne, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
@@ -23,7 +23,7 @@ const allocOf = async (memberId: string) => (await w.db.all<{ id: string }>(`SEL
 type Stage = "none" | "admitted" | "creating" | "enrolled" | "vm-enrolled" | "terminating" | "stopped";
 
 /** A machine of `memberId` at `stage`, built in the start path's order (admitted while starting, the intent with its rate, then the launch's progress). */
-async function machine(memberId: string, stage: Stage = "enrolled", o: { rate?: number; legacy?: boolean } = {}) {
+async function machine(memberId: string, stage: Stage = "enrolled", o: { rate?: number; legacy?: boolean; first?: boolean } = {}) {
   const id = newId("machine");
   const alloc = await allocOf(memberId);
   const rate = o.rate ?? 1_000_000;
@@ -36,6 +36,10 @@ async function machine(memberId: string, stage: Stage = "enrolled", o: { rate?: 
       `m:${w.projectId}:${memberId}`, id, w.projectId, alloc, memberId, provider, T0, o.legacy || vm ? null : rate, o.legacy || vm ? null : 3000,
     ),
   ]);
+  // (a completed save on record, from an earlier incarnation's heartbeat: its final save isn't its first, unless `first`)
+  if (!o.first) {
+    await w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_last_ms, dirty_bytes) VALUES (?, 0, ?, 0, 'idle', ?, 0)`, id, T0 - 2, T0 - 2)]);
+  }
   if (stage === "none" || stage === "admitted") return id;
   if (vm) {
     await w.db.batch([
@@ -104,7 +108,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   const m = r.json as unknown as Machine;
   assert.deepEqual(m, {
     id, projectId: w.projectId, memberId: a.memberId, allocationId: await allocOf(a.memberId), gpuType: "L4", gpuCount: 1, provider: "runpod", dataCenter: "EU-SE-1",
-    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, startFailure: null,
+    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startFailure: null,
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,
@@ -898,13 +902,50 @@ test("the deadline job takes machines already due, soonest first: one due behind
   assert.equal(await stateOf(long[0]!), "saving");
 });
 
-test("the deadline job caps a long save estimate at an hour", async () => {
+test("the deadline job caps a long save estimate at an hour (ended by the last run before it)", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 7200 WHERE id = ?`, id)]);
   await stop(a.cookie, id);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS), 1);
+});
+
+test("view: a first save held after its deadline shows until when its pod is kept; once it has ended, null (finalSaveIncomplete says the rest)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled", { first: true });
+  const until = T0 + 600_000 + 86_400_000;
+  await w.db.batch([
+    stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, id),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0),
+    stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, id, T0 + 600_000, until),
+  ]);
+  const view = async () => (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as Record<string, unknown>;
+  assert.equal((await view()).saveHeldUntil, new Date(until).toISOString());
+  await w.db.batch(endSavingStmts(id, 1, T0 + 700_000));
+  assert.equal((await view()).saveHeldUntil, null);
+});
+
+test("view: a held first save whose retry completed within its hold is complete, though its stop-after-save failed; one completed only after the hold's end isn't (Codex 3 on #222 at 653ad5b)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const since = T0 + 600_000;
+  const until = since + 3_600_000;
+  const cases: Array<[string, number | null, boolean]> = [["retried within", since + 60_000, false], ["retried after", until, true], ["never retried", null, true]];
+  for (const [why, doneMs, incomplete] of cases) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await w.db.batch([
+      stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, id),
+      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0),
+      // (the agent reported the first save failed: closed failed, and held)
+      stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, error) VALUES (?, ?, 1, 'stop-after-save', ?, ?, 'failed', 'network')`, newId("command"), id, T0, since),
+      stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, id, since, until),
+      ...(doneMs === null ? [] : [stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, since + 1000, doneMs, newId("snapshot"))]),
+      ...endSavingStmts(id, 1, doneMs ?? until),
+    ]);
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, until + 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
+    const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+    assert.deepEqual([v.state, v.finalSaveIncomplete], ["stopped", incomplete], why);
+  }
 });
 
 test("Codex at f590d0a (2, 3): a start whose launch is already ending (its create refused) is in stop-all and its stop recorded once; a retried stop answers 200, no second record", async () => {

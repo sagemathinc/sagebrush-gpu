@@ -294,3 +294,11 @@ class Control:
 
     def save_status(self, request):
         return self.post("/v1/agent/save-status", request)
+
+    def pairing(self, incarnation, code=None, host_fingerprint=None, expires_at=None, paired=False):
+        """POST /v1/agent/pairing (@sbgpu/api AgentPairingRequest): the host's pairing code while it waits for the
+        member's approval, or that the host is paired.  The caller has checked the code and fingerprint."""
+        if paired:
+            return self.post("/v1/agent/pairing", {"incarnation": incarnation, "paired": True})
+        return self.post("/v1/agent/pairing", {"incarnation": incarnation, "code": code,
+                                                "hostFingerprint": host_fingerprint, "expiresAt": expires_at})

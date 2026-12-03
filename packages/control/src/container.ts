@@ -824,14 +824,32 @@ export const CONTAINER_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
  * first running), which is exactly `next_ms <= now`. A creating launch whose id was never
  * recorded (a lost reply, a crash) first gets it from the provider's list by its name, with the
  * same id batch and its pinned rate, so its accrual opens as it would have; two pods with the
- * name are both ended. At most WATCHDOG_BATCH a run, none claimed past the budget. Returns how
- * many it attempted.
+ * name are both ended. WATCHDOG_BATCH new ones at a time, a batch after another while one comes back
+ * full, until none are due or the budget is spent (none claimed past it), each launch at most once a run:
+ * a burst of ends due at once (a full batch of saves at their stop's hour) all go in the run that
+ * marked them, never the next minute's. Returns how many it attempted.
  */
 export async function runContainerWatchdog(env: ContainerEnv): Promise<number> {
-  const rows = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), WATCHDOG_BATCH]);
+  let attempted = 0;
+  const seen = new Set<string>();
+  for (;;) {
+    // (past those already taken this run that are still due: a batch more; each claim checks the budget)
+    const limit = seen.size + WATCHDOG_BATCH;
+    const batch = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), limit]);
+    const rows = batch.filter((r) => !seen.has(`${r.machine_id}/${r.incarnation}`));
+    if (rows.length === 0) break;
+    attempted += await watchdogRows(env, rows, seen);
+    if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+  }
+  return attempted;
+}
+
+/** One batch of the container watchdog's rows, each marked seen: how many it attempted. */
+async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow & { reason: string }>, seen: Set<string>): Promise<number> {
   let attempted = 0;
   for (const row of rows) {
     if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+    seen.add(`${row.machine_id}/${row.incarnation}`);
     let r: ContainerRow = row;
     let reason = row.reason;
     if (r.outcome === "creating" && r.provider_machine_id === null) {
