@@ -12436,5 +12436,35 @@
   "old": "paths: storageLayout(r.prefix) })",
   "new": "paths: { prefixPaths: [r.prefix], objectPaths: [] } })",
   "note": "the whole machine prefix, not rustic's layout (G3b)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "op = 'save' AND done_ms IS NULL AND created_ms <= ?",
+  "new": "op = 'save' AND done_ms IS NULL AND created_ms <= ? AND 0",
+  "note": "a hold leaves the pre-stop save open"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "new": "AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)",
+  "note": "pre-stop saves closed with no hold written"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "        continue;\n      }\n      // (not held.",
+  "new": "        continue;\n      }\n      continue;\n      // (not held.",
+  "note": "a first save no longer first waits a tick"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}",
+  "new": "${STORAGE_FINAL_TTL_MAX_MS + 2 * SAVE_DEADLINE_TICK_MS}",
+  "note": "billed two ticks past the hour"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation)), ?)))",
+  "new": "), ?)))",
+  "note": "a hold's billing cut at the hour"
  }
 ]

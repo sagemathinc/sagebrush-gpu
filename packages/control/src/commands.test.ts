@@ -544,6 +544,60 @@ test("a save asked for BEFORE the stop whose success arrives during a first-save
 
 
 
+test("a hold closes any save asked for before it (failed, deadline): a Save now, the stop and the failed final save in one millisecond, then that save's success, keep the pod for a retry; a named Save now during the hold queues the retry, which is the final save (Codex 1 and 2 on #248 at 7dd91d1)", async () => {
+  for (const via of ["report", "deadline"] as const) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const at = via === "report" ? T0 : BASE;
+    w.clock.t = T0;
+    await queueSave(w.db, m.id, 1, T0, null);
+    const early = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save'`, [m.id]))[0]!.id;
+    const stop = await saving(m, T0);
+    w.clock.t = at;
+    if (via === "report") assert.equal((await status(m.token, stop, { state: "failed", error: "network" })).status, 200);
+    else assert.equal(await runSaveDeadlines(w.db, at), 1);
+    assert.equal((await holdOf(m.id)).length, 1, `${via}: held`);
+    assert.deepEqual([(await row(early)).outcome, (await row(early)).error], ["failed", "deadline"], `${via}: the save asked before the stop is closed by the hold`);
+    // (its success arrives after: a replay on a closed command, nothing changes)
+    w.clock.t = at + 1;
+    assert.equal((await status(m.token, early, { snapshotId: newId("snapshot") })).status, 200);
+    assert.deepEqual([(await row(stop)).outcome, (await launch(m.id)).state], [via === "report" ? "failed" : null, "saving"], `${via}: the pod is kept for a retry`);
+    const view = async () => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.n;
+    // (a named Save now during the hold: queued, not answered as a repeat of the early one)
+    await queueSave(w.db, m.id, 1, at + 2, "retry");
+    assert.equal(await view(), 1, `${via}: the retry is queued`);
+    const retry = (await w.db.all<{ id: string; name: string }>(`SELECT id, name FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!;
+    assert.equal(retry.name, "retry");
+    const snap = newId("snapshot");
+    w.clock.t = at + 3;
+    assert.equal((await status(m.token, retry.id, { snapshotId: snap })).status, 200);
+    assert.equal((await launch(m.id)).state, "stopping", `${via}: the retry is the final save`);
+    if (via === "deadline") assert.deepEqual([(await row(stop)).outcome, (await row(stop)).snapshot_id], ["done", snap]);
+  }
+});
+
+test("a first save whose older save completes while the deadline job runs (between its read and the hold) is cut in that same run, not a tick later (Codex 4 on #248 at 7dd91d1)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  let raced = false;
+  const racing: Db = {
+    ...w.db,
+    all: async (sql: string, p?: unknown[]) => {
+      const r = await w.db.all(sql, p as never);
+      if (!raced && sql.includes("ORDER BY")) {
+        raced = true;
+        await w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, BASE - 1, newId("snapshot"))]);
+      }
+      return r;
+    },
+  } as Db;
+  assert.equal(await runSaveDeadlines(racing, BASE), 1);
+  assert.ok(raced);
+  assert.deepEqual(await holdOf(m.id), [], "not held: no longer a first save");
+  assert.deepEqual([(await row(stop)).outcome, (await row(stop)).error, (await launch(m.id)).state], ["failed", "deadline", "stopping"]);
+});
+
 test("a 3 GiB first save at 14 MB/s completes: heartbeats every 30 s move it, the deadline job never ends or holds it, and its done ends the machine normally (SEC's row)", async () => {
   const m = await machine({ first: true });
   const id = await saving(m);
@@ -682,6 +736,8 @@ test("the deadline job's writes re-read that the machine is still due: progress 
   for (const first of [false, true]) {
     const m = await machine({ first });
     await fund(m, 100_000_000);
+    // (a save asked for before the stop, still open: only a hold written closes it)
+    const early = await command(m.id, "save", T0 - 10_000);
     const id = await saving(m);
     let raced = false;
     // (the job's due read, then a heartbeat's progress commits before its writes)
@@ -698,7 +754,7 @@ test("the deadline job's writes re-read that the machine is still due: progress 
     } as Db;
     assert.equal(await runSaveDeadlines(racing, BASE), 0, `first: ${first}`);
     assert.ok(raced);
-    assert.deepEqual([(await row(id)).outcome, (await launch(m.id)).state, await holdOf(m.id)], [null, "saving", []], `first: ${first}`);
+    assert.deepEqual([(await row(id)).outcome, (await launch(m.id)).state, await holdOf(m.id), (await row(early)).outcome], [null, "saving", [], null], `first: ${first}`);
     // (and once it stops moving, the job ends or holds it as before)
     assert.equal(await runSaveDeadlines(w.db, BASE - 1 + 60_000), 1);
   }

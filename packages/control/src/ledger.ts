@@ -14,6 +14,7 @@
 
 import {
   LEDGER_MINUTE_SECONDS,
+  STORAGE_FINAL_TTL_MAX_MS,
   checkedAdd,
   checkedMul,
   entrySplit,
@@ -291,9 +292,24 @@ export function openAccrual(
   ];
 }
 
-/** Close the open interval of a placement, when the provider confirms the stop. */
+/** The final-save deadline job's period: it runs every minute (the Worker's cron). */
+export const SAVE_DEADLINE_TICK_MS = 60_000;
+
+/**
+ * Close the open interval of a placement, when the provider confirms the stop: at that time, but never billed past
+ * its stop's hour plus one tick (the amended condition 2, Dec 3: a final save in flight at the hour runs at most one
+ * tick over), however long the cut and the pod's end then take (a backlog of due machines, the provider's latency).
+ * A first save's hold is its own regime (billed to its end, bounded by firstSaveHold), so held, the time stands.
+ */
 export function closeAccrual(machineId: string, incarnation: number, endMs: number): Stmt[] {
-  return [stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND incarnation = ? AND end_ms IS NULL`, endMs, machineId, incarnation)];
+  return [
+    stmt(
+      `UPDATE machine_accruals SET end_ms = MAX(start_ms, MIN(?, COALESCE((SELECT s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS} FROM machine_stops s
+         WHERE s.machine_id = ? AND s.incarnation = ? AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation)), ?)))
+       WHERE machine_id = ? AND incarnation = ? AND end_ms IS NULL`,
+      endMs, machineId, incarnation, endMs, machineId, incarnation,
+    ),
+  ];
 }
 
 /** The writes for one machine's plan: its entries and the guarded billed-through move. */
