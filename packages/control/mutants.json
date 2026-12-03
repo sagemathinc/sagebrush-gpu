@@ -11536,8 +11536,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"first\" && s.advisories && s.advisories.length > 0) {",
-  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) && s.advisories && s.advisories.length > 0) {",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) === \"first\" && s.advisories && s.advisories.length > 0) {",
+  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) && s.advisories && s.advisories.length > 0) {",
   "note": "advisories said at every read, not once"
  },
  {
@@ -12757,19 +12757,19 @@
  },
  {
   "file": "src/container.ts",
-  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
-  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
   "note": "another pod's ssh endpoint recorded (sec2 N1)"
  },
  {
   "file": "src/container.ts",
-  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
-  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?\n           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
   "note": "the ssh endpoint recorded after the launch moved on (sec2 N1)"
  },
  {
   "file": "src/container.ts",
-  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
   "new": "           AND (ssh_at_ms IS NULL OR ? IS NOT NULL)`,",
   "note": "an older ssh reading replaces a newer one (Codex at 222fa75)"
  },
@@ -12784,5 +12784,11 @@
   "old": "sshEndpoint: r.state === \"running\" && r.enrolled === 1",
   "new": "sshEndpoint: r.enrolled === 1",
   "note": "the ssh line shown while saving (Codex at 222fa75)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
+  "new": "           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "note": "a same-millisecond later ssh reading is dropped (Codex final)"
  }
 ]

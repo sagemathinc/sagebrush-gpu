@@ -6018,5 +6018,17 @@
   "old": "  if (ipLike || labels.every((l) => /^[0-9]+$/.test(l))) {",
   "new": "  if (labels.every((l) => /^[0-9]+$/.test(l))) {",
   "note": "hex or short-numeric IPv4 spellings pass as names (Codex at 222fa75)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "|| labels.every((l) => /^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "|| labels.some((l) => /^0x[0-9a-f]*$/i.test(l));",
+  "note": "a DNS name with a hex-looking label refused (Codex final)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "/^(0x[0-9a-f]*|[0-9]+)$/.test(l));",
+  "note": "upper-case hex IPv4 parts pass (tests4)"
  }
 ]

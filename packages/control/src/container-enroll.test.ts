@@ -689,6 +689,9 @@ test("Codex at 222fa75: an older reading committing after a newer one keeps the 
   await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 2000, { host: "203.0.113.7", port: 40023 });
   await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 1000, { host: "203.0.113.7", port: 40022 });
   assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40023 });
+  // (two readings in one millisecond: the later commit wins (Codex final round))
+  await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 2000, { host: "203.0.113.7", port: 40024 });
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40024 });
   // a failed endpoint write: first running is still recorded, the enrollment window opened, the advisory said
   w.clock.t = T0;
   const n = await launched();

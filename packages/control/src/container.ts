@@ -259,14 +259,15 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
 export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number, ssh: SshEndpoint | null = null): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
   // where the pod's sshd is published, when the provider reports it: both parts in one statement, the latest
-  // reading kept (by its own control time: an older one committing later changes nothing) (a mapping can be assigned after the first running read, when the window below is already
+  // reading kept (by its own control time: an older one committing later changes nothing; of two in one
+  // millisecond, the later commit) (a mapping can be assigned after the first running read, when the window below is already
   // open and its batch changes nothing), never cleared by a read without one; a failed write only loses the line
   if (ssh !== null) {
     await db
       .run(
         `UPDATE launches SET ssh_host = ?, ssh_port = ?, ssh_at_ms = ?
          WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
-           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,
+           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,
         [ssh.host, ssh.port, atMs, machineId, incarnation, providerMachineId, atMs],
       )
       .catch(() => undefined);

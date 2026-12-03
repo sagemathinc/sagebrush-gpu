@@ -215,9 +215,11 @@ function sshHostOk(host: string): boolean {
     }
   }
   const labels = host.split(".");
-  // (a name that a resolver could read as an IPv4 literal in another spelling (a hex part like "0xcb", or a numeric
-  // last part, as in "203.7" or "a.1") must be the strict dotted-decimal quad: inet_aton reads those as addresses)
-  const ipLike = /^[0-9]+$/.test(labels.at(-1) ?? "") || labels.some((l) => /^0x[0-9a-f]*$/i.test(l));
+  // (a name a resolver could read as an IPv4 literal in another spelling must be the strict dotted-decimal quad:
+  // every part numeric or hex, like "0xcb.0.113.7" (inet_aton reads those as addresses), or a numeric last part, as in
+  // "203.7" or "a.1" (no DNS name ends in one). A real name with a hex-looking label, like "0xface.ssh.example", stays
+  // a name.)
+  const ipLike = /^[0-9]+$/.test(labels.at(-1) ?? "") || labels.every((l) => /^(0x[0-9a-f]*|[0-9]+)$/i.test(l));
   if (ipLike || labels.every((l) => /^[0-9]+$/.test(l))) {
     // (no leading zeros: ssh's resolver may read "010" as octal)
     return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);
