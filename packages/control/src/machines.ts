@@ -286,6 +286,19 @@ function saveFlag(ctx: Ctx): boolean {
  * start that never launched failed); false if it was already ending or ended (nothing written).
  */
 export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+  // (a start whose launch is already ending (its create refused, say) still records the member's stop, while
+  // its machine is starting: so the start ends there, with no fallback to another offer (launchContainer
+  // reads the stop after the launch is terminated, which fails the machine in the same batch). Once the
+  // machine has failed, the stop is too late for this start: nothing is written.)
+  if (r.state === "starting" && r.outcome === "terminate" && r.launch_mode === "container") {
+    const w = await db.run(
+      `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
+         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'starting')
+           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,
+      [r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation],
+    );
+    return w.changes === 1;
+  }
   if (!LIVE.includes(r.state) || r.outcome === "terminate" || r.outcome === "terminated") return false;
   if (r.outcome === null) {
     // admitted, but no launch intent yet: it never launches (its liability is released), only while
@@ -349,13 +362,25 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
         nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
-      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
       stopMachineStmt(r.id, r.incarnation),
-      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs),
+      // The stop's record, in the same batch as its mark, as one decision: written when this batch marked the launch
+      // (member-stop), or when the launch is already ending while its machine still starts (a refused create's own
+      // end began after the stop's read: Codex at f5d38b4), so a fallback to another offer reads it; never twice.
+      stmt(
+        `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
+         SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)
+           AND EXISTS (SELECT 1 FROM launches l JOIN machines m ON m.id = l.machine_id AND m.incarnation = l.incarnation
+                       WHERE l.machine_id = ? AND l.incarnation = ? AND l.mode = 'container' AND l.outcome = 'terminate'
+                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,
+        r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,
+      ),
+      stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
     ]);
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    // (re-read: a machine that moved on is stopped as it now is; a start whose launch began ending meanwhile had
+    // its stop recorded by the batch above)
     const now = await stopRowOf(db, r.id);
     return now !== null && now.incarnation === r.incarnation && now.state !== r.state
       ? stopOne(db, now, nowMs, byStaff, skipSave)
@@ -431,7 +456,8 @@ export const MACHINE_HANDLERS: Handlers = {
     // is past starting, are left out, and so is one already saving before its stop unless this skips the save)
     const rows = await db.all<StopRow>(
       `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')))
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))
+              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL))
          AND (m.state <> 'saving' OR ? = 1) ORDER BY m.id LIMIT ?`,
       [projectId, skip ? 1 : 0, STOP_ALL_BATCH],
     );

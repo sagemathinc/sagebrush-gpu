@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopReasonOf } from "./machines.ts";
+import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopOne, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -977,4 +977,39 @@ test("view: the start stage (G13r): provisioning, then booting, before enroll; a
     assert.deepEqual([v.state, v.startStage, v.restorePercent, v.terminalAvailable, v.jupyterAvailable], ["running", stage, pct, ready, ready], `${state} ${done}/${total}`);
     assert.deepEqual(v.save.progress, done === null ? null : { bytesDone: done, bytesTotal: total }, `the progress, its total unknown or not: ${done}/${total}`);
   }
+});
+
+test("Codex at f590d0a (2, 3): a start whose launch is already ending (its create refused) is in stop-all and its stop recorded once; a retried stop answers 200, no second record", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const ending = async () => {
+    const id = await machine(a.memberId, "creating");
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'create-failed', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, T0, id)]);
+    return id;
+  };
+  const all = await ending();
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual((r.json as { stopping: string[] }).stopping, [all]);
+  assert.equal((await stops(all)).length, 1);
+  // (and a second stop-all leaves it out: its stop is recorded)
+  assert.deepEqual(((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} })).json as { stopping: string[] }).stopping, []);
+  const one = await ending();
+  for (let i = 0; i < 2; i++) assert.equal((await stop(a.cookie, one)).res.status, 200, `stop ${i + 1}`);
+  assert.equal((await stops(one)).length, 1);
+});
+
+test("Codex at f5d38b4 (1): a stop that read creating, whose mark loses to a refused create's claim, records the stop in its own batch; a running machine ending for another reason records none", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "creating");
+  const stale = (await w.db.all<Record<string, unknown>>(`SELECT m.id, m.incarnation, m.state, l.outcome, l.mode AS launch_mode FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  // (the refusal's claim commits after the stop's read)
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'create-failed', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, T0, id)]);
+  assert.equal(await stopOne(w.db, stale as never, T0 + 1, false, false), true);
+  assert.equal((await stops(id)).length, 1);
+  // (a running machine whose launch is ending for another reason (its heartbeat lost): the stop records nothing)
+  const run = await machine(a.memberId, "terminating");
+  const st = (await w.db.all<Record<string, unknown>>(`SELECT m.id, m.incarnation, m.state, 'enrolled' AS outcome, l.mode AS launch_mode FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [run]))[0]!;
+  assert.equal(await stopOne(w.db, st as never, T0 + 1, false, false), false);
+  assert.equal((await stops(run)).length, 0);
 });

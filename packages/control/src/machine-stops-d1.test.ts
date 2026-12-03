@@ -11,6 +11,7 @@ import { d1Db, stmt, type D1Like, type Db } from "./db.ts";
 import { admitStart } from "./start.ts";
 import { T0, addMember, call, signIn, world, type World } from "./testing/world.ts";
 
+const ALLOW = JSON.stringify({ allowedGpuTypes: ["L4"], allowedProviders: ["runpod"] });
 let mf: StartedWorker;
 let db: Db;
 let w: World;
@@ -25,7 +26,8 @@ before(async () => {
   const budget = 1_000_000_000;
   await db.batch([
     stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Org', 'resold', 3000, ?, ?)`, w.orgId, T0, budget),
-    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Proj', ?, ?, ?, ?)`, w.projectId, w.orgId, T0, T0 + 86_400_000, budget, T0),
+    // (a policy that allows the offers these tests start: an empty list allows nothing)
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms, policy_json) VALUES (?, ?, 'Proj', ?, ?, ?, ?, ?)`, w.projectId, w.orgId, T0, T0 + 86_400_000, budget, T0, ALLOW),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'seed', ?)`, newId("creditEvent"), w.orgId, budget, T0),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), w.orgId, budget, w.projectId, T0),
   ]);
