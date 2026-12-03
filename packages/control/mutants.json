@@ -3752,12 +3752,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "i.credentialKind, i.machineId, i.createdMs + CREATE_DEADLINE_MS, i.createdMs,",
-  "new": "i.credentialKind, i.machineId, i.createdMs + CREATE_DEADLINE_MS + 1, i.createdMs,",
-  "note": "the create deadline a millisecond late"
- },
- {
-  "file": "src/container.ts",
   "old": "SELECT 0 WHERE changes() <> 1`",
   "new": "SELECT 0 WHERE changes() < 0`",
   "note": "every changes() guard disabled"
@@ -5331,8 +5325,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "`UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`",
-  "new": "`UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`",
+  "old": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },",
+  "new": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`, params: [r.machine_id, r.incarnation] },",
   "note": "a starting machine stopped once the pod is gone"
  },
  {
@@ -5511,27 +5505,9 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
-  "new": "  if (r.outcome === \"terminate\") return \"launch-terminated\";\n  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
-  "note": "a pod the watchdog is ending taken as an orphan"
- },
- {
-  "file": "src/sweep.ts",
   "old": "  if (r.outcome === \"terminated\") return \"launch-terminated\";\n",
   "new": "  if (r.outcome === \"terminated\") return null;\n",
   "note": "a terminated launch's pod kept"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
-  "new": "r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
-  "note": "a launch with no id yet loses its pod"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
-  "new": "r.provider_machine_id !== null) return \"not-the-launch-pod\";",
-  "note": "a live launch's own pod ended"
  },
  {
   "file": "src/sweep.ts",
@@ -5552,36 +5528,6 @@
   "note": "a listed pod already gone ended again"
  },
  {
-  "file": "src/sweep.ts",
-  "old": "  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");\n",
-  "new": "  if (ours === \"unavailable\") return 0;\n",
-  "note": "an unread list passes silently"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "    } catch {\n      st.problems.push(`${s.providerMachineId}: its launch couldn't be read`);\n      continue;\n    }\n",
-  "new": "    } catch {\n      why = \"no-launch\";\n    }\n",
-  "note": "a pod whose launch can't be read is ended"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
-  "new": "    if (st.attempted > SWEEP_END_BATCH) {\n",
-  "note": "one more than the batch ended"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "      st.problems.push(`${s.providerMachineId}${where}: its termination wasn't taken`);\n",
-  "new": "",
-  "note": "a termination not taken passes silently"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "  if (st.problems.length > 0) throw new Error(st.problems.join(\"; \"));\n  return st.ended;\n",
-  "new": "  return st.ended;\n",
-  "note": "the sweep's problems not reported"
- },
- {
   "file": "src/worker.ts",
   "old": "          return \"deps\" in c ? c.deps : null;\n        })();\n        if (sweepDeps !== null) {",
   "new": "          return \"deps\" in c ? null : null;\n        })();\n        if (sweepDeps !== null) {",
@@ -5598,18 +5544,6 @@
   "old": "            const n = await runContainerSweep({\n              db,\n              installation: config.installation,",
   "new": "            const n = await runContainerSweep({\n              db,\n              installation: null,",
   "note": "the sweep without the installation"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
-  "new": "    if (st.ended >= SWEEP_END_BATCH) {\n",
-  "note": "the cap counts confirmed terminations only"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "      continue;\n    }\n    st.attempted++;\n",
-  "new": "      continue;\n    }\n",
-  "note": "attempts never counted"
  },
  {
   "file": "src/sweep.ts",
@@ -6244,8 +6178,8 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    const store = await requireStore(ctx);\n    const binding",
-  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    const binding",
+  "old": "    const store = await requireStore(ctx);\n    // (a replacement never",
+  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    // (a replacement never",
   "note": "put store failure silent"
  },
  {
@@ -6292,25 +6226,25 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the org scope"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the provider scope"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the id"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "new": "           WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL`,\n          sealed.sealed,",
   "note": "replace without the version"
  },
@@ -6328,8 +6262,8 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(\"busy\");\n    const v =",
-  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(\"busy\");\n    const v =",
+  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
   "note": "put guard after the swap"
  },
  {
@@ -6523,12 +6457,6 @@
   "old": "  if (payer === \"team\" && ctx.team_id === null) return refuse(\"noTeam\");\n",
   "new": "",
   "note": "team payer without a team"
- },
- {
-  "file": "src/start.ts",
-  "old": "  if (ctx.billing_mode !== \"resold\") return refuse(\"byokNotYetAvailable\");\n",
-  "new": "",
-  "note": "byok admitted"
  },
  {
   "file": "src/start.ts",
@@ -8345,27 +8273,9 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (st.waiting > 0) env.alert(",
-  "new": "  if (false) env.alert(",
-  "note": "back-off: waiting orphans not reported"
- },
- {
-  "file": "src/sweep.ts",
   "old": "  for (const id of gone) {\n    await env.db.run(",
   "new": "  for (const id of [] as string[]) {\n    await env.db.run(",
   "note": "back-off: rows of machines no longer orphans kept"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
-  "new": "filter(() => true);",
-  "note": "back-off: a still-orphan machine's attempts forgotten"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "      st.kept.add(s.providerMachineId);\n",
-  "new": "",
-  "note": "back-off: every orphan forgotten each run"
  },
  {
   "file": "src/sweep.ts",
@@ -8384,30 +8294,6 @@
   "old": "| 0030_sweep_attempts.sql |",
   "new": "| 0030 |",
   "note": "0030 left off the PROD checklist"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "    if (s.parsedName !== null && s.state !== \"terminated\" && s.parsedName.installation === env.installation) st.live.add(s.providerMachineId);\n",
-  "new": "",
-  "note": "#136 H1: rows pruned for orphans the run didn't reach or couldn't read"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
-  "new": "filter((id) => st.allListed && !st.live.has(id));",
-  "note": "#136: a row of a machine its launch now keeps never forgotten"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "      st.mostAttempts = Math.max(st.mostAttempts, before.attempts);\n",
-  "new": "",
-  "note": "N2: the waiting line's most attempts never counted"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "${st.mostAttempts >= 1 && backoffMs(st.mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
-  "new": "",
-  "note": "N2: an orphan at the cap not said"
  },
  {
   "file": "src/members.ts",
@@ -8628,12 +8514,6 @@
   "old": "last_ms + min(?, ? * (1 << min(attempts - 1, 30)))",
   "new": "last_ms + min(?, ? * 1)",
   "note": "Y05 F1: the claim's back-off not doubling"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "      st.mostAttempts = Math.max(st.mostAttempts, (before?.attempts ?? 0) + 1);\n",
-  "new": "",
-  "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
  },
  {
   "file": "src/sweep.ts",
@@ -9342,48 +9222,6 @@
   "old": "WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'",
   "new": "WHERE ? IS NOT NULL AND m.user_id = ? AND m.status = 'active'",
   "note": "another project's row answers"
- },
- {
-  "file": "src/start.ts",
-  "old": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
-  "new": "ctx.margin_bps_override, ctx.org_margin_bps,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
-  "note": "the guard after the machine dropped"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the project's start"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the project's end"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the policy"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the reserve"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the margin override"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = 'resold')\n           AND ${CAPS_HOLD}`,",
-  "note": "the write doesn't re-check the org's margin"
  },
  {
   "file": "src/start.ts",
@@ -11485,8 +11323,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"runpod\", env.clock(), { anyStatus: !o.forCreate });",
-  "new": "\"runpod\", env.clock(), { anyStatus: false });",
+  "old": "\"runpod\", env.clock(), {\n    anyStatus: !o.forCreate,",
+  "new": "\"runpod\", env.clock(), {\n    anyStatus: false,",
   "note": "BYO: a paused key cuts off the pods it made"
  },
  {
@@ -11515,8 +11353,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"runpod\", env.clock(), { anyStatus: !o.forCreate });",
-  "new": "\"runpod\", env.clock(), { anyStatus: true });",
+  "old": "\"runpod\", env.clock(), {\n    anyStatus: !o.forCreate,",
+  "new": "\"runpod\", env.clock(), {\n    anyStatus: true,",
   "note": "BYO B1: a paused key creates a new pod"
  },
  {
@@ -11557,8 +11395,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  return { missing: opened.reason === \"no-credential\" ? \"gone\" : \"unavailable\" };",
-  "new": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "old": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  if (opened.reason === \"mismatch\")",
+  "new": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  if (env.provider) return { provider: env.provider };\n  if (opened.reason === \"mismatch\")",
   "note": "T4: unopenable org key falls back to ours"
  },
  {
@@ -11608,6 +11446,330 @@
   "old": "  return { env: config.appOrigin, CREDENTIAL_KEKS",
   "new": "  return { env: \"https://other.example\", CREDENTIAL_KEKS",
   "note": "T4: wrong seal environment"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,",
+  "new": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS + 1, i.createdMs,",
+  "note": "the create deadline a millisecond late"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
+  "new": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
+  "note": "the guard after the machine dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the project's start"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the project's end"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the reserve"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the margin override"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the org's margin"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if (!k) return refuse(\"credentialUnusable\");",
+  "new": "    if (!k) return refuse(\"busy\");",
+  "note": "a byok start with no key: not credentialUnusable"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "SELECT id, version FROM provider_credentials WHERE org_id = ? AND provider = ? AND status = 'ok'",
+  "new": "SELECT id, version FROM provider_credentials WHERE org_id = ? AND provider = ?",
+  "note": "a byok start on an unchecked or refused key"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "SELECT id, version FROM provider_credentials WHERE org_id = ? AND provider = ? AND status = 'ok'`, [ctx.org_id, o.provider]",
+  "new": "SELECT id, version FROM provider_credentials WHERE org_id = ? AND status = 'ok'`, [ctx.org_id]",
+  "note": "a byok start on another provider's key"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c\n               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok')))",
+  "new": "             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c\n               WHERE c.id = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok' AND ? IS NOT NULL)))",
+  "note": "the write doesn't re-check the key's version"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c\n               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok')))",
+  "new": "             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c\n               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ?)))",
+  "note": "the write doesn't re-check the key's status"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if (key && (await db.all(",
+  "new": "    if (false && key && (await db.all(",
+  "note": "a key changed mid-admission answers busy, not credentialUnusable"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    ...(key ? { credentialKind: \"org\" as const, accountKind: \"org\" as const, credential: key } : { credentialKind: \"ours\" as const, accountKind: \"platform\" as const }),",
+  "new": "    credentialKind: \"ours\" as const, accountKind: \"platform\" as const,",
+  "note": "a byok start admitted on ours"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []),",
+  "new": "        i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, 1] : []),",
+  "note": "the intent pins version 1 whatever was admitted"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "AND c.version = NEW.credential_version AND c.status = 'ok')",
+  "new": "AND c.status = 'ok')",
+  "note": "a launch pinned at a version its key doesn't have"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "AND c.provider = NEW.provider AND",
+  "new": "AND",
+  "note": "a launch pinned to another provider's key"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "WHERE c.id = NEW.credential_id AND c.org_id IS NEW.account_org_id AND",
+  "new": "WHERE c.id = NEW.credential_id AND",
+  "note": "a launch pinned to another organization's key"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "AND c.version = NEW.credential_version AND c.status = 'ok')",
+  "new": "AND c.version = NEW.credential_version)",
+  "note": "a launch pinned to an unchecked or refused key"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "WHEN (NEW.credential_kind IS 'org') <> (NEW.credential_id IS NOT NULL) OR (NEW.credential_id IS NULL) <> (NEW.credential_version IS NULL)",
+  "new": "WHEN (NEW.credential_id IS NULL) <> (NEW.credential_version IS NULL)",
+  "note": "an organization's launch with no key named"
+ },
+ {
+  "file": "migrations/0042_launch_credential.sql",
+  "old": "WHEN NEW.credential_id IS NOT OLD.credential_id OR NEW.credential_version IS NOT OLD.credential_version",
+  "new": "WHEN NEW.credential_id IS NOT OLD.credential_id",
+  "note": "a launch's key version changed after the intent"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "    if (e0 && (await pinnedLive(deps.db, e0, orgId, provider))) throw credentialRefusal(\"machinesRunning\");",
+  "new": "",
+  "note": "a replacement with live launches asks the provider and spends the quota first"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,",
+  "new": "WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND ? IS NOT NULL`,",
+  "note": "a launch pinned meanwhile doesn't stop the swap"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome NOT IN ('terminate', 'terminated')`;",
+  "note": "a launch still ending doesn't hold its key"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ?`;",
+  "note": "an ended launch holds its key forever"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");",
+  "new": "throw credentialRefusal(\"busy\");",
+  "note": "a swap lost to a pinned launch answers busy"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...(l.credential ? { credential: l.credential } : {}),\n",
+  "new": "",
+  "note": "the launch doesn't hand the admitted key to its intent"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    pinned: { id: l.credential_id, version: l.credential_version },\n",
+  "new": "",
+  "note": "a launch's calls open whatever key is on file now"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (!r || (o.pinned && r.id !== o.pinned.id)) return { ok: false, reason: \"no-credential\" };",
+  "new": "  if (!r) return { ok: false, reason: \"no-credential\" };",
+  "note": "another key on file opened for a launch pinned to a removed one"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"mismatch\" };",
+  "new": "",
+  "note": "the pinned key opened at another version"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"mismatch\" };",
+  "new": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"no-credential\" };",
+  "note": "a version mismatch read as gone (a running pod left unwatched)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (opened.reason === \"mismatch\") {\n    env.alert?.(",
+  "new": "  if (opened.reason === \"mismatch\") {\n    void (",
+  "note": "a version mismatch raises no alert"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND l.outcome <> 'terminated'`;",
+  "note": "machinesRunning answered for another organization's or a stale key"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND ? IS NOT NULL AND l.outcome <> 'terminated'`;",
+  "note": "machinesRunning answered for a stale version"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
+  "new": "",
+  "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "  if (r.outcome === \"terminate\") return \"launch-terminated\";\n  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "note": "a pod the watchdog is ending taken as an orphan"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "note": "a launch with no id yet loses its pod"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "r.provider_machine_id !== null) return \"not-the-launch-pod\";",
+  "note": "a live launch's own pod ended"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");\n",
+  "new": "  if (ours === \"unavailable\") return 0;\n",
+  "note": "an unread list passes silently"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    } catch {\n      st.problems.push(`${s.providerMachineId}: its launch couldn't be read`);\n      continue;\n    }\n",
+  "new": "    } catch {\n      why = \"no-launch\";\n    }\n",
+  "note": "a pod whose launch can't be read is ended"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
+  "new": "    if (st.attempted > SWEEP_END_BATCH) {\n",
+  "note": "one more than the batch ended"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      st.problems.push(`${s.providerMachineId}${where}: its termination wasn't taken`);\n",
+  "new": "",
+  "note": "a termination not taken passes silently"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (st.problems.length > 0) throw new Error(st.problems.join(\"; \"));\n  return st.ended;\n",
+  "new": "  return st.ended;\n",
+  "note": "the sweep's problems not reported"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
+  "new": "    if (st.ended >= SWEEP_END_BATCH) {\n",
+  "note": "the cap counts confirmed terminations only"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      continue;\n    }\n    st.attempted++;\n",
+  "new": "      continue;\n    }\n",
+  "note": "attempts never counted"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (st.waiting > 0) env.alert(",
+  "new": "  if (false) env.alert(",
+  "note": "back-off: waiting orphans not reported"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
+  "new": "filter(() => true);",
+  "note": "back-off: a still-orphan machine's attempts forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      st.kept.add(s.providerMachineId);\n",
+  "new": "",
+  "note": "back-off: every orphan forgotten each run"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (s.parsedName !== null && s.state !== \"terminated\" && s.parsedName.installation === env.installation) st.live.add(s.providerMachineId);\n",
+  "new": "",
+  "note": "#136 H1: rows pruned for orphans the run didn't reach or couldn't read"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
+  "new": "filter((id) => st.allListed && !st.live.has(id));",
+  "note": "#136: a row of a machine its launch now keeps never forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      st.mostAttempts = Math.max(st.mostAttempts, before.attempts);\n",
+  "new": "",
+  "note": "N2: the waiting line's most attempts never counted"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "${st.mostAttempts >= 1 && backoffMs(st.mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "new": "",
+  "note": "N2: an orphan at the cap not said"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      st.mostAttempts = Math.max(st.mostAttempts, (before?.attempts ?? 0) + 1);\n",
+  "new": "",
+  "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
  },
  {
   "file": "src/sweep.ts",

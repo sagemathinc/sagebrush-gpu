@@ -366,6 +366,8 @@ export function containerEnvFor(deps: Pick<AppDeps, "container" | "db" | "config
   return {
     db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0,
     orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),
+    // (the Worker's log is the console)
+    alert: (line) => console.error(line),
   };
 }
 

@@ -82,6 +82,8 @@ export interface ContainerEnv {
    */
   orgProvider?: ((key: string) => ContainerProvider) | undefined;
   credentialSecrets?: CredentialSecrets | undefined;
+  /** An operator alert line (the Worker's log); absent, none. */
+  alert?: ((line: string) => void) | undefined;
 }
 
 /**
@@ -90,7 +92,7 @@ export interface ContainerEnv {
  * its own RunPod key, opened for this call only (credentials.ts) whatever the key's status now: a key
  * that turned rejected stops new launches (admission) but never cuts off the pods it already made. No
  * key on file, or no org adapter here: null, which the caller treats as unavailable. Never ours instead.
- * (When the launch's credential_id lands, the opened key must also be that credential.)
+ * The key opened is exactly the one the launch pinned (0042: credential_id, at credential_version).
  */
 export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<ContainerProvider | null> {
   const r = await resolveProvider(env, machineId, incarnation, o);
@@ -100,21 +102,33 @@ export async function providerFor(env: ContainerEnv, machineId: string, incarnat
 /**
  * providerFor, with why there is none: "gone" when the launch's account has no key on file (the organization
  * removed it) or the launch is unknown; "unavailable" when this deployment can't open the key right now (no
- * credential store, no org adapter, or a key that doesn't open), which a caller retries rather than refuses.
+ * credential store, no org adapter, or a key that doesn't open), which a caller retries rather than refuses. A launch's
+ * pinned key at another version (a fault: a replacement is refused while it lives), or an organization's launch with
+ * no pin, is unavailable with an alert: never another key, never ours, and never read as ended (sec2 on #207).
  */
 export async function resolveProvider(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<{ provider: ContainerProvider } | { missing: "gone" | "unavailable" }> {
-  const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null }>(
-    `SELECT provider, account_kind, account_org_id FROM launches WHERE machine_id = ? AND incarnation = ?`,
+  const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null; credential_id: string | null; credential_version: number | null }>(
+    `SELECT provider, account_kind, account_org_id, credential_id, credential_version FROM launches WHERE machine_id = ? AND incarnation = ?`,
     [machineId, incarnation],
   ))[0];
   if (!l || l.provider !== "runpod") return { missing: "gone" };
   if (l.account_kind === "platform") return env.provider ? { provider: env.provider } : { missing: "gone" };
   if (l.account_kind !== "org" || l.account_org_id === null) return { missing: "gone" };
   if (!env.orgProvider || !env.credentialSecrets) return { missing: "unavailable" };
+  if (l.credential_id === null || l.credential_version === null) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} is on an organization's account with no pinned key; it stays unavailable`);
+    return { missing: "unavailable" };
+  }
   // (a new pod only on a usable key: one paused since admission creates nothing; calls about pods it already
   // made open it whatever its status, so those are never cut off; sec2 B1)
-  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), { anyStatus: !o.forCreate });
+  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), {
+    anyStatus: !o.forCreate,
+    pinned: { id: l.credential_id, version: l.credential_version },
+  });
   if (opened.ok) return { provider: env.orgProvider(opened.key) };
+  if (opened.reason === "mismatch") {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation}'s pinned key ${l.credential_id} v${l.credential_version} is at another version on file; it stays unavailable`);
+  }
   return { missing: opened.reason === "no-credential" ? "gone" : "unavailable" };
 }
 
@@ -142,6 +156,8 @@ export interface ContainerIntent {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key the launch is made with, as admitted (0042 checks it at the intent). */
+  credential?: { id: string; version: number };
   /** The offer's pinned rate: what the launch bills at, whenever its accrual opens. */
   rate: { providerCostPerHour: number; marginBps: number };
   createdMs: number;
@@ -154,13 +170,14 @@ export async function recordContainerIntent(db: Db, i: ContainerIntent): Promise
     {
       // (the account: ours is the platform's; an organization's key is that organization's, the
       // machine's at the intent, read in this same statement)
-      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
+      // (an organization's key, as admitted, only when there is one: 0042 refuses an organization's launch without it)
+      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms)
             VALUES (?, ?, 'container', 'runpod', ?, ?, ?,
               CASE WHEN ? = 'org' THEN (SELECT p.org_id FROM machines m JOIN projects p ON p.id = m.project_id WHERE m.id = ?) END,
-              'creating', ?, ?)`,
+              ${i.credential ? "?, ?, " : ""}'creating', ?, ?)`,
       params: [
         i.machineId, i.incarnation, i.agentSha256, i.credentialKind, i.credentialKind === "org" ? "org" : "platform",
-        i.credentialKind, i.machineId, i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
+        i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
       ],
     },
     {
@@ -449,6 +466,31 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
 }
 
 /**
+ * A launch marked to end before any create was sent (no provider at the create): terminated at once, its start
+ * failed and its liability released, only while it still has no pod id and no cleanup ids. Best effort: a launch
+ * this doesn't end stays due for the watchdog.
+ */
+async function endUncreated(env: ContainerEnv, machineId: string, incarnation: number): Promise<void> {
+  const at = env.clock();
+  try {
+    await env.db.batch([
+      {
+        sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate' AND provider_machine_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM launch_cleanup WHERE machine_id = ? AND incarnation = ?)`,
+        params: [at, machineId, incarnation, machineId, incarnation],
+      },
+      TOOK,
+      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [machineId, incarnation] },
+      ...failStartStmts(machineId, incarnation),
+      ...closeAccrual(machineId, incarnation, at),
+    ]);
+  } catch {
+    // (left due: the watchdog ends it, or alerts)
+  }
+}
+
+/**
  * Held pods that could be neither recorded nor confirmed gone (every write failed, and no exact
  * status read them terminated): the only record of them is this error's ids. The caller must keep
  * them and retry or report them. The launch's boot token may not be revoked either.
@@ -517,6 +559,8 @@ export interface ContainerLaunch {
   incarnation: number;
   agentSha256: string;
   credentialKind: "ours" | "org";
+  /** With credentialKind "org": the organization's key, as admitted. */
+  credential?: { id: string; version: number };
   rate: { providerCostPerHour: number; marginBps: number };
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
@@ -548,6 +592,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       incarnation: l.incarnation,
       agentSha256: l.agentSha256,
       credentialKind: l.credentialKind,
+      ...(l.credential ? { credential: l.credential } : {}),
       rate: l.rate,
       createdMs: env.clock(),
       tokenSha256: await sha256Hex(token),
@@ -558,6 +603,10 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });
   if (!p) {
     await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (no create was ever sent, so no pod can exist under the name: ended here, as the watchdog ends a launch it
+    // confirms gone. Else a launch whose account can't be opened (its key removed) would wait for a provider that
+    // never comes, its start never failing (Codex on #207))
+    await endUncreated(env, l.machineId, l.incarnation);
     return "abandoned";
   }
   type Created = { id: string } | { error: unknown } | "late";
