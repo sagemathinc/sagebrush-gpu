@@ -58,6 +58,12 @@ class FilesTest(unittest.TestCase):
             hoststop.write_credential(member(self.tmp), CRED, path=os.path.join(link, "save.json"))
         self.assertEqual(os.listdir(target), [])
         self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o755)
+        # (sec2 N2: a credential directory already there with a wider mode is tightened to 0700)
+        wide = os.path.join(self.tmp, "wide")
+        os.mkdir(wide, 0o755)
+        os.chmod(wide, 0o755)
+        hoststop.write_credential(member(self.tmp), CRED, path=os.path.join(wide, "save.json"))
+        self.assertEqual(stat.S_IMODE(os.stat(wide).st_mode), 0o700)
         for k in hoststop.CREDENTIAL_KEYS:  # (every field is needed: a temporary credential without its token fails)
             for bad in (None, "", 1):
                 with self.assertRaises(ValueError, msg=(k, bad)):
@@ -147,6 +153,13 @@ class HostStopperTest(unittest.TestCase):
             self.assertEqual(reports[-1], ("idle", None, None))
         self.assertEqual(self.run_stop(False)[1], [])  # (no save: control isn't even asked)
 
+    def test_attempted_only_with_a_credential(self):
+        # (sec2 C1: no credential (no claim, or a refusal) is never "attempted", so serve never holds for it)
+        failed = {"state": "failed", "word": "storage"}
+        self.assertIs(self.run_stop(False, result=failed)[0]["attempted"], False)
+        self.assertIs(self.run_stop(True, refuse=True, result=failed)[0]["attempted"], False)
+        self.assertIs(self.run_stop(True, result=failed)[0]["attempted"], True)
+
     def test_a_failed_or_cut_save_is_the_heartbeats_failure(self):
         self.assertEqual(self.run_stop(True, result={"state": "failed", "word": "storage"})[3][-1],
                          ("failed", None, "storage"))
@@ -180,6 +193,14 @@ class SaveClockTest(unittest.TestCase):
             c.progress(t, (t // 10 + 1) * self.MB)  # (1 MB every 10 s)
         self.assertFalse(c.stalled(290))
         self.assertTrue(c.stalled(360))  # (nothing since 290: the window has passed it)
+
+    def test_under_a_megabyte_a_minute_is_stalled(self):
+        # (sec2 N3: control's threshold exactly, 1 MB in 60 s, not merely "nothing moved")
+        c = hoststop.SaveClock(started=0, ceiling=3600)
+        c.progress(70, self.MB - 1)
+        self.assertTrue(c.stalled(100))
+        c.progress(80, self.MB + self.MB - 1)
+        self.assertFalse(c.stalled(100))  # (exactly 1 MB moved in [40, 100]: not stalled)
 
     def test_figures_that_go_back_or_arent_counts_move_nothing(self):
         c = hoststop.SaveClock(started=0, ceiling=3600)

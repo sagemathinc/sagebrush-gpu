@@ -461,6 +461,64 @@ class StartTest(unittest.TestCase):
         self.assertEqual(events, ["stop-everything"])  # (only once the hold ended)
         self.assertEqual(code, 0)
 
+    def test_a_stop_with_no_final_credential_never_holds(self):
+        # (sec2 C1 on #253: no credential given (refused, or nothing to claim) and the host failed: straight to the
+        # container-wide stop, no hold)
+        self.fs.boot()
+        events = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return {"state": "failed", "word": "storage", "attempted": False}
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                   sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                   stop_everything=lambda: events.append("stop-everything") or [], lifecycle=Life)
+        self.assertEqual([c[0] for c in control.calls].count("/v1/agent/heartbeat"), 1)  # (no beat after the stop)
+        self.assertEqual(events, ["stop-everything"])
+
+    def test_a_held_save_keeps_its_reason_in_the_stop_commands_answer(self):
+        # (sec2 N4: a stop command during the hold answers with the unfinished save's reason, not "not-built")
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED)
+        agent.control.token = "agent-tok"
+        agent.report_save("failed", None, "save_incomplete")
+        agent.handle({"id": "c1", "op": "stop"})
+        self.assertEqual(sent[-1][1]["save"]["error"], "save_incomplete")
+
+    def test_a_sigterm_ends_the_hold(self):
+        # (sec2 N5: the agent is PID 1; a SIGTERM during the hold ends it rather than waiting for the SIGKILL)
+        handlers = {}
+
+        def capture(loop, sig, cb, *a):
+            handlers[sig] = cb
+        probe = asyncio.new_event_loop()
+        loop_class = type(probe)
+        probe.close()
+        agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b'{"commands": []}')), ENROLLED,
+                           sleep=lambda s: time.sleep(0.02))
+        agent.control.token = "agent-tok"
+        agent.wake = threading.Event()
+
+        async def run():
+            task = asyncio.ensure_future(main.hold(agent))
+            await asyncio.sleep(0.2)
+            handlers[signal.SIGTERM]()
+            return await asyncio.wait_for(task, 5)
+        with mock.patch.object(loop_class, "add_signal_handler", capture), \
+                mock.patch.object(loop_class, "remove_signal_handler", lambda loop, sig: True):
+            self.assertEqual(asyncio.run(run()), main.EXIT_STOPPED)
+
     def test_unsaved(self):
         self.assertTrue(main.unsaved({"state": "cut", "attempted": True}))
         self.assertTrue(main.unsaved({"state": "failed", "word": "storage", "attempted": True}))

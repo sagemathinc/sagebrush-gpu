@@ -6052,5 +6052,17 @@
   "old": "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)",
   "new": "os.O_RDONLY | os.O_DIRECTORY)",
   "note": "hoststop: a symlinked credential directory is followed (sec2 N1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if self.save_now is not None and self.save_now[0] == \"failed\":",
+  "new": "            if False:",
+  "note": "main: a stop during the hold answers not-built (sec2 N4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        loop.add_signal_handler(signal.SIGTERM, on_term)\n    except (NotImplementedError, RuntimeError, ValueError):\n        pass\n    try:\n        return await asyncio.to_thread(agent.run)",
+  "new": "        pass\n    except (NotImplementedError, RuntimeError, ValueError):\n        pass\n    try:\n        return await asyncio.to_thread(agent.run)",
+  "note": "main: a SIGTERM during the hold is ignored (sec2 N5)"
  }
 ]

@@ -236,6 +236,8 @@ class Agent:
             save = idle_save()
             save["state"] = "failed"
             save["error"] = "not-built"
+            if self.save_now is not None and self.save_now[0] == "failed":  # (a held, unfinished save says why: N4)
+                save["error"] = self.save_now[2]
             self.control.save_status({"incarnation": self.incarnation, "commandId": command["id"], "save": save})
             return EXIT_STOPPED if op != "save" else None
         return None  # an op this agent doesn't know: ignored, never guessed at
@@ -308,7 +310,23 @@ async def hold(agent):
     stays up and keeps beating (its save state says failed, with why), so control keeps the pod and its data and
     alerts the operator, until control or the operator stops it (a stop or revoke command, or a refusal)."""
     agent.stop_requested = False
-    return await asyncio.to_thread(agent.run)
+    loop = asyncio.get_running_loop()
+
+    def on_term():  # (the agent is PID 1: a SIGTERM during the hold ends it, never ignored until a SIGKILL; N5)
+        agent.stop_requested = True
+        if agent.wake is not None:
+            agent.wake.set()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, on_term)
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
+    try:
+        return await asyncio.to_thread(agent.run)
+    finally:
+        try:
+            loop.remove_signal_handler(signal.SIGTERM)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
 
 
 async def serve(agent, relay_url, container, stop_everything=proctree.stop_everything, cwd="/root", err=None,
