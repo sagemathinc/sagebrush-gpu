@@ -2343,8 +2343,14 @@
  },
  {
   "file": "src/reserve.ts",
-  "old": "    ? measured : FINAL_SAVE_BYTES_PER_SECOND;",
+  "old": "    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;",
   "new": "    ? FINAL_SAVE_BYTES_PER_SECOND : FINAL_SAVE_BYTES_PER_SECOND;",
   "note": "reserve: the pod's measured rate ignored"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;",
+  "new": "    ? measured : FINAL_SAVE_BYTES_PER_SECOND;",
+  "note": "reserve: a fractional measured rate not rounded down (the ceiling one second short)"
  }
 ]

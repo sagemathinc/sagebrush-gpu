@@ -74,6 +74,10 @@ test("the pod's own measured rate is used when it is below the floor, never abov
     assert.equal(finalSaveReserveSeconds(10e9, bad), finalSaveReserveSeconds(10e9), String(bad));
   }
   assert.equal(finalSaveReserveSeconds(10e9, 1), FINAL_SAVE_MAX_SECONDS); // (still capped)
+  // (Codex on #208 at 82e4775: a fractional rate just above a whole-second duration; float division rounded the
+  // quotient down to 3001 exactly and gave 3061, one second short of the exact 3062)
+  assert.equal(finalSaveReserveSeconds(50_000_000, 16_661.112962345884), 3062);
+  assert.equal(finalSaveReserveSeconds(50_000_000, 0.5), FINAL_SAVE_MAX_SECONDS); // (below 1 B/s: 1 B/s, capped)
   assert.deepEqual(simulate(10e9, 5_000_000, { measured: 5_000_000 }), [true, 2000]);
 });
 

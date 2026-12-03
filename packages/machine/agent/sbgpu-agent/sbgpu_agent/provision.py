@@ -574,10 +574,11 @@ def final_save_reserve_seconds(dirty, measured=None):
     pod's own `measured` rate (bytes/s) when that is lower."""
     if not _nonneg(dirty):
         return FINAL_SAVE_MAX_SECONDS
-    rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND
-    if dirty >= rate * (FINAL_SAVE_MAX_SECONDS - FINAL_SAVE_FIXED_SECONDS):
-        return FINAL_SAVE_MAX_SECONDS  # (at the cap anyway; and dirty / rate could overflow a float)
-    return min(FINAL_SAVE_FIXED_SECONDS + math.ceil(dirty / rate), FINAL_SAVE_MAX_SECONDS)
+    # (a measured rate rounded down to whole bytes a second, at least 1, as @sbgpu/api does: the ceiling is then exact
+    # integer arithmetic, which never overflows, whatever the size)
+    rate = max(1, math.floor(measured)) if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND \
+        else FINAL_SAVE_BYTES_PER_SECOND
+    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // rate), FINAL_SAVE_MAX_SECONDS)
 
 
 def final_save_may_continue(elapsed, reserve, moved):

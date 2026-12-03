@@ -26,8 +26,10 @@ export function finalSaveReserveSeconds(dirtyBytes: number, measuredBytesPerSeco
   if (typeof dirtyBytes !== "number" || !Number.isFinite(dirtyBytes) || dirtyBytes < 0) return FINAL_SAVE_MAX_SECONDS;
   // (the pod's own last measured save rate, when it is below the floor; a higher one never shortens the reserve)
   const measured = measuredBytesPerSecond;
+  // (a measured rate is rounded down to whole bytes a second, at least 1: the ceiling below is then exact, since an
+  // integer quotient under 2^53 rounds correctly, and a lower rate only lengthens the reserve)
   const rate = typeof measured === "number" && Number.isFinite(measured) && measured > 0 && measured < FINAL_SAVE_BYTES_PER_SECOND
-    ? measured : FINAL_SAVE_BYTES_PER_SECOND;
+    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;
   const seconds = FINAL_SAVE_FIXED_SECONDS + Math.ceil(dirtyBytes / rate);
   return Math.min(seconds, FINAL_SAVE_MAX_SECONDS);
 }

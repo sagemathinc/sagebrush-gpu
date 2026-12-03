@@ -922,6 +922,9 @@ class TestStatusAndDrain(Base):
         # (@sagebrush's ruling, Dec 2: a 10 MB/s floor, the pod's own rate when lower, and more time only while the
         # save moves, never past the hour)
         self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 5_000_000), 60 + 2000)
+        # (Codex on #208 at 82e4775: a fractional rate just above a whole-second duration, exact: 3062, not 3061)
+        self.assertEqual(P.final_save_reserve_seconds(50_000_000, 16_661.112962345884), 3062)
+        self.assertEqual(P.final_save_reserve_seconds(50_000_000, 0.5), 3600)
         self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 50_000_000), P.final_save_reserve_seconds(10 ** 10))
         for bad in (0, -1, float("nan"), float("inf"), "5", True):
             self.assertEqual(P.final_save_reserve_seconds(10 ** 10, bad), 1060, bad)

@@ -3553,8 +3553,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    return min(FINAL_SAVE_FIXED_SECONDS + math.ceil(dirty / rate), FINAL_SAVE_MAX_SECONDS)",
-  "new": "    return min(FINAL_SAVE_FIXED_SECONDS + math.floor(dirty / rate), FINAL_SAVE_MAX_SECONDS)",
+  "old": "    return min(FINAL_SAVE_FIXED_SECONDS + -(-dirty // rate), FINAL_SAVE_MAX_SECONDS)\n",
+  "new": "    return min(FINAL_SAVE_FIXED_SECONDS + dirty // rate, FINAL_SAVE_MAX_SECONDS)\n",
   "note": "provisioning: the reserve rounded down"
  },
  {
@@ -5209,14 +5209,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "old": "    rate = max(1, math.floor(measured)) if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND \\\n        else FINAL_SAVE_BYTES_PER_SECOND\n",
   "new": "    rate = FINAL_SAVE_BYTES_PER_SECOND\n",
   "note": "provisioning: the pod's measured rate ignored"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND\n",
-  "new": "    rate = measured if _finite(measured) and 0 < measured else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "old": "    rate = max(1, math.floor(measured)) if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND \\\n        else FINAL_SAVE_BYTES_PER_SECOND\n",
+  "new": "    rate = max(1, math.floor(measured)) if _finite(measured) and 0 < measured \\\n        else FINAL_SAVE_BYTES_PER_SECOND\n",
   "note": "provisioning: a measured rate above the floor shortens the reserve"
  },
  {
@@ -5230,12 +5230,6 @@
   "old": "    if not _finite(elapsed) or elapsed < 0 or elapsed >= FINAL_SAVE_MAX_SECONDS:\n",
   "new": "    if not _finite(elapsed) or elapsed < 0:\n",
   "note": "provisioning: a moving save extended past the hour"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "    if dirty >= rate * (FINAL_SAVE_MAX_SECONDS - FINAL_SAVE_FIXED_SECONDS):\n        return FINAL_SAVE_MAX_SECONDS  # (at the cap anyway; and dirty / rate could overflow a float)\n",
-  "new": "",
-  "note": "provisioning: the reserve divides before checking the cap (overflow)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",

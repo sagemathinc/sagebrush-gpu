@@ -96,7 +96,7 @@ print(json.dumps([P.MAX_TOKENS, P.TOKEN_MAX, P.REMOTE_ID_RE.pattern]))
 
 test("the agent's drain budget is the ledger's final-save reserve", () => {
   const sizes = [0, 1, 9_999_999, 10_000_000, 10_000_001, 35_389_999_999, 35_399_999_999, 35_400_000_000, 123_456_789_012, 1e15];
-  const measured = [null, 1, 5_000_000, 9_999_999, 10_000_000, 50_000_000, 0, -1];
+  const measured = [null, 1, 0.5, 16_661.112962345884, 5_000_000, 9_999_999.5, 9_999_999, 10_000_000, 50_000_000, 0, -1];
   const steps: [number, number, number][] = [[0, 100, 0], [99, 100, 0], [100, 100, 0], [100, 100, 999_999], [100, 100, 1_000_000],
     [3599, 100, 5e9], [3600, 100, 5e9], [-1, 100, 5e9]];
   const got = py(`
