@@ -194,3 +194,72 @@ test("the smoke test's Python fails on any version other than the pinned one", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the agent host's pieces are each checked against a pin written in the Dockerfile, never a build argument", () => {
+  const text = instructions.join("\n");
+  // (no ARG carries a pin: a build argument could replace it)
+  for (const arg of instructions.filter((l) => l.startsWith("ARG "))) assert.match(arg, /^ARG APT_SNAPSHOT=/, arg);
+  // Node: SHASUMS256.txt signed by the pinned release key (committed), the tarball matching its line and the pin
+  assert.match(DOCKERFILE, /^COPY node-release-key\.asc \/opt\/sbgpu\/keys\/node-release-key\.asc$/m);
+  assert.match(text, /gpgv --status-fd 1 --keyring \.\/node\.gpg SHASUMS256\.txt\.sig SHASUMS256\.txt > status/);
+  assert.match(text, /grep -q "\^\\\[GNUPG:\\\] VALIDSIG 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356 " status/);
+  assert.match(text, /grep -qx "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node-v22\.23\.5-linux-x64\.tar\.xz" SHASUMS256\.txt/);
+  assert.match(text, /echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node\.tar\.xz" \| sha256sum -c -/);
+  assert.match(text, /echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun\.zip" \| sha256sum -c -/);
+  assert.ok(text.includes(`= "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ]`));
+  assert.match(text, /echo "710568162211f89868a0accac383f61e835b66956ee0731e2d7a9fb93ebd5b89  agent\.tgz" \| sha256sum -c -/);
+  // (each download is checked before anything of it is unpacked or installed)
+  for (const [file, use] of [["node.tar.xz", "tar -xJf node.tar.xz"], ["bun.zip", "unzip -q bun.zip"],
+    ["agent.tgz", "tar -xzf agent.tgz"]] as const) {
+    assert.ok(text.indexOf(`${file}" | sha256sum -c -`) < text.indexOf(use), file);
+  }
+  assert.ok(text.indexOf("VALIDSIG") < text.indexOf("tar -xJf node.tar.xz"));
+  assert.ok(text.indexOf("P3HTV+") < text.indexOf("npm install -g"));
+  // no install script runs; the agent's dependencies come from its shrinkwrap
+  for (const npm of text.split("&&").filter((c) => /\bnpm (install|ci)\b/.test(c))) assert.match(npm, /--ignore-scripts/, npm.trim());
+  assert.match(text, /npm ci --ignore-scripts --omit=dev/);
+});
+
+test("the image has the user sagebrush (1000) with sudo, the host's state directory, and no baked SSH host key", () => {
+  const text = instructions.join("\n");
+  assert.match(text, /userdel -r ubuntu/); // (ubuntu:24.04's uid 1000)
+  assert.match(text, /groupadd -g 1000 sagebrush && useradd -m -u 1000 -g 1000 -s \/bin\/bash sagebrush/);
+  assert.match(text, /'sagebrush ALL=\(ALL\) NOPASSWD:ALL' > \/etc\/sudoers\.d\/sagebrush && chmod 0440 \/etc\/sudoers\.d\/sagebrush/);
+  assert.match(text, /install -d -o 1000 -g 1000 -m 0700 \/var\/lib\/sagebrush\/host/);
+  // (openssh-server's postinst makes host keys: removed in the same RUN, so no pod shares one)
+  const apt = instructions.find((l) => l.includes("apt-get") && l.startsWith("RUN "))!;
+  assert.match(apt, / openssh-server /);
+  assert.ok(apt.indexOf("rm -f /etc/ssh/ssh_host_*") > apt.indexOf(" install -y "));
+  const smoke = read("smoke.sh");
+  assert.match(smoke, /ls \/etc\/ssh\/ssh_host_\* >\/dev\/null 2>&1; then echo "a host key is baked into the image"/);
+  assert.match(smoke, /\[ "\$node_version" = v22\.23\.5 \]/);
+  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.a0279a8 \]/);
+});
+
+test("the smoke test runs sagebrush-agent from the path the Dockerfile installs it at, with node on its PATH", () => {
+  // (Codex on #215: a clean PATH without the link's directory would never find the command)
+  const link = /ln -s \/opt\/sagebrush-agent\/bin\/sagebrush-agent\.mjs (\S+)/.exec(instructions.join("\n"));
+  assert.ok(link, "the Dockerfile links sagebrush-agent");
+  const run = /^agent_usage="\$\(env -i PATH=(\S+) HOME=\/tmp (\S+) host --help 2>&1\)" \|\| agent_rc=\$\?$/m.exec(read("smoke.sh"));
+  assert.ok(run, "smoke.sh runs sagebrush-agent host --help in a clean environment");
+  assert.equal(run[2], link[1]);
+  assert.ok(run[1]!.split(":").includes("/opt/node/bin")); // (its shebang is #!/usr/bin/env node)
+  assert.match(DOCKERFILE, /tar -xJf node\.tar\.xz -C \/opt\/node /);
+});
+
+test("the smoke test requires every agent-host version and the host's usage, exit status included", () => {
+  // (Codex auto-review on #215 at 533ee08: an exit other than 2, or a dropped check, must fail the smoke)
+  const smoke = read("smoke.sh");
+  for (const check of [
+    /^\[ "\$node_version" = v22\.23\.5 \]/m,
+    /^\[ "\$bun_version" = 1\.4\.5 \]/m,
+    /^\[ "\$engine_version" = 0\.10\.4 \]/m,
+    /^\[ "\$agent_version" = 0\.8\.19-dev\.a0279a8 \]/m,
+    /^agent_rc=0$/m,
+    /^\[ "\$agent_rc" = 2 \] \|\| \{ echo /m,
+    /^case "\$agent_usage" in \*"host run"\*"pair"\*\) ;; \*\) echo "sagebrush-agent doesn't load" >&2; exit 1 ;; esac$/m,
+  ]) assert.match(smoke, check);
+  // (the status is read by an assignment of its own, so set -e can't end the smoke before the check)
+  assert.ok(smoke.indexOf("agent_rc=0") < smoke.indexOf('[ "$agent_rc" = 2 ]'));
+  assert.doesNotMatch(smoke, /host --help[^\n]*\|\| true/);
+});

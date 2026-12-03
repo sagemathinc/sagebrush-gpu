@@ -5,6 +5,8 @@
 #           checked against a committed CA bundle (apt/cacert.pem, Mozilla's, by sha256); any index failure is fatal
 #   tools:  uv, hash-pinned (tools.txt), in its own venv
 #   env:    /opt/sbgpu/env, torch for CUDA 12.6 and the sagebrush CLI, hash-pinned (env.txt)
+# The agent host (launch contract v1): Node 22, bun, sagebrush (npm) and sagebrush-agent, every one checked against a
+# pin written in its RUN below (never an ARG, so no build argument can change it), and the user sagebrush (1000).
 # The launcher needs only python3, sh, curl (or its python fallback), tar, gzip, sha256sum, wc, timeout and env, all
 # here.  Nothing on the image's PATH shadows the system python3 the launcher and agent run on.
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
@@ -23,7 +25,8 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
       'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/snapshot.sources \
  && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update --error-on=any \
  && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem install -y --no-install-recommends \
-      python3 python3-venv ca-certificates curl tar gzip coreutils \
+      python3 python3-venv ca-certificates curl tar gzip coreutils xz-utils unzip gpg gpgv sudo openssh-server \
+ && rm -f /etc/ssh/ssh_host_* \
  && rm -rf /var/lib/apt/lists/*
 
 COPY tools.txt env.txt /opt/sbgpu/lock/
@@ -42,3 +45,47 @@ RUN uv venv --python /usr/bin/python3 /opt/sbgpu/env \
  && ln -s /opt/sbgpu/env/bin/sagebrush /usr/local/bin/sagebrush
 
 COPY smoke.sh /opt/sbgpu/smoke.sh
+
+# Node 22 at /opt/node: SHASUMS256.txt must carry a good signature by the pinned Node release key (committed, from
+# nodejs/release-keys), and the tarball must match both the line in it and the sha256 pinned here
+COPY node-release-key.asc /opt/sbgpu/keys/node-release-key.asc
+RUN d="$(mktemp -d)" && cd "$d" \
+ && gpg --dearmor < /opt/sbgpu/keys/node-release-key.asc > node.gpg \
+ && curl -fsSLo SHASUMS256.txt https://nodejs.org/dist/v22.23.5/SHASUMS256.txt \
+ && curl -fsSLo SHASUMS256.txt.sig https://nodejs.org/dist/v22.23.5/SHASUMS256.txt.sig \
+ && gpgv --status-fd 1 --keyring ./node.gpg SHASUMS256.txt.sig SHASUMS256.txt > status \
+ && grep -q "^\[GNUPG:\] VALIDSIG 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356 " status \
+ && grep -qx "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node-v22.23.5-linux-x64.tar.xz" SHASUMS256.txt \
+ && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz \
+ && echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz" | sha256sum -c - \
+ && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \
+ && cd / && rm -rf "$d"
+
+# bun at /opt/bun/bin, by sha256
+RUN d="$(mktemp -d)" && cd "$d" \
+ && curl -fsSLo bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip \
+ && echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun.zip" | sha256sum -c - \
+ && unzip -q bun.zip && install -D -m 0755 bun-linux-x64/bun /opt/bun/bin/bun \
+ && cd / && rm -rf "$d"
+
+# the sagebrush engine (npm, no dependencies) by its registry sha512, and sagebrush-agent by sha256 (a dev build of its
+# main, published as a GitHub pre-release); the agent's dependencies are pinned by integrity in its npm-shrinkwrap.json; no
+# install script runs for either
+RUN d="$(mktemp -d)" && cd "$d" \
+ && curl -fsSLo sagebrush.tgz https://registry.npmjs.org/sagebrush/-/sagebrush-0.10.4.tgz \
+ && [ "$(python3 -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' sagebrush.tgz)" \
+      = "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ] \
+ && PATH=/opt/node/bin:$PATH npm install -g --ignore-scripts --no-audit --no-fund ./sagebrush.tgz \
+ && curl -fsSLo agent.tgz https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.a0279a8/sagebrush-agent-0.8.19-dev.a0279a8.tgz \
+ && echo "710568162211f89868a0accac383f61e835b66956ee0731e2d7a9fb93ebd5b89  agent.tgz" | sha256sum -c - \
+ && mkdir /opt/sagebrush-agent && tar -xzf agent.tgz -C /opt/sagebrush-agent --strip-components=1 --no-same-owner \
+ && cd /opt/sagebrush-agent && PATH=/opt/node/bin:$PATH npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
+ && ln -s /opt/sagebrush-agent/bin/sagebrush-agent.mjs /usr/local/bin/sagebrush-agent \
+ && cd / && rm -rf "$d" /root/.npm
+
+# the user sagebrush (uid and gid 1000, the base image's ubuntu user removed), passwordless sudo, and the host's state
+# directory; sshd has no host keys here (each pod makes its own at start)
+RUN userdel -r ubuntu \
+ && groupadd -g 1000 sagebrush && useradd -m -u 1000 -g 1000 -s /bin/bash sagebrush \
+ && printf '%s\n' 'sagebrush ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/sagebrush && chmod 0440 /etc/sudoers.d/sagebrush \
+ && install -d -m 0755 /var/lib/sagebrush && install -d -o 1000 -g 1000 -m 0700 /var/lib/sagebrush/host
