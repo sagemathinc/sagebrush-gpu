@@ -137,19 +137,19 @@ async function enrolledAt(ctx: Ctx, mch: string, inc: number): Promise<{ at_ms: 
  */
 export function saveProgressStmt(machineId: string, incarnation: number, bytesDone: number, nowMs: number): Stmt {
   return {
-    // (moved: a megabyte over the baseline, within a minute of it; else, a minute or more after it, a new baseline.
-    // SET reads the row as it was)
+    // (moved: a megabyte over the baseline, within a minute of it (a minute exactly counts); else, a minute or more
+    // after it, a new baseline. SET reads the row as it was)
     sql: `INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms)
           SELECT m.id, m.incarnation, ?, CASE WHEN ? >= ${SAVE_MOVED_MIN_BYTES} THEN ? ELSE s.at_ms END, ?
           FROM machines m ${DEADLINE_JOINS}
           WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? < ${EFFECTIVE_DEADLINE_SQL}
             AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation)
           ON CONFLICT (machine_id, incarnation) DO UPDATE SET
-            moved_ms = CASE WHEN excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS}
+            moved_ms = CASE WHEN excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS}
               THEN MAX(save_progress.moved_ms, ?) ELSE save_progress.moved_ms END,
             bytes_done = MAX(save_progress.bytes_done, excluded.bytes_done),
             window_ms = MAX(save_progress.window_ms, ?)
-            WHERE (excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS})
+            WHERE (excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS})
               OR ? - save_progress.window_ms >= ${SAVE_MOVED_WINDOW_MS}`,
     params: [bytesDone, bytesDone, nowMs, nowMs, machineId, incarnation, nowMs, nowMs, nowMs, nowMs, nowMs, nowMs],
   };

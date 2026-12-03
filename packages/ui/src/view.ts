@@ -175,12 +175,13 @@ export interface MachineActions {
 /** Which buttons a machine shows. The server still decides; these avoid offering what it would refuse. */
 export function machineActions(m: Machine): MachineActions {
   const running = m.state === "running";
-  // (a first save held after its deadline takes a retry: "Save now" while it's kept)
+  // (a first save held after its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
+  // said of the save that failed (a repeat is answered, never queued twice))
   const held = m.state === "saving" && m.saveHeldUntil != null;
   return {
     openTerminal: running && m.terminalAvailable,
     openJupyter: running && m.jupyterAvailable,
-    save: (running || held) && m.save.state !== "saving",
+    save: (running && m.save.state !== "saving") || held,
     // (a start that never came up has already been ended: nothing to stop)
     stop: m.state === "starting" || running || (m.state === "failed" && m.startFailure == null),
     restart: m.state === "stopped",

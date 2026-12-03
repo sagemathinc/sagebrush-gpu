@@ -479,3 +479,37 @@ test("final, under a first-save hold: past the stop's hour, credentials until th
   await w.db.batch(endSavingStmts(m.id, 1, w.clock.t));
   assert.notEqual((await ask(m.token, { incarnation: 1, purpose: "final" })).status, 200);
 });
+
+test("final: a record written so slowly that the ceiling has passed (stop or hold, 2 s left, a 3 s write) is never answered (Codex 6 on #222 at 653ad5b)", async () => {
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((x) => x.sql.includes("INSERT INTO storage_mints"))) w.clock.t += 3000;
+    return real.batch(ss);
+  } };
+  try {
+    // (each machine stopped, and its token issued, at `at`)
+    const at = async (stopMs: number) => {
+      w.clock.t = stopMs;
+      return savingAfterStop(stopMs);
+    };
+    const m = await at(T0);
+    w.clock.t = T0 + 3_600_000 - 2000;
+    const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], "the stop's hour");
+    const S = T0 + 4_000_000;
+    const held = await at(S);
+    const until = S + 3_000_000;
+    await real.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, held.id, S + 600_000, until)]);
+    w.clock.t = until - 2000;
+    const h = await ask(held.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([h.status, h.json.error?.code], [409, "invalidState"], "the hold's end");
+    // (the same write with time to spare: answered)
+    const S2 = T0 + 8_000_000;
+    const ok = await at(S2);
+    w.clock.t = S2 + 3_600_000 - 5000;
+    const o = await ask(ok.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([o.status, o.json.expiresAt], [200, new Date(S2 + 3_600_000).toISOString()]);
+  } finally {
+    w.deps.db = real;
+  }
+});

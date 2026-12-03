@@ -12103,7 +12103,7 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS}\n              THEN",
+  "old": "AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS}\n              THEN",
   "new": "AND ? IS NOT NULL\n              THEN",
   "note": "old bytes count toward the minute (Codex 4)"
  },
@@ -12124,5 +12124,71 @@
   "old": "cred.expiresMs === undefined ? Math.min(expiresMs, deadlineMs) : expiresMs, c.mch,",
   "new": "expiresMs, c.mch,",
   "note": "an unsigned credential recorded past the deadline"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "AND hm.state = 'saving' AND h.until_ms > ?)`;",
+  "new": "AND hm.state = 'held' AND h.until_ms > ?)`;",
+  "note": "the hard stop ends a held first save in its hold (Codex 1)"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "AND hm.state = 'saving' AND h.until_ms > ?)`;",
+  "new": "AND hm.state = 'saving' AND h.until_ms >= ?)`;",
+  "note": "a hold kept from the hard stop at its own end"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "        if (live.held_until !== null && live.state === \"saving\") {",
+  "new": "        if (false) {",
+  "note": "a hold ended by the hard stop with no alert"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "SELECT 1 AS one FROM launches WHERE ${notHeld(\"launches.machine_id\", \"launches.incarnation\")} AND machine_id",
+  "new": "SELECT 1 AS one FROM launches WHERE ? IS NOT NULL AND machine_id",
+  "note": "a hold written during the mark fails the job"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "AND watchdog_version = ? AND ${notHeld(\"launches.machine_id\", \"launches.incarnation\")}`,",
+  "new": "AND watchdog_version = ? AND ? IS NOT NULL`,",
+  "note": "the mark ignores a hold written after its read"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;",
+  "new": "    break;",
+  "note": "one batch a run: the 21st save at its hour ends a minute late (Codex 2)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    const limit = seen.size + WATCHDOG_BATCH;",
+  "new": "    const limit = WATCHDOG_BATCH;",
+  "note": "launches still due crowd out one behind them"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "                           AND c.done_ms >= sh.since_ms)",
+  "note": "a retry done after the hold's end counts as the final save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "       CASE WHEN EXISTS (SELECT 1 FROM save_holds sh",
+  "new": "       CASE WHEN 0 AND EXISTS (SELECT 1 FROM save_holds sh",
+  "note": "a held save's completed retry reported incomplete (Codex 3)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND ? - save_progress.window_ms <= ${SAVE_MOVED_WINDOW_MS}\n              THEN",
+  "new": "AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS}\n              THEN",
+  "note": "a megabyte exactly a minute after the baseline excluded (Codex 5)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "as before the record)\n    if (credExpiresMs - deps.now() < 1000)",
+  "new": "as before the record)\n    if (false)",
+  "note": "a credential recorded past the ceiling still answered (Codex 6)"
  }
 ]

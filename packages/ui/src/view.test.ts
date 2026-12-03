@@ -93,9 +93,10 @@ test("machine actions per state", () => {
   assert.deepEqual(on(machine({ terminalAvailable: false, jupyterAvailable: false })), ["save", "stop"]);
   assert.deepEqual(on(machine({ save: { ...machine().save, state: "saving" } })), ["openTerminal", "openJupyter", "stop"]);
   assert.deepEqual(on(machine({ state: "saving" })), []);
-  // (a first save held after its deadline: a retry, unless one is already saving)
+  // (a first save held after its deadline: a retry, even while the last heartbeat still says the failed save was
+  // saving (Codex 4 on #222 at 653ad5b): the server answers a repeat without queuing another)
   assert.deepEqual(on(machine({ state: "saving", saveHeldUntil: "2027-01-01T00:00:00.000Z" as Machine["saveHeldUntil"] })), ["save"]);
-  assert.deepEqual(on(machine({ state: "saving", saveHeldUntil: "2027-01-01T00:00:00.000Z" as Machine["saveHeldUntil"], save: { ...machine().save, state: "saving" } })), []);
+  assert.deepEqual(on(machine({ state: "saving", saveHeldUntil: "2027-01-01T00:00:00.000Z" as Machine["saveHeldUntil"], save: { ...machine().save, state: "saving" } })), ["save"]);
   assert.deepEqual(on(machine({ state: "stopping" })), []);
   assert.deepEqual(on(machine({ state: "stopped" })), ["restart", "delete"]);
   assert.deepEqual(on(machine({ state: "failed" })), ["stop", "delete"]);

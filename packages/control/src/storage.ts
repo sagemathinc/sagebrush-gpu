@@ -169,6 +169,8 @@ export const STORAGE_HANDLERS: Handlers = {
       if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
     }
+    // (recorded so late that it has under a second left now (a slow write): never answered, as before the record)
+    if (credExpiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     // (exactly the credential's three fields: nothing else a minter returns reaches the agent)
     const out: AgentStorageCredentialsResponse = {
       accessKeyId: cred.accessKeyId,

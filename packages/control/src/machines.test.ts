@@ -925,3 +925,25 @@ test("view: a first save held after its deadline shows until when its pod is kep
   await w.db.batch(endSavingStmts(id, 1, T0 + 700_000));
   assert.equal((await view()).saveHeldUntil, null);
 });
+
+test("view: a held first save whose retry completed within its hold is complete, though its stop-after-save failed; one completed only after the hold's end isn't (Codex 3 on #222 at 653ad5b)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const since = T0 + 600_000;
+  const until = since + 3_600_000;
+  const cases: Array<[string, number | null, boolean]> = [["retried within", since + 60_000, false], ["retried after", until, true], ["never retried", null, true]];
+  for (const [why, doneMs, incomplete] of cases) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await w.db.batch([
+      stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, id),
+      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, id, T0),
+      // (the agent reported the first save failed: closed failed, and held)
+      stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, error) VALUES (?, ?, 1, 'stop-after-save', ?, ?, 'failed', 'network')`, newId("command"), id, T0, since),
+      stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, id, since, until),
+      ...(doneMs === null ? [] : [stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, since + 1000, doneMs, newId("snapshot"))]),
+      ...endSavingStmts(id, 1, doneMs ?? until),
+    ]);
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, until + 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
+    const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+    assert.deepEqual([v.state, v.finalSaveIncomplete], ["stopped", incomplete], why);
+  }
+});
