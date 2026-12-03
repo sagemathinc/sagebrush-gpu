@@ -11863,7 +11863,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"recorded\" && s.advisories && s.advisories.length > 0) {",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"first\" && s.advisories && s.advisories.length > 0) {",
   "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) && s.advisories && s.advisories.length > 0) {",
   "note": "advisories said at every read, not once"
  },
@@ -11872,5 +11872,11 @@
   "old": "    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(\", \")}`);\n",
   "new": "",
   "note": "advisories never said to staff"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r[0]!.changes === 1 ? \"first\" : \"earlier\";",
+  "new": "    return \"first\";",
+  "note": "an older read committing second says the advisories again (Codex at 5d1cbbc)"
  }
 ]

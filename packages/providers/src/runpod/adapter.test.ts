@@ -1009,7 +1009,7 @@ test("the host RAM floor (ruling Dec 3): asked for at create per GPU; a pod repo
   const st = (memory: unknown, count: unknown = 1) => podStatus({ ...POD, gpu: { ...(POD["gpu"] as object), count, memory } }, "t");
   for (const [ok, n] of [[16, 1], [50, 1], [64, 4], [503, 8], [undefined, 1], [null, 1]] as const) assert.deepEqual(st(ok, n).advisories, [], `${String(ok)} x ${n}`);
   for (const [low, n] of [[15, 1], [0, 1], [63, 4], [127.9, 8]] as const) assert.deepEqual(st(low, n).advisories, ["memory:below"], `${low} x ${n}`);
-  for (const bad of ["50", -1, Number.NaN, {}, [50]]) assert.deepEqual(st(bad).advisories, [`memory:${UNREADABLE}`], JSON.stringify(bad));
+  for (const bad of ["50", -1, Number.NaN, {}, [50]]) assert.deepEqual(st(bad).advisories, ["memory:unreadable"], JSON.stringify(bad));
   // (an unreadable count holds the pod to one GPU's floor, never to none)
   assert.deepEqual(st(15, "4").advisories, ["memory:below"]);
   // never drift: the settings stay clean, and a create reply at 8 GB is a launch, not a spec mismatch

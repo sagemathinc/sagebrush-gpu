@@ -919,11 +919,28 @@ test("first running with an advisory (e.g. RAM below the floor): still running, 
   rp.override = {};
 });
 
+test("overlapping reads of a pod with an advisory: the older one committing second moves first running back but says nothing more (Codex at 5d1cbbc)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  rp.run("pod1");
+  rp.override = { advisories: ["memory:below"] };
+  const lines: string[] = [];
+  const e = { ...env(), alert: (l: string) => lines.push(l) };
+  // (the read taken at +2 s commits first; the one taken at +1 s commits after it)
+  w.clock.t = T0 + 2000;
+  assert.equal(await observeContainer(e, m, 1), "running");
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(e, m, 1), "running");
+  assert.equal((await launch(m)).first_running_ms, T0 + 1000);
+  assert.equal(lines.length, 1, lines.join(" | "));
+  rp.override = {};
+});
+
 test("first running only moves earlier: an older sample committing after a newer one wins; a later one changes nothing", async () => {
   const m = await machine();
   await launchContainer(env(), req(m));
-  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 9000), "recorded");
-  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 4000), "recorded");
+  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 9000), "first");
+  assert.equal(await recordFirstRunning(w.db, m, 1, "pod1", T0 + 4000), "earlier");
   let l = await launch(m);
   assert.deepEqual([l.first_running_ms, l.next_ms], [T0 + 4000, T0 + 4000 + 120_000]);
   assert.deepEqual([(await token(m)).issued_ms, (await token(m)).expires_ms], [T0 + 4000, T0 + 124_000]);

@@ -238,7 +238,7 @@ function advisories(pod: Record<string, unknown>): string[] {
   const mem = g["memory"];
   if (mem === undefined || mem === null) return [];
   const n = typeof g["count"] === "number" && Number.isSafeInteger(g["count"]) && g["count"] > 0 ? g["count"] : 1;
-  if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) return [`memory:${UNREADABLE}`];
+  if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) return ["memory:unreadable"];
   return mem < RUNPOD_MIN_RAM_GB * n ? ["memory:below"] : [];
 }
 
