@@ -12418,5 +12418,17 @@
   "old": "                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
   "new": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
   "note": "the view counts a pre-stop save reported during the hold as the final save"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  for (let i = 0; i < 2; i++) {\n    try {\n      const c = await allocationCoverMs(",
+  "new": "  for (let i = 0; i < 1; i++) {\n    try {\n      const c = await allocationCoverMs(",
+  "note": "the cover reckoned once (the double-count race)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (cover === null || c.coverMs > cover.coverMs) cover = c;",
+  "new": "if (cover === null || c.coverMs < cover.coverMs) cover = c;",
+  "note": "the smaller cover kept"
  }
 ]

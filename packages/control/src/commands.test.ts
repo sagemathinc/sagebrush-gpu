@@ -746,6 +746,28 @@ test("a FIRST save whose agent reports it failed is held, not ended (as at its d
   assert.deepEqual([await holdOf(later.id), (await launch(later.id)).state], [[], "stopping"]);
 });
 
+test("the hold's cover is reckoned twice and the larger kept; one failed reckoning is tolerated (the double-count race, TESTS' row on #248)", async () => {
+  for (const scenario of ["short-first", "short-second", "fail-first", "fail-second"]) {
+    const m = await machine({ first: true });
+    await fund(m, 120 * PER_MIN);
+    await saving(m);
+    let reads = 0;
+    const db: Db = { ...w.db, all: async (sql: string, p?: unknown[]) => {
+      if (sql.includes("SELECT SUM(total) AS spent FROM ledger_entries")) {
+        reads++;
+        if ((scenario === "fail-first" && reads === 1) || (scenario === "fail-second" && reads === 2)) throw new Error("one reckoning unavailable");
+        const rows = await w.db.all<{ spent: number | null }>(sql, p as never);
+        if ((scenario === "short-first" && reads === 1) || (scenario === "short-second" && reads === 2)) return [{ spent: (rows[0]?.spent ?? 0) + 10 * PER_MIN }];
+        return rows;
+      }
+      return w.db.all(sql, p as never);
+    } } as Db;
+    assert.equal(await runSaveDeadlines(db, BASE), 1, scenario);
+    assert.equal(reads, 2, scenario + " performs two reckonings");
+    assert.deepEqual(await holdOf(m.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], scenario);
+  }
+});
+
 test("heartbeat: a measured save rate is optional; one out of range, or not a number, is ignored (never a 400)", async () => {
   const m = await machine();
   for (const x of [0, -1, Number.NaN, "fast", 10_000_000_001, 1, 5_000_000, 10_000_000_000]) {
