@@ -5511,8 +5511,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (r.outcome === \"terminate\") return null;\n",
-  "new": "  if (r.outcome === \"terminate\") return \"launch-terminated\";\n",
+  "old": "  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "  if (r.outcome === \"terminate\") return \"launch-terminated\";\n  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
   "note": "a pod the watchdog is ending taken as an orphan"
  },
  {
@@ -5523,14 +5523,14 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (r.provider_machine_id === null || r.provider_machine_id === podId) return null;\n",
-  "new": "  if (r.provider_machine_id === podId) return null;\n",
+  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
   "note": "a launch with no id yet loses its pod"
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (r.provider_machine_id === null || r.provider_machine_id === podId) return null;\n",
-  "new": "  if (r.provider_machine_id === null) return null;\n",
+  "old": "r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "r.provider_machine_id !== null) return \"not-the-launch-pod\";",
   "note": "a live launch's own pod ended"
  },
  {
@@ -5553,32 +5553,32 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (list === \"unavailable\") throw new Error(\"the pod list couldn't be read\");\n",
-  "new": "  if (list === \"unavailable\") return 0;\n",
+  "old": "  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");\n",
+  "new": "  if (ours === \"unavailable\") return 0;\n",
   "note": "an unread list passes silently"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    } catch {\n      problems.push(`${s.providerMachineId}: its launch couldn't be read`);\n      continue;\n    }\n",
+  "old": "    } catch {\n      st.problems.push(`${s.providerMachineId}: its launch couldn't be read`);\n      continue;\n    }\n",
   "new": "    } catch {\n      why = \"no-launch\";\n    }\n",
   "note": "a pod whose launch can't be read is ended"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (attempted >= SWEEP_END_BATCH) {\n",
-  "new": "    if (attempted > SWEEP_END_BATCH) {\n",
+  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
+  "new": "    if (st.attempted > SWEEP_END_BATCH) {\n",
   "note": "one more than the batch ended"
  },
  {
   "file": "src/sweep.ts",
-  "old": "      problems.push(`${s.providerMachineId}: its termination wasn't taken`);\n",
+  "old": "      st.problems.push(`${s.providerMachineId}${where}: its termination wasn't taken`);\n",
   "new": "",
   "note": "a termination not taken passes silently"
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (problems.length > 0) throw new Error(problems.join(\"; \"));\n  return ended;\n}\n",
-  "new": "  return ended;\n}\n",
+  "old": "  if (st.problems.length > 0) throw new Error(st.problems.join(\"; \"));\n  return st.ended;\n",
+  "new": "  return st.ended;\n",
   "note": "the sweep's problems not reported"
  },
  {
@@ -5601,13 +5601,13 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (attempted >= SWEEP_END_BATCH) {\n",
-  "new": "    if (ended >= SWEEP_END_BATCH) {\n",
+  "old": "    if (st.attempted >= SWEEP_END_BATCH) {\n",
+  "new": "    if (st.ended >= SWEEP_END_BATCH) {\n",
   "note": "the cap counts confirmed terminations only"
  },
  {
   "file": "src/sweep.ts",
-  "old": "      continue;\n    }\n    attempted++;\n",
+  "old": "      continue;\n    }\n    st.attempted++;\n",
   "new": "      continue;\n    }\n",
   "note": "attempts never counted"
  },
@@ -8345,7 +8345,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (waiting > 0) env.alert(",
+  "old": "  if (st.waiting > 0) env.alert(",
   "new": "  if (false) env.alert(",
   "note": "back-off: waiting orphans not reported"
  },
@@ -8357,13 +8357,13 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "filter((id) => !liveOurs.has(id) || kept.has(id));",
+  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
   "new": "filter(() => true);",
   "note": "back-off: a still-orphan machine's attempts forgotten"
  },
  {
   "file": "src/sweep.ts",
-  "old": "      kept.add(s.providerMachineId);\n",
+  "old": "      st.kept.add(s.providerMachineId);\n",
   "new": "",
   "note": "back-off: every orphan forgotten each run"
  },
@@ -8387,25 +8387,25 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    list.filter((s) => s.parsedName !== null && s.state !== \"terminated\" && s.parsedName.installation === env.installation).map((s) => s.providerMachineId),",
-  "new": "    [].map((s: ProviderMachineStatus) => s.providerMachineId),",
+  "old": "    if (s.parsedName !== null && s.state !== \"terminated\" && s.parsedName.installation === env.installation) st.live.add(s.providerMachineId);\n",
+  "new": "",
   "note": "#136 H1: rows pruned for orphans the run didn't reach or couldn't read"
  },
  {
   "file": "src/sweep.ts",
-  "old": "filter((id) => !liveOurs.has(id) || kept.has(id));",
-  "new": "filter((id) => !liveOurs.has(id));",
+  "old": "filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));",
+  "new": "filter((id) => st.allListed && !st.live.has(id));",
   "note": "#136: a row of a machine its launch now keeps never forgotten"
  },
  {
   "file": "src/sweep.ts",
-  "old": "      mostAttempts = Math.max(mostAttempts, before.attempts);\n",
+  "old": "      st.mostAttempts = Math.max(st.mostAttempts, before.attempts);\n",
   "new": "",
   "note": "N2: the waiting line's most attempts never counted"
  },
  {
   "file": "src/sweep.ts",
-  "old": "${mostAttempts >= 1 && backoffMs(mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
+  "old": "${st.mostAttempts >= 1 && backoffMs(st.mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? \", at the hourly cap\" : \"\"}",
   "new": "",
   "note": "N2: an orphan at the cap not said"
  },
@@ -8631,7 +8631,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      mostAttempts = Math.max(mostAttempts, (before?.attempts ?? 0) + 1);\n",
+  "old": "      st.mostAttempts = Math.max(st.mostAttempts, (before?.attempts ?? 0) + 1);\n",
   "new": "",
   "note": "Y05 F1: a lost claim's attempts not counted (the alert throws)"
  },
@@ -11611,12 +11611,6 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  if (!same) return \"another-account\";\n",
-  "new": "",
-  "note": "BYO sweep: a pod on the wrong account is kept"
- },
- {
-  "file": "src/sweep.ts",
   "old": "const same = account.kind === \"platform\" ? r.account_kind === \"platform\" : r.account_kind === \"org\" && r.account_org_id === account.orgId;",
   "new": "const same = account.kind === \"platform\" ? r.account_kind === \"platform\" : r.account_kind === \"org\";",
   "note": "BYO sweep: another org's launch keeps a pod"
@@ -11662,5 +11656,29 @@
   "old": "      await sweepList(env, op, { kind: \"org\", orgId }, list, st);",
   "new": "      await sweepList(env, p, { kind: \"org\", orgId }, list, st);",
   "note": "BYO sweep: org orphans ended with our key"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (same) return null;\n  return { elsewhere:",
+  "new": "  return null;\n  return { elsewhere:",
+  "note": "BYO sweep: a live pod elsewhere treated as kept (forgettable)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (same) return null;",
+  "new": "  if (!same) return \"no-launch\";\n  if (same) return null;",
+  "note": "BYO sweep: a live launch's pod on another account ended"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {\n        st.allListed = false;",
+  "new": "      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {",
+  "note": "BYO sweep: a cut run forgets attempts"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    const from = orgs.length === 0 ? 0 : new DataView(env.randomBytes(4).buffer).getUint32(0) % orgs.length;",
+  "new": "    const from = 0;",
+  "note": "BYO sweep: the org order never rotates"
  }
 ]

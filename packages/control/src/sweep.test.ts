@@ -560,17 +560,50 @@ test("BYO sweep: an org's account is listed with its own key; its orphans are en
   assert.ok(alerts.some((a) => /1 pod\(s\) of another installation/.test(a)));
 });
 
-test("BYO sweep: a pod kept only on its own launch's account: a platform launch's pod on an org account, or an org launch's on ours, is an orphan there", async () => {
+test("BYO sweep: a live launch's own pod listed through another account's key is left running and alerted (keys may share an account)", async () => {
   const b = await byok();
   const plat = await launch("platpod");
   const orgm = await b.orgLaunch("orgpod");
-  // (each pod named for a launch of the OTHER account)
+  // (each pod named for a LIVE launch of the other account)
   b.org.add("platpod", machineName("test", plat, 1));
   rp.add("orgpod", machineName("test", orgm, 1));
   await runContainerSweep(b.orgEnv());
-  assert.deepEqual(b.org.terminated, ["platpod"]);
-  assert.deepEqual(rp.terminated, ["orgpod"]);
-  assert.ok(alerts.filter((a) => /another-account; ended/.test(a)).length === 2, alerts.join(" | "));
+  assert.deepEqual(b.org.terminated, []);
+  assert.deepEqual(rp.terminated, []);
+  assert.equal(alerts.filter((a) => /may share one RunPod account; left running/.test(a)).length, 2, alerts.join(" | "));
+  // (and out of the back-off: no attempt recorded for either)
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id IN ('platpod', 'orgpod')`), []);
+});
+
+test("two orgs' keys on one account: a live launch's own pod is never ended by the other org's sweep (sec2 B1)", async () => {
+  const shared = new FakeRunPod();
+  const a = await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
+  const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
+  const bm = await b.orgLaunch("bpod");
+  shared.add("bpod", machineName("test", bm, 1));
+  await runContainerSweep(a.orgEnv({ orgProvider: () => shared }));
+  assert.deepEqual(shared.terminated, []);
+});
+
+test("an org key on our account: the org's live pod is never ended by the platform sweep (sec2 B1)", async () => {
+  const b = await byok();
+  const bm = await b.orgLaunch("orgpod");
+  rp.add("orgpod", machineName("test", bm, 1));
+  await runContainerSweep(b.orgEnv({ orgProvider: () => rp }));
+  assert.deepEqual(rp.terminated, []);
+});
+
+test("a terminated launch's pod on a shared account is ended once, not by both sweeps (gpu1)", async () => {
+  const shared = new FakeRunPod();
+  shared.failAll = "reject"; // (the first termination isn't taken: the second list must still not try again at once)
+  const a = await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
+  const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
+  const bm = await b.orgLaunch("deadpod");
+  await w.db.run(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, [w.clock.t, bm]).catch(() => {});
+  shared.add("deadpod", machineName("test", bm, 1));
+  // (both orgs' keys list the same account in this one run)
+  await runContainerSweep(a.orgEnv({ orgProvider: () => shared })).catch(() => {});
+  assert.equal(shared.callsById.get("deadpod") ?? 0, 1, "one attempt across both lists (the back-off claim)");
 });
 
 test("BYO sweep: a paused key still sweeps its own account; a key that can't be opened is alerted and the run goes on with the others", async () => {
@@ -612,14 +645,78 @@ test("BYO sweep: without the org adapter or the store, only our account is swept
   assert.deepEqual(b.keysSeen, []);
 });
 
-test("BYO sweep: on one organization's account, a pod named for ANOTHER organization's launch is an orphan there", async () => {
+test("BYO sweep: a pod named for another org's live launch but not its pod id is an orphan on the account it's on", async () => {
   const a = await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
   const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
   const bm = await b.orgLaunch("bpod");
   a.org.add("bpod-on-a", machineName("test", bm, 1));
   const byKey = new Map([["rpa_KEYAAAA0123456789abcdefghijklmnop", a.org], ["rpa_KEYBBBB0123456789abcdefghijklmnop", b.org]]);
   await runContainerSweep(a.orgEnv({ orgProvider: (k) => byKey.get(k)! }));
+  // (B's launch is live and holds "bpod", not this id: an orphan wherever it's listed)
   assert.deepEqual(a.org.terminated, ["bpod-on-a"]);
   assert.deepEqual(b.org.terminated, []);
-  assert.ok(alerts.some((x) => /bpod-on-a on organization .*another-account; ended/.test(x)), alerts.join(" | "));
+  assert.ok(alerts.some((x) => /bpod-on-a on organization .*not-the-launch-pod; ended/.test(x)), alerts.join(" | "));
+});
+
+test("BYO sweep: more organizations than one batch: every one is listed (tests4 probe A)", async () => {
+  const providers = new Map<string, FakeRunPod>();
+  const opened: string[] = [];
+  let base: Awaited<ReturnType<typeof byok>> | null = null;
+  for (let i = 0; i < 52; i++) {
+    const key = `rpa_ORGKEY${String(i).padStart(4, "0")}abcdefghijklmnopqrstuv`;
+    const b = await byok("ok", key);
+    base ??= b;
+    providers.set(key, new FakeRunPod());
+  }
+  const e = base!.orgEnv({ orgProvider: (k) => { opened.push(k); return providers.get(k)!; } });
+  for (let run = 0; run < 3; run++) {
+    await runContainerSweep(e);
+    w.clock.t += 600_000;
+  }
+  assert.equal(new Set(opened).size, 52);
+});
+
+test("BYO sweep: a run stopped before an org's list keeps that org's pods' back-off rows (tests4 probe B)", async () => {
+  const b = await byok();
+  b.org.add("orgorph", machineName("test", newId("machine"), 1));
+  b.org.terminateFails.add("orgorph");
+  await assert.rejects(runContainerSweep(b.orgEnv()));
+  for (let i = 0; i <= SWEEP_END_BATCH; i++) rp.add(`ours${i}`, machineName("test", newId("machine"), 1));
+  w.clock.t += 1;
+  await assert.rejects(runContainerSweep(b.orgEnv()), /more orphans than one run ends/);
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'orgorph'`)).length, 1);
+});
+
+test("BYO sweep: a run out of time before the org accounts sweeps none of them, alerts, and forgets nothing", async () => {
+  const b = await byok();
+  b.org.add("orgorph", machineName("test", newId("machine"), 1));
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'orgorph', 1, ?)`, [w.clock.t - 3_600_000]);
+  elapsed = 10 ** 9;
+  await runContainerSweep(b.orgEnv()).catch(() => {});
+  assert.deepEqual(b.keysSeen, []);
+  assert.ok(alerts.some((a) => /1 organization account\(s\) not swept this run/.test(a)), alerts.join(" | "));
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'orgorph'`)).length, 1);
+});
+
+test("BYO sweep: when the time runs out each run, the starting organization rotates, so none always waits (tests4 N1)", async () => {
+  const providers = new Map<string, FakeRunPod>();
+  const opened: string[] = [];
+  let base: Awaited<ReturnType<typeof byok>> | null = null;
+  for (let i = 0; i < 3; i++) {
+    const key = `rpa_ROTKEY${i}0123456789abcdefghijklmnop`;
+    const b = await byok("ok", key);
+    base ??= b;
+    providers.set(key, new FakeRunPod());
+  }
+  for (let run = 0; run < 3; run++) {
+    elapsed = 0;
+    const e = base!.orgEnv({
+      // (one organization per run: the budget is spent as soon as one key is opened)
+      orgProvider: (k) => { opened.push(k); elapsed = 10 ** 9; return providers.get(k)!; },
+      randomBytes: (n) => Uint8Array.from({ length: n }, (_, i) => (i === n - 1 ? run : 0)),
+    });
+    await runContainerSweep(e).catch(() => {});
+    w.clock.t += 600_000;
+  }
+  assert.equal(new Set(opened).size, 3);
 });

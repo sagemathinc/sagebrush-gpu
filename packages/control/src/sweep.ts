@@ -61,11 +61,14 @@ export interface SweepEnv extends ContainerEnv {
   alert(line: string): void;
 }
 
-/** Why a pod is ended: no launch row, a terminated launch, a live launch holding another pod, or a launch on another account. */
-export type OrphanReason = "no-launch" | "launch-terminated" | "not-the-launch-pod" | "another-account";
-
-/** Organizations whose own RunPod accounts one run sweeps, at most (the rest wait for the next run, in id order). */
-export const SWEEP_ORGS_PER_RUN = 50;
+/** Why a pod is ended: no launch row, a terminated launch, or a live launch holding another pod. */
+export type OrphanReason = "no-launch" | "launch-terminated" | "not-the-launch-pod";
+/**
+ * A live launch's own pod, listed through another account's key: never ended (a pod id is the provider's, global,
+ * and two keys can name one RunPod account, which control can't tell); alerted, and out of the back-off and the
+ * forget set.
+ */
+type SeenElsewhere = { elsewhere: string };
 
 /** Whose pods a list holds: ours, or one organization's own account (BYO). */
 type Account = { kind: "platform" } | { kind: "org"; orgId: string };
@@ -109,16 +112,21 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   if (env.orgProvider && env.credentialSecrets) {
     let orgs: Array<{ org_id: string }> = [];
     try {
-      orgs = await env.db.all<{ org_id: string }>(
-        `SELECT DISTINCT org_id FROM provider_credentials WHERE provider = ? ORDER BY org_id LIMIT ?`,
-        [SWEEP_PROVIDER, SWEEP_ORGS_PER_RUN],
-      );
+      orgs = await env.db.all<{ org_id: string }>(`SELECT DISTINCT org_id FROM provider_credentials WHERE provider = ? ORDER BY org_id`, [SWEEP_PROVIDER]);
     } catch {
       st.problems.push("the organizations' keys couldn't be read");
       st.allListed = false;
     }
-    for (const { org_id: orgId } of orgs) {
-      if (st.stop) break;
+    // Every organization, from a random place in the list (so no organization always comes last), within the run's
+    // time budget; one not reached this run means the run didn't list everything (no attempt is forgotten).
+    const from = orgs.length === 0 ? 0 : new DataView(env.randomBytes(4).buffer).getUint32(0) % orgs.length;
+    for (let i = 0; i < orgs.length; i++) {
+      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {
+        st.allListed = false;
+        env.alert(`${orgs.length - i} organization account(s) not swept this run (the run's time was spent); next run`);
+        break;
+      }
+      const orgId = orgs[(from + i) % orgs.length]!.org_id;
       const opened = await openCredential(env.db, env.credentialSecrets, orgId, SWEEP_PROVIDER, env.clock(), { anyStatus: true }).catch(() => null);
       if (!opened || !opened.ok) {
         st.allListed = false;
@@ -176,7 +184,7 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       st.foreign++;
       continue;
     }
-    let why: OrphanReason | null;
+    let why: OrphanReason | SeenElsewhere | null;
     let before: { attempts: number; last_ms: number } | undefined;
     try {
       why = await orphanReason(env, account, n.machineId, n.incarnation, s.providerMachineId);
@@ -187,6 +195,10 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
     }
     if (why === null) {
       st.kept.add(s.providerMachineId);
+      continue;
+    }
+    if (typeof why === "object") {
+      env.alert(`pod ${s.providerMachineId} of a live launch on ${why.elsewhere} also appears on ${account.kind === "org" ? `organization ${account.orgId}'s` : "our"} list: the two keys may share one RunPod account; left running`);
       continue;
     }
     // (the time is read here, and again at the claim: a run's earlier provider calls take time, and an
@@ -237,21 +249,21 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
 }
 
 /**
- * Why the pod is an orphan, or null when its launch keeps it. A launch keeps a pod only on its own
- * account: a pod on an organization's account belongs to a launch pinned to that organization; one on
- * ours, to a platform launch. Throws when the row can't be read.
+ * Why the pod is an orphan, or null when its launch keeps it, decided by the pod's own launch (a provider pod id is
+ * global): no launch, a terminated one, or a live one holding another pod's id is an orphan wherever it's listed. A
+ * live launch's own pod (or a launch with no id yet, its create in flight) is kept; listed through another account's
+ * key it is left alone too, as SeenElsewhere (two keys may name one RunPod account). Throws when the row can't be read.
  */
-async function orphanReason(env: ContainerEnv, account: Account, machineId: string, incarnation: number, podId: string): Promise<OrphanReason | null> {
+async function orphanReason(env: ContainerEnv, account: Account, machineId: string, incarnation: number, podId: string): Promise<OrphanReason | SeenElsewhere | null> {
   const rows = await env.db.all<{ outcome: string; provider_machine_id: string | null; account_kind: string; account_org_id: string | null }>(
     `SELECT outcome, provider_machine_id, account_kind, account_org_id FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
     [machineId, incarnation],
   );
   const r = rows[0];
   if (!r) return "no-launch";
-  const same = account.kind === "platform" ? r.account_kind === "platform" : r.account_kind === "org" && r.account_org_id === account.orgId;
-  if (!same) return "another-account";
-  if (r.outcome === "terminate") return null;
   if (r.outcome === "terminated") return "launch-terminated";
-  if (r.provider_machine_id === null || r.provider_machine_id === podId) return null;
-  return "not-the-launch-pod";
+  if (r.outcome !== "terminate" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return "not-the-launch-pod";
+  const same = account.kind === "platform" ? r.account_kind === "platform" : r.account_kind === "org" && r.account_org_id === account.orgId;
+  if (same) return null;
+  return { elsewhere: r.account_kind === "org" ? `organization ${r.account_org_id}'s account` : "our account" };
 }
