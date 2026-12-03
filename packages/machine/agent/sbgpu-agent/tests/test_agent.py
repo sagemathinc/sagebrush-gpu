@@ -519,6 +519,28 @@ class StartTest(unittest.TestCase):
                 mock.patch.object(loop_class, "remove_signal_handler", lambda loop, sig: True):
             self.assertEqual(asyncio.run(run()), main.EXIT_STOPPED)
 
+    def test_the_hosts_reports_are_wired_to_the_heartbeat(self):
+        # (main.start gives the life cycle's hooks both reports: the restore's and the final save's)
+        self.fs.boot()
+        lives = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.hooks = {}
+                lives.append(self)
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return None
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                   sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                   stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(sorted(lives[0].hooks), ["restore", "save"])
+        lives[0].hooks["save"]("saving", {"bytesDone": 3, "bytesTotal": None}, None)  # (reaches the agent's beat)
+
     def test_unsaved(self):
         self.assertTrue(main.unsaved({"state": "cut", "attempted": True}))
         self.assertTrue(main.unsaved({"state": "failed", "word": "storage", "attempted": True}))

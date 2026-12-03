@@ -58,6 +58,13 @@ class FilesTest(unittest.TestCase):
             hoststop.write_credential(member(self.tmp), CRED, path=os.path.join(link, "save.json"))
         self.assertEqual(os.listdir(target), [])
         self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o755)
+        # (the file's mode is set, never left to the umask)
+        old = os.umask(0o277)
+        try:
+            hoststop.write_credential(member(self.tmp), CRED, path=path)
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         # (sec2 N2: a credential directory already there with a wider mode is tightened to 0700)
         wide = os.path.join(self.tmp, "wide")
         os.mkdir(wide, 0o755)
@@ -194,6 +201,13 @@ class SaveClockTest(unittest.TestCase):
         self.assertFalse(c.stalled(290))
         self.assertTrue(c.stalled(360))  # (nothing since 290: the window has passed it)
 
+    def test_the_windows_edge_sample_counts_as_before_it(self):
+        # (a figure read exactly a window ago is where the window starts: what moved since is what counts)
+        c = hoststop.SaveClock(started=0, ceiling=3600)
+        c.progress(40, self.MB)
+        c.progress(100, self.MB + self.MB - 1)
+        self.assertTrue(c.stalled(100))  # (1 MB - 1 byte in [40, 100])
+
     def test_under_a_megabyte_a_minute_is_stalled(self):
         # (sec2 N3: control's threshold exactly, 1 MB in 60 s, not merely "nothing moved")
         c = hoststop.SaveClock(started=0, ceiling=3600)
@@ -221,7 +235,9 @@ STAND_IN = textwrap.dedent('''\
         if mode == "saves":
             say({"saving": {"done_bytes": 1000000, "total_bytes": None}})
             say({"saving": {"done_bytes": 2000000, "total_bytes": None}})
-            say({"saved": {"snapshot": "s1", "bytes": 2000000, "uploaded_bytes": 2000000, "uploads_peak": 16}})
+            had = os.path.exists(os.environ["HOME"] + "/shm/sagebrush-host/save.json")  # (its credential, as read)
+            say({"saved": {"snapshot": "s1", "bytes": 2000000, "uploaded_bytes": 2000000, "uploads_peak": 16,
+                           "credential": had}})
             sys.exit(0)
         if mode == "fails":
             say({"save_failed": "storage"}); sys.exit(4)
@@ -277,7 +293,8 @@ class StopAndSaveTest(unittest.TestCase):
     def test_a_save(self):
         result, seen = self.stop("saves")
         self.assertEqual(result, {"state": "saved", "record": {"snapshot": "s1", "bytes": 2000000,
-                                                               "uploaded_bytes": 2000000, "uploads_peak": 16}})
+                                                               "uploaded_bytes": 2000000, "uploads_peak": 16,
+                                                               "credential": True}})  # (the host had it at SIGTERM)
         self.assertEqual(seen, [1000000, 2000000])
         with open(self.stop_path) as f:  # (the stand-in leaves it; the real host deletes it once read)
             self.assertEqual(json.load(f)["stop"]["uploads"], 16)

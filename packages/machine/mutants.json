@@ -5791,8 +5791,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "        os.chmod(d, dir_mode)",
-  "new": "        pass",
+  "old": "            os.fchmod(dfd, dir_mode)",
+  "new": "            pass",
   "note": "hoststop: an existing credential dir keeps a loose mode"
  },
  {
