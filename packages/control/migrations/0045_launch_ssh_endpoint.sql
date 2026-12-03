@@ -1,4 +1,4 @@
--- 0040: where a container pod's own sshd is published (the provider's mapping of 22/tcp), recorded by control at
+-- 0045 (first 0040): where a container pod's own sshd is published (the provider's mapping of 22/tcp), recorded by control at
 -- first running so the machine read shows the student's ssh line without calling the provider. Both columns are set
 -- together or neither (control writes them in one statement); a host is a DNS name or an IP literal, as an ssh line
 -- can carry it; a port is a TCP port.

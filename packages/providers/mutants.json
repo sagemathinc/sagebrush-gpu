@@ -5800,12 +5800,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);",
-  "new": "    return true;",
-  "note": "any all-numeric SSH host accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
   "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
   "note": "an SSH host label with a leading hyphen or empty accepted"
@@ -5848,12 +5842,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },",
-  "new": "      gpu: { id: gpuId, count: spec.gpuCount },",
-  "note": "the CUDA floor not asked for at create"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "export const RUNPOD_MIN_CUDA = \"12.2\";",
   "new": "export const RUNPOD_MIN_CUDA = \"12.0\";",
   "note": "a CUDA floor below the image's driver"
@@ -5887,6 +5875,120 @@
   "old": "  if (cuda !== undefined && cuda !== null) {",
   "new": "  if (cuda !== undefined) {",
   "note": "a not-yet-placed (null) CUDA version drifts"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === \"auth\" || e.kind === \"forbidden\");",
+  "new": "    const refused = (e: unknown) => e instanceof ProviderError && e.kind === \"auth\";",
+  "note": "key check: a 403 (read-only key) not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (!isObject(json) || !Array.isArray(json[\"pods\"])) return \"error\";\n",
+  "new": "",
+  "note": "key check: a malformed list accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return \"error\"; // (a pod with that id can't exist",
+  "new": "      return \"ok\"; // (a pod with that id can't exist",
+  "note": "key check: the impossible id deleted is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (e instanceof ProviderError && e.kind === \"not_found\") return \"ok\";",
+  "new": "      if (e instanceof ProviderError) return \"ok\";",
+  "note": "key check: any delete error is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return refused(e) ? \"rejected\" : \"error\";\n    }\n  }",
+  "new": "      return \"error\";\n    }\n  }",
+  "note": "key check: a refused delete is error, not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      await this.#call(\"DELETE\", `/v2/pods/${KEY_CHECK_POD_ID}`);\n",
+  "new": "",
+  "note": "key check: no write probe"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const KEY_CHECK_POD_ID = \"sbgpu-keycheck-0\";",
+  "new": "export const KEY_CHECK_POD_ID = \"sbgpukeycheck0\";",
+  "note": "key check: an id RunPod could issue"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": ", minRamPerGpu: RUNPOD_MIN_RAM_GB },",
+  "new": " },",
+  "note": "RAM floor not asked for at create"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const RUNPOD_MIN_RAM_GB = 16;",
+  "new": "export const RUNPOD_MIN_RAM_GB = 8;",
+  "note": "a RAM floor below the ruling"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "mem < RUNPOD_MIN_RAM_GB * n",
+  "new": "mem < RUNPOD_MIN_RAM_GB",
+  "note": "the RAM floor not scaled by the GPU count"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "mem < RUNPOD_MIN_RAM_GB * n",
+  "new": "mem <= RUNPOD_MIN_RAM_GB * n",
+  "note": "the RAM floor itself refused"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "? g[\"count\"] : 1;",
+  "new": "? g[\"count\"] : 0;",
+  "note": "an unreadable count holds the pod to no RAM floor"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  return mem < RUNPOD_MIN_RAM_GB * n ? [\"memory:below\"] : [];",
+  "new": "  return [];",
+  "note": "a host below the RAM floor not advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (typeof mem !== \"number\" || !Number.isFinite(mem) || mem < 0) return [\"memory:unreadable\"];\n",
+  "new": "",
+  "note": "unreadable pod RAM not advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (mem === undefined || mem === null) return [];",
+  "new": "  if (mem === undefined) return [];",
+  "note": "a not-yet-placed (null) RAM advised"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "? g[\"count\"] : 1;\n  if (typeof mem",
+  "new": "? g[\"count\"] : 0;\n  if (typeof mem",
+  "note": "an unreadable count holds the pod to no RAM floor"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    advisories: advisories(pod),\n",
+  "new": "",
+  "note": "advisories never reported"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  const out: string[] = [];\n  if (pod[\"cloud\"] !== \"SECURE\")",
+  "new": "  const out: string[] = advisories(pod).filter((x) => x === \"memory:unreadable\");\n  if (pod[\"cloud\"] !== \"SECURE\")",
+  "note": "unreadable RAM made drift (Codex at 16b02ff)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
  },
  {
   "file": "src/runpod/adapter.ts",

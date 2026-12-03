@@ -105,7 +105,7 @@ async function container(upTo: "issued" | "enrolled" | "revoked" = "enrolled", e
   const pid = `pod-${machineId.slice(-6)}`;
   rp.pods.add(pid);
   assert.equal(await recordContainerId(w.db, machineId, 1, pid), "recorded");
-  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "recorded");
+  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "first");
   if (upTo === "enrolled") {
     const at = enrollAt;
     await w.db.batch([

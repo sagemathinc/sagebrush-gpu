@@ -1,0 +1,7 @@
+{
+  "name": "sbgpu-dev-deploy-wrangler",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.170.0"
+  }
+}

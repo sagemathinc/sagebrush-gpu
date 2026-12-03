@@ -482,8 +482,8 @@
  },
  {
   "file": "src/reserve.ts",
-  "old": "Math.ceil(dirtyBytes / FINAL_SAVE_BYTES_PER_SECOND)",
-  "new": "Math.floor(dirtyBytes / FINAL_SAVE_BYTES_PER_SECOND)",
+  "old": "Math.ceil(dirtyBytes / rate)",
+  "new": "Math.floor(dirtyBytes / rate)",
   "note": "reserve: rounds down"
  },
  {
@@ -1593,24 +1593,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
-  "new": "restore: Object.freeze([\"get\", \"head\", \"put\"] as const),",
-  "note": "a restore can write"
- },
- {
-  "file": "src/storage.ts",
-  "old": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
-  "new": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as never),",
-  "note": "a save can delete"
- },
- {
-  "file": "src/storage.ts",
-  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
-  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n});",
-  "note": "a final save can't write"
- },
- {
-  "file": "src/storage.ts",
   "old": "save: Object.freeze([\"running\"] as const),\n  final",
   "new": "save: Object.freeze([\"running\", \"saving\"] as const),\n  final",
   "note": "a periodic save while saving"
@@ -1665,30 +1647,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "return `p/${projectId}/m/${memberId}/`;",
-  "new": "return `p/${projectId}/m/${memberId}`;",
-  "note": "the prefix without its trailing /"
- },
- {
-  "file": "src/storage.ts",
-  "old": "if (!isId(\"project\", projectId) || !isId(\"member\", memberId))",
-  "new": "if (!isId(\"project\", projectId))",
-  "note": "a prefix for any member string"
- },
- {
-  "file": "src/storage.ts",
-  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\/$/;",
-  "new": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\//;",
-  "note": "a prefix with more after it accepted"
- },
- {
-  "file": "src/storage.ts",
-  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
-  "new": "  return true;",
-  "note": "the prefix's ids not checked against the id alphabet"
- },
- {
-  "file": "src/storage.ts",
   "old": "const SHA256 = /^[0-9a-f]{64}$/;",
   "new": "const SHA256 = /^[0-9a-f]{64}/;",
   "note": "a blob name with more after the hash"
@@ -1725,12 +1683,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "restore: Object.freeze([\"get\", \"head\"] as const),",
-  "new": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
-  "note": "a restore can list"
- },
- {
-  "file": "src/storage.ts",
   "old": "return `${under(prefix)}b/${sha256}`;",
   "new": "return `${prefix}b/${sha256}`;",
   "note": "blobKey under any prefix"
@@ -1755,18 +1707,6 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
-  "new": "  save: ([\"get\", \"head\", \"list\", \"put\"] as const),",
-  "note": "an unfrozen table entry: save: Object.freeze([\"get\", \"h"
- },
- {
-  "file": "src/storage.ts",
-  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
-  "new": "  final: ([\"get\", \"head\", \"list\", \"put\"] as const),\n});",
-  "note": "an unfrozen table entry: final: Object.freeze([\"get\", \""
- },
- {
-  "file": "src/storage.ts",
   "old": "  restore: Object.freeze([\"running\"] as const),",
   "new": "  restore: ([\"running\"] as const),",
   "note": "an unfrozen table entry: restore: Object.freeze([\"runni"
@@ -1785,33 +1725,15 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  restore: Object.freeze([\"get\", \"head\"] as const),",
-  "new": "  restore: ([\"get\", \"head\"] as const),",
-  "note": "an unfrozen table entry: restore: Object.freeze([\"get\","
- },
- {
-  "file": "src/storage.ts",
   "old": "const own = Reflect.ownKeys(x);",
   "new": "const own = Object.keys(x);",
   "note": "a hidden extra key accepted"
  },
  {
   "file": "src/storage.ts",
-  "old": "  return isId(\"project\", project) && isId(\"member\", member);",
-  "new": "  return isId(\"project\", project);",
-  "note": "a prefix's member id not checked against the id alphabet"
- },
- {
-  "file": "src/storage.ts",
   "old": "export const STORAGE_PURPOSES = Object.freeze([\"restore\", \"save\", \"final\"] as const);",
   "new": "export const STORAGE_PURPOSES = [\"restore\", \"save\", \"final\"] as const;",
   "note": "the purposes can grow at runtime"
- },
- {
-  "file": "src/storage.ts",
-  "old": "export const STORAGE_ACTIONS = Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const);",
-  "new": "export const STORAGE_ACTIONS = [\"get\", \"head\", \"list\", \"put\"] as const;",
-  "note": "the actions can grow at runtime"
  },
  {
   "file": "src/storage.ts",
@@ -1854,12 +1776,6 @@
   "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/",
   "new": "const PREFIX = /^p\\/prj_[0-9]{20}\\/",
   "note": "a project id with letters refused"
- },
- {
-  "file": "src/storage.ts",
-  "old": "\\/m\\/mbr_[0-9a-z]{20}\\/$/",
-  "new": "\\/m\\/mbr_[0-9]{20}\\/$/",
-  "note": "a member id with letters refused"
  },
  {
   "file": "src/index.ts",
@@ -2112,5 +2028,329 @@
   "old": "  if (o.handoff === null || typeof r !== \"object\" || Array.isArray(r)) return null;",
   "new": "  if (o.handoff === null || o.handoff === AGENT_PROVISION_HANDOFFS || typeof r !== \"object\" || Array.isArray(r)) return null;",
   "note": "provision: a report on the last handoff refused"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;",
+  "new": "export const HOST_MACHINE_ID_PATTERN = /^[0-9a-f]{32}/;",
+  "note": "a host machine id with trailing text"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;",
+  "new": "export const PAIRING_CODE_PATTERN = /^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/;",
+  "note": "lowercase pairing codes"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;",
+  "new": "export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4,}$/;",
+  "note": "a longer pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const PAIRING_TTL_MAX_MS = 60 * 60_000;",
+  "new": "export const PAIRING_TTL_MAX_MS = 2 * 60 * 60_000;",
+  "note": "a two-hour pairing code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const FINGERPRINT_MAX = 128;",
+  "new": "export const FINGERPRINT_MAX = 129;",
+  "note": "a longer fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const PRINTABLE = /^[\\x21-\\x7e]+$/;",
+  "new": "const PRINTABLE = /^[\\x20-\\x7e]+$/;",
+  "note": "a space in a fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return u.protocol === \"https:\" && u.origin === x;",
+  "new": "  return u.protocol === \"https:\";",
+  "note": "an origin with a path"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  return u.protocol === \"https:\" && u.origin === x;",
+  "new": "  return u.origin === x;",
+  "note": "an http origin"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "if (typeof x !== \"string\" || x.length > 256) return false;",
+  "new": "if (typeof x !== \"string\") return false;",
+  "note": "an unbounded origin"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "isPlainObject(x) && exactKeys(x, [\"fingerprint\", \"serviceOrigin\"]) && ",
+  "new": "isPlainObject(x) && ",
+  "note": "a fleet with extra keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    return d !== undefined && d.enumerable === true && \"value\" in d;",
+  "new": "    return d !== undefined;",
+  "note": "an accessor accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (own.length !== keys.length) return false;\n",
+  "new": "",
+  "note": "extra keys accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "isIncarnation(x.incarnation) && x.paired === true ? { incarnation",
+  "new": "isIncarnation(x.incarnation) ? { incarnation",
+  "note": "paired: false read as paired"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const isIncarnation = (x: unknown) => typeof x === \"number\" && Number.isSafeInteger(x) && x >= 1;",
+  "new": "const isIncarnation = (x: unknown) => typeof x === \"number\" && x >= 1;",
+  "note": "a fractional incarnation"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !isFingerprint(x.hostFingerprint)",
+  "new": "",
+  "note": "any host fingerprint"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !isIsoTime(x.expiresAt)) return null;",
+  "new": ") return null;",
+  "note": "any pairing expiry"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (x.fleet === null) return { fleet: null };\n",
+  "new": "",
+  "note": "a fleet can't be cleared"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "&& typeof x.code === \"string\" && PAIRING_CODE_PATTERN.test(x.code) && isIsoTime(x.expiresAt);",
+  "new": "&& typeof x.code === \"string\" && isIsoTime(x.expiresAt);",
+  "note": "a machine pairing with any code"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEYS_MAX = 16;",
+  "new": "export const SSH_PUBLIC_KEYS_MAX = 17;",
+  "note": "a seventeenth key"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2001;",
+  "note": "a longer key line"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "x.length <= SSH_PUBLIC_KEY_MAX_LENGTH && ",
+  "new": "",
+  "note": "an unbounded key line"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "([A-Za-z0-9+/]+={0,2})( [\\x20-\\x7e]*)?$/;",
+  "new": "([A-Za-z0-9+/]+={0,2})( [\\x20-\\x7e]*)?/;",
+  "note": "a key line with trailing text (a second line)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "const SSH_PUBLIC_KEY = /^(ssh-ed25519",
+  "new": "const SSH_PUBLIC_KEY = /(ssh-ed25519",
+  "note": "options before the key type"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "( [\\x20-\\x7e]*)?$/;",
+  "new": "( .*)?$/;",
+  "note": "any comment"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (seen.has(key)) return null;\n",
+  "new": "",
+  "note": "repeated keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (arr.length > SSH_PUBLIC_KEYS_MAX) return null;\n",
+  "new": "",
+  "note": "any number of keys"
+ },
+ {
+  "file": "src/host.ts",
+  "old": " || !isSshPublicKey(d.value)) return null;",
+  "new": ") return null;",
+  "note": "any key text"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (n !== type.length || blob.slice(4, 4 + n) !== type) return null;\n",
+  "new": "",
+  "note": "key data naming another type accepted"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (type === \"ssh-ed25519\" && (blob.length !== 4 + n + 4 + 32 || ",
+  "new": "  if (type === \"ssh-ed25519\" && (",
+  "note": "an ed25519 key of any length"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    const key = sshKeyOf(d.value)!;",
+  "new": "    const key = d.value as string;",
+  "note": "the same key twice under two comments"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "  if (!exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"]) || !isIncarnation(x.incarnation)) return null;",
+  "new": "  if (!isIncarnation(x.incarnation) || !exactKeys(x, [\"incarnation\", \"code\", \"hostFingerprint\", \"expiresAt\"])) return null;",
+  "note": "the incarnation read before the shape (an accessor called)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 2000;",
+  "new": "export const SSH_PUBLIC_KEY_MAX_LENGTH = 3072;",
+  "note": "16 of the longest keys no longer fit a request body"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "    if (!d || !isSshPublicKey(d.value)) return null;",
+  "new": "    if (!d || !isSshPublicKey(d.value)) return (d?.get?.(), null);",
+  "note": "a key array's getter run before refusing"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "note": "a restore can write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "new": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "note": "a save can't delete (forget fails)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
+  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n});",
+  "note": "a final save can't write"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "return `p/${projectId}/m/${memberId}/${machineId}/`;",
+  "new": "return `p/${projectId}/m/${memberId}/${machineId}`;",
+  "note": "the prefix without its trailing /"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "if (!isId(\"project\", projectId) || !isId(\"member\", memberId) || !isId(\"machine\", machineId))",
+  "new": "if (!isId(\"project\", projectId) || !isId(\"machine\", machineId))",
+  "note": "a prefix for any member string"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\/mch_[0-9a-z]{20}\\/$/;",
+  "new": "const PREFIX = /^p\\/prj_[0-9a-z]{20}\\/m\\/mbr_[0-9a-z]{20}\\/mch_[0-9a-z]{20}\\//;",
+  "note": "a prefix with more after it accepted"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member) && isId(\"machine\", machine);",
+  "new": "  return true;",
+  "note": "the prefix's ids not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "new": "restore: Object.freeze([\"get\", \"head\"] as const),",
+  "note": "a restore can't list"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "new": "  save: ([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "note": "an unfrozen table entry: save: Object.freeze([\"get\", \"h"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
+  "new": "  final: ([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
+  "note": "an unfrozen table entry: final: Object.freeze([\"get\", \""
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  restore: Object.freeze([\"get\", \"head\", \"list\"] as const),",
+  "new": "  restore: ([\"get\", \"head\", \"list\"] as const),",
+  "note": "an unfrozen table entry: restore: Object.freeze([\"get\","
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  return isId(\"project\", project) && isId(\"member\", member) && isId(\"machine\", machine);",
+  "new": "  return isId(\"project\", project) && isId(\"machine\", machine);",
+  "note": "a prefix's member id not checked against the id alphabet"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_ACTIONS = Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const);",
+  "new": "export const STORAGE_ACTIONS = [\"get\", \"head\", \"list\", \"put\", \"delete\"] as const;",
+  "note": "the actions can grow at runtime"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "\\/m\\/mbr_[0-9a-z]{20}\\/mch_",
+  "new": "\\/m\\/mbr_[0-9]{20}\\/mch_",
+  "note": "a member id with letters refused"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": " || !isId(\"machine\", machineId))",
+  "new": ")",
+  "note": "a prefix for any machine string"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": " && isId(\"machine\", machine);",
+  "new": ";",
+  "note": "a prefix's machine id not checked against the id alphabet"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "measured > 0 && measured < FINAL_SAVE_BYTES_PER_SECOND\n",
+  "new": "measured > 0\n",
+  "note": "reserve: a measured rate above the floor shortens the reserve"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "  return typeof bytesInLastWindow === \"number\" && Number.isFinite(bytesInLastWindow) && bytesInLastWindow >= FINAL_SAVE_PROGRESS_BYTES;",
+  "new": "  return true;",
+  "note": "reserve: a stalled save extended"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "  if (elapsedSeconds >= FINAL_SAVE_MAX_SECONDS) return false;\n",
+  "new": "",
+  "note": "reserve: a moving save extended past the hour"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;",
+  "new": "    ? FINAL_SAVE_BYTES_PER_SECOND : FINAL_SAVE_BYTES_PER_SECOND;",
+  "note": "reserve: the pod's measured rate ignored"
+ },
+ {
+  "file": "src/reserve.ts",
+  "old": "    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;",
+  "new": "    ? measured : FINAL_SAVE_BYTES_PER_SECOND;",
+  "note": "reserve: a fractional measured rate not rounded down (the ceiling one second short)"
  }
 ]

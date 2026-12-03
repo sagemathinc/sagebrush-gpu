@@ -164,12 +164,24 @@ function volumeGb(mounts: unknown): number {
  */
 export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/http", "22/tcp"]);
 
+/** The pod id the key check deletes: not one RunPod issues (theirs are 14 lowercase letters and digits). */
+export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
+
 /**
  * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
  * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
  * and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
  */
 export const RUNPOD_MIN_CUDA = "12.2";
+
+/**
+ * The host RAM floor, in GB per GPU (ruling, Dec 3): the save engine buffers up to about 768 MiB of packs in flight,
+ * so no pod is placed on a host with less than this. The create body asks RunPod for it (`gpu.minRamPerGpu`, v2's
+ * name for v1's minRAMPerGPU: a placement filter). A pod reporting less (`gpu.memory`, RunPod's v2 OpenAPI: total
+ * system RAM in GB across the GPUs) is only an ADVISORY for staff until G6b's paid smoke confirms that field on a
+ * live pod (gpu4's ruling): a misread would end healthy pods.
+ */
+export const RUNPOD_MIN_RAM_GB = 16;
 
 /** "major.minor" as [major, minor], or null for anything else. */
 function cudaOf(v: string): [number, number] | null {
@@ -221,6 +233,16 @@ function sshHostOk(host: string): boolean {
  * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
  * which accepts only the student's keys. Exposed ports are held exactly by drift.
  */
+/** The pod's RAM against the floor, as an advisory (never drift; see RUNPOD_MIN_RAM_GB): absent or null means not placed yet. */
+function advisories(pod: Record<string, unknown>): string[] {
+  const g = isObject(pod["gpu"]) ? pod["gpu"] : {};
+  const mem = g["memory"];
+  if (mem === undefined || mem === null) return [];
+  const n = typeof g["count"] === "number" && Number.isSafeInteger(g["count"]) && g["count"] > 0 ? g["count"] : 1;
+  if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) return ["memory:unreadable"];
+  return mem < RUNPOD_MIN_RAM_GB * n ? ["memory:below"] : [];
+}
+
 function unexpectedSettings(pod: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (pod["cloud"] !== "SECURE") out.push(`cloud:${typeof pod["cloud"] === "string" ? pod["cloud"] : UNREADABLE}`);
@@ -297,6 +319,7 @@ export function podStatus(pod: unknown, observedAt: string): ProviderMachineStat
     providerCostPerHour: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? usdToMicros(cost) : null,
     observedAt,
     sshEndpoint: isObject(pod["ssh"]) ? sshEndpointOf(pod["ssh"]["direct"]) : null,
+    advisories: advisories(pod),
   };
 }
 
@@ -507,7 +530,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA, minRamPerGpu: RUNPOD_MIN_RAM_GB },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,
@@ -576,6 +599,31 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
       );
     }
     return { providerMachineId: status.providerMachineId, status };
+  }
+
+  /**
+   * Whether this API key can run our launches, for an organization's own key (BYO) at set time (a scheduled
+   * re-check is a later row). It reads (lists one pod) and writes (deletes a pod id no pod can have, which a key allowed
+   * to delete answers with 404), and never creates or changes anything. "rejected": RunPod refuses the
+   * key (401 or 403) on either call; "error": anything else that isn't the two expected answers, so a
+   * key is never called good or bad on an answer we don't understand. (Checked live on Dec 2: list 200,
+   * the unknown id 404, a bad key 401 on both.)
+   */
+  async checkKey(): Promise<"ok" | "rejected" | "error"> {
+    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === "auth" || e.kind === "forbidden");
+    try {
+      const { json } = await this.#call("GET", "/v2/pods?limit=1");
+      if (!isObject(json) || !Array.isArray(json["pods"])) return "error";
+    } catch (e) {
+      return refused(e) ? "rejected" : "error";
+    }
+    try {
+      await this.#call("DELETE", `/v2/pods/${KEY_CHECK_POD_ID}`);
+      return "error"; // (a pod with that id can't exist: deleting one is an answer we don't understand)
+    } catch (e) {
+      if (e instanceof ProviderError && e.kind === "not_found") return "ok";
+      return refused(e) ? "rejected" : "error";
+    }
   }
 
   async status(providerMachineId: string): Promise<ProviderMachineStatus> {

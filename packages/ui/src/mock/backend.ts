@@ -237,6 +237,8 @@ interface MachineRec {
   teamAreaKey: string | null;
   /** The name asked for the save in flight (saveMachine's), given to the snapshot it commits. */
   pendingName: string | null;
+  /** A byok organization's machine: the key it started on (id and version), as the control plane pins it (0042). */
+  keyPin?: { id: string; version: number };
 }
 
 /** One snapshot of an area, as the gateway keeps its manifest; `current` comes from the area's head. */
@@ -1359,6 +1361,8 @@ export class MockBackend {
       const current = this.#credentialRec(params.orgId, params.provider);
       const matches = expected === null ? current == null : current != null && current.id === expected.id && current.version === expected.version;
       if (!matches) refuse("busy");
+      // (a replace while machines started on this key still run: refused, as the control plane does (0042's pin))
+      if (current != null && [...this.machines.values()].some((r) => r.keyPin?.id === current.id && r.keyPin?.version === current.version && PROVIDER_LIVE_STATES.has(r.m.state))) refuse("machinesRunning");
       const check = this.keyCheck(key, params.provider);
       if (check === "rejected") refuse("rejected");
       if (check !== "ok") refuse("checkUnavailable");
@@ -1717,6 +1721,9 @@ export class MockBackend {
           terminalAvailable: false,
           jupyterAvailable: false,
           error: null,
+          pairing: null,
+          paired: false,
+          sshEndpoint: null,
         },
         timerEnd: null,
         accruedUntil: null,
@@ -1726,6 +1733,9 @@ export class MockBackend {
         pendingName: null,
       };
       this.#pinAreas(rec, member);
+      // (a byok organization's start pins its key as listed now: a replacement waits for the machines on it)
+      const keyRec = this.#org(project.orgId).billingMode === "byok" ? this.#credentialRec(project.orgId, offer.provider) : undefined;
+      if (keyRec?.id !== undefined && keyRec.version !== undefined) rec.keyPin = { id: keyRec.id, version: keyRec.version };
       this.#placeAndBoot(rec, offer);
       this.machines.set(rec.m.id, rec);
       return rec.m;

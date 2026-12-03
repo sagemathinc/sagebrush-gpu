@@ -26,8 +26,9 @@ import sys
 import threading
 import time
 
-from sbgpu_agent import boottime, eradication, proctree, vmboot
+from sbgpu_agent import boottime, eradication, owned, proctree, vmboot
 from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, https_transport
+from sbgpu_agent.lifecycle import Lifecycle
 from sbgpu_agent.relayclient import Fatal, RelayClient
 from sbgpu_agent.terminal import Terminals, drain_sessions
 
@@ -156,7 +157,7 @@ def vm_transport(method, url, headers, body, timeout):
     return status, data
 
 
-def gpu_info(run=subprocess.run):
+def gpu_info(run=owned.run):
     """{name, count, memoryMiB} of the first GPU type, from nvidia-smi; None without one."""
     try:
         r = run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -252,19 +253,8 @@ class Agent:
                     return code
             self.sleep(self.heartbeat_s)
             if os.getpid() == 1:
-                reap()
+                owned.reap()
         return EXIT_STOPPED
-
-
-def reap():
-    """PID 1's duty: collect orphans that ended (DESIGN.md section 1.3)."""
-    while True:
-        try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            return
-        if pid == 0:
-            return
 
 
 def terminal_env(home="/root"):
@@ -275,10 +265,38 @@ def terminal_env(home="/root"):
     return env
 
 
+async def stop_member(lifecycle, err, drained):
+    """lifecycle.stop(drained=) in a thread, run to its end.  A cancellation doesn't end the wait: the container-wide stop after
+    it must not overtake the final save.  The cancellation goes on once the stop has ended; an error is reported."""
+    if not drained:
+        err("Final save skipped: the terminals' drain failed or left a process.\n")
+    done = asyncio.ensure_future(asyncio.to_thread(lifecycle.stop, drained=drained))
+    cancelled = None
+    while True:
+        try:
+            await asyncio.shield(done)
+        except asyncio.CancelledError as e:
+            cancelled = e
+            if not done.done():
+                continue  # (the thread is still saving: wait for it again)
+            if not done.cancelled() and done.exception() is not None:
+                err("Final save: %s\n" % type(done.exception()).__name__)
+        except Exception as e:
+            err("Final save: %s\n" % type(e).__name__)
+        break
+    if cancelled is not None:
+        raise cancelled
+
+
 async def serve(agent, relay_url, container, stop_everything=proctree.stop_everything, cwd="/root", err=None,
-                relay_sleep=asyncio.sleep, heartbeat_wake=None):
+                relay_sleep=asyncio.sleep, heartbeat_wake=None, lifecycle=None):
     """Heartbeats (agent.run, in a thread) and the relay leg with its terminals, until either ends; then the stop:
-    the terminals, and in container mode every other process.  Returns the exit code."""
+    the terminals, and in container mode every other process.  Returns the exit code.
+
+    With a `lifecycle` (container mode: the member, the restore, provisioning), its start runs in a thread beside the
+    heartbeats, so a slow handoff never starves them; if it fails the machine stops (exit 3).  At the stop, after the
+    terminals and groups are drained, lifecycle.stop() ends the member's processes and makes the one final save,
+    before anything container-wide."""
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     wake = heartbeat_wake or threading.Event()
@@ -297,9 +315,20 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
         pass
     beats = asyncio.ensure_future(asyncio.to_thread(agent.run))
     relay = asyncio.ensure_future(client.run(stop))
+    setup = asyncio.ensure_future(asyncio.to_thread(lifecycle.start)) if lifecycle is not None else None
     try:
-        await asyncio.wait([beats, relay], return_when=asyncio.FIRST_COMPLETED)
-        if relay.done() and isinstance(relay.exception(), Fatal):
+        waiting = [t for t in (beats, relay, setup) if t is not None]
+        while True:
+            await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            if setup is not None and setup.done() and setup.exception() is None and not (beats.done() or relay.done()):
+                waiting = [beats, relay]  # (the member is up: carry on until the heartbeats or the relay end)
+                setup = None
+                continue
+            break
+        if setup is not None and setup.done() and setup.exception() is not None:
+            code = EXIT_REFUSED  # (the member couldn't be set up: a failed restore or provisioning stops the machine)
+            err("Setup: %s\n" % type(setup.exception()).__name__)
+        elif relay.done() and isinstance(relay.exception(), Fatal):
             code = EXIT_REFUSED  # (revoked, or refused by the relay: the machine is stopping)
         elif relay.done() and relay.exception() is not None:
             code = EXIT_REFUSED
@@ -319,13 +348,20 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
             loop.remove_signal_handler(signal.SIGTERM)
         except (NotImplementedError, RuntimeError, ValueError):
             pass
-        # (the machine's stop: the terminals' sessions by the tree rule, then, in container mode, everything else.  The
-        # container-wide stop runs whatever happens before it, a cleanup error or a cancellation included, and is
-        # called synchronously, so nothing can come between; only then does an earlier error go on)
+        # (the machine's stop: the terminals' sessions by the tree rule, then the member's stop and final save, then, in
+        # container mode, everything else.  The member's stop runs whatever happens in the drain before it, and the
+        # container-wide stop whatever happens before it, a cleanup error or a cancellation included; it is called
+        # synchronously, so nothing can come between; only then does an earlier error go on)
+        drained = False  # (the final save only after the drain ran to its end and left no process)
         try:
-            client.terms.stop_all()
-            await drain_sessions(3.0)
-            await proctree.drain_groups(3.0)
+            try:
+                client.terms.stop_all()
+                sessions_left = await drain_sessions(3.0)
+                groups_left = await proctree.drain_groups(3.0)
+                drained = not sessions_left and not groups_left
+            finally:
+                if lifecycle is not None:
+                    await stop_member(lifecycle, err, drained)
         finally:
             if container:
                 try:
@@ -368,7 +404,7 @@ def container_left_s(clock=time.monotonic):
     return lambda: end - clock()
 
 
-def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sleep=None, cwd="/root",
+def start_vm(prefix, transport=None, run_gpu=owned.run, max_beats=None, sleep=None, cwd="/root",
              relay_sleep=asyncio.sleep, hostname=socket.gethostname, err=None, enroll_sleep=time.sleep):
     """VM mode, from the two files to the end.  Returns the exit code."""
     try:
@@ -399,9 +435,11 @@ def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sle
     return asyncio.run(serve(agent, enrolled["relayUrl"], False, cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake))
 
 
-def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=subprocess.run, max_beats=None, sleep=None,
-          stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep):
-    """Everything from boot.json to the end, in container mode.  Returns the exit code."""
+def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max_beats=None, sleep=None,
+          stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep,
+          lifecycle=Lifecycle):
+    """Everything from boot.json to the end, in container mode.  Returns the exit code.  `lifecycle` makes the
+    member's life cycle from (control, incarnation); None runs without one (tests of the transport alone)."""
     try:
         boot = read_boot(prefix)
     except (OSError, ValueError, BootError):
@@ -426,8 +464,10 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=subprocess.run
     if max_beats is not None:
         run = agent.run
         agent.run = lambda: run(max_beats=max_beats)
-    return asyncio.run(serve(agent, enrolled["relayUrl"], boot["mode"] == "container", stop_everything=stop_everything,
-                             cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake))
+    container = boot["mode"] == "container"
+    life = lifecycle(control, enrolled["incarnation"]) if container and lifecycle is not None else None
+    return asyncio.run(serve(agent, enrolled["relayUrl"], container, stop_everything=stop_everything,
+                             cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake, lifecycle=life))
 
 
 def main():
