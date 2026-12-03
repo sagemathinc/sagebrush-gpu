@@ -9,6 +9,8 @@ import signal
 import subprocess
 import time
 
+from sbgpu_agent import owned
+
 
 class LoopTimers:
     """Millisecond timers on the running asyncio loop (now() is monotonic)."""
@@ -46,7 +48,7 @@ def group_members(pgid):
                 out.append(int(d))
         return out
     try:
-        r = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True, timeout=5)
+        r = owned.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return out
     for line in r.stdout.splitlines():
@@ -68,7 +70,7 @@ def session_groups(sid):
                 groups.add(int(fields[2]))
         return groups
     try:
-        r = subprocess.run(["ps", "-A", "-o", "pgid=,sess=,stat="], capture_output=True, text=True, timeout=5)
+        r = owned.run(["ps", "-A", "-o", "pgid=,sess=,stat="], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return groups
     for line in r.stdout.splitlines():

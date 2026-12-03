@@ -133,7 +133,19 @@ async function views(db: Db, orgId: string, providers: readonly ProviderId[]): P
   });
 }
 
+/**
+ * A launch started on this organization's current key for this provider, at this version (0042's pin), that hasn't
+ * ended: 'terminate' still needs the key to end its pod. Only the caller's own key as listed: another organization's,
+ * another provider's or a stale version never matches, so its answer stays busy and says nothing about launches
+ * (Codex on #207). (Parameters: the key's id, the organization, the provider, the version.)
+ */
+const PINNED_LIVE = `SELECT 1 FROM launches l JOIN provider_credentials c ON c.id = l.credential_id
+  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;
+const pinnedLive = async (db: Db, k: { id: string; version: number }, orgId: string, provider: string) =>
+  (await db.all(PINNED_LIVE, [k.id, orgId, provider, k.version])).length > 0;
+
 /** Runs a change's batch; true if its swap changed one row. The guard's abort (no live assurance) is reauthenticate. */
+
 async function commit(db: Db, stmts: Stmt[]): Promise<boolean> {
   let r: { changes: number }[];
   try {
@@ -171,6 +183,10 @@ export const CREDENTIAL_HANDLERS: Handlers = {
     const orgId = ctx.params.orgId as string;
     await requireByok(deps.db, orgId);
     const store = await requireStore(ctx);
+    // (a replacement never redirects a live launch: one started on this key (0042) keeps it until it ends, and
+    // the key is replaced only once none is left; checked before the provider is asked, and again in the swap)
+    const e0 = expected as CredentialExpected | null;
+    if (e0 && (await pinnedLive(deps.db, e0, orgId, provider))) throw credentialRefusal("machinesRunning");
     const binding = await bindingNow(ctx, orgId);
     if (!(await liveAssurance(deps.db, binding, deps.now()))) throw credentialRefusal("reauthenticate");
     if (!(await reserveCheck(deps.db, orgId, deps.now()))) throw credentialRefusal("tooManyChecks");
@@ -202,8 +218,8 @@ export const CREDENTIAL_HANDLERS: Handlers = {
     const swap = e
       ? stmt(
           `UPDATE provider_credentials SET version = version + 1, sealed = ?, nonce = ?, kek_version = ?, fingerprint = ?, status = 'ok', last_checked_ms = ?, set_by = ?, set_ms = ?
-           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,
-          sealed.sealed, sealed.nonce, sealed.kekVersion, fingerprint, at, userId, at, orgId, provider, e.id, e.version,
+           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,
+          sealed.sealed, sealed.nonce, sealed.kekVersion, fingerprint, at, userId, at, orgId, provider, e.id, e.version, e.id, orgId, provider, e.version,
         )
       : stmt(
           `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms)
@@ -216,7 +232,7 @@ export const CREDENTIAL_HANDLERS: Handlers = {
        WHERE changes() = 1 AND org_id = ? AND provider = ? AND id = ? AND version = ?`,
       e ? "replace" : "set", userId, at, orgId, provider, id, version,
     );
-    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal("busy");
+    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? "machinesRunning" : "busy");
     const v = (await views(deps.db, orgId, [provider]))[0]!;
     return json(200, v);
   },

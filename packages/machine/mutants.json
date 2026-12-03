@@ -3727,14 +3727,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "                    if gate._in_handoff or gate._provisioned:\n",
-  "new": "                    if gate._in_handoff:\n",
+  "old": "                    if gate._in_handoff or gate._provisioned or gate._closing:\n",
+  "new": "                    if gate._in_handoff or gate._closing:\n",
   "note": "provisioning: a handoff after provisioning admitted"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
-  "old": "            if self._in_handoff or not self._provisioned:\n",
-  "new": "            if self._in_handoff:\n",
+  "old": "            if self._in_handoff or not self._provisioned or self._closing:\n",
+  "new": "            if self._in_handoff or self._closing:\n",
   "note": "provisioning: a member session before provisioning admitted"
  },
  {
@@ -4900,6 +4900,312 @@
   "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
   "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
   "note": "storage: a final credential with delete refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.restore is not None:\n                self.record = self.restore(self.member)\n",
+  "new": "",
+  "note": "lifecycle: provisioning without the restore"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        self.gate.begin_stop()\n",
+  "new": "",
+  "note": "lifecycle: member processes still admitted during the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.save is None or self.record is None:\n",
+  "new": "        if self.save is None:\n",
+  "note": "lifecycle: a final save without a restore record"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if not self.gate.claim_final_save():\n            return None\n",
+  "new": "",
+  "note": "lifecycle: a final save on every stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if r[\"handoff\"] != expected:\n",
+  "new": "        if False:\n",
+  "note": "lifecycle: any handoff number accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if r.get(\"kind\") != \"enrolled\" or r.get(\"remoteId\") != remote_id:\n",
+  "new": "        if r.get(\"kind\") != \"enrolled\":\n",
+  "note": "lifecycle: another remote id acked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if self._in_handoff or not self._provisioned or self._closing:\n",
+  "new": "            if self._in_handoff or not self._provisioned:\n",
+  "note": "member gate: admitted while closing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            if not self._closing or self._final_claimed:\n",
+  "new": "            if self._final_claimed:\n",
+  "note": "member gate: a final save before the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            self._final_claimed = True\n",
+  "new": "",
+  "note": "member gate: the final save claimed twice"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            size = len(token.encode(\"utf-8\")) if isinstance(token, str) else None",
+  "new": "            size = len(token) if isinstance(token, str) else None",
+  "note": "provision call: the token cap in characters, not bytes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                or not 1 <= n <= PROVISION_HANDOFFS or",
+  "new": "                or not 1 <= n <= PROVISION_HANDOFFS + 1 or",
+  "note": "provision call: a fourth handoff accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            if sorted(r) != [\"kind\", \"remoteId\"] or not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):",
+  "new": "            if not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):",
+  "note": "provision call: extra keys on the ack accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            code = EXIT_REFUSED  # (the member couldn't be set up",
+  "new": "            code = code  # (the member couldn't be set up",
+  "note": "serve: a failed member setup ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                    await stop_member(lifecycle, err, drained)\n",
+  "new": "                    pass\n",
+  "note": "serve: no member stop or final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    life = lifecycle(control, enrolled[\"incarnation\"]) if container and lifecycle is not None else None\n",
+  "new": "    life = None\n",
+  "note": "start: no member life cycle"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                    if gate._in_handoff or gate._provisioned or gate._closing:\n",
+  "new": "                    if gate._in_handoff or gate._provisioned:\n",
+  "note": "member gate: a handoff after the stop began"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:\n                raise Stopping()\n            if self.provision is None:",
+  "new": "            if self.provision is None:",
+  "note": "lifecycle: provisioning after a stop during the restore"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:  # (the stop came while the service was coming up: it never serves)\n                self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)\n                raise Stopping()\n",
+  "new": "",
+  "note": "lifecycle: a service that came up during the stop left running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if started and not self._settled.wait(wait_s):\n",
+  "new": "        if False:\n",
+  "note": "lifecycle: the stop doesn't wait for a start in progress"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if self.gate.closing:\n                raise Stopping()  # (a stop came before the start began",
+  "new": "            if False:\n                raise Stopping()  # (a stop came before the start began",
+  "note": "lifecycle: a start after the stop began"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):\n            return None",
+  "new": "        if False:\n            return None",
+  "note": "lifecycle: a save with a member process left"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                 provision=None, stop_daemon=prov.stop,",
+  "new": "                 provision=prov.provision, stop_daemon=prov.stop,",
+  "note": "lifecycle: a member service by default"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "                raise ControlError(200, \"provision: malformed answer\")\n            return r",
+  "new": "                raise ControlError(None, \"provision: malformed answer\")\n            return r",
+  "note": "provision call: a malformed ack retried as a transport failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        if type(n) is float and n.is_integer():\n            n = int(n)",
+  "new": "        if False:\n            n = int(n)",
+  "note": "provision call: an integer-valued number refused"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            finally:\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n            finally:\n                pass\n",
+  "note": "serve: a drain failure skips the member's stop and final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                continue  # (the thread is still saving: wait for it again)\n",
+  "new": "                break\n",
+  "note": "serve: a cancellation ends the wait for the final save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    await stop_member(lifecycle, err, drained)\n",
+  "note": "serve: the container-wide stop before the member's stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    if cancelled is not None:\n        raise cancelled\n",
+  "new": "    pass\n",
+  "note": "serve: a cancellation during the final save swallowed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
+  "new": "        if self.save is not None and self.record is not None and self.gate.claim_final_save():\n            return self.save(self.member, self.record)\n        if self.daemon is not None and self.member is not None:\n            self.stop_daemon(",
+  "note": "lifecycle: the final save before the service's stop and the sweep"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if not drained:\n            return None  # (a terminal process may still be writing the home: the old snapshot stays)\n",
+  "new": "",
+  "note": "lifecycle: a final save after a drain that left a terminal process"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        drained = False  # (the final save only after the drain ran to its end and left no process)\n",
+  "new": "        drained = True  # (the final save only after the drain ran to its end and left no process)\n",
+  "note": "serve: a failed drain counted as drained"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                drained = not sessions_left and not groups_left\n",
+  "new": "                drained = not groups_left\n",
+  "note": "serve: a terminal session left by the drain ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                drained = not sessions_left and not groups_left\n",
+  "new": "                drained = not sessions_left\n",
+  "note": "serve: a process group left by the drain ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
+  "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, True)\n                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
+  "note": "serve: the member's stop ahead of the terminals' stop and drain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "            if pid in OWNED:\n                continue\n",
+  "new": "",
+  "note": "owned children: the reaper takes an owned child's exit status"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        with LOCK:  # (registered before reap() can look: it takes the same lock)\n            super().__init__(*a, **k)\n            OWNED[self.pid] = self\n",
+  "new": "        super().__init__(*a, **k)\n        OWNED[self.pid] = self\n",
+  "note": "owned children: registered outside the reaper's lock"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        code = super().wait(timeout)\n        release(self.pid, self)\n",
+  "new": "        code = super().wait(timeout)\n",
+  "note": "owned children: never released after the owner's wait"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "            for pid in [pid for pid in OWNED if pid not in live]:\n                del OWNED[pid]\n",
+  "new": "            pass\n",
+  "note": "owned children: a pid gone from /proc kept registered"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def ensure_member(run=owned.run,",
+  "new": "def ensure_member(run=subprocess.run,",
+  "note": "owned children: useradd through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def start_daemon(member, token, popen=owned.Popen,",
+  "new": "def start_daemon(member, token, popen=subprocess.Popen,",
+  "note": "owned children: the member service through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                owned.reap()\n",
+  "new": "                os.waitpid(-1, os.WNOHANG)\n",
+  "note": "owned children: PID 1 back to waitpid(-1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "def gpu_info(run=owned.run):",
+  "new": "def gpu_info(run=subprocess.run):",
+  "note": "owned children: nvidia-smi through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/terminal.py",
+  "old": "self.proc = owned.Popen(",
+  "new": "self.proc = subprocess.Popen(",
+  "note": "owned children: a terminal's leader through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/proctree.py",
+  "old": "r = owned.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "new": "r = subprocess.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "note": "owned children: ps through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        if OWNED.get(pid) is owner:\n            del OWNED[pid]\n",
+  "new": "        OWNED.pop(pid, None)\n",
+  "note": "owned children: a stale release drops a reused pid's new owner"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        os.killpg(p.pid, signal.SIGKILL)\n",
+  "new": "        p.kill()\n",
+  "note": "owned children: a timeout kills the child, not its group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        p.communicate(timeout=DRAIN_S)\n",
+  "new": "        p.communicate()\n",
+  "note": "owned children: an unbounded drain after a timeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    kw.setdefault(\"start_new_session\", True)\n",
+  "new": "",
+  "note": "owned children: run not in a session of its own"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    if p.returncode is None:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "new": "    if True:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "note": "owned children: an error after the reap kills a reused pid's group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n                owned.reap()\n",
+  "new": "",
+  "note": "owned children: PID 1's heartbeat never reaps orphans"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n",
+  "new": "            if True:\n",
+  "note": "owned children: a non-PID-1 agent reaps"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",

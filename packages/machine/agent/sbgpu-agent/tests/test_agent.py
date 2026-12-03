@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from sbgpu_agent import eradication, main
 from sbgpu_agent.control import Control, ControlError
@@ -303,8 +304,32 @@ class StartTest(unittest.TestCase):
         async def no_sleep(s):
             await asyncio.sleep(0.01)
         kw.setdefault("stop_everything", lambda: self.stops.append(1) or [])
+        kw.setdefault("lifecycle", None)  # (no real user or daemon in tests; the life cycle has rows of its own)
         return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                           sleep=self.sleeps.append, cwd=self.fs.root, relay_sleep=no_sleep, **kw)
+
+    def test_container_start_hands_the_member_life_cycle_control_and_the_incarnation(self):
+        self.fs.boot()
+        made = []
+
+        class Life:
+            def __init__(self, control, incarnation):
+                made.append((control.token, incarnation))
+                self.settled = __import__("threading").Event()
+
+            def start(self):
+                made.append("start")
+                self.settled.set()
+
+            def stop(self, drained=True):
+                self.settled.wait(5)  # (as Lifecycle.stop: a start in progress settles first)
+                made.append("stop")
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": []})] * 3})
+        self.assertEqual(self.start(control, max_beats=3, lifecycle=Life), 0)
+        self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"]))
+        self.assertEqual(made[-1], "stop")
+        self.assertIn("start", made)
 
     def test_enroll_then_heartbeats(self):
         self.fs.boot()
@@ -391,6 +416,18 @@ class StartTest(unittest.TestCase):
         control = FakeControl({"/v1/agent/enroll": [(403, {})]})
         self.start(control)
         self.assertIsNone(control.calls[0][2]["providerMachineId"])
+
+    def test_pid_1_reaps_orphans_after_each_heartbeat(self):
+        # (Codex auto-review on #205 at 00a56b2, finding 3: as PID 1 the heartbeat loop calls owned.reap(), and only
+        # as PID 1)
+        for pid, expected in ((1, 2), (4242, 0)):
+            reaps = []
+            control = Control("https://control.example.com", FakeControl({"/v1/agent/heartbeat": [(200, {"commands": []})]}))
+            control.token = "agent-tok-1"
+            agent = main.Agent(control, ENROLLED, sleep=lambda s: None)
+            with mock.patch.object(main.os, "getpid", lambda: pid), mock.patch.object(main.owned, "reap", lambda: reaps.append(1)):
+                agent.run(max_beats=2)
+            self.assertEqual(len(reaps), expected, pid)
 
     def test_heartbeat_refused_stops(self):
         self.fs.boot()

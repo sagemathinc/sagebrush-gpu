@@ -458,9 +458,9 @@ test("the wiring, end to end: on and usable, a container enroll reaches its toke
         prepare: (sql: string) =>
           sql === CONTAINER_WATCHDOG_SELECT
             ? { bind: () => ({ all: async () => (r.sqls.push(sql), { results: [row] }), run: async () => ({ meta: { changes: 0 } }) }) }
-            : /^SELECT provider, account_kind, account_org_id FROM launches/.test(sql)
+            : /^SELECT provider, account_kind, account_org_id, credential_id, credential_version FROM launches/.test(sql)
               // (the launch's pinned account, for providerFor: ours)
-              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
+              ? { bind: () => ({ all: async () => ({ results: [{ provider: "runpod", account_kind: "platform", account_org_id: null, credential_id: null, credential_version: null }] }), run: async () => ({ meta: { changes: 0 } }) }) }
               : r.d1.prepare(sql),
         batch: r.d1.batch,
       };
@@ -550,7 +550,7 @@ test("BYO: the scheduled watchdog reaches an org launch's pod with that org's ow
   const answer = (sql: string): unknown[] => {
     if (sql === CONTAINER_WATCHDOG_SELECT) return [row];
     if (sql === CONTAINER_PENDING_SELECT) return [{ one: 1 }];
-    if (/^SELECT provider, account_kind, account_org_id FROM launches/.test(sql)) return [{ provider: "runpod", account_kind: "org", account_org_id: ORG }];
+    if (/^SELECT provider, account_kind, account_org_id, credential_id, credential_version FROM launches/.test(sql)) return [{ provider: "runpod", account_kind: "org", account_org_id: ORG, credential_id: CRED, credential_version: 1 }];
     if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql)) {
       return [{ id: CRED, version: 1, sealed: sealed.sealed, nonce: sealed.nonce, kek_version: sealed.kekVersion, status: "ok" }];
     }

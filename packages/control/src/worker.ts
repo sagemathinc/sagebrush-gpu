@@ -300,6 +300,7 @@ export function createWorker(o: WorkerOptions = {}) {
               elapsedMs: () => Date.now() - began,
               orgProvider: live.orgProvider,
               credentialSecrets: credentialSecretsOf(config),
+              alert: log,
             });
             if (n > 0) log(`control: container watchdog: ${n}`);
           } catch (e) {
