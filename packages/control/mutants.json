@@ -2639,6 +2639,12 @@
  },
  {
   "file": "src/enroll.ts",
+  "old": "    const at = deps.now();\n    try {",
+  "new": "    const at = now;\n    try {",
+  "note": "no fresh time at commit"
+ },
+ {
+  "file": "src/enroll.ts",
   "old": "${inWindow ? \" AND issued_ms <= ? AND ? < expires_ms\" : \"\"}",
   "new": "${inWindow ? \" AND issued_ms <= ?\" : \"\"}",
   "note": "window not rebound at commit"
@@ -3824,6 +3830,12 @@
   "old": "if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === \"recorded\") return \"created\";",
   "new": "await recordContainerId(env.db, l.machineId, l.incarnation, created.id); if (Math.random() < 2) return \"created\";",
   "note": "a refused id batch reported created"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock(); // (control time, after the read)",
+  "new": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock() - 1; // (control time, after the read)",
+  "note": "first running timed before the read"
  },
  {
   "file": "src/container.ts",
@@ -5070,6 +5082,12 @@
  },
  {
   "file": "src/credentials.ts",
+  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
+  "new": "",
+  "note": "paused key opened"
+ },
+ {
+  "file": "src/credentials.ts",
   "old": "SET status = 'error', last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND kek_version = ?`",
   "new": "SET status = 'error', last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL AND kek_version = ?`",
   "note": "error mark without version"
@@ -5171,6 +5189,48 @@
   "note": "a container enroll refusal leaves the machine running"
  },
  {
+  "file": "src/enroll.ts",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (false) {",
+  "note": "a pod not running yet is refused (403), not notReady"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
+  "new": "  if (seen === \"pending\") {",
+  "note": "a provider unavailable at enroll refused, not notReady"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
+  "new": "{}",
+  "note": "notReady without Retry-After"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    const still = t !== undefined && t.used_ms === null && state(t)",
+  "new": "    const still = true || t !== undefined && t.used_ms === null && state(t)",
+  "note": "container: notReady without re-checking the token after the read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "t.issued_ms <= at && at < t.expires_ms))",
+  "new": "t.issued_ms <= at && true))",
+  "note": "container: notReady past the token's window"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.outcome !== \"creating\" || at < t.created_ms + CREATE_DEADLINE_MS) &&",
+  "new": "true &&",
+  "note": "notReady past the create deadline"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(t.issued_ms !== null && t.issued_ms <= at && ",
+  "new": "(t.issued_ms !== null && ",
+  "note": "notReady before the token's window begins"
+ },
+ {
   "file": "src/heartbeat.ts",
   "old": "        stopMachineStmt(r.machine_id, r.incarnation), // (a container's machine leaves running; a VM's is left)\n",
   "new": "",
@@ -5205,6 +5265,12 @@
   "old": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },\n",
   "new": "",
   "note": "the machine never stopped once the pod is gone"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },",
+  "new": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`, params: [r.machine_id, r.incarnation] },",
+  "note": "a starting machine stopped once the pod is gone"
  },
  {
   "file": "src/container.ts",
@@ -6043,6 +6109,12 @@
  },
  {
   "file": "src/credential-routes.ts",
+  "old": "    const store = await requireStore(ctx);\n    // (a replacement never",
+  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    // (a replacement never",
+  "note": "put store failure silent"
+ },
+ {
+  "file": "src/credential-routes.ts",
   "old": "    if (names.length !== 2 || !names.includes(\"expected\") || !isCredentialExpected(expected)) throw credentialRefusal(\"badExpected\");",
   "new": "    if (!isCredentialExpected(expected ?? null)) throw credentialRefusal(\"badExpected\");",
   "note": "expected optional, extras accepted"
@@ -6085,6 +6157,30 @@
  },
  {
   "file": "src/credential-routes.ts",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "note": "replace without the org scope"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "note": "replace without the provider scope"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "note": "replace without the id"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL`,\n          sealed.sealed,",
+  "note": "replace without the version"
+ },
+ {
+  "file": "src/credential-routes.ts",
   "old": "VALUES (?, ?, ?, 1, ?, ?, ?, ?, 'ok', ?, ?, ?) ON CONFLICT (org_id, provider) DO NOTHING`,",
   "new": "VALUES (?, ?, ?, 1, ?, ?, ?, ?, 'ok', ?, ?, ?) ON CONFLICT (org_id, provider) DO UPDATE SET version = version + 1`,",
   "note": "set over an existing key"
@@ -6094,6 +6190,12 @@
   "old": "       WHERE changes() = 1 AND org_id = ? AND provider = ? AND id = ? AND version = ?`,\n      e ? \"replace\"",
   "new": "       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n      e ? \"replace\"",
   "note": "put event unconditional"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "note": "put guard after the swap"
  },
  {
   "file": "src/credential-routes.ts",
@@ -8897,6 +8999,24 @@
   "note": "a launch ended before enroll leaves its machine starting"
  },
  {
+  "file": "src/container.ts",
+  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\") return \"refused\" as const;\n",
+  "new": "",
+  "note": "any provider error read as unavailable (a wrong pod retried)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\")",
+  "new": "e.kind !== \"transient\" && e.kind !== \"outcome_unknown\")",
+  "note": "a rate-limited read refused, not retried"
+ },
+ {
+  "file": "src/container.ts",
+  "old": " && e.kind !== \"outcome_unknown\") return \"refused\"",
+  "new": ") return \"refused\"",
+  "note": "a read with no answer (network failure) refused, not retried"
+ },
+ {
   "file": "migrations/PROD-CHECKLIST.md",
   "old": " OR lower(substr(ltrim(c.reference), 1, 7)) IN ('stripe:', 'manual:') OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
   "new": " OR c.reference = 'OPENING BALANCE: PROJECT BUDGETS BEFORE CREDIT ACCOUNTING'",
@@ -8913,6 +9033,12 @@
   "old": "AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]",
   "new": "AND last_ms <= ?`, [SWEEP_PROVIDER, id, listedAt]",
   "note": "a claim in the list's own millisecond is forgotten"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
+  "new": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = last_ms WHERE ? IS NOT NULL AND provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
+  "note": "the back-off runs from the claim, not the request"
  },
  {
   "file": "migrations/0039_credit_reference_once.sql",
@@ -9941,6 +10067,12 @@
   "note": "spend handlers not wired"
  },
  {
+  "file": "src/app.ts",
+  "old": "errorBody(e.code, e.message), e.headers);",
+  "new": "errorBody(e.code, e.message));",
+  "note": "an error's headers dropped"
+ },
+ {
   "file": "src/spend.ts",
   "old": "total: exactSum(a.total) };",
   "new": "total: Number(a.total) };",
@@ -10185,456 +10317,6 @@
   "old": "if (!/^[ -~]+$/.test(reference))",
   "new": "if (!/^[ -\\u00ff]+$/.test(reference))",
   "note": "Latin-1 accepted in a reference"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
-  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
-  "note": "a failed claim taken for a won one"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
-  "new": "",
-  "note": "a lost reply treated as a definitive failure"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
-  "new": "new Set([\"no_capacity\", \"unplaceable\"])",
-  "note": "forbidden not a next offer"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
-  "new": "new Set([\"no_capacity\", \"forbidden\"])",
-  "note": "unplaceable not a next offer"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
-  "new": "new Set([\"unplaceable\", \"forbidden\"])",
-  "note": "no capacity not a next offer"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
-  "new": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\", \"rate_limited\"])",
-  "note": "a rate limit a next offer"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
-  "new": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"transient\", \"invalid_request\",",
-  "note": "a 5xx definitive"
- },
- {
-  "file": "src/container.ts",
-  "old": "\"insufficient_funds\", \"not_found\"]);",
-  "new": "\"insufficient_funds\", \"not_found\", \"outcome_unknown\"]);",
-  "note": "an unknown outcome definitive"
- },
- {
-  "file": "src/container.ts",
-  "old": "\"insufficient_funds\", \"not_found\"]);",
-  "new": "\"insufficient_funds\", \"not_found\", \"unknown\"]);",
-  "note": "an unrecognised error definitive"
- },
- {
-  "file": "src/container.ts",
-  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
-  "new": "new Set([...NEXT_OFFER_KINDS, \"invalid_request\",",
-  "note": "a rate limit not definitive"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
-  "new": "    if (e instanceof ProviderError && !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
-  "note": "a foreign error definitive"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
-  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
-  "note": "every definitive refusal a next offer"
- },
- {
-  "file": "src/placement.ts",
-  "old": "  const providers = [...new Set(policy.allowedProviders)].filter((p) => deps.listers[p] !== undefined).sort();",
-  "new": "  const providers = (Object.keys(deps.listers) as ProviderId[]).filter((p) => deps.listers[p] !== undefined).sort();",
-  "note": "providers the policy disallows listed"
- },
- {
-  "file": "src/placement.ts",
-  "old": ".filter((p) => deps.listers[p] !== undefined).sort();",
-  "new": ".filter((p) => deps.listers[p] !== undefined);",
-  "note": "unavailable providers unordered"
- },
- {
-  "file": "src/placement.ts",
-  "old": "(Array.isArray(x) ? [...x] : \"unavailable\")",
-  "new": "(Array.isArray(x) ? [...x] : [])",
-  "note": "a nonsense answer taken as empty"
- },
- {
-  "file": "src/placement.ts",
-  "old": "offerAdmissible(o) && o.provider === p) offers.push(o);",
-  "new": "offerAdmissible(o)) offers.push(o);",
-  "note": "another provider's offers kept"
- },
- {
-  "file": "src/placement.ts",
-  "old": "  const ranked = gpuType === null ? rankAllowed(offers, policy, gpuCount) : rankOffers(offers, policy, { gpuType, gpuCount });",
-  "new": "  const ranked = rankAllowed(offers, policy, gpuCount);",
-  "note": "the GPU type ignored"
- },
- {
-  "file": "src/placement.ts",
-  "old": "  const listedAtMs = deps.clock();\n",
-  "new": "  const listedAtMs = 0;\n",
-  "note": "not stamped with the clock"
- },
- {
-  "file": "src/placement.ts",
-  "old": "listOffers({ gpuCount })",
-  "new": "listOffers({ gpuCount: 1 })",
-  "note": "providers always asked for one GPU"
- },
- {
-  "file": "src/placement.ts",
-  "old": "  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n  const listedAtMs = deps.clock();\n",
-  "new": "  const listedAtMs = deps.clock();\n  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n",
-  "note": "the stamp taken before the reads"
- },
- {
-  "file": "src/placement.ts",
-  "old": "if (offerAdmissible(o) && o.provider === p)",
-  "new": "if (typeof o === \"object\" && o !== null && o.provider === p)",
-  "note": "an entry admission wouldn't accept is ranked"
- },
- {
-  "file": "src/placement.ts",
-  "old": "    else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);",
-  "new": "    else offers.push(...list.filter((o) => o.provider === p));",
-  "note": "the whole list spread as arguments"
- },
- {
-  "file": "src/start.ts",
-  "old": "typeof x.dataCenter === \"string\" && DATA_CENTER.test(x.dataCenter) &&",
-  "new": "typeof x.dataCenter === \"string\" &&",
-  "note": "HOLD 1: placement ranks a malformed data center"
- },
- {
-  "file": "src/container.ts",
-  "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
-  "new": "    ]);\n  }\n  return true;\n}",
-  "note": "a failed final write rejects the launch"
- },
- {
-  "file": "src/start.ts",
-  "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
-  "new": "typeof x.stock === \"string\"",
-  "note": "any stock label is admissible"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (r?.outcome !== \"terminated\") return \"unknown\";",
-  "new": "    if (r === undefined) return \"unknown\";",
-  "note": "next-offer before the launch reads terminated"
- },
- {
-  "file": "src/placement.ts",
-  "old": "    if (seen.has(key)) return false;\n",
-  "new": "",
-  "note": "duplicate offers kept"
- },
- {
-  "file": "src/placement.ts",
-  "old": "JSON.stringify([o.provider, o.gpuType, o.gpuCount, o.dataCenter])",
-  "new": "JSON.stringify([o.provider, o.gpuType, o.gpuCount])",
-  "note": "one offer per GPU type, whatever the data center"
- },
- {
-  "file": "src/container.ts",
-  "old": "    if (!won && r?.outcome !== \"terminated\") return \"unknown\";",
-  "new": "    if (!won) return \"unknown\";",
-  "note": "a completed stop reads unknown"
- },
- {
-  "file": "src/container.ts",
-  "old": "  if (typeof created.id !== \"string\" || !PROVIDER_ID.test(created.id)) return \"unknown\";\n",
-  "new": "",
-  "note": "a malformed id ends the launch"
- },
- {
-  "file": "src/start.ts",
-  "old": "if (!policy.allowedGpuTypes.includes(o.gpuType) || ",
-  "new": "if (",
-  "note": "a GPU type the policy no longer allows"
- },
- {
-  "file": "src/start.ts",
-  "old": " || !policy.allowedProviders.includes(o.provider) || ",
-  "new": " || ",
-  "note": "a provider the policy no longer allows"
- },
- {
-  "file": "src/start.ts",
-  "old": " || typeof o.country !== \"string\" || !countryAllowed(locality, o.country as CountryCode)) {",
-  "new": ") {",
-  "note": "a country the policy no longer allows"
- },
- {
-  "file": "src/start.ts",
-  "old": "    return refuse(\"offerNotAllowed\");",
-  "new": "    return refuse(\"overPolicyPrice\");",
-  "note": "the wrong refusal"
- },
- {
-  "file": "src/container.ts",
-  "old": "      if (valid.length < e.machinesLeft.length) {",
-  "new": "      if (valid.length === 0) {",
-  "note": "a refusal naming a malformed id ends the launch"
- },
- {
-  "file": "src/dev/seed.ts",
-  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
-  "new": "WHERE id = ? AND 0`, [JSON.stringify(DEMO_POLICY)",
-  "note": "an old demo keeps the empty policy"
- },
- {
-  "file": "src/dev/seed.ts",
-  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
-  "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
-  "note": "a changed demo policy is overwritten"
- },
- {
-  "file": "src/worker.ts",
-  "old": "    container,\n    // (placement lists",
-  "new": "    container: null,\n    // (placement lists",
-  "note": "requests never get the container dependencies"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "if (!Object.keys(o).every((k) => k === \"gpuType\" || k === \"gpuCount\" || k === \"chargeTo\" || k === \"maxPricePerHour\")) throw bad();",
-  "new": "",
-  "note": "extra body keys accepted"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "(gpuCount as number) > MAX_GPUS",
-  "new": "(gpuCount as number) > MAX_GPUS + 1",
-  "note": "nine GPUs accepted"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
-  "new": "const gpuCount = o.gpuCount === undefined ? 2 : o.gpuCount;",
-  "note": "the default GPU count"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
-  "new": "const chargeTo = o.chargeTo === undefined ? \"team\" : o.chargeTo;",
-  "note": "the default payer"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "if (!container || !launch || deps.config.installation === null || !deps.placement) throw",
-  "new": "if (!container || !launch || !deps.placement) throw",
-  "note": "started without an installation"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "const best = placement.offers[0];",
-  "new": "const best = placement.offers.at(-1);",
-  "note": "the worst offer admitted"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
-  "new": "\n    });",
-  "note": "the price ceiling ignored"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "if (outcome === \"next-offer\") throw new HttpError(\"noCapacity\",",
-  "new": "if (outcome === \"abandoned\") throw new HttpError(\"noCapacity\",",
-  "note": "a refused offer answered as the machine"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps)",
-  "new": "placementPolicy(policy, p.org_margin_bps)",
-  "note": "the project margin override ignored in listing"
- },
- {
-  "file": "src/worker.ts",
-  "old": "container !== null && container.provider instanceof RunPodAdapter ? { listers: { runpod: container.provider }, clock } : null;",
-  "new": "container !== null && container.provider instanceof RunPodAdapter ? { listers: {}, clock } : null;",
-  "note": "placement wired with no lister"
- },
- {
-  "file": "src/worker.ts",
-  "old": "    placement: placementOf(container, now),",
-  "new": "    placement: null,",
-  "note": "the Worker never wires placement: every start unavailable"
- },
- {
-  "file": "src/app.ts",
-  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
-  "new": "...SPEND_HANDLERS,",
-  "note": "the start route not wired"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
-  "new": "const gpuCount = o.gpuCount ?? 1;",
-  "note": "a null GPU count taken as omitted"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
-  "new": "const chargeTo = o.chargeTo ?? \"member\";",
-  "note": "a null payer taken as omitted"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "return { gpuType: o.gpuType, gpuCount: gpuCount as number,",
-  "new": "return { gpuType: o.gpuType, gpuCount: 1,",
-  "note": "a start for two GPUs placed and launched for one"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "    const at = deps.now();\n    try {",
-  "new": "    const at = now;\n    try {",
-  "note": "no fresh time at commit"
- },
- {
-  "file": "src/container.ts",
-  "old": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock(); // (control time, after the read)",
-  "new": "  if (s === \"unavailable\" || s === \"refused\") return s;\n  const at = env.clock() - 1; // (control time, after the read)",
-  "note": "first running timed before the read"
- },
- {
-  "file": "src/credentials.ts",
-  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
-  "new": "",
-  "note": "paused key opened"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
-  "new": "  if (false) {",
-  "note": "a pod not running yet is refused (403), not notReady"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (seen === \"pending\" || seen === \"unavailable\") {",
-  "new": "  if (seen === \"pending\") {",
-  "note": "a provider unavailable at enroll refused, not notReady"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "{ \"retry-after\": String(ENROLL_RETRY_AFTER_SECONDS) }",
-  "new": "{}",
-  "note": "notReady without Retry-After"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "    const still = t !== undefined && t.used_ms === null && state(t)",
-  "new": "    const still = true || t !== undefined && t.used_ms === null && state(t)",
-  "note": "container: notReady without re-checking the token after the read"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "t.issued_ms <= at && at < t.expires_ms))",
-  "new": "t.issued_ms <= at && true))",
-  "note": "container: notReady past the token's window"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "(t.outcome !== \"creating\" || at < t.created_ms + CREATE_DEADLINE_MS) &&",
-  "new": "true &&",
-  "note": "notReady past the create deadline"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "(t.issued_ms !== null && t.issued_ms <= at && ",
-  "new": "(t.issued_ms !== null && ",
-  "note": "notReady before the token's window begins"
- },
- {
-  "file": "src/container.ts",
-  "old": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },",
-  "new": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`, params: [r.machine_id, r.incarnation] },",
-  "note": "a starting machine stopped once the pod is gone"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "    const store = await requireStore(ctx);\n    // (a replacement never",
-  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    // (a replacement never",
-  "note": "put store failure silent"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "note": "replace without the org scope"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "note": "replace without the provider scope"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "note": "replace without the id"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL`,\n          sealed.sealed,",
-  "note": "replace without the version"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
-  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
-  "note": "put guard after the swap"
- },
- {
-  "file": "src/container.ts",
-  "old": "      if (e instanceof ProviderError && e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\") return \"refused\" as const;\n",
-  "new": "",
-  "note": "any provider error read as unavailable (a wrong pod retried)"
- },
- {
-  "file": "src/container.ts",
-  "old": "e.kind !== \"transient\" && e.kind !== \"rate_limited\" && e.kind !== \"outcome_unknown\")",
-  "new": "e.kind !== \"transient\" && e.kind !== \"outcome_unknown\")",
-  "note": "a rate-limited read refused, not retried"
- },
- {
-  "file": "src/container.ts",
-  "old": " && e.kind !== \"outcome_unknown\") return \"refused\"",
-  "new": ") return \"refused\"",
-  "note": "a read with no answer (network failure) refused, not retried"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
-  "new": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = last_ms WHERE ? IS NOT NULL AND provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
-  "note": "the back-off runs from the claim, not the request"
- },
- {
-  "file": "src/app.ts",
-  "old": "errorBody(e.code, e.message), e.headers);",
-  "new": "errorBody(e.code, e.message));",
-  "note": "an error's headers dropped"
  },
  {
   "file": "src/heartbeat.ts",
@@ -12715,9 +12397,165 @@
  },
  {
   "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;\n  }",
+  "new": "    await terminateContainerAttempt(env, r, reason, heldIds);\n    return true;\n  }",
+  "note": "a failed claim taken for a won one"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "new": "",
+  "note": "a lost reply treated as a definitive failure"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"unplaceable\"])",
+  "note": "forbidden not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"forbidden\"])",
+  "note": "unplaceable not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"unplaceable\", \"forbidden\"])",
+  "note": "no capacity not a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\"])",
+  "new": "new Set([\"no_capacity\", \"unplaceable\", \"forbidden\", \"rate_limited\"])",
+  "note": "a rate limit a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
+  "new": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"transient\", \"invalid_request\",",
+  "note": "a 5xx definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"insufficient_funds\", \"not_found\"]);",
+  "new": "\"insufficient_funds\", \"not_found\", \"outcome_unknown\"]);",
+  "note": "an unknown outcome definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"insufficient_funds\", \"not_found\"]);",
+  "new": "\"insufficient_funds\", \"not_found\", \"unknown\"]);",
+  "note": "an unrecognised error definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "new Set([...NEXT_OFFER_KINDS, \"rate_limited\", \"invalid_request\",",
+  "new": "new Set([...NEXT_OFFER_KINDS, \"invalid_request\",",
+  "note": "a rate limit not definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "new": "    if (e instanceof ProviderError && !DEFINITIVE_REFUSALS.has(e.kind)) return \"unknown\";\n",
+  "note": "a foreign error definitive"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"abandoned\";",
+  "new": "    if (!NEXT_OFFER_KINDS.has(e.kind)) return \"next-offer\";",
+  "note": "every definitive refusal a next offer"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const providers = [...new Set(policy.allowedProviders)].filter((p) => deps.listers[p] !== undefined).sort();",
+  "new": "  const providers = (Object.keys(deps.listers) as ProviderId[]).filter((p) => deps.listers[p] !== undefined).sort();",
+  "note": "providers the policy disallows listed"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": ".filter((p) => deps.listers[p] !== undefined).sort();",
+  "new": ".filter((p) => deps.listers[p] !== undefined);",
+  "note": "unavailable providers unordered"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "(Array.isArray(x) ? [...x] : \"unavailable\")",
+  "new": "(Array.isArray(x) ? [...x] : [])",
+  "note": "a nonsense answer taken as empty"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "offerAdmissible(o) && o.provider === p) offers.push(o);",
+  "new": "offerAdmissible(o)) offers.push(o);",
+  "note": "another provider's offers kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const ranked = gpuType === null ? rankAllowed(offers, policy, gpuCount) : rankOffers(offers, policy, { gpuType, gpuCount });",
+  "new": "  const ranked = rankAllowed(offers, policy, gpuCount);",
+  "note": "the GPU type ignored"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const listedAtMs = deps.clock();\n",
+  "new": "  const listedAtMs = 0;\n",
+  "note": "not stamped with the clock"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "listOffers({ gpuCount })",
+  "new": "listOffers({ gpuCount: 1 })",
+  "note": "providers always asked for one GPU"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n  const listedAtMs = deps.clock();\n",
+  "new": "  const listedAtMs = deps.clock();\n  const lists = await Promise.all(\n    providers.map((p) => withDeadline<Offer[] | \"unavailable\">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : \"unavailable\")), \"unavailable\")),\n  );\n",
+  "note": "the stamp taken before the reads"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "if (offerAdmissible(o) && o.provider === p)",
+  "new": "if (typeof o === \"object\" && o !== null && o.provider === p)",
+  "note": "an entry admission wouldn't accept is ranked"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    else for (const o of list) if (offerAdmissible(o) && o.provider === p) offers.push(o);",
+  "new": "    else offers.push(...list.filter((o) => o.provider === p));",
+  "note": "the whole list spread as arguments"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "typeof x.dataCenter === \"string\" && DATA_CENTER.test(x.dataCenter) &&",
+  "new": "typeof x.dataCenter === \"string\" &&",
+  "note": "HOLD 1: placement ranks a malformed data center"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    ]).catch(() => undefined);\n  }\n  return true;\n}",
+  "new": "    ]);\n  }\n  return true;\n}",
+  "note": "a failed final write rejects the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "(STOCK_LEVELS as readonly unknown[]).includes(x.stock)",
+  "new": "typeof x.stock === \"string\"",
+  "note": "any stock label is admissible"
+ },
+ {
+  "file": "src/container.ts",
   "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
   "new": "    return \"next-offer\";",
   "note": "a stop committed during the create still falls back"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (r === undefined) return \"unknown\";",
+  "note": "next-offer before the launch reads terminated"
  },
  {
   "file": "src/container.ts",
@@ -12726,10 +12564,76 @@
   "note": "a stopped start reads unknown"
  },
  {
+  "file": "src/placement.ts",
+  "old": "    if (seen.has(key)) return false;\n",
+  "new": "",
+  "note": "duplicate offers kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "JSON.stringify([o.provider, o.gpuType, o.gpuCount, o.dataCenter])",
+  "new": "JSON.stringify([o.provider, o.gpuType, o.gpuCount])",
+  "note": "one offer per GPU type, whatever the data center"
+ },
+ {
   "file": "src/container.ts",
   "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
   "new": "    return \"abandoned\";",
   "note": "never a next offer"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (!won && r?.outcome !== \"terminated\") return \"unknown\";",
+  "new": "    if (!won) return \"unknown\";",
+  "note": "a completed stop reads unknown"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (typeof created.id !== \"string\" || !PROVIDER_ID.test(created.id)) return \"unknown\";\n",
+  "new": "",
+  "note": "a malformed id ends the launch"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "if (!policy.allowedGpuTypes.includes(o.gpuType) || ",
+  "new": "if (",
+  "note": "a GPU type the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || !policy.allowedProviders.includes(o.provider) || ",
+  "new": " || ",
+  "note": "a provider the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": " || typeof o.country !== \"string\" || !countryAllowed(locality, o.country as CountryCode)) {",
+  "new": ") {",
+  "note": "a country the policy no longer allows"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    return refuse(\"offerNotAllowed\");",
+  "new": "    return refuse(\"overPolicyPrice\");",
+  "note": "the wrong refusal"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      if (valid.length < e.machinesLeft.length) {",
+  "new": "      if (valid.length === 0) {",
+  "note": "a refusal naming a malformed id ends the launch"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ? AND 0`, [JSON.stringify(DEMO_POLICY)",
+  "note": "an old demo keeps the empty policy"
+ },
+ {
+  "file": "src/dev/seed.ts",
+  "old": "WHERE id = ? AND policy_json = '{}'`, [JSON.stringify(DEMO_POLICY)",
+  "new": "WHERE id = ?`, [JSON.stringify(DEMO_POLICY)",
+  "note": "a changed demo policy is overwritten"
  },
  {
   "file": "src/container.ts",
@@ -12802,6 +12706,102 @@
   "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
   "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
   "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    container,\n    // (placement lists",
+  "new": "    container: null,\n    // (placement lists",
+  "note": "requests never get the container dependencies"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!Object.keys(o).every((k) => k === \"gpuType\" || k === \"gpuCount\" || k === \"chargeTo\" || k === \"maxPricePerHour\")) throw bad();",
+  "new": "",
+  "note": "extra body keys accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "(gpuCount as number) > MAX_GPUS",
+  "new": "(gpuCount as number) > MAX_GPUS + 1",
+  "note": "nine GPUs accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount === undefined ? 2 : o.gpuCount;",
+  "note": "the default GPU count"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo === undefined ? \"team\" : o.chargeTo;",
+  "note": "the default payer"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!container || !launch || deps.config.installation === null || !deps.placement) throw",
+  "new": "if (!container || !launch || !deps.placement) throw",
+  "note": "started without an installation"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const best = placement.offers[0];",
+  "new": "const best = placement.offers.at(-1);",
+  "note": "the worst offer admitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
+  "new": "\n    });",
+  "note": "the price ceiling ignored"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (outcome === \"next-offer\") throw new HttpError(\"noCapacity\",",
+  "new": "if (outcome === \"abandoned\") throw new HttpError(\"noCapacity\",",
+  "note": "a refused offer answered as the machine"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps)",
+  "new": "placementPolicy(policy, p.org_margin_bps)",
+  "note": "the project margin override ignored in listing"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "container !== null && container.provider instanceof RunPodAdapter ? { listers: { runpod: container.provider }, clock } : null;",
+  "new": "container !== null && container.provider instanceof RunPodAdapter ? { listers: {}, clock } : null;",
+  "note": "placement wired with no lister"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    placement: placementOf(container, now),",
+  "new": "    placement: null,",
+  "note": "the Worker never wires placement: every start unavailable"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "the start route not wired"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount ?? 1;",
+  "note": "a null GPU count taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo ?? \"member\";",
+  "note": "a null payer taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "return { gpuType: o.gpuType, gpuCount: gpuCount as number,",
+  "new": "return { gpuType: o.gpuType, gpuCount: 1,",
+  "note": "a start for two GPUs placed and launched for one"
  },
  {
   "file": "src/start-route.ts",
