@@ -391,6 +391,18 @@ test("the session check: 200 { signedIn } either way, never a 401 (the signed-ou
   const later = sessionOf(await finish(await begin()))!;
   w.clock.t = (await w.db.all<{ e: number }>(`SELECT MAX(expires_ms) AS e FROM sessions`))[0]!.e;
   assert.deepEqual(await session(later), { signedIn: false }, "expired");
+  // (a failed lookup isn't "signed out": an outage shows as one, SEC's N1 on #249)
+  const all = w.db.all;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    if (sql.includes("FROM sessions")) throw new Error("D1 unavailable");
+    return all.call(w.db, sql, params as never);
+  }) as typeof w.db.all;
+  try {
+    const r = await call(w, "GET", "/v1/auth/session", { cookie: later });
+    assert.equal(r.res.status, 500, JSON.stringify(r.json));
+  } finally {
+    w.db.all = all;
+  }
 });
 
 test("revalidation ends the session when it can't be trusted: another issuer, an unopenable token, another client's or person's token", async () => {

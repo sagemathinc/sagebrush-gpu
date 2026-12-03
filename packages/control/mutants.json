@@ -12430,5 +12430,11 @@
   "old": "      return json(200, { signedIn: true });",
   "new": "      return json(200, { signedIn: false });",
   "note": "never signed in"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "if (e instanceof HttpError && e.code === \"unauthenticated\") return json(200, { signedIn: false });",
+  "new": "return json(200, { signedIn: false });",
+  "note": "any error read as signed out"
  }
 ]
