@@ -212,7 +212,7 @@ test("output credit: a page that doesn't ack stalls the writer at the high-water
   const n = 2_000_000;
   // (the counted letter, C, comes from tr's octal, so the echoed command has none; BEGIN and END bracket the run's
   // own output, as the prompt and the escape sequences before it vary from host to host)
-  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
+  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%s\\n' ND\n`);
   // No terminal acks: output stops near 256 KiB, and stays there; the writer is blocked, not skipped.
   let last = -1;
   await a.until(() => {
@@ -249,7 +249,7 @@ async function stalledPage(n: number): Promise<{ a: Client; session: string }> {
   const session = a.msgs.find((m) => m.t === "opened")!.session as string;
   // (BEGIN and END bracket the run's own output: what the shell writes before it, its prompt and the escape
   // sequences the host's shell setup adds, varies from host to host and may hold the letter counted)
-  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
+  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%s\\n' ND\n`);
   let last = -1;
   await a.until(() => {
     const now = Buffer.byteLength(a.out, "latin1");
@@ -287,8 +287,30 @@ async function attachAnother(session: string): Promise<{ b: Client; replay: stri
 }
 
 const letters = (s: string) => s.length - s.replace(/C/g, "").length;
-/** The letters of the run's own output: from its BEGIN line to its END. */
-const runLetters = (s: string) => letters(s.slice(s.indexOf("BEGIN"), s.indexOf("\nEND")));
+/**
+ * The letters of the run's own output: from the end of its BEGIN line (the prompt may come first on that line) to its
+ * END line.  BEGIN must end its line and END must be its line, so text that only contains the word (a prompt such as
+ * "[BEGIN session] CCC", the typed printf) is not taken for a marker; the BEGIN is the last one before the END.
+ */
+const runLetters = (s: string) => {
+  const endAt = s.search(/\nEND(?=\r?(?:\n|$))/);  // (its line end may not have been read yet)
+  assert.ok(endAt >= 0, "no END line");
+  let start = -1;
+  for (const m of s.slice(0, endAt).matchAll(/BEGIN\r?\n/g)) start = m.index! + m[0].length;
+  assert.ok(start >= 0, "no BEGIN line before the END line");
+  return letters(s.slice(start, endAt));
+};
+
+test("runLetters counts between the marker lines only (Codex on #230: a prompt saying [BEGIN session] CCC)", () => {
+  const run = "BEGIN\r\n" + "C".repeat(5) + "\r\nEND\r\n";
+  assert.equal(runLetters("[BEGIN session] CCCCCCCCCC\r\n$ printf 'BE%sN\\n' GI ...\r\n" + run + "$ "), 5);
+  assert.equal(runLetters("BEGIN\r\nCCC\r\n[BEGIN] CC\r\n" + run), 5);  // (an earlier BEGIN line: the last one counts)
+  assert.equal(runLetters("$ " + run), 5);  // (the prompt first on the BEGIN line, as the terminal shows it)
+  assert.equal(runLetters(run.slice(0, -2)), 5);  // (END as the last thing read so far)
+  assert.equal(runLetters(run.slice(0, -1)), 5);  // (END and its \r, the \n not read yet)
+  assert.equal(runLetters("x [END] CC\r\n" + run), 5);  // (END inside a line is not the end)
+  assert.throws(() => runLetters("[BEGIN] CCC\r\nEND\r\n"), /no BEGIN line/);
+});
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
   assert.ok(MOCK_LIMITS.ring >= MOCK_LIMITS.creditHigh, `ring ${MOCK_LIMITS.ring} < creditHigh ${MOCK_LIMITS.creditHigh}`);
