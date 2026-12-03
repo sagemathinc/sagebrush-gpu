@@ -30,7 +30,7 @@ import {
   type StopReason,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { endSavingStmts, queueSave } from "./commands.ts";
+import { endSavingStmts, notRestoredSql, queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -325,11 +325,14 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   // (the default, an enrolled machine running: it saves first. It moves to saving, its agent gets a
   // stop-after-save, and the stop is recorded, in one guarded batch; the launch is marked to end when the
   // agent reports the save, or at the final-save deadline: commands.ts)
-  if (!skipSave && r.state === "running" && r.outcome === "enrolled") {
+  // (except one whose home isn't restored yet (G13r): a final save would commit a partial home over the last good
+  // snapshot, so it's stopped as below, with no save, and that snapshot stays the newest)
+  const unrestored = r.state === "running" && (await db.all(`SELECT 1 FROM machines m WHERE m.id = ? AND m.incarnation = ? AND ${notRestoredSql("m")}`, [r.id, r.incarnation])).length > 0;
+  if (!skipSave && !unrestored && r.state === "running" && r.outcome === "enrolled") {
     try {
       await db.batch([
         stmt(
-          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running'
+          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running' AND NOT ${notRestoredSql("machines")}
              AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled')`,
           r.id, r.incarnation, r.id, r.incarnation,
         ),

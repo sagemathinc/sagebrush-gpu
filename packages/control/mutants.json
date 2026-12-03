@@ -12862,5 +12862,41 @@
   "old": "OR (length(CAST(snapshot_id AS BLOB)) = 64 AND snapshot_id NOT GLOB '*[^0-9a-f]*')",
   "new": "OR (length(CAST(snapshot_id AS BLOB)) = 64)",
   "note": "the CHECK takes any 64 bytes"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "note": "a home awaiting its key saved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring', 'awaiting_key')))`;",
+  "note": "a home whose restore failed saved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR hb.save_state = 'failed'))`;",
+  "note": "any failed save blocks saving"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "l.outcome = 'enrolled' AND NOT ${notRestoredSql(\"m\")}",
+  "new": "l.outcome = 'enrolled'",
+  "note": "Save now while restoring"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!skipSave && !unrestored && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "new": "  if (!skipSave && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "note": "a stop while restoring asks for a final save"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (restoring.length > 0) throw new HttpError(\"invalidState\", \"this machine's files aren't restored yet, so there's nothing to save\");",
+  "new": "",
+  "note": "the refusal doesn't say why"
  }
 ]

@@ -225,6 +225,16 @@ export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: stri
   return ended;
 }
 
+/**
+ * The machine at that incarnation (`m`, an alias of machines) has its home not yet restored (G13r): its agent's report says
+ * restoring, awaiting the member's key, or that the restore failed. A save then would commit a partial home over the
+ * last good snapshot, so none is asked for: "Save now" is refused, and a stop ends it with no final save.
+ */
+export function notRestoredSql(m: string): string {
+  return `EXISTS (SELECT 1 FROM machine_heartbeats hb WHERE hb.machine_id = ${m}.id AND hb.incarnation = ${m}.incarnation
+    AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;
+}
+
 /** How recent a close still answers a "Save now" repeat whose insert found the save open (the requests' overlap). */
 export const RECENT_CLOSE_MS = 60_000;
 
@@ -239,7 +249,7 @@ export async function queueSave(db: Db, machineId: string, incarnation: number, 
   // (the machine at that incarnation, running on an enrolled container launch; or saving under a first-save hold,
   // whose retry this is (save_holds, within its day))
   const eligible = `SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
-    WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'
+    WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled' AND NOT ${notRestoredSql("m")}
       AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation AND h.until_ms > ${nowMs})))`;
   const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;
   const r = await db.batch([
@@ -258,6 +268,8 @@ export async function queueSave(db: Db, machineId: string, incarnation: number, 
     [machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],
   );
   if (repeat.length > 0) return;
+  const restoring = await db.all(`SELECT 1 FROM machines m WHERE m.id = ? AND m.incarnation = ? AND ${notRestoredSql("m")}`, [machineId, incarnation]);
+  if (restoring.length > 0) throw new HttpError("invalidState", "this machine's files aren't restored yet, so there's nothing to save");
   throw new HttpError("invalidState", "only a running machine can be saved now");
 }
 

@@ -1013,3 +1013,31 @@ test("Codex at f5d38b4 (1): a stop that read creating, whose mark loses to a ref
   assert.equal(await stopOne(w.db, st as never, T0 + 1, false, false), false);
   assert.equal((await stops(run)).length, 0);
 });
+
+test("a home not yet restored (G13r: restoring, awaiting the key, or its restore failed) is never saved: Save now is refused, and a stop ends it with no final save, so the last good snapshot stays the newest", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const report = (id: string, state: string, error: string | null) =>
+    w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_error, dirty_bytes) VALUES (?, 1, ?, 0, ?, ?, 0)`, id, T0 + 5000, state, error)]);
+  const commands = async (id: string) => (await w.db.all<{ op: string }>(`SELECT op FROM machine_commands WHERE machine_id = ? ORDER BY created_ms`, [id])).map((c) => c.op);
+  const state = async (id: string) => (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  for (const [st, error] of [["restoring", null], ["awaiting_key", null], ["failed", "restoring"]] as const) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await report(id, st, error);
+    const r = await save(a.cookie, id);
+    assert.equal(r.res.status, 409, `${st}: ${JSON.stringify(r.json)}`);
+    assert.match(JSON.stringify(r.json), /aren't restored/);
+    assert.equal((await stop(a.cookie, id)).res.status, 200, st);
+    assert.deepEqual(await commands(id), [], `${st}: no save of any kind`);
+    assert.deepEqual({ ...(await state(id)) }, { s: "stopping", o: "terminate" }, st);
+    assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 0, skip_save: 0 }], `${st}: the member's stop, recorded`);
+  }
+  // (restored, or a save that failed for another reason: saved as ever)
+  for (const [st, error] of [["idle", null], ["failed", "network"]] as const) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await report(id, st, error);
+    assert.equal((await save(a.cookie, id)).res.status, 200, st);
+    assert.equal((await stop(a.cookie, id)).res.status, 200, st);
+    assert.deepEqual(await commands(id), ["save", "stop-after-save"], st);
+    assert.equal((await state(id)).s, "saving", st);
+  }
+});
