@@ -12,11 +12,13 @@
 //   credentials aren't a periodic save's.
 // - A restore reads and lists, and can't write (P1). A save and a final save also write, and never delete (the
 //   G3b ruling, Dec 3). Forget (delete) is its own purpose, which control refuses to mint until there's a prune
-//   design; storage grows until then. The bound on what a hostile pod (whose root is its user) can destroy is
-//   the bucket lock, not the missing delete: a put overwrites (R2 keeps no versions), and the lock stops deletes
-//   and overwrites only for its retention (7 days). Past it, a save credential can overwrite the repo's keys/,
-//   config or old packs, which would leave its older snapshots unreadable. So only backups younger than the lock
-//   are safe from the pod itself.
+//   design; storage grows until then. The missing delete bounds only object removal, not what a pod can destroy:
+//   a put overwrites (R2 keeps no versions), and the bucket lock stops overwrites only for its retention (7 days).
+//   Once a repository is older than the bucket lock's retention, a pod holding a save credential can overwrite
+//   keys/ or config and make ALL of its backups unreadable (every snapshot is encrypted under the key in keys/).
+//   That is accepted for the pilot (the F1 ruling, Dec 3: the pod is the user's own; nothing is cross-user).
+//   The follow-up that restores "backups younger than the lock survive" is the escrow of keys/ and config where
+//   no pod credential reaches (sagebrush-gpu#241).
 // - Scoped to the backup engine's (rustic's) layout under the machine's prefix: data/ (packs), index/,
 //   snapshots/, keys/ and the config object, nothing else (storageLayout); rustic takes no locks.
 // - Credentials live 15 minutes and are refreshed before each PUT; a final save's live as long as the
