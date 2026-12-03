@@ -5,6 +5,7 @@ import {
   MAX_MINUTES_PER_RUN,
   accrualStatements,
   accrueAll,
+  allocationCoverMs,
   closeAccrual,
   findHardStops,
   fullMinuteCharge,
@@ -868,4 +869,31 @@ test("the ledger never charges more than chargeBound for a window from a billed 
     const m = machine([iv({ providerCostPerHour: rate, marginBps: bps, startMs: start, endMs: Math.max(T0 + windowS * 1000, start) })]);
     assert.ok(pendingCharge(m) <= chargeBound([{ providerCostPerHour: rate, marginBps: bps }], windowS), `trial ${trial}`);
   }
+});
+
+// ---- the first-save hold's money bound (allocationCoverMs; TESTS' rows for SEC's R1 and R2 on #222)
+
+test("cover: what's billed and an ended machine's unbilled minutes are owed first; the same before and after billing", async () => {
+  const s = await seed();
+  const a = await allocation(s, 960_000);
+  await startMachine(s, a, 3_600_000, 0, T0);
+  const ended = await startMachine(s, a, 3_600_000, 0, T0);
+  await endMachine(s, ended, 0, T0 + 2 * MIN);
+  await charge(s, a, 60_000);
+  // (960,000 - 60,000 billed - 2 ended minutes - 3 running minutes, at 60,000 a minute: 10 minutes)
+  assert.deepEqual(await allocationCoverMs(s.db, a, T0 + 3 * MIN), { coverMs: 10 * MIN, perHour: 3_600_000 });
+  await accrueAll(s.db, T0 + 3 * MIN);
+  assert.equal(await spent(s, a), 360_000);
+  assert.deepEqual(await allocationCoverMs(s.db, a, T0 + 3 * MIN), { coverMs: 10 * MIN, perHour: 3_600_000 }, "unchanged once billed");
+});
+
+test("cover: two machines running on one allocation are covered at their summed rate; the same before and after billing", async () => {
+  const s = await seed();
+  const a = await allocation(s, 2_340_000);
+  await startMachine(s, a, 3_600_000, 0, T0);
+  await startMachine(s, a, 7_200_000, 0, T0);
+  assert.deepEqual(await allocationCoverMs(s.db, a, T0 + 3 * MIN), { coverMs: 10 * MIN, perHour: 10_800_000 });
+  await accrueAll(s.db, T0 + 3 * MIN);
+  assert.equal(await spent(s, a), 540_000);
+  assert.deepEqual(await allocationCoverMs(s.db, a, T0 + 3 * MIN), { coverMs: 10 * MIN, perHour: 10_800_000 }, "unchanged once billed");
 });

@@ -4,8 +4,9 @@
 // admitted at the edge isn't stopped at the next run), then marks each such container machine's
 // live launch to terminate (hard-stop), in one batch with its revocation (the machine leaves
 // running). The container watchdog then ends the pod through the provider, and the accrual
-// closes once the pod is confirmed gone. findHardStops fails closed: an allocation whose figures
-// can't be computed is stopped.
+// closes once the pod is confirmed gone. A machine saving under a live first-save hold is left to
+// its hold (already bounded by its money plus the overdraft hour: commands.ts). findHardStops
+// fails closed: an allocation whose figures can't be computed is stopped.
 //
 // A VM machine it names is left to VM mode's own stop path (VM mode is unreachable: no VM
 // provider is wired). A machine still starting with no accrual isn't accruing, so it's never
@@ -22,9 +23,20 @@ export { HARD_STOP_PERIODS };
 
 const TOOK: Stmt = { sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`, params: [] };
 
-/** A machine's live container launch at its current incarnation, if any. */
-const LIVE_CONTAINER_LAUNCH = `SELECT l.incarnation, l.watchdog_version FROM launches l
-     JOIN machines m ON m.id = l.machine_id AND m.incarnation = l.incarnation
+/**
+ * Not a machine saving under a live first-save hold (save_holds, commands.ts): its hold is already bounded by what
+ * its allocation covers plus the overdraft hour (SEC's H1), so the hard stop leaves it to the hold, and the deadline
+ * job ends it at the hold's end with its alert. Over the launch whose machine and incarnation are `id` and `inc`
+ * (columns); params: now.
+ */
+const notHeld = (id: string, inc: string) => `NOT EXISTS (SELECT 1 FROM machines hm JOIN save_holds h ON h.machine_id = hm.id AND h.incarnation = hm.incarnation
+       WHERE hm.id = ${id} AND hm.incarnation = ${inc} AND hm.state = 'saving' AND h.until_ms > ?)`;
+
+/** A machine's live container launch at its current incarnation, if any, unless held (params: now, id), with its hold's end if it had one. */
+const LIVE_CONTAINER_LAUNCH = `SELECT l.incarnation, l.watchdog_version, m.member_id, m.state,
+       (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until
+     FROM launches l
+     JOIN machines m ON m.id = l.machine_id AND m.incarnation = l.incarnation AND ${notHeld("l.machine_id", "l.incarnation")}
      WHERE l.machine_id = ? AND l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')`;
 
 /**
@@ -33,10 +45,10 @@ const LIVE_CONTAINER_LAUNCH = `SELECT l.incarnation, l.watchdog_version FROM lau
  * marked. Each mark is one batch that rechecks what was read (the launch live at its version) and
  * fails whole unless it changed exactly that row. A mark that throws is a lost race only when a
  * fresh read proves it: the launch is no longer live at the version read (another mark or move won,
- * or this mark committed). If the same live launch at the same version is still there, or that
- * read fails too, the stop wasn't made: its error is kept, the other marks still run, and the job
- * then fails naming them. Returns how many it marked. Throws after marking when the accrual
- * failed or any stop wasn't made, so the run reports it by name.
+ * or this mark committed), or a hold was written meanwhile. If the same live launch at the same
+ * version is still there, or that read fails too, the stop wasn't made: its error is kept, the
+ * other marks still run, and the job then fails naming them. Returns how many it marked. Throws
+ * after marking when the accrual failed or any stop wasn't made, so the run reports it by name.
  */
 export async function runContainerHardStop(env: JobEnv): Promise<number> {
   const problems: string[] = [];
@@ -51,19 +63,23 @@ export async function runContainerHardStop(env: JobEnv): Promise<number> {
   const notMarked: string[] = [];
   for (const s of stops) {
     for (const machineId of s.machineIds) {
-      const live = (await env.db.all<{ incarnation: number; watchdog_version: number }>(LIVE_CONTAINER_LAUNCH, [machineId]))[0];
-      if (!live) continue; // (a VM's machine, or one whose launch is already ending)
+      const live = (await env.db.all<{ incarnation: number; watchdog_version: number; member_id: string; state: string; held_until: number | null }>(LIVE_CONTAINER_LAUNCH, [env.now, machineId]))[0];
+      if (!live) continue; // (a VM's machine, one whose launch is already ending, or one under a live hold)
       try {
         await env.db.batch([
           {
             sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1
-                  WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled') AND watchdog_version = ?`,
-            params: [env.now, machineId, live.incarnation, live.watchdog_version],
+                  WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled') AND watchdog_version = ? AND ${notHeld("launches.machine_id", "launches.incarnation")}`,
+            params: [env.now, machineId, live.incarnation, live.watchdog_version, env.now],
           },
           TOOK,
           stopMachineStmt(machineId, live.incarnation),
         ]);
         marked++;
+        // (a first save whose hold has ended, still saving: ended here before the deadline job got to it, with its alert)
+        if (live.held_until !== null && live.state === "saving") {
+          env.alert?.(`control: alert: machine ${machineId}/${live.incarnation} (member ${live.member_id}): its hold ended with its first save never completed; the pod is being stopped and the home may be lost`);
+        }
       } catch (e) {
         if (!(await movedOn(env, machineId, live))) notMarked.push(e instanceof Error ? e.message : String(e));
       }
@@ -75,15 +91,15 @@ export async function runContainerHardStop(env: JobEnv): Promise<number> {
 }
 
 /**
- * Whether a fresh read proves the launch read at `live` is no longer live at that version (a lost
- * race, or this mark committed). False when it still is, or when the read fails.
+ * Whether a fresh read proves the launch read at `live` is no longer live at that version, or is now
+ * held (a lost race, or this mark committed). False when it still is, or when the read fails.
  */
 async function movedOn(env: JobEnv, machineId: string, live: { incarnation: number; watchdog_version: number }): Promise<boolean> {
   try {
     const now = await env.db.all<{ one: number }>(
-      `SELECT 1 AS one FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'
+      `SELECT 1 AS one FROM launches WHERE ${notHeld("launches.machine_id", "launches.incarnation")} AND machine_id = ? AND incarnation = ? AND mode = 'container'
          AND outcome IN ('creating', 'issued', 'enrolled') AND watchdog_version = ?`,
-      [machineId, live.incarnation, live.watchdog_version],
+      [env.now, machineId, live.incarnation, live.watchdog_version],
     );
     return now.length === 0;
   } catch {

@@ -26,9 +26,8 @@ import sys
 import threading
 import time
 
-from sbgpu_agent import boottime, eradication, owned, proctree, vmboot
+from sbgpu_agent import boottime, eradication, host, owned, proctree, vmboot
 from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, https_transport
-from sbgpu_agent.lifecycle import Lifecycle
 from sbgpu_agent.relayclient import Fatal, RelayClient
 from sbgpu_agent.terminal import Terminals, drain_sessions
 
@@ -294,7 +293,8 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
     the terminals, and in container mode every other process.  Returns the exit code.
 
     With a `lifecycle` (container mode: the member, the restore, provisioning), its start runs in a thread beside the
-    heartbeats, so a slow handoff never starves them; if it fails the machine stops (exit 3).  At the stop, after the
+    heartbeats, so a slow handoff never starves them; if it fails the machine stops (exit 3), and so it does when the
+    member service it started (the agent host) ends on its own while the machine serves.  At the stop, after the
     terminals and groups are drained, lifecycle.stop() ends the member's processes and makes the one final save,
     before anything container-wide."""
     loop = asyncio.get_running_loop()
@@ -305,7 +305,11 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                          proctree.LoopTimers(), err=err, sleep=relay_sleep)
     code = EXIT_STOPPED
 
+    gate = getattr(lifecycle, "gate", None)
+
     def on_term():
+        if gate is not None:
+            gate.begin_stop()  # (at the signal itself: a pairing that ends while the relay winds down starts no host)
         agent.stop_requested = True
         wake.set()
         stop.set()
@@ -316,6 +320,7 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
     beats = asyncio.ensure_future(asyncio.to_thread(agent.run))
     relay = asyncio.ensure_future(client.run(stop))
     setup = asyncio.ensure_future(asyncio.to_thread(lifecycle.start)) if lifecycle is not None else None
+    service = None
     try:
         waiting = [t for t in (beats, relay, setup) if t is not None]
         while True:
@@ -323,9 +328,16 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
             if setup is not None and setup.done() and setup.exception() is None and not (beats.done() or relay.done()):
                 waiting = [beats, relay]  # (the member is up: carry on until the heartbeats or the relay end)
                 setup = None
+                daemon = getattr(lifecycle, "daemon", None)
+                if daemon is not None:  # (and its service watched: one that ends on its own ends the machine)
+                    service = asyncio.ensure_future(service_ended(daemon.pid))
+                    waiting.append(service)
                 continue
             break
-        if setup is not None and setup.done() and setup.exception() is not None:
+        if service is not None and service.done() and not (beats.done() or relay.done()):
+            code = EXIT_REFUSED  # (the member service ended while the machine served: it serves no one now)
+            err("Member service ended\n")
+        elif setup is not None and setup.done() and setup.exception() is not None:
             code = EXIT_REFUSED  # (the member couldn't be set up: a failed restore or provisioning stops the machine)
             err("Setup: %s\n" % type(setup.exception()).__name__)
         elif relay.done() and isinstance(relay.exception(), Fatal):
@@ -335,6 +347,10 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
         elif beats.done():
             code = beats.result() if beats.exception() is None else EXIT_REFUSED
     finally:
+        if gate is not None:
+            gate.begin_stop()  # (the stop's first moment, before the relay and heartbeats are awaited: no host from now)
+        if service is not None:
+            service.cancel()
         # (whichever ended first, the other ends now)
         agent.stop_requested = True
         wake.set()
@@ -364,6 +380,7 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                     await stop_member(lifecycle, err, drained)
         finally:
             if container:
+                host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)
                 try:
                     left = stop_everything()
                     if left:
@@ -371,6 +388,21 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 except Exception as e:
                     err("stop_everything: %s\n" % e)
     return code
+
+
+SERVICE_POLL_S = 1.0
+
+
+async def service_ended(pid, every=SERVICE_POLL_S, waitid=os.waitid):
+    """Returns once the child `pid` has exited, without reaping it: the member's stop still signals its process group
+    by that id, which stays the service's only while it is unreaped (provision.stop)."""
+    while True:
+        try:
+            if waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return
+        except ChildProcessError:
+            return  # (already reaped: it has exited)
+        await asyncio.sleep(every)
 
 
 def vm_failed(word, err=None):
@@ -437,9 +469,10 @@ def start_vm(prefix, transport=None, run_gpu=owned.run, max_beats=None, sleep=No
 
 def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max_beats=None, sleep=None,
           stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep,
-          lifecycle=Lifecycle):
+          lifecycle=host.host_lifecycle):
     """Everything from boot.json to the end, in container mode.  Returns the exit code.  `lifecycle` makes the
-    member's life cycle from (control, incarnation); None runs without one (tests of the transport alone)."""
+    member's life cycle from (control, the enroll answer): by default the agent host as the member's service
+    (host.host_lifecycle); None runs without one (tests of the transport alone)."""
     try:
         boot = read_boot(prefix)
     except (OSError, ValueError, BootError):
@@ -465,7 +498,7 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
         run = agent.run
         agent.run = lambda: run(max_beats=max_beats)
     container = boot["mode"] == "container"
-    life = lifecycle(control, enrolled["incarnation"]) if container and lifecycle is not None else None
+    life = lifecycle(control, enrolled) if container and lifecycle is not None else None
     return asyncio.run(serve(agent, enrolled["relayUrl"], container, stop_everything=stop_everything,
                              cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake, lifecycle=life))
 

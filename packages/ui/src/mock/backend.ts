@@ -1711,6 +1711,7 @@ export class MockBackend {
           incarnation: 1,
           stopReason: null,
           finalSaveIncomplete: false,
+          saveHeldUntil: null,
           startFailure: null,
           save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null },
           spent: ZERO,

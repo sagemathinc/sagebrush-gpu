@@ -70,6 +70,7 @@ export interface StopRow {
   skip_save: number | null;
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
+  held_until: number | null;
   save_state: "idle" | "saving" | "failed" | null;
   save_last_ms: number | null;
   save_bytes_done: number | null;
@@ -109,7 +110,12 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
-       (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') AS final_save,
+       CASE WHEN EXISTS (SELECT 1 FROM save_holds sh JOIN machine_commands c ON c.machine_id = sh.machine_id AND c.incarnation = sh.incarnation
+                         WHERE sh.machine_id = m.id AND sh.incarnation = m.incarnation AND c.op = 'save' AND c.outcome = 'done'
+                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)
+            THEN 'done'
+            ELSE (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') END AS final_save,
+       (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,
        h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
@@ -180,7 +186,11 @@ export function machineView(r: Row, own: boolean, nowMs: number): Machine {
     incarnation: r.incarnation,
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
+    // (final_save: a held first save's retry that completed within its hold is the final save, as its report ended
+    // the stop: done, whatever the stop-after-save's own failure said)
     finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
+    // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
+    saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",
