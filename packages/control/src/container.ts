@@ -669,7 +669,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
         await handOver(env, l.machineId, l.incarnation, valid);
         return "unknown";
       }
-      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) || (await goneAfterEnd(env, l, valid)) ? "abandoned" : "unknown";
+      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
     }
     // only the provider's own definitive refusal ends the launch; anything else may have made a pod
     if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
@@ -704,30 +704,23 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   // finds any pod by its name at the create deadline), never a refusal that ends the launch
   if (typeof created.id !== "string" || !PROVIDER_ID.test(created.id)) return "unknown";
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
-  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) || (await goneAfterEnd(env, l, [created.id])) ? "abandoned" : "unknown";
+  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
 }
 
 /**
  * A late create's pods, for a launch already ended by someone else (a member's stop the watchdog completed
- * while the create was pending): no claim is left to win, so the launch is abandoned only when it reads
- * terminated and each pod's own status reads terminated (each asked to end first; ending is idempotent).
- * Any other answer leaves it "unknown" (the ids are handed over, and the sweep ends a pod left by its name).
+ * while the create was pending): no claim is left to win. The launch is abandoned when it reads terminated:
+ * its pods are then proved gone, the held ones too. A terminated launch takes no cleanup ids (the schema
+ * refuses them), so abandonContainer's hand-over ended each by its id and confirmed it by its own status, or
+ * threw; and one recorded before the end is ended by the watchdog before it may mark the launch terminated.
  */
-async function goneAfterEnd(env: ContainerEnv, l: Pick<ContainerLaunch, "machineId" | "incarnation">, ids: readonly string[]): Promise<boolean> {
+async function goneAfterEnd(env: ContainerEnv, l: Pick<ContainerLaunch, "machineId" | "incarnation">): Promise<boolean> {
   const r = (
     await env.db
       .all<{ outcome: string }>(`SELECT outcome FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [l.machineId, l.incarnation])
       .catch(() => [])
   )[0];
-  if (r?.outcome !== "terminated" || ids.length === 0) return false;
-  const p = await providerFor(env, l.machineId, l.incarnation, {}).catch(() => null);
-  if (!p) return false;
-  for (const id of ids) {
-    await withDeadline(() => p.terminate(id), undefined);
-    const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
-    if (s === "unavailable" || s.providerMachineId !== id || s.state !== "terminated") return false;
-  }
-  return true;
+  return r?.outcome === "terminated";
 }
 
 /** Same strings in the same order. */

@@ -11839,14 +11839,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", valid)) ? \"abandoned\"",
-  "new": "\"create-failed\")) ? \"abandoned\"",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\")) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
   "note": "a refused pod not ended by its id"
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", valid)) ? \"abandoned\"",
-  "new": "\"create-failed\", valid.slice(0, 1))) ? \"abandoned\"",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
+  "new": "\"create-failed\", valid.slice(0, 1))) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
   "note": "G03-1: the container path ends only the first pod"
  },
  {
@@ -12001,7 +12001,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
   "new": "    return \"next-offer\";",
   "note": "a stop committed during the create still falls back"
  },
@@ -12013,7 +12013,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
   "new": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"unknown\";",
   "note": "a stopped start reads unknown"
  },
@@ -12031,7 +12031,7 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    return r.terminate_reason === \"create-failed\" ? \"next-offer\" : \"abandoned\";",
+  "old": "    return r.terminate_reason === \"create-failed\" && r.stopped === 0 ? \"next-offer\" : \"abandoned\";",
   "new": "    return \"abandoned\";",
   "note": "never a next offer"
  },
@@ -12127,20 +12127,20 @@
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l, valid)) ? \"abandoned\"",
+  "old": "\"create-failed\", valid)) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
   "new": "\"create-failed\", valid)) ? \"abandoned\"",
   "note": "Codex at 2c60b1a (2): a refused pod after a completed stop is unknown"
  },
  {
   "file": "src/container.ts",
-  "old": "\"create-failed\", [created.id])) || (await goneAfterEnd(env, l, [created.id])) ? \"abandoned\"",
+  "old": "\"create-failed\", [created.id])) || (await goneAfterEnd(env, l)) ? \"abandoned\"",
   "new": "\"create-failed\", [created.id])) ? \"abandoned\"",
   "note": "Codex at 2c60b1a (2): a created pod after a completed stop is unknown"
  },
  {
   "file": "src/container.ts",
-  "old": "    if (s === \"unavailable\" || s.providerMachineId !== id || s.state !== \"terminated\") return false;\n  }\n  return true;\n}",
-  "new": "    if (s === \"unavailable\") continue;\n  }\n  return true;\n}",
-  "note": "a late pod abandoned without its status read"
+  "old": "  return r?.outcome === \"terminated\";\n}",
+  "new": "  return r !== undefined;\n}",
+  "note": "a late pod abandoned though its launch isn't terminated"
  }
 ]
