@@ -71,6 +71,13 @@ STAND_IN = textwrap.dedent('''\
         os.close(1); time.sleep(0.2); sys.exit(0)
     if fp == "code-then-ends":  # (a code, then it ends on its own a little later)
         print(code, flush=True); time.sleep(0.6); sys.exit(0)
+    if fp == "escapes-holding-output":  # (a descendant leaves the group (setsid) and keeps its output open)
+        g = os.fork()
+        if g == 0:
+            os.setsid(); time.sleep(60); os._exit(0)
+        with open(os.environ["HOME"] + "/escaped", "w") as f:
+            f.write(str(g))
+        print(code, flush=True); time.sleep(60); sys.exit(0)
     if fp == "paired-then-closes":  # (paired, then it closes its output and ends a little later, with 0)
         print('{"v":1,"paired":true}', flush=True); os.close(1); time.sleep(0.6); sys.exit(0)
     if fp == "code-then-closes":  # (a code, then it closes its output and stays)
@@ -602,6 +609,21 @@ class PairRound3Test(unittest.TestCase):
         self.assertLess(took, 0.5)
         self.assertEqual(done, [False])  # (quiesced: its exit status is not the pairing's to read)
         procs[0].wait(5)
+
+    def test_the_deadline_holds_when_a_descendant_keeps_the_output_open(self):
+        # (the read loop's own deadline: the timer kills the command's group, but a descendant that left it holds the
+        # output open, so no EOF ever comes; the pairing must still end at its deadline, not wait on the read)
+        t0 = time.monotonic()
+        try:
+            self.assertFalse(self.pair("escapes-holding-output", lambda *a, **k: None, deadline_s=1.0))
+            self.assertLess(time.monotonic() - t0, 5)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
 
     def test_a_quiesced_pairing_reads_no_exit_status(self):
         # (tests4 on #221 at 04bc681: quiesced after its output ended and before it exited, the pairing must not read
