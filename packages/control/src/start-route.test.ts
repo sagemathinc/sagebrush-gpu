@@ -8,7 +8,8 @@ import { createHash } from "node:crypto";
 import { newId, type Machine } from "@sbgpu/api";
 import { ProviderError, nameFields, type LaunchSpec, type Offer, type OfferQuery, type ProviderMachineStatus } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
-import type { ContainerProvider } from "./container.ts";
+import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { failStaleStarts } from "./start.ts";
 import { T0, call, person, world, type World } from "./testing/world.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
@@ -165,4 +166,38 @@ test("start: offers are listed at the project's own margin (its override, else t
   assert.equal(await machines(), 0);
   await w.db.batch([stmt(`UPDATE projects SET margin_bps_override = NULL WHERE id = ?`, w.projectId)]);
   assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200, "at the org's margin it fits");
+});
+
+test("start with container launch off (DEV's kill switch): unavailable before any provider call, no offer listed, nothing created or written", async () => {
+  const s = await student();
+  // (as the Worker wires it off: no launch config, so no container deps and no placement lister)
+  w.deps.config = { ...w.deps.config, containerLaunch: null };
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "unavailable"]);
+  w.deps.container = null;
+  w.deps.placement = null;
+  const o = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([o.res.status, o.json.error?.code], [503, "unavailable"]);
+  assert.deepEqual([rp.queries.length, rp.specs.length, await machines()], [0, 0, 0], "no list, no create, no row");
+});
+
+test("the watchdog and stale-start cleanup never create: a lost create and a pod that never connects are found, ended and failed, the provider's create called only by the starts themselves", async () => {
+  const cenv = (): ContainerEnv => ({
+    installation: "test", db: w.db, clock: () => w.clock.t, provider: rp,
+    expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" }, randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0,
+  });
+  rp.mode = "unknown";
+  assert.equal((await start((await student()).cookie, { gpuType: "L4" })).res.status, 200, "a lost create");
+  rp.mode = "ok";
+  assert.equal((await start((await student()).cookie, { gpuType: "L4" })).res.status, 200, "created, never connects");
+  assert.equal(rp.specs.length, 2);
+  // two hours of watchdog and stale-start runs, every minute, past every deadline
+  for (let i = 0; i < 120; i++) {
+    w.clock.t += 60_000;
+    await runContainerWatchdog(cenv());
+    await failStaleStarts(w.db, w.clock.t);
+  }
+  assert.equal(rp.specs.length, 2, "no create beyond the starts' own");
+  const states = await w.db.all<{ state: string }>(`SELECT state FROM machines ORDER BY id`);
+  assert.deepEqual(states.map((m) => m.state), ["failed", "failed"], "both ended by cleanup, neither relaunched");
 });
