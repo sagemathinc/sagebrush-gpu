@@ -4897,9 +4897,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
-  "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
-  "note": "storage: a final credential with delete refused"
+  "old": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
+  "new": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
+  "note": "storage: a final credential with delete accepted (#239: never)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
@@ -5527,8 +5527,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    if \"refused\" in o or \"failed\" in o:\n        return \"failed\"",
-  "new": "    if \"refused\" in o:\n        return \"failed\"",
+  "old": "    if \"refused\" in o or \"failed\" in o or \"restore_failed\" in o:\n        return \"failed\"",
+  "new": "    if \"refused\" in o or \"restore_failed\" in o:\n        return \"failed\"",
   "note": "host: the host's failure line is not a failed start"
  },
  {
