@@ -7,6 +7,9 @@
 #   scripts/dev-deploy.sh --ci          # the GitHub workflow (.github/workflows/dev-deploy.yml): the saved DEV token from
 #                                       # CLOUDFLARE_GPU_DEV_TOKEN only, no secret files; the Worker's secrets and the WorkOS
 #                                       # redirect must already be set (checked, never written)
+#   scripts/dev-deploy.sh --ci --prebuilt   # the same, with the UI already built (packages/ui/dist/web) by a job without
+#                                       # the token, and node_modules installed with --ignore-scripts: no install or
+#                                       # build code runs while the token is in any process's environment
 #
 # The Cloudflare token, in this order: CLOUDFLARE_API_TOKEN in the environment; else the saved DEV deploy token at
 # /run/secrets/cocalc/cloudflare-gpu-dev (so an agent can deploy DEV without anyone signing in); else William's
@@ -35,19 +38,22 @@ set -uo pipefail
 
 DRY=0
 CI=0
+PREBUILT=0
 OWNER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --ci) CI=1 ;;
+    --prebuilt) PREBUILT=1 ;;
     # (a value is required, never another option; one --owner only; a newline is refused, not stripped)
     --owner) [[ $# -ge 2 && -n "$2" && "$2" != -* && "$2" != *$'\n'* && -z "$OWNER" ]] \
-               || { echo "usage: $0 [--dry-run] [--ci] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
+               || { echo "usage: $0 [--dry-run] [--ci [--prebuilt]] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
              OWNER="$2"; shift ;;
-    *) echo "usage: $0 [--dry-run] [--ci] [--owner EMAIL]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--dry-run] [--ci [--prebuilt]] [--owner EMAIL]" >&2; exit 2 ;;
   esac
   shift
 done
+[ "$PREBUILT" = 0 ] || [ "$CI" = 1 ] || { echo "usage: --prebuilt is for --ci only" >&2; exit 2; }
 # (the GitHub workflow passes the saved DEV token as CLOUDFLARE_GPU_DEV_TOKEN: it moves into an unexported shell variable
 # at once, so no child process (the UI install and build included) ever has it in its environment)
 SAVED_ENV_TOKEN=${CLOUDFLARE_GPU_DEV_TOKEN:-}
@@ -315,11 +321,17 @@ fi
 
 # ---------------------------------------------------------------- 4. UI assets
 step "4. build the UI assets (packages/ui -> dist/web)"
-# (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-# (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
-[ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
+if [ "$PREBUILT" = 1 ]; then
+  # (built by the workflow's build job, which has no token; this job installed with --ignore-scripts)
+  [ -f packages/ui/dist/web/index.html ] || { [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)"; } || die "--prebuilt: no packages/ui/dist/web/index.html"
+  echo "  prebuilt: packages/ui/dist/web from the build job (no install or build code runs here)"
+else
+  # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
+  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
+  [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
+fi
 
 # ---------------------------------------------------------------- 5. config and deploy
 step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"

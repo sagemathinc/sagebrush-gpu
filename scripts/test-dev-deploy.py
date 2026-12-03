@@ -5,8 +5,12 @@
    - triggers: push to main and workflow_dispatch only; nothing for pull requests or other workflows;
    - the token secret appears once, in the Deploy step's env, and nowhere at job or workflow level;
    - no ${{ }} expression inside a run: script (inputs reach scripts through env only);
-   - contents: read, environment dev, one concurrency group that never cancels, GitHub-hosted, checkout without
-     persisted credentials, every action pinned to a full commit SHA, no continue-on-error, no set -x.
+   - contents: read, one concurrency group that never cancels, GitHub-hosted, every checkout without persisted
+     credentials, every action pinned to a full commit SHA, no continue-on-error, no set -x;
+   - two jobs: build (no environment, no secret: the install with its scripts, and the UI build) and deploy (needs
+     build, environment dev, installs with --ignore-scripts only, builds nothing, runs dev-deploy.sh --ci --prebuilt),
+     so no install or build code runs where the token is (a process's /proc environ outlives an unset);
+   - the UI build's MACHINE_DOMAIN is dev-deploy.sh's.
    Each rule's mutant (the secret at job level, a pull_request trigger, an input in a run: line, ...) is applied to
    the file's text here and must be refused.
 2. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
@@ -67,9 +71,38 @@ def problems(text):
         p.append("concurrency must never cancel")
     if "env" in top:
         p.append("no workflow-level env")
-    for need in ("environment: dev", "runs-on: ubuntu-latest", "persist-credentials: false"):
-        if need not in body.splitlines():
-            p.append(f"missing: {need}")
+    blines = body.splitlines()
+    if blines.count("runs-on: ubuntu-latest") != 2:
+        p.append("both jobs run on ubuntu-latest")
+    if sum(1 for t in blines if "actions/checkout@" in t) != blines.count("persist-credentials: false"):
+        p.append("every checkout needs persist-credentials: false")
+    # the two jobs
+    jobs = {}
+    if "jobs" in top:
+        jb = block(lines, top["jobs"])
+        heads = [k for k, (_, ind, _) in enumerate(lines) if ind == 2 and lines[k] in jb]
+        for k in heads:
+            jobs[lines[k][2].rstrip(":")] = [t for _, _, t in block(lines, k)]
+    if sorted(jobs) != ["build", "deploy"]:
+        p.append(f"jobs must be build and deploy: {sorted(jobs)}")
+    else:
+        b, d = jobs["build"], jobs["deploy"]
+        if any(t.startswith("environment:") for t in b) or any("secrets." in t for t in b):
+            p.append("the build job has no environment and no secret")
+        if "needs: build" not in d or "environment: dev" not in d:
+            p.append("the deploy job needs build and runs in environment dev")
+        if any(t.startswith("environment:") and t != "environment: dev" for t in d):
+            p.append("the deploy job's environment is dev")
+        for t in d:
+            if "install" in t and ("pnpm" in t or "npm" in t) and "--ignore-scripts" not in t:
+                p.append(f"the deploy job installs only with --ignore-scripts: {t}")
+            if re.search(r"\brun build\b|pnpm --dir packages/ui|npm run|pnpm run|pnpm build", t):
+                p.append(f"the deploy job builds nothing: {t}")
+            if "dev-deploy.sh" in t and "--ci --prebuilt" not in t:
+                p.append(f"the deploy job runs dev-deploy.sh --ci --prebuilt: {t}")
+        dd = re.search(r"^MACHINE_DOMAIN=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
+        if not dd or f"MACHINE_DOMAIN: {dd.group(1)}" not in b:
+            p.append("the UI build's MACHINE_DOMAIN must be dev-deploy.sh's")
     # actions pinned
     for _, _, s in lines:
         if s.startswith(("uses:", "- uses:")) and not SHA40.search(s):
@@ -105,17 +138,24 @@ def problems(text):
 def mutants(text):
     """Each rule's counterexample: (name, mutated text). Every one must be refused."""
     m = []
-    def sub(name, old, new):
-        assert text.count(old) == 1, f"mutant anchor for {name!r} isn't unique"
-        m.append((name, text.replace(old, new)))
+    def sub(name, old, new, n=1):
+        assert text.count(old) == n, f"mutant anchor for {name!r}: {text.count(old)} matches, wanted {n}"
+        m.append((name, text.replace(old, new, 1)))
     sub("the secret at job level", "    environment: dev\n", f"    environment: dev\n    env:\n      {SECRET}: ${{{{ secrets.{SECRET} }}}}\n")
     sub("the secret in the smoke step too", "          WORKOS_CLIENT_ID: client_", f"          {SECRET}: ${{{{ secrets.{SECRET} }}}}\n          WORKOS_CLIENT_ID: client_")
     sub("a pull_request trigger", "on:\n  push:\n", "on:\n  pull_request:\n  push:\n")
     sub("any branch on push", "    branches: [main]\n", "    branches: ['**']\n")
-    sub("an input inside run:", 'bash scripts/dev-deploy.sh --ci --owner "$OWNER"', "bash scripts/dev-deploy.sh --ci --owner ${{ inputs.owner }}")
+    sub("an input inside run:", 'bash scripts/dev-deploy.sh --ci --prebuilt --owner "$OWNER"', "bash scripts/dev-deploy.sh --ci --prebuilt --owner ${{ inputs.owner }}")
     sub("no environment gate", "    environment: dev\n", "")
-    sub("an unpinned action", "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4", "actions/checkout@v4")
-    sub("credentials persisted", "          persist-credentials: false\n", "")
+    sub("an unpinned action", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4", "actions/upload-artifact@v4")
+    sub("credentials persisted (one checkout)", "          persist-credentials: false\n", "", n=2)
+    sub("the secret in the build job", "          MACHINE_DOMAIN: machines-dev", f"          {SECRET}: ${{{{ secrets.{SECRET} }}}}\n          MACHINE_DOMAIN: machines-dev")
+    sub("the build job in the environment", "  build:\n    runs-on: ubuntu-latest\n", "  build:\n    environment: dev\n    runs-on: ubuntu-latest\n")
+    sub("--ignore-scripts dropped", "pnpm install --frozen-lockfile --ignore-scripts", "pnpm install --frozen-lockfile")
+    sub("a UI build in the deploy job", "      # (the only step with the token;", "      - run: pnpm --dir packages/ui run build\n      # (the only step with the token;")
+    sub("deploy without --prebuilt", "bash scripts/dev-deploy.sh --ci --prebuilt\n", "bash scripts/dev-deploy.sh --ci\n")
+    sub("deploy not after build", "    needs: build\n", "")
+    sub("another MACHINE_DOMAIN", "MACHINE_DOMAIN: machines-dev.sagebrush.space", "MACHINE_DOMAIN: machines.sagebrush.space")
     sub("cancel in progress", "cancel-in-progress: false", "cancel-in-progress: true")
     sub("write permissions", "  contents: read\n", "  contents: write\n")
     return m
@@ -149,6 +189,8 @@ def main():
         rows = [
             ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none"]),
             ("--ci with --owner", ["--ci", "--owner", "Ada@Example.com"], ci, 0, ["ada@example.com"]),
+            ("--ci --prebuilt: no install or build", ["--ci", "--prebuilt"], ci, 0, ["prebuilt: packages/ui/dist/web from the build job"]),
+            ("--prebuilt without --ci", ["--prebuilt"], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 2, ["--prebuilt is for --ci only"]),
             ("--ci: no token", ["--ci"], {**ci, SECRET: ""}, 1, ["CLOUDFLARE_GPU_DEV_TOKEN is unset"]),
             ("--ci: an API token too", ["--ci"], {**ci, "CLOUDFLARE_API_TOKEN": "x"}, 1, ["CLOUDFLARE_API_TOKEN must be unset"]),
             ("--ci: a bad client id", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_x;id"}, 1, ["isn't a WorkOS client id"]),
@@ -166,13 +208,15 @@ def main():
                     fails.append(f"dry run {name}: missing {w!r}")
             if fake in out:
                 fails.append(f"dry run {name}: the token's value was printed")
+            if "--prebuilt" in args and "pnpm install" in out:
+                fails.append(f"dry run {name}: --prebuilt still installs")
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     # (the env token leaves the environment before any child runs: right after the arguments are read)
     if src.find(f"unset {SECRET}") < 0 or src.find(f"unset {SECRET}") > src.find("ROOT=$(git"):
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, 9 dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(rows)} dry-run rows)")
     sys.exit(1 if fails else 0)
 
 
