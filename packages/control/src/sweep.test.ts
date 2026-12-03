@@ -583,6 +583,8 @@ test("two orgs' keys on one account: a live launch's own pod is never ended by t
   shared.add("bpod", machineName("test", bm, 1));
   await runContainerSweep(a.orgEnv({ orgProvider: () => shared }));
   assert.deepEqual(shared.terminated, []);
+  // (seen on A's list, it's B's live pod: left running AND said, not quietly taken as A's)
+  assert.ok(alerts.some((x) => /pod bpod of a live launch on organization .*'s account also appears on organization .*'s list/.test(x)), alerts.join(" | "));
 });
 
 test("an org key on our account: the org's live pod is never ended by the platform sweep (sec2 B1)", async () => {
