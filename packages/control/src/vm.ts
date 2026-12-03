@@ -14,6 +14,8 @@
 // no new claim past the run's budget. Only the provider confirming the instance absent
 // marks a launch terminated.
 
+import type { CredentialCheck } from "./credential-routes.ts";
+import type { CredentialSecrets } from "./credentials.ts";
 import { ANNOUNCE_NONCE_PATTERN, SHA256_HEX_PATTERN, isId, toIso } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import type { Db } from "./db.ts";
@@ -116,6 +118,9 @@ export interface JobEnv {
   elapsedMs(): number;
   /** An operator alert line (the Worker's log); absent, none. */
   alert?: ((line: string) => void) | undefined;
+  /** The providers' key check and the credential store, for the scheduled key re-check; absent, it does nothing. */
+  credentialCheck?: CredentialCheck | undefined;
+  credentialSecrets?: CredentialSecrets | undefined;
 }
 
 /**

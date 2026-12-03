@@ -131,23 +131,8 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);\n    if (running.length === 0) continue;",
-  "new": "const running = list;\n    if (running.length === 0) continue;"
- },
- {
-  "file": "src/ledger.ts",
   "old": "for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) pending = checkedAdd(pending, pendingCharge(x.m));",
   "new": ""
- },
- {
-  "file": "src/ledger.ts",
-  "old": "      const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));",
-  "new": "      const w0 = Math.max(...running.map((x) => x.m.billedThroughMs));"
- },
- {
-  "file": "src/ledger.ts",
-  "old": "      const unbilled = Math.ceil((nowMs - w0) / 1000);",
-  "new": "      const unbilled = Math.floor((nowMs - w0) / 1000);"
  },
  {
   "file": "src/ledger.ts",
@@ -2930,8 +2915,8 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "        params: [finalSaveReserveSeconds(r.dirtyBytes), c.mch, c.inc],",
-  "new": "        params: [finalSaveReserveSeconds(0), c.mch, c.inc],",
+  "old": "        params: [finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined), c.mch, c.inc],",
+  "new": "        params: [finalSaveReserveSeconds(0, r.measuredBytesPerSecond ?? undefined), c.mch, c.inc],",
   "note": "estimate ignores dirty bytes"
  },
  {
@@ -6364,20 +6349,20 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`, status, nowMs,",
-  "new": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL`, status, nowMs,",
+  "old": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
+  "new": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
   "note": "check without the version"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`, status, nowMs,",
-  "new": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ?`, status, nowMs,",
+  "old": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
+  "new": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
   "note": "check without the org scope"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`, status, nowMs,",
-  "new": "    stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ?`, status, nowMs,",
+  "old": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
+  "new": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
   "note": "check without the provider scope"
  },
  {
@@ -10461,24 +10446,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state IN ('running', 'saving') OR (m.state = 'saving' AND EXISTS",
-  "note": "save now while saving before a stop"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "note": "save now on a launch not enrolled (or marked to end)"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "note": "save now on a VM"
- },
- {
-  "file": "src/commands.ts",
   "old": "WHERE EXISTS (${eligible}) AND NOT EXISTS (${open})`,",
   "new": "WHERE EXISTS (${eligible})`,",
   "note": "a second open save (the unique index refuses it: 500)"
@@ -10524,18 +10491,6 @@
   "old": "await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);",
   "new": "await queueSave(db, r.id, r.incarnation + 1, now(), body.name ?? null);",
   "note": "save now for another incarnation"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "new": "WHERE ? IS NOT NULL AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "note": "save now's guard ignores the machine"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "new": "WHERE m.id = ? AND ? IS NOT NULL AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
-  "note": "save now's guard ignores the incarnation"
  },
  {
   "file": "src/commands.ts",
@@ -10663,12 +10618,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')${guard ? ` AND ${guard.sql}` : \"\"}`,",
-  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL)${guard ? ` AND ${guard.sql}` : \"\"}`,",
-  "note": "saving ended for a machine not saving"
- },
- {
-  "file": "src/commands.ts",
   "old": "SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
   "new": "SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
   "note": "the end of saving read as another reason"
@@ -10746,34 +10695,10 @@
   "note": "a final mint exactly at the slack refused"
  },
  {
-  "file": "src/storage.ts",
-  "old": "      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
-  "new": "      deadlineMs = FINAL_MINT_SLACK_MS + (s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS);",
-  "note": "the slack counted twice"
- },
- {
   "file": "src/jobs.ts",
   "old": "staleStarts, saveDeadlines, heartbeatWatchdog",
   "new": "staleStarts, heartbeatWatchdog",
   "note": "the final-save deadline not scheduled"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
-  "new": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} < ? AND",
-  "note": "the deadline one millisecond late"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
-  "new": "WHERE m.state IN ('saving', 'running') AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
-  "note": "the deadline job ends a running machine"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
-  "new": "WHERE m.state = 'saving' AND ? IS NOT NULL AND",
-  "note": "the deadline job ends a save before its deadline"
  },
  {
   "file": "src/commands.ts",
@@ -10798,12 +10723,6 @@
   "old": "    if (out[0]?.changes === 1) ended++;",
   "new": "    ended++;",
   "note": "the deadline job counts a machine it didn't end"
- },
- {
-  "file": "src/commands.ts",
-  "old": "ORDER BY ${EFFECTIVE_DEADLINE_SQL}, m.id LIMIT ?",
-  "new": "ORDER BY s.at_ms, m.id LIMIT ?",
-  "note": "a full batch due taken by stop time, not by deadline"
  },
  {
   "file": "src/commands.ts",
@@ -11764,6 +11683,177 @@
   "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
   "new": "",
   "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    if (status === \"error\") {",
+  "new": "    if (false) {",
+  "note": "a provider's outage pauses every organization's launches"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "(() => c.check(k.provider, key), \"error\",",
+  "new": "(() => c.check(k.provider, key), \"rejected\",",
+  "note": "a check that throws or is late rejects the key"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "{ anyStatus: true, pinned: { id: k.id, version: k.version } }",
+  "new": "{ anyStatus: false, pinned: { id: k.id, version: k.version } }",
+  "note": "a rejected key never re-checked (never recovers)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    env.alert?.(`control: alert: ${unanswered.length} organization key(s)",
+  "new": "    void (`control: alert: ${unanswered.length} organization key(s)",
+  "note": "an indefinite re-check raises no alert"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    if (elapsed() >= RECHECK_BUDGET_MS) break;",
+  "new": "",
+  "note": "no run budget (Codex HOLD 1)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "  if (c.providers.length === 0 || !env.credentialSecrets.CREDENTIAL_KEKS || !env.credentialSecrets.CREDENTIAL_FINGERPRINT_KEY) return 0;",
+  "new": "  if (c.providers.length === 0) return 0;",
+  "note": "no store: still reads and alerts (Codex HOLD 4)"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
+  "new": "AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ? + 1e12)`,",
+  "note": "an older answer replaces a newer one (Codex HOLD 2)"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([credentialRecheck]);",
+  "new": "export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([]);",
+  "note": "the key re-check never scheduled"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  const lateJobs = o.lateJobs ?? (o.jobs !== undefined ? [] : AFTER_CLEANUP_JOBS);",
+  "new": "  const lateJobs: readonly ScheduledJob[] = [];",
+  "note": "the late jobs never run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "AND (last_checked_ms IS NULL OR last_checked_ms <= ?)\n",
+  "new": "AND (last_checked_ms IS NULL OR last_checked_ms <= ? OR 1)\n",
+  "note": "every key checked every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ?`,",
+  "note": "turns by the last answer, not the last attempt (TESTS' row on #217)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)) DESC, id LIMIT ?`,",
+  "note": "the most recently attempted first"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "       AND COALESCE(${attempted}, 0) <= ?\n",
+  "new": "       AND COALESCE(${attempted}, 0) <= ? + 1e12\n",
+  "note": "no retry spacing: unanswered keys retried every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "      await recordAttempt(db, { orgId: k.org_id, provider: k.provider, id: k.id, version: k.version }, now);\n",
+  "new": "",
+  "note": "an unanswered attempt not recorded: it holds the batch (Codex HOLD 3)"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,",
+  "new": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND 0`,",
+  "note": "the attempt never written"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);\n    if (running.length === 0) continue;",
+  "new": "const running = list;\n    if (running.length === 0) continue;"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));",
+  "new": "      const w0 = Math.max(...running.map((x) => x.m.billedThroughMs));"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      const unbilled = Math.ceil((nowMs - w0) / 1000);",
+  "new": "      const unbilled = Math.floor((nowMs - w0) / 1000);"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state IN ('running', 'saving') OR (m.state = 'saving' AND EXISTS",
+  "note": "save now while saving before a stop"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "note": "save now on a launch not enrolled (or marked to end)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "note": "save now on a VM"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE ? IS NOT NULL AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "note": "save now's guard ignores the machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND ? IS NOT NULL AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "note": "save now's guard ignores the incarnation"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')${guard ? ` AND ${guard.sql}` : \"\"}`,",
+  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL)${guard ? ` AND ${guard.sql}` : \"\"}`,",
+  "note": "saving ended for a machine not saving"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
+  "new": "      deadlineMs = FINAL_MINT_SLACK_MS + (s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS);",
+  "note": "the slack counted twice"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} < ? AND",
+  "note": "the deadline one millisecond late"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state IN ('saving', 'running') AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "note": "the deadline job ends a running machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state = 'saving' AND ? IS NOT NULL AND",
+  "note": "the deadline job ends a save before its deadline"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "ORDER BY ${EFFECTIVE_DEADLINE_SQL}, m.id LIMIT ?",
+  "new": "ORDER BY s.at_ms, m.id LIMIT ?",
+  "note": "a full batch due taken by stop time, not by deadline"
  },
  {
   "file": "src/heartbeat.ts",
