@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
 import { MACHINE_DOMAIN, TEST_MACHINE_DOMAIN } from "./config.ts";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, jupyterUrl, machineActions, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, jupyterUrl, machineActions, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -327,4 +327,47 @@ test("how long the allocation lasts at an all-in price: whole hours from 10, ten
   for (const [r, p] of [[0, 624_000], [-1, 624_000], [1_000_000, 0], [1_000_000, -5], [Number.NaN, 1], [1, Number.NaN]] as const) {
     assert.equal(hoursOnAllocation(r, p, "resold"), null, `${r} at ${p}`);
   }
+});
+
+test("G13r: the start stage labels the card, and a machine isn't ready while its home restores or awaits the device", () => {
+  const on = (m: Machine) => Object.entries(machineActions(m)).filter(([, v]) => v).map(([k]) => k);
+  const starting = machine({ state: "starting", terminalAvailable: false, jupyterAvailable: false });
+  assert.equal(machineStateLabel({ ...starting, startStage: "provisioning" }), "Starting: finding a GPU");
+  assert.equal(machineStateLabel({ ...starting, startStage: "booting" }), "Starting up");
+  assert.equal(machineStateLabel({ ...starting, startStage: null }), "Starting");
+  // (the restore runs after enroll, so the machine is usually running: the stage still says it isn't ready)
+  const restoring = machine({ startStage: "restoring", restorePercent: 42, save: { ...machine().save, state: "restoring", progress: { bytesDone: 42, bytesTotal: 100 } } });
+  const waiting = machine({ startStage: "awaiting_key", save: { ...machine().save, state: "awaiting_key" } });
+  assert.equal(machineStateLabel(restoring), "Restoring your files");
+  assert.equal(machineStateLabel(waiting), "Waiting for your device");
+  // no terminal, no Jupyter, no Save now (it would save a partial home over the last snapshot): Stop only
+  assert.deepEqual(on(restoring), ["stop"]);
+  assert.deepEqual(on(waiting), ["stop"]);
+  // a restore's progress is never shown as a save's
+  assert.equal(savePercent(restoring), null);
+  assert.deepEqual(restoreView(restoring), { text: "Restoring your files… 42%", percent: 42, warn: false });
+  assert.deepEqual(restoreView({ ...restoring, restorePercent: null }), { text: "Restoring your files…", percent: null, warn: false });
+  assert.deepEqual(restoreView({ ...restoring, restorePercent: 140 }), { text: "Restoring your files… 100%", percent: 100, warn: false });
+  assert.deepEqual(restoreView({ ...restoring, restorePercent: 7.9 }), { text: "Restoring your files… 7%", percent: 7, warn: false });
+  assert.deepEqual(restoreView(waiting), { text: "Waiting for your device to unlock your files…", percent: null, warn: false });
+  assert.equal(restoreView(machine()), null);
+  assert.equal(restoreView(starting), null);
+});
+
+test("G13r: a failed restore says the files couldn't be restored and the machine isn't ready; Stop only", () => {
+  const on = (m: Machine) => Object.entries(machineActions(m)).filter(([, v]) => v).map(([k]) => k);
+  const failed = machine({ save: { ...machine().save, state: "failed", error: "restoring", progress: { bytesDone: 5, bytesTotal: 100 } } });
+  assert.equal(machineStateLabel(failed), "Not ready");
+  assert.deepEqual(on(failed), ["stop"]);
+  assert.equal(savePercent(failed), null);
+  const v = restoreView(failed);
+  assert.equal(v?.warn, true);
+  assert.match(v?.text ?? "", /couldn't be restored.*isn't ready/);
+  // (another failed save is not a failed restore: Save now stays, to retry it)
+  const other = machine({ save: { ...machine().save, state: "failed", error: "upload failed" } });
+  assert.equal(restoreView(other), null);
+  assert.deepEqual(on(other), ["openTerminal", "openJupyter", "save", "stop"]);
+  assert.equal(machineStateLabel(other), "Running");
+  // (once stopped, the card no longer claims a restore)
+  assert.equal(restoreView({ ...failed, state: "stopped" }), null);
 });

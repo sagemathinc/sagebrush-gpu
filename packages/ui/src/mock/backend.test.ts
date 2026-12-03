@@ -4,12 +4,12 @@ import { isId, isPriceSplit, addSplits, type Machine } from "@sbgpu/api";
 import { ApiError, createClient, type Client } from "../client.ts";
 import { mockFetch } from "./fetch.ts";
 import { demoOffers, seedDemo, type Demo } from "./seed.ts";
-import { MAX_TEAMS_PER_PROJECT, MEMBERS_PAGE, MockBackend, PAGE_SIZE, SAVE_BYTES } from "./backend.ts";
+import { MAX_TEAMS_PER_PROJECT, MEMBERS_PAGE, MockBackend, PAGE_SIZE, RESTORE_SECONDS, SAVE_BYTES } from "./backend.ts";
 
 const MIN = 60_000;
 
-function setup(): Demo & { as: (email: string) => Promise<Client> } {
-  const demo = seedDemo();
+function setup(restoreSeconds = 0): Demo & { as: (email: string) => Promise<Client> } {
+  const demo = seedDemo({ restoreSeconds });
   const client = createClient({ fetch: mockFetch(demo.backend) });
   return {
     ...demo,
@@ -1211,4 +1211,42 @@ test("moveProjectBudget, as the control plane moves it: an org owner only, both 
   const mgr = await d.as(d.emails.manager);
   await assert.rejects(mgr.call("moveProjectBudget", { params: p, body: { amount: 1 } }), (err: unknown) => err instanceof ApiError && err.code === "forbidden");
   assert.deepEqual(figures(), [550, 450]);
+});
+
+test("G13r (demo restore on): provisioning, booting, then running but restoring; ready only when the home is back", async () => {
+  const demo = setup(RESTORE_SECONDS);
+  const c = await demo.as(demo.emails.member);
+  let m = await startL4(c, demo.projectId);
+  const get = () => c.call("getMachine", { params: { machineId: m.id } });
+  assert.equal(m.startStage, "provisioning");
+  demo.backend.advance(45_000);
+  assert.equal((await get()).startStage, "booting");
+  demo.backend.advance(45_000);
+  m = await get();
+  assert.deepEqual([m.state, m.startStage, m.restorePercent, m.save.state, m.terminalAvailable], ["running", "restoring", 0, "restoring", false]);
+  await rejects(c.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "invalidState");
+  await rejects(c.call("saveMachine", { params: { machineId: m.id }, body: {} }), "invalidState");
+  demo.backend.advance((RESTORE_SECONDS * 1000) / 2);
+  assert.equal((await get()).restorePercent, 50);
+  demo.backend.advance((RESTORE_SECONDS * 1000) / 2);
+  m = await get();
+  assert.deepEqual([m.state, m.startStage, m.restorePercent, m.save.state, m.save.progress, m.terminalAvailable], ["running", null, null, "idle", null, true]);
+  await c.call("openMachineSession", { params: { machineId: m.id }, body: {} });
+});
+
+test("G13r: a stop while restoring saves nothing (no partial home), and a failed restore leaves it running, not ready", async () => {
+  const demo = setup(RESTORE_SECONDS);
+  const c = await demo.as(demo.emails.member);
+  let m = await startL4(c, demo.projectId);
+  demo.backend.advance(90_000 + 5_000);
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([m.state, m.startStage, m.save.state, m.finalSaveIncomplete], ["stopping", null, "idle", false]);
+
+  demo.backend.advance(60_000);
+  m = await c.call("restartMachine", { params: { machineId: m.id }, body: {} });
+  demo.backend.advance(90_000 + 1_000);
+  demo.backend.failRestore(m.id);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.state, m.startStage, m.save.state, m.save.error], ["running", null, "failed", "restoring"]);
+  await rejects(c.call("saveMachine", { params: { machineId: m.id }, body: {} }), "invalidState");
 });

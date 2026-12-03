@@ -9,7 +9,7 @@ import type { BillingMode, Machine, PriceListItem, ProjectLabels, Quote, SignInO
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pauseView, refusalText, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pauseView, refusalText, restoreView, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -244,6 +244,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
   const [terminalOpen, setTerminalOpen] = useState(false);
   const actions = machineActions(m);
   const pct = savePercent(m);
+  const restore = restoreView(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
   const openJupyter = async () => {
     const url = await store.jupyterLink(m.id);
@@ -259,6 +260,11 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     </header>
     <p class="small muted">${m.provider} · ${m.dataCenter} · ${formatPriceSplit(m.pricePerHour.providerCost, m.pricePerHour.margin, store.billingMode.value)}</p>
     <p>${BILLING_WORDS[store.billingMode.value].costSoFar}: ${formatUsd(m.spent.total)}${m.startedAt && m.state === "running" ? html` · started ${ago(m.startedAt, now)}` : null}</p>
+    ${restore
+      ? html`<p class=${restore.warn ? "warn small" : ""} role="status">${restore.percent != null
+          ? html`<label>${restore.text} <progress max="100" value=${restore.percent}>${restore.percent}%</progress></label>`
+          : restore.text}</p>`
+      : null}
     ${pct != null
       ? html`<p><label>Saving workspace: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label></p>`
       : m.save.lastSavedAt

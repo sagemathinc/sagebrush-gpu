@@ -9,6 +9,12 @@ import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
 
 export function machineStateLabel(m: Machine): string {
+  // (a start that isn't ready yet says where it is, whatever the machine state: the restore runs while it's running)
+  if (m.state === "starting" || m.state === "running") {
+    const stage = START_STAGE_LABELS[m.startStage ?? "none"];
+    if (stage) return stage;
+  }
+  if (restoreFailed(m)) return "Not ready";
   switch (m.state) {
     case "starting":
       return "Starting";
@@ -25,6 +31,41 @@ export function machineStateLabel(m: Machine): string {
     case "deleted":
       return "Deleted";
   }
+}
+
+const START_STAGE_LABELS: { readonly [K in NonNullable<Machine["startStage"]> | "none"]: string | null } = {
+  provisioning: "Starting: finding a GPU",
+  booting: "Starting up",
+  awaiting_key: "Waiting for your device",
+  restoring: "Restoring your files",
+  none: null,
+};
+
+/** The member's home is being brought back (or waits for their device to unlock it): the machine isn't ready. */
+export function restoreInProgress(m: Machine): boolean {
+  return m.startStage === "awaiting_key" || m.startStage === "restoring";
+}
+
+/** The restore at start failed (save.state failed, error "restoring"): the machine never became ready. */
+export function restoreFailed(m: Machine): boolean {
+  return m.save.state === "failed" && m.save.error === "restoring" && (m.state === "starting" || m.state === "running");
+}
+
+/**
+ * The card's line about bringing the member's files back, or null when there's nothing to say: waiting for the
+ * device, restoring (with a whole percent when the total is known), or the restore failed.
+ */
+export function restoreView(m: Machine): { text: string; percent: number | null; warn: boolean } | null {
+  if (restoreFailed(m)) {
+    return { text: "Your files couldn't be restored, so this machine isn't ready. Stop it and start again; your saved files are kept.", percent: null, warn: true };
+  }
+  if (m.startStage === "awaiting_key") return { text: "Waiting for your device to unlock your files…", percent: null, warn: false };
+  if (m.startStage === "restoring") {
+    const p = m.restorePercent;
+    const percent = p == null || !Number.isFinite(p) ? null : Math.max(0, Math.min(100, Math.floor(p)));
+    return { text: percent == null ? "Restoring your files…" : `Restoring your files… ${percent}%`, percent, warn: false };
+  }
+  return null;
 }
 
 /** Why a machine never started, in plain words. */
@@ -178,10 +219,13 @@ export function machineActions(m: Machine): MachineActions {
   // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
   // said of the save that failed (a repeat is answered, never queued twice))
   const held = m.state === "saving" && m.saveHeldUntil != null;
+  // (not ready while the home is restoring, awaits the device, or its restore failed: no terminal, no Jupyter, and
+  // no Save now, which would save a partial home over the member's last good snapshot)
+  const ready = running && !restoreInProgress(m) && !restoreFailed(m);
   return {
-    openTerminal: running && m.terminalAvailable,
-    openJupyter: running && m.jupyterAvailable,
-    save: (running && m.save.state !== "saving") || held,
+    openTerminal: ready && m.terminalAvailable,
+    openJupyter: ready && m.jupyterAvailable,
+    save: (ready && m.save.state !== "saving") || held,
     // (a start that never came up has already been ended: nothing to stop)
     stop: m.state === "starting" || running || (m.state === "failed" && m.startFailure == null),
     restart: m.state === "stopped",

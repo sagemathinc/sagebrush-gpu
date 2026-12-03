@@ -1,0 +1,58 @@
+// G13r on the project page: a machine whose home is restoring isn't ready, and says so.
+
+import { after, afterEach, before, test } from "node:test";
+import assert from "node:assert/strict";
+import type { Window } from "happy-dom";
+import { RESTORE_SECONDS } from "../mock/backend.ts";
+import { installDom, mountApp, settle, unmountAll } from "./domkit.ts";
+import { controllable, FakeTimers } from "./testkit.ts";
+
+let win: Window;
+before(() => {
+  win = installDom();
+});
+afterEach(() => unmountAll());
+after(async () => {
+  await win.happyDOM.close();
+});
+
+test("restoring: the card shows the percent and offers Stop only; once the home is back, the terminal and Jupyter", async () => {
+  const t = await controllable(undefined, {}, { restoreSeconds: RESTORE_SECONDS });
+  await t.store.openProject(t.demo.projectId);
+  await t.store.start("L4");
+  t.demo.backend.advance(90_000 + (RESTORE_SECONDS * 1000) / 4);
+  let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.match(page.text(), /1× L4 Restoring your files .*Restoring your files… 25%/);
+  assert.doesNotMatch(page.text(), /Saving workspace/);
+  assert.equal(page.button("Open terminal"), null);
+  assert.equal(page.button("Open Jupyter"), null);
+  assert.equal(page.button("Save now"), null);
+  assert.notEqual(page.button("Stop"), null);
+  page.unmount();
+
+  t.demo.backend.advance(RESTORE_SECONDS * 1000);
+  page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.doesNotMatch(page.text(), /Restoring/);
+  assert.notEqual(page.button("Open terminal"), null);
+  assert.notEqual(page.button("Save now"), null);
+  page.unmount();
+});
+
+test("a failed restore: the card says the files couldn't be restored and the machine isn't ready", async () => {
+  const t = await controllable(undefined, {}, { restoreSeconds: RESTORE_SECONDS });
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  const id = t.store.machines.value[0]?.id;
+  assert.ok(id);
+  t.demo.backend.advance(90_000 + 1000);
+  t.demo.backend.failRestore(id);
+  const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.match(page.text(), /Not ready .*Your files couldn't be restored, so this machine isn't ready\./);
+  assert.equal(page.button("Open terminal"), null);
+  assert.equal(page.button("Save now"), null);
+  assert.notEqual(page.button("Stop"), null);
+  page.unmount();
+});
