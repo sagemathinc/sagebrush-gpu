@@ -72,7 +72,7 @@ INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=d95cb7d17ad7c88c0e247134b407f119f73607bdf590a71c73a5a757b42d1efd   # SEC-carried (DEV only; r9)
+GPU_D1_SUMS_SHA=6426a0c955fe39c4fa07a5a583b9f5dc28df245f71f61ddce0ebf3d8f54aaabc   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
