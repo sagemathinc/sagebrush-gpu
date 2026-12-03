@@ -12358,5 +12358,23 @@
   "old": "  return r?.outcome === \"terminated\";\n}",
   "new": "  return r !== undefined;\n}",
   "note": "a late pod abandoned though its launch isn't terminated"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(now.state !== r.state || (now.state === \"starting\" && now.outcome === \"terminate\" && r.outcome !== \"terminate\"))",
+  "new": "(now.state !== r.state)",
+  "note": "Codex at f590d0a (1): a stop that read creating isn't re-tried as an ending start"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL))",
+  "new": "              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL AND 0))",
+  "note": "Codex at f590d0a (2): stop-all leaves out a start whose launch is ending"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,",
+  "new": "           AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "note": "Codex at f590d0a (3): a retried stop writes a second record (500)"
  }
 ]

@@ -906,3 +906,23 @@ test("the deadline job caps a long save estimate at an hour", async () => {
   assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
   assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
 });
+
+test("Codex at f590d0a (2, 3): a start whose launch is already ending (its create refused) is in stop-all and its stop recorded once; a retried stop answers 200, no second record", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const ending = async () => {
+    const id = await machine(a.memberId, "creating");
+    await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'create-failed', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, T0, id)]);
+    return id;
+  };
+  const all = await ending();
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual((r.json as { stopping: string[] }).stopping, [all]);
+  assert.equal((await stops(all)).length, 1);
+  // (and a second stop-all leaves it out: its stop is recorded)
+  assert.deepEqual(((await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} })).json as { stopping: string[] }).stopping, []);
+  const one = await ending();
+  for (let i = 0; i < 2; i++) assert.equal((await stop(a.cookie, one)).res.status, 200, `stop ${i + 1}`);
+  assert.equal((await stops(one)).length, 1);
+});

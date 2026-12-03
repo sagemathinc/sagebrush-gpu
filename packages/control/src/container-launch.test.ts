@@ -1295,6 +1295,31 @@ test("Codex at 2c60b1a (1): a stop asked while a refused create's own end is in 
   assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with no stop, the refusal's own end is next-offer");
 });
 
+test("Codex at f590d0a (1): a stop that read the launch as creating, written after the refusal's claim, is still recorded and ends the start: abandoned", async () => {
+  rp.mode = "definitive";
+  rp.refusal = "no_capacity";
+  const m = await machine();
+  let stopped: boolean | null = null;
+  const db = w.db;
+  const e: ContainerEnv = {
+    ...env(),
+    db: {
+      all: (sql, params) => db.all(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (ss) => {
+        // (the stop read the launch before the refusal's claim: its row says creating)
+        if (stopped === null && ss[0]?.sql.includes("SET outcome = 'terminated'")) {
+          stopped = await stopOne(w.db, { id: m, incarnation: 1, state: "starting", outcome: "creating", launch_mode: "container" } as never, w.clock.t, false, false);
+        }
+        return db.batch(ss);
+      },
+    },
+  };
+  assert.equal(await launchContainer(e, req(m)), "abandoned");
+  assert.equal(stopped, true);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m])).length, 1);
+});
+
 test("Codex at 2c60b1a (2): a stop completed before the create returned, then a reply naming a pod (created, or refused as drift): abandoned once that pod reads terminated", async () => {
   for (const mode of ["ok", "rejected"] as const) {
     rp.mode = mode;

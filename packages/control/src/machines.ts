@@ -260,8 +260,8 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     const w = await db.run(
       `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
          SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'starting')
-       ON CONFLICT DO NOTHING`,
-      [r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation],
+           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,
+      [r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation],
     );
     return w.changes === 1;
   }
@@ -335,8 +335,10 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    // (re-read: a machine that moved on is stopped as it now is; so is a start whose launch began ending
+    // meanwhile (its create refused, say): its stop is still recorded while it starts, so no fallback follows)
     const now = await stopRowOf(db, r.id);
-    return now !== null && now.incarnation === r.incarnation && now.state !== r.state
+    return now !== null && now.incarnation === r.incarnation && (now.state !== r.state || (now.state === "starting" && now.outcome === "terminate" && r.outcome !== "terminate"))
       ? stopOne(db, now, nowMs, byStaff, skipSave)
       : false;
   }
@@ -410,7 +412,8 @@ export const MACHINE_HANDLERS: Handlers = {
     // is past starting, are left out, and so is one already saving before its stop unless this skips the save)
     const rows = await db.all<StopRow>(
       `${STOP_SELECT} WHERE m.project_id = ? AND m.state IN ('starting', 'running', 'saving', 'stopping')
-         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled')))
+         AND ((l.outcome IS NULL AND m.state = 'starting' AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) OR (l.mode = 'container' AND l.outcome IN ('creating', 'issued', 'enrolled'))
+              OR (l.mode = 'container' AND l.outcome = 'terminate' AND m.state = 'starting' AND s.machine_id IS NULL))
          AND (m.state <> 'saving' OR ? = 1) ORDER BY m.id LIMIT ?`,
       [projectId, skip ? 1 : 0, STOP_ALL_BATCH],
     );
