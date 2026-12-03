@@ -310,9 +310,10 @@ const runLetters = (s: string) => {
   assert.ok(endAt >= 0, "no END mark");
   const m = new RegExp(`${BEGIN_MARK}\\r?\\n`).exec(s.slice(0, endAt));
   assert.ok(m, "no BEGIN mark before the END mark");
-  // (only lines that are all C count: the payload is one such line, ended by its own child shell, and any trace the
-  // shell writes between the marks (set -x) holds its command text, whatever its prefix; Codex and cx3 on #230)
-  return s.slice(m.index + m[0].length, endAt).split(/\r?\n/).filter((l) => /^C+\r?$/.test(l)).reduce((t, l) => t + l.replace("\r", "").length, 0);
+  // (the payload is ONE line of C, written whole by its own child shell, which no trace enters (set -x isn't
+  // inherited): its length is the count. Any other line between the marks, a shell trace whatever its prefix or
+  // PS4, even lines of C alone, is never added to it; Codex and cx3 on #230, rounds 3 to 5)
+  return Math.max(0, ...s.slice(m.index + m[0].length, endAt).split(/\r?\n/).filter((l) => /^C+\r?$/.test(l)).map((l) => l.replace("\r", "").length));
 };
 
 test("runLetters and ended see only the run's own marks (Codex on #230: startup BEGIN, END and ENDPOINT lines)", () => {
@@ -331,6 +332,10 @@ test("runLetters and ended see only the run's own marks (Codex on #230: startup 
   const prefixed = `${BEGIN_MARK}\r\nC TRACE sh -c 'head -c 5 ...'\r\n` + "C".repeat(5) +
     `\r\nC TRACE printf 'E%sD-%s' N ${TAG}\r\n${END_MARK}\r\n`;
   assert.equal(runLetters(prefixed), 5); // (a trace prefix starting with C adds nothing: Codex round 4)
+  // (a PS4 with a newline (PS4=$'C\n') leaves trace lines of C alone: they add nothing, and hide no missing bytes)
+  const multiline = (k: number) => `${BEGIN_MARK}\r\nC\r\nsh -c 'head -c ...'\r\n` + "C".repeat(k) + `\r\nC\r\nprintf ...\r\n${END_MARK}\r\n`;
+  assert.equal(runLetters(multiline(5)), 5);
+  assert.equal(runLetters(multiline(3)), 3); // (two bytes short shows as short: Codex round 5)
 });
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
