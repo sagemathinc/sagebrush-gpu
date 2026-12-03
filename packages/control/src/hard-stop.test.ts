@@ -91,7 +91,7 @@ async function container(amount: number, upTo: "creating" | "issued" | "enrolled
   rp.owner.set(pid, machineId);
   assert.equal(await recordContainerId(w.db, machineId, 1, pid), "recorded");
   if (upTo === "creating") return { machineId, pid, allocationId };
-  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "recorded");
+  assert.equal(await recordFirstRunning(w.db, machineId, 1, pid, T0 + 1000), "first");
   if (upTo === "enrolled") {
     const at = T0 + 2000;
     await w.db.batch([
