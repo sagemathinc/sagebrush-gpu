@@ -383,7 +383,7 @@ test("scheduled: the container watchdog runs only when container launch is on an
       /scheduled jobs failed: container watchdog, container sweep$/,
     ),
   );
-  assert.deepEqual(logs, ["control: scheduled job container watchdog failed (Error)"]);
+  assert.deepEqual(logs, ["control: scheduled job container watchdog failed (Error)", "control: scheduled job container sweep failed (Error)"]);
   const bad: string[] = [];
   await createWorker({ now: () => 123, log: (l) => bad.push(l), jobs: [] }).scheduled({ scheduledTime: 0, cron: "" }, { DB: recordingD1().d1, MACHINE_DOMAIN: "m.example.com", SBGPU_CONTAINER_LAUNCH: "on" } as never, { waitUntil() {} });
   assert.deepEqual(bad, ["control: the deploy config is invalid; no container watchdog"]);
