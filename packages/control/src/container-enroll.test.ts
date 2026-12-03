@@ -13,7 +13,7 @@ import { CREATE_DEADLINE_MS } from "./vm.ts";
 import { ERADICATION_CHECKS, HEARTBEAT_SECONDS } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
-import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, world, type World, signIn } from "./testing/world.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -209,6 +209,16 @@ async function untouched(l: { machineId: string; pid: string }, outcome: string,
 test("enrolled: a pending token gets its window from enroll's own read; one batch; the agent token signed for the machine", async () => {
   const l = await launched();
   assert.equal((await state(l.machineId)).token.issued_ms, null, "pending before enroll");
+  // (the machine's own member's fleet and SSH keys reach the answer: host.ts)
+  const email = (await w.db.all<{ email: string }>(`SELECT b.email FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?`, [l.machineId]))[0]!.email;
+  await signIn(w, email);
+  const user = (await w.db.all<{ user_id: string }>(`SELECT b.user_id FROM machines m JOIN members b ON b.id = m.member_id WHERE m.id = ?`, [l.machineId]))[0]!.user_id;
+  assert.ok(user, "the member signed in");
+  const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me";
+  await w.db.batch([
+    stmt(`INSERT INTO user_fleets (user_id, fingerprint, service_origin, updated_ms) VALUES (?, 'SHA256:me', 'https://fleet.example.com', ?)`, user, T0),
+    stmt(`INSERT INTO user_ssh_keys (user_id, keys_json, updated_ms) VALUES (?, ?, ?)`, user, JSON.stringify([key]), T0),
+  ]);
   w.clock.t = T0 + 5000;
   const r = await enroll(body(l));
   assert.equal(r.status, 200, JSON.stringify(r.out));
@@ -225,6 +235,7 @@ test("enrolled: a pending token gets its window from enroll's own read; one batc
     ["enrolled", null, T0 + 5000 + HEARTBEAT_LOST_MS, T0 + 5000 + life, "running"],
   );
   assert.deepEqual([r.out.machineId, r.out.incarnation, r.out.heartbeatSeconds, r.out.maxSessionEndsAt], [l.machineId, 1, HEARTBEAT_SECONDS, new Date(T0 + 5000 + life).toISOString()]);
+  assert.deepEqual([r.out.hostMachineId, r.out.fleet, r.out.sshPublicKeys], [null, { fingerprint: "SHA256:me", serviceOrigin: "https://fleet.example.com" }, [key]]);
   const v = await verifyToken(r.out.agentToken as string, new Map([["k1", KP.publicKey]]), "agent", Math.floor((T0 + 6000) / 1000));
   assert.ok(v.ok && v.claims.mch === l.machineId && v.claims.inc === 1 && v.claims.kind === "agent", JSON.stringify(v));
   assert.deepEqual(rp.terminated, []);
@@ -624,6 +635,22 @@ test("notReady stops at the create deadline (before the watchdog claims the laun
   const early = await enroll(body(m));
   rp.override = {};
   assert.deepEqual([early.status, early.retryAfter], [403, null], "before the window's start");
+});
+
+test("the answer's settings (the member's fleet and keys) are read before the commit: a failed read leaves the token unused, and a retry enrolls", async () => {
+  const l = await launched();
+  const real = w.deps.db;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (sql.includes("FROM user_fleets") || sql.includes("JOIN members b ON b.id = m.member_id")) throw new Error("injected");
+    return real.all<T>(sql, p);
+  } };
+  try {
+    assert.equal((await enroll(body(l))).status, 500);
+  } finally {
+    w.deps.db = real;
+  }
+  await untouched(l, "issued", "a failed settings read");
+  assert.equal((await enroll(body(l))).status, 200, "then it enrolls");
 });
 
 test("first running holds the pod to its expected ports exactly, in any order; none expected means none", async () => {

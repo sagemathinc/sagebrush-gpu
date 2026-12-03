@@ -3937,12 +3937,6 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
-  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/\\Z\" % (_ID, _ID))",
-  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/?\\Z\" % (_ID, _ID))",
-  "note": "storage: a prefix without its slash accepted"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
   "old": "if not (u.scheme == \"https\" or (local and u.scheme == \"http\" and loopback(u.hostname))):",
   "new": "if not (u.scheme == \"https\" or (u.scheme == \"http\" and loopback(u.hostname))):",
   "note": "storage: http accepted outside local mode"
@@ -4888,6 +4882,24 @@
   "old": "[ \"${#APT_SNAPSHOT}\" -eq 16 ] && case",
   "new": "[ \"${#APT_SNAPSHOT}\" -ge 16 ] && case",
   "note": "image: a longer snapshot build argument accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
+  "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/?\\Z\" % (_ID, _ID, _ID))",
+  "note": "storage: a prefix without its slash accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
+  "new": "mbr_%s/(?:mch_%s/)?\\Z\" % (_ID, _ID, _ID))",
+  "note": "storage: a member prefix without its machine accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "\"final\": (\"get\", \"head\", \"list\", \"put\", \"delete\")}",
+  "new": "\"final\": (\"get\", \"head\", \"list\", \"put\")}",
+  "note": "storage: a final credential with delete refused"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",

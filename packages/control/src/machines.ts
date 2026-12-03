@@ -83,6 +83,10 @@ export interface Row extends StopRow {
   spent_provider: number;
   spent_margin: number;
   spent_total: number;
+  /** The current incarnation's pairing (host.ts): the code the host shows and its expiry, or paired. */
+  pairing_code: string | null;
+  pairing_expires_ms: number | null;
+  paired_ms: number | null;
 }
 
 // the machine, its current incarnation's launch, heartbeat and stop request, its rate (admitted,
@@ -94,7 +98,10 @@ const select = (spent: boolean) => `SELECT m.id, m.project_id, m.member_id, m.al
        COALESCE(m.admitted_margin_bps, (SELECT a.margin_bps FROM machine_accruals a WHERE a.machine_id = m.id ORDER BY a.incarnation DESC LIMIT 1)) AS margin_bps,
 ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_provider,
        (SELECT COALESCE(SUM(e.margin), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_margin,
-       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,` : ""}
+       (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,
+       (SELECT p.code FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_code,
+       (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
+       (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
@@ -144,7 +151,12 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
   return null;
 }
 
-export function machineView(r: Row): Machine {
+/**
+ * A machine as the contract shows it, at `nowMs`. `own`: the caller is the machine's own member, the only one
+ * shown its pairing code (SEC's C1 on #181: anyone else, staff included, sees paired only); a code past its
+ * expiry isn't shown.
+ */
+export function machineView(r: Row, own: boolean, nowMs: number): Machine {
   const running = r.state === "running" || r.state === "saving";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
@@ -181,6 +193,14 @@ export function machineView(r: Row): Machine {
     terminalAvailable: r.state === "running" && r.enrolled === 1,
     jupyterAvailable: r.state === "running" && r.enrolled === 1,
     error: null,
+    // (the code while the host waits for the member's approval, to the member only, while it's live)
+    pairing:
+      own && r.pairing_code !== null && r.pairing_expires_ms !== null && r.pairing_expires_ms > nowMs && (r.state === "starting" || r.state === "running" || r.state === "saving")
+        ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms) }
+        : null,
+    paired: r.paired_ms !== null,
+    // (recorded at first running from the provider's report: the ports row; until then none)
+    sshEndpoint: null,
   };
 }
 
@@ -309,6 +329,11 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   }
 }
 
+/** Whether the caller is the machine's own member (an active member of its project, that member). */
+async function isOwn(ctx: Ctx, r: { project_id: string; member_id: string }): Promise<boolean> {
+  return (await memberOf(ctx.deps.db, r.project_id, ctx.userId as string)) === r.member_id;
+}
+
 const CURSOR = /^mch_[0-9a-z]{20}$/;
 
 export const MACHINE_HANDLERS: Handlers = {
@@ -328,14 +353,16 @@ export const MACHINE_HANDLERS: Handlers = {
     const by = (after: string) => (mine === null ? [projectId, after] : [projectId, mine, after]);
     const page = await db.all<Row>(`${SELECT} WHERE ${where} ORDER BY m.id LIMIT ?`, [...by(cursor ?? ""), MACHINES_PAGE_SIZE]);
     const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;
-    return json(200, { items: page.map(machineView), next: more ? page.at(-1)!.id : null });
+    // (the caller's own machines, for the pairing code: theirs alone, whoever lists)
+    const self = mine ?? (await memberOf(db, projectId, ctx.userId as string));
+    return json(200, { items: page.map((r) => machineView(r, r.member_id === self, ctx.deps.now())), next: more ? page.at(-1)!.id : null });
   },
 
   async getMachine(ctx: Ctx) {
     const r = await visible(ctx);
     const full = await rowOf(ctx.deps.db, r.id);
     if (!full) throw new HttpError("notFound", "no such machine");
-    return json(200, machineView(full));
+    return json(200, machineView(full, await isOwn(ctx, full), ctx.deps.now()));
   },
 
   async saveMachine(ctx: Ctx) {
@@ -344,8 +371,10 @@ export const MACHINE_HANDLERS: Handlers = {
     const r = await visible(ctx);
     const body = parseSaveMachineRequest(ctx.body);
     if (!body) throw new HttpError("badRequest", "the body is {} or { name }, a snapshot name");
+    // (whose it is, read before the commit: a failed read after it would answer an error for a save already queued)
+    const own = await isOwn(ctx, r);
     await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
-    return json(200, machineView((await rowOf(db, r.id))!));
+    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
   },
 
   async stopMachine(ctx: Ctx) {
@@ -353,8 +382,10 @@ export const MACHINE_HANDLERS: Handlers = {
     // (visibility first: a machine the caller can't see is notFound, whatever the body asks)
     const r = await visible(ctx);
     const skip = !saveFlag(ctx);
+    // (whose it is, read before the commit, as for a save)
+    const own = await isOwn(ctx, r);
     await stopOne(db, r, now(), isStaff(ctx), skip);
-    return json(200, machineView((await rowOf(db, r.id))!));
+    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
   },
 
   async stopAllMachines(ctx: Ctx) {

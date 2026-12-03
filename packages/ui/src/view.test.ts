@@ -32,6 +32,9 @@ export function machine(over: Partial<Machine> = {}): Machine {
     terminalAvailable: true,
     jupyterAvailable: true,
     error: null,
+    pairing: null,
+    paired: false,
+    sshEndpoint: null,
     ...over,
   };
 }

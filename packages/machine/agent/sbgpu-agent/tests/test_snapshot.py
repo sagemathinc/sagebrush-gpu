@@ -13,7 +13,7 @@ from sbgpu_agent import s3, snapshot as S  # noqa: E402
 from sbgpu_agent.s3stub import Stub  # noqa: E402
 
 ID = "0123456789abcdefghjk"
-PREFIX = "p/prj_%s/m/mbr_%s/" % (ID, ID)
+PREFIX = "p/prj_%s/m/mbr_%s/mch_%s/" % (ID, ID, ID)
 NOW = 1_800_000_000
 AKID = "mock" + "k" * 16
 SECRET = "s" * 20 + "/" + "t" * 19
@@ -146,7 +146,7 @@ class AgainstTheStub(unittest.TestCase):
 
     def make(self):
         a = {"accessKeyId": AKID, "secretAccessKey": SECRET, "sessionToken": "session-x", "endpoint": self.stub.endpoint,
-             "bucket": "sbgpu-local", "prefix": PREFIX, "purpose": "save", "actions": ["get", "head", "list", "put"],
+             "bucket": "sbgpu-local", "prefix": PREFIX, "purpose": "save", "actions": ["get", "head", "list", "put", "delete"],
              "expiresAt": "2027-01-15T08:15:00.000Z"}
         return s3.S3(s3.credentials(a, "save", now=NOW, local=True), now=lambda: NOW)
 

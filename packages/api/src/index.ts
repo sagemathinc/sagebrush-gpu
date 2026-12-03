@@ -17,4 +17,5 @@ export * from "./credentials.ts";
 export * from "./orphans.ts";
 export * from "./snapshots.ts";
 export * from "./storage.ts";
+export * from "./host.ts";
 export * from "./csv.ts";
