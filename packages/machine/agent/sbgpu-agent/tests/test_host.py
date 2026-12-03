@@ -71,6 +71,8 @@ STAND_IN = textwrap.dedent('''\
         os.close(1); time.sleep(0.2); sys.exit(0)
     if fp == "code-then-ends":  # (a code, then it ends on its own a little later)
         print(code, flush=True); time.sleep(0.6); sys.exit(0)
+    if fp == "code-then-closes":  # (a code, then it closes its output and stays)
+        print(code, flush=True); os.close(1); time.sleep(60); sys.exit(0)
     if fp == "already":
         print('{"v":1,"paired":true}', flush=True); sys.exit(0)
     if fp == "fails":
@@ -98,6 +100,15 @@ STAND_IN = textwrap.dedent('''\
         print('{"v":2,"paired":true}'); sys.exit(0)
     sys.exit(9)
 ''' % (sys.executable, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000))
+
+
+def fake_run(record, value=None):
+    """A stand-in for host.run: the start, under the launcher's guard, is `record(member)`."""
+    def do_run(m, guard):
+        with guard():
+            record(m)
+        return value
+    return do_run
 
 
 def member(home):
@@ -278,7 +289,7 @@ class LauncherTest(unittest.TestCase):
             return paired
         start = host.launcher(self.control, 7, "mch_1", fleet, machine_id=lambda m: self.calls.append(("machine-id", m)),
                               host_json=lambda m: self.calls.append("host-json"), do_pair=do_pair,
-                              do_run=lambda m: self.calls.append("run") or "proc")
+                              do_run=fake_run(lambda m: self.calls.append("run"), "proc"))
         self.gate = prov.MemberGate()
         return start(self.m, None, None, gate=self.gate)
 
@@ -520,8 +531,75 @@ class PairRound3Test(unittest.TestCase):
             real_killpg(procs[0].pid, 9)
             os.waitpid(procs[0].pid, 0)  # (it reaps the child itself, as stop_everything does)
             t.join(10)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
         self.assertEqual(signals, [])
         self.assertEqual(done, [False])
+
+    def test_no_signal_at_all_after_another_reap(self):
+        # (Codex round 5 on #221 at 64d4847, 2: the pairing's own reader, back from a report after the deadline, must
+        # not signal the reaped child's group either, not just its timer)
+        import threading
+        signals, procs = [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        real_killpg = os.killpg
+        reaped_at = []
+
+        def killpg(pgid, sig):
+            if reaped_at:
+                signals.append((threading.current_thread().name, pgid))
+                return
+            return real_killpg(pgid, sig)
+        reports, done = [], []
+
+        def slow(*a, **k):
+            reports.append(a)
+            time.sleep(1.5)  # (back only after the 0.6 s deadline, the child reaped meanwhile)
+        with mock.patch.object(os, "killpg", killpg):
+            t = threading.Thread(target=lambda: done.append(self.pair("hangs", slow, deadline_s=0.6, popen=Kept)))
+            t.start()
+            for _ in range(100):
+                if reports:
+                    break
+                time.sleep(0.02)
+            host.quiesce_pairings()
+            real_killpg(procs[0].pid, 9)
+            os.waitpid(procs[0].pid, 0)
+            reaped_at.append(time.monotonic())
+            t.join(10)
+        procs[0].returncode = -9  # (reaped above, outside its handle)
+        self.assertEqual(signals, [])
+        self.assertEqual(done, [False])
+
+    def test_quiescing_never_waits_for_the_pairings_command(self):
+        # (Codex round 5 on #221 at 64d4847, 3: the command closed its output and stays; quiesce_pairings() must
+        # return at once, not when the pairing's wait for its exit gives up at the deadline)
+        import threading
+        procs, reports, done = [], [], []
+
+        class Kept(owned.Popen):
+            def __init__(self, *a, **k):
+                owned.Popen.__init__(self, *a, **k)
+                procs.append(self)
+        t = threading.Thread(target=lambda: done.append(
+            self.pair("code-then-closes", lambda *a, **k: reports.append(a), deadline_s=5, popen=Kept)))
+        t.start()
+        for _ in range(100):
+            if reports:
+                break
+            time.sleep(0.02)
+        time.sleep(0.2)  # (its output closed: the pairing is waiting for its exit)
+        t0 = time.monotonic()
+        host.quiesce_pairings()
+        took = time.monotonic() - t0
+        os.kill(procs[0].pid, 9)  # (the container-wide stop ends it; this test's own child)
+        t.join(5)
+        self.assertLess(took, 0.5)
+        self.assertEqual(done, [False])  # (quiesced: its exit status is not the pairing's to read)
+        procs[0].wait(5)
 
     def test_no_paired_report_after_the_deadline(self):
         # (cx3 on #221 at 6552433: the command paired and ended in time, but the start got to it only after the deadline)
@@ -582,17 +660,50 @@ class StopWhilePairingTest(unittest.TestCase):
         start = host.launcher(control=None, incarnation=1, machine="mch_x",
                               enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
                               machine_id=lambda m: None, host_json=lambda m: None, do_pair=pair_then_stop,
-                              do_run=lambda m: runs.append(m))
+                              do_run=fake_run(runs.append))
         with self.assertRaises(Stopping):
             start(member("/nonexistent"), None, None, gate=gate)
         self.assertEqual(runs, [])
+
+    def test_a_stop_during_the_hosts_start_waits_for_it(self):
+        # (Codex round 5 on #221 at 64d4847, 1: the start is held against the stop, so the stop can't slip in between
+        # a check and the start; a stop that begins during it comes after it, and the life cycle then ends the host)
+        import threading
+        gate, order = prov.MemberGate(), []
+        entered = threading.Event()
+
+        def slow_start(m):
+            entered.set()
+            time.sleep(0.3)
+            order.append("started")
+        start = host.launcher(control=None, incarnation=1, machine="mch_x", enrolled_fleet=None,
+                              machine_id=lambda m: None, host_json=lambda m: None, do_pair=lambda *a: True,
+                              do_run=fake_run(slow_start, "proc"))
+        t = threading.Thread(target=lambda: order.append(start(member("/nonexistent"), None, None, gate=gate)))
+        t.start()
+        entered.wait(5)
+        gate.begin_stop()
+        order.append("stop")
+        t.join(5)
+        self.assertEqual(order, ["started", "stop", ("proc", None)])
+
+    def test_the_real_run_is_held_by_the_guard(self):
+        # (host.run starts its command inside the guard: a guard that refuses means no command at all)
+        from sbgpu_agent.lifecycle import Stopping
+        gate = prov.MemberGate()
+        gate.begin_stop()
+        starts = []
+        with self.assertRaises(Stopping):
+            host.run(member("/nonexistent"), popen=lambda *a, **k: starts.append(a), switch=False,
+                     guard=lambda: host.unless_stopping(gate))
+        self.assertEqual(starts, [])
 
     def test_no_stop_runs_the_host(self):
         gate, runs = prov.MemberGate(), []
         start = host.launcher(control=None, incarnation=1, machine="mch_x",
                               enrolled_fleet={"fingerprint": "fp", "serviceOrigin": "https://fleet.example.com"},
                               machine_id=lambda m: None, host_json=lambda m: None, do_pair=lambda *a: True,
-                              do_run=lambda m: runs.append(m) or "proc")
+                              do_run=fake_run(runs.append, "proc"))
         self.assertEqual(start(member("/nonexistent"), None, None, gate=gate), ("proc", None))
         self.assertEqual(len(runs), 1)
 

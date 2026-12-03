@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import tempfile
 import time
 import unittest
@@ -376,6 +377,42 @@ class StartTest(unittest.TestCase):
         asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))
         self.assertEqual(p.wait(5), 5)
         asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))  # (reaped already: it has ended)
+
+    def test_sigterm_closes_the_member_gate_at_the_signal_itself(self):
+        # (Codex round 5 on #221 at 64d4847, 1: a pairing that ends while the relay and heartbeats wind down after a
+        # SIGTERM must find the gate closed already, so no host starts)
+        import threading
+        from sbgpu_agent import provision as prov
+        self.fs.boot()
+        gate, seen, handlers = prov.MemberGate(), {}, {}
+
+        def capture(loop, sig, cb, *a):
+            handlers[sig] = (loop, cb)
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.gate = gate
+
+            def start(self):
+                loop, cb = handlers[signal.SIGTERM]
+                done = threading.Event()
+
+                def term():
+                    cb()
+                    seen["closing"] = gate.closing  # (in the same callback: nothing else of the stop has run yet)
+                    done.set()
+                loop.call_soon_threadsafe(term)
+                done.wait(5)
+
+            def stop(self, drained=True):
+                pass
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})] * 2})
+        loop_class = type(asyncio.new_event_loop())
+        with mock.patch.object(loop_class, "add_signal_handler", capture):
+            main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                       sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1000,
+                       stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(seen, {"closing": True})
 
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
         # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)

@@ -5581,8 +5581,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    except (OSError, subprocess.SubprocessError, ValueError):\n        raise HostError(\"host_failed\")",
-  "new": "    except (subprocess.SubprocessError, ValueError):\n        raise HostError(\"host_failed\")",
+  "old": "        except (OSError, subprocess.SubprocessError, ValueError):\n            raise HostError(\"host_failed\")",
+  "new": "        except (subprocess.SubprocessError, ValueError):\n            raise HostError(\"host_failed\")",
   "note": "host: a missing host command isn't a HostError"
  },
  {
@@ -5641,9 +5641,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if g.closing:  # (a stop began while pairing: the host is never started)\n                from sbgpu_agent.lifecycle import Stopping\n                raise Stopping()\n",
-  "new": "",
-  "note": "host: the host is run after a stop began during pairing (Codex round 2 on #221, item 1)"
+  "old": "    with gate.unless_closing() as open_:\n",
+  "new": "    with contextlib.nullcontext(not gate.closing) as open_:\n",
+  "note": "host: the start's stop check isn't held against the stop (Codex round 2 on #221, item 1; round 5, 1)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -5677,14 +5677,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            with lock:\n                code = proc.wait(max(0.0, left))\n                reaped.append(True)",
-  "new": "            code = proc.wait(max(0.0, left))\n            reaped.append(True)",
+  "old": "            with lock:\n                if reaped:\n                    return False\n                if _exited(proc):\n                    code = proc.wait()\n                    reaped.append(True)\n                    break",
+  "new": "            if reaped:\n                return False\n            if _exited(proc):\n                code = proc.wait()\n                reaped.append(True)\n                break",
   "note": "host: the pairing's ordinary reap outside the deadline's lock (Codex round 3 on #221, item 2)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    def kill_and_reap():\n        with lock:\n            _kill_group(proc)\n            reaped.append(True)",
-  "new": "    def kill_and_reap():\n        _kill_group(proc)\n        reaped.append(True)",
+  "old": "    def kill_and_reap():\n        with lock:\n            if not reaped:  # (quiesced: the container-wide stop reaps it, and its group id is no longer ours)\n                _kill_group(proc)\n            reaped.append(True)",
+  "new": "    def kill_and_reap():\n        if not reaped:\n            _kill_group(proc)\n        reaped.append(True)",
   "note": "host: the pairing's kill and reap outside the deadline's lock"
  },
  {
@@ -5716,5 +5716,59 @@
   "old": "        with lock:\n            reaped.append(True)\n\n\ndef pair(",
   "new": "        with lock:\n            pass\n\n\ndef pair(",
   "note": "host: quiesce_pairings marks nothing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if not reaped:  # (quiesced: the container-wide stop reaps it, and its group id is no longer ours)\n                _kill_group(proc)",
+  "new": "            _kill_group(proc)",
+  "note": "host: the reader signals a group another stop reaped (Codex r5 #2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if reaped:\n                    return False\n                if _exited(proc):",
+  "new": "                if _exited(proc):",
+  "note": "host: a quiesced pairing reads an exit status not its own"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            with lock:\n                if reaped:\n                    return False\n                if _exited(proc):\n                    code = proc.wait()\n                    reaped.append(True)\n                    break",
+  "new": "            with lock:\n                code = proc.wait(max(0.0, end - clock()))\n                reaped.append(True)\n                break",
+  "note": "host: the wait for the command's exit holds the lock (quiesce waits to the deadline, Codex r5 #3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    with guard():\n        try:\n            proc = popen(",
+  "new": "    with contextlib.nullcontext():\n        try:\n            proc = popen(",
+  "note": "host: the host's start isn't held against the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            return do_run(member, guard=lambda: unless_stopping(g)), None",
+  "new": "            return do_run(member, guard=contextlib.nullcontext), None",
+  "note": "host: the launcher passes no stop guard"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if not open_:\n            raise Stopping()",
+  "new": "        pass",
+  "note": "host: a stop begun before the start still starts the host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "                yield not self._closing",
+  "new": "                yield True",
+  "note": "gate: unless_closing never sees the stop"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "            with self._lock:\n                yield not self._closing",
+  "new": "            yield not self._closing",
+  "note": "gate: unless_closing doesn't hold the lock (a stop slips in mid-start)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if gate is not None:\n            gate.begin_stop()  # (at the signal itself: a pairing that ends while the relay winds down starts no host)\n",
+  "new": "",
+  "note": "serve: SIGTERM doesn't close the gate until the loop ends (Codex r5 #1)"
  }
 ]

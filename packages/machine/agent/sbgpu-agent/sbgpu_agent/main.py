@@ -308,6 +308,8 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
     gate = getattr(lifecycle, "gate", None)
 
     def on_term():
+        if gate is not None:
+            gate.begin_stop()  # (at the signal itself: a pairing that ends while the relay winds down starts no host)
         agent.stop_requested = True
         wake.set()
         stop.set()

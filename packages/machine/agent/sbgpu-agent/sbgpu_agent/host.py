@@ -19,6 +19,7 @@ At the start, after the member's user and the restore, as the life cycle's membe
 The stop (the host's save and its deadline) is the next part; until then the life cycle's stop ends the host as it
 ends any member service."""
 
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -55,6 +56,7 @@ ORIGIN_MAX = 256
 DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
 HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
 OVERLONG = object()  # (the reader's mark for a line past LINE_MAX)
+EXIT_POLL_S = 0.05  # (how often the pairing looks for its command's exit once its output has ended)
 RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
@@ -207,7 +209,8 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
 
     def kill_and_reap():
         with lock:
-            _kill_group(proc)
+            if not reaped:  # (quiesced: the container-wide stop reaps it, and its group id is no longer ours)
+                _kill_group(proc)
             reaped.append(True)
     killer = threading.Timer(deadline_s, at_deadline)
     killer.daemon = True
@@ -244,14 +247,20 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
             if len(buf) > LINE_MAX:
                 kill_and_reap()
                 return False
-        left = end - clock()
-        try:
+        # (its output ended: wait for its exit by the deadline, never holding the lock while waiting, so
+        # quiesce_pairings() is never held up; once quiesced, its exit status is not ours to read)
+        while True:
             with lock:
-                code = proc.wait(max(0.0, left))
-                reaped.append(True)
-        except subprocess.TimeoutExpired:
-            kill_and_reap()
-            return False
+                if reaped:
+                    return False
+                if _exited(proc):
+                    code = proc.wait()
+                    reaped.append(True)
+                    break
+            if clock() >= end:
+                kill_and_reap()
+                return False
+            time.sleep(EXIT_POLL_S)
     finally:
         if proc.returncode is None:
             kill_and_reap()
@@ -282,16 +291,19 @@ def run_status(line):
     return "up" if isinstance(o.get("state"), str) else None
 
 
-def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic):
+def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic,
+        guard=contextlib.nullcontext):
     """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
     with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
     Returns once the host says its state; its refusal or failure, its exit, or no state within `ready_s` first is
-    HostError("host_failed"), its group killed."""
-    try:
-        proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                     **as_host(member, switch))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise HostError("host_failed")
+    HostError("host_failed"), its group killed.  `guard()` is held while it is started (the launcher's: no start once
+    a stop has begun)."""
+    with guard():
+        try:
+            proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         **as_host(member, switch))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise HostError("host_failed")
     proc.last_line = None
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
@@ -372,11 +384,19 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
-            if g.closing:  # (a stop began while pairing: the host is never started)
-                from sbgpu_agent.lifecycle import Stopping
-                raise Stopping()
-            return do_run(member), None
+            return do_run(member, guard=lambda: unless_stopping(g)), None
     return start
+
+
+@contextlib.contextmanager
+def unless_stopping(gate):
+    """The host's start, held against the stop: a stop that began before it is Stopping (the host never starts);
+    one that begins during it waits for the start to finish, then ends the host as the life cycle's stop does."""
+    from sbgpu_agent.lifecycle import Stopping
+    with gate.unless_closing() as open_:
+        if not open_:
+            raise Stopping()
+        yield
 
 
 def is_origin(x):
