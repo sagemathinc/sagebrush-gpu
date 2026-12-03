@@ -170,7 +170,8 @@ async function firstSaveHold(db: Db, m: { id: string; incarnation: number; membe
 
 /**
  * The hold's row, once (a kept record), only for a first save and where `guard` holds (its params after the row's);
- * then, only if that row was written now, any save asked for before it (before the stop: none can be asked while
+ * then, only if this batch's insert wrote it (changes(): a racing writer's row with the same times doesn't count,
+ * TESTS' P2 on #248), any save asked for before it (before the stop: none can be asked while
  * saving unheld) closed as failed (deadline). Its late report is then a replay that changes nothing, so only a retry
  * asked for during the hold can be the final save, and a "Save now" under the hold always queues one (Codex 1 and 2
  * on #248 at 7dd91d1).
@@ -186,7 +187,7 @@ function holdStmts(machineId: string, incarnation: number, nowMs: number, untilM
     stmt(
       `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'
        WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL AND created_ms <= ?
-         AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)`,
+         AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)`,
       nowMs, machineId, incarnation, nowMs, machineId, incarnation, nowMs, untilMs,
     ),
   ];

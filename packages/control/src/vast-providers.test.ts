@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { PROVIDER_IDS, newId } from "@sbgpu/api";
-import { accrueAll } from "./ledger.ts";
+import { accrueBefore0038 } from "./testing/accrue-before-0038.ts";
 import { recordContainerId, recordContainerIntent } from "./container.ts";
 import { stmt } from "./db.ts";
 import { MIGRATIONS_DIR, applyMigrationsFrom, sqliteDb } from "./testing/sqlite.ts";
@@ -86,7 +86,7 @@ test("0031 over a filled database: every row, index and trigger is kept, foreign
   ]);
   await recordContainerIntent(w.db, { machineId, incarnation: 1, agentSha256: sha("agent"), credentialKind: "ours", rate: { providerCostPerHour: 590_000, marginBps: 3000 }, createdMs: T0, tokenSha256: sha("token") });
   assert.equal(await recordContainerId(w.db, machineId, 1, "pod-1"), "recorded");
-  await accrueAll(w.db, T0 + 5 * 60_000);
+  await accrueBefore0038(w.db, T0 + 5 * 60_000);
   raw.prepare(`INSERT INTO availability_observations (provider, gpu_type, gpu_count, data_center, country, observed_ms, source, outcome) VALUES ('runpod', 'A40', 1, 'EU-SE-1', 'SE', ?, 'listing', 'unknown')`).run(T0);
   raw.prepare(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'pod-9', 2, ?)`).run(T0);
   const counted = ["machines", "machine_accruals", "launches", "launch_rates", "boot_tokens", "ledger_entries", "availability_observations", "sweep_attempts"];

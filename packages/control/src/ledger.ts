@@ -37,6 +37,11 @@ export interface AccrualInterval {
   marginBps: number;
   startMs: number;
   endMs: number | null;
+  /**
+   * Open, its stop's billing cap (stopCapSql): billed to there at most, however late the provider confirms the end.
+   * Absent or null: none.
+   */
+  capMs?: number | null;
 }
 
 export interface LedgerMachine {
@@ -84,6 +89,10 @@ export function checkLedgerMachine(m: LedgerMachine): void {
     if (!isBasisPoints(iv.marginBps)) throw new RangeError(`interval ${i} marginBps is invalid`);
     if (iv.incarnation <= prevInc) throw new RangeError("intervals are not in incarnation order");
     if (iv.startMs < prevEnd) throw new RangeError("intervals overlap");
+    if (iv.capMs != null) {
+      checkMs(`interval ${i} capMs`, iv.capMs);
+      if (iv.endMs !== null || iv.capMs < iv.startMs) throw new RangeError("a cap is for an open interval, after its start");
+    }
     if (iv.endMs === null) {
       if (i !== m.intervals.length - 1) throw new RangeError("only the last interval may be open");
     } else {
@@ -101,7 +110,7 @@ function fragments(intervals: readonly AccrualInterval[], b: number, nowMs: numb
   const e = b + MINUTE_MS;
   for (const iv of intervals) {
     const from = Math.max(b, iv.startMs);
-    const to = Math.min(e, iv.endMs ?? nowMs);
+    const to = Math.min(e, iv.endMs ?? Math.min(nowMs, iv.capMs ?? nowMs));
     if (to > from) out.push({ iv, ms: to - from });
   }
   return out;
@@ -142,7 +151,8 @@ export function planAccrual(m: LedgerMachine, nowMs: number, maxMinutes = MAX_MI
   if (maxMinutes > MAX_MINUTES_PER_RUN) throw new RangeError(`maxMinutes is capped at ${MAX_MINUTES_PER_RUN}`);
   checkLedgerMachine(m);
   const last = m.intervals[m.intervals.length - 1];
-  const doneAt = last === undefined ? m.billedThroughMs : last.endMs === null ? null : ceilMinute(last.endMs);
+  // (an open interval past its stop's cap is done at the cap: billed through its minute, no further, until closed)
+  const doneAt = last === undefined ? m.billedThroughMs : last.endMs !== null ? ceilMinute(last.endMs) : last.capMs != null ? ceilMinute(last.capMs) : null;
   const entries: PlannedEntry[] = [];
   let b = m.billedThroughMs;
   for (let n = 0; n < maxMinutes; n++) {
@@ -235,6 +245,7 @@ interface IntervalRow {
   amount: number;
   final_save_reserve_minutes: number;
   save_estimate_seconds: number;
+  cap_ms: number | null;
 }
 
 /** Every machine with unbilled accrual (or only those of one allocation), with its unbilled intervals. */
@@ -242,7 +253,7 @@ async function loadUnbilled(db: Db, allocationId?: string): Promise<Array<{ m: L
   const rows = await db.all<IntervalRow>(
     `SELECT a.machine_id, p.org_id, m.project_id, m.allocation_id, m.billed_through_ms, a.incarnation, a.provider,
        a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, al.amount, p.final_save_reserve_minutes,
-       m.save_estimate_seconds
+       m.save_estimate_seconds, CASE WHEN a.end_ms IS NULL THEN ${stopCapSql("a.machine_id", "a.incarnation", "a.start_ms")} END AS cap_ms
      FROM machine_accruals a
      JOIN machines m ON m.id = a.machine_id
      JOIN projects p ON p.id = m.project_id
@@ -268,6 +279,7 @@ async function loadUnbilled(db: Db, allocationId?: string): Promise<Array<{ m: L
       marginBps: r.margin_bps,
       startMs: r.start_ms,
       endMs: r.end_ms,
+      capMs: r.cap_ms,
     });
   }
   return [...byMachine.values()];
@@ -302,14 +314,26 @@ export const SAVE_DEADLINE_TICK_MS = 60_000;
  * A first save's hold is its own regime (billed to its end, bounded by firstSaveHold), so held, the time stands.
  */
 export function closeAccrual(machineId: string, incarnation: number, endMs: number): Stmt[] {
+  // (never before the minutes already billed (the minute-ledger stops at the cap's minute, planAccrual), which the
+  // close-once trigger requires: else the whole termination batch would fail (TESTS' P1 on #248))
   return [
     stmt(
-      `UPDATE machine_accruals SET end_ms = MAX(start_ms, MIN(?, COALESCE((SELECT s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS} FROM machine_stops s
-         WHERE s.machine_id = ? AND s.incarnation = ? AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation)), ?)))
+      `UPDATE machine_accruals SET end_ms = MAX(start_ms, MIN(?, MAX(COALESCE(${stopCapSql("machine_accruals.machine_id", "machine_accruals.incarnation", "machine_accruals.start_ms")}, ?),
+         (SELECT billed_through_ms FROM machines WHERE id = machine_accruals.machine_id))))
        WHERE machine_id = ? AND incarnation = ? AND end_ms IS NULL`,
-      endMs, machineId, incarnation, endMs, machineId, incarnation,
+      endMs, endMs, machineId, incarnation,
     ),
   ];
+}
+
+/**
+ * The billing cap of a machine incarnation's interval, over its columns (SQL): its stop's hour plus one tick, no
+ * earlier than its start, when it was stopped and isn't held (a first save's hold is billed to its own end); NULL
+ * otherwise.
+ */
+function stopCapSql(machineCol: string, incCol: string, startCol: string): string {
+  return `(SELECT MAX(${startCol}, s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}) FROM machine_stops s
+    WHERE s.machine_id = ${machineCol} AND s.incarnation = ${incCol} AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;
 }
 
 /** The writes for one machine's plan: its entries and the guarded billed-through move. */

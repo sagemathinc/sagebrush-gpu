@@ -598,6 +598,72 @@ test("a first save whose older save completes while the deadline job runs (betwe
   assert.deepEqual([(await row(stop)).outcome, (await row(stop)).error, (await launch(m.id)).state], ["failed", "deadline", "stopping"]);
 });
 
+test("overlapping hold writers can't cancel a newly queued same-ms retry: only the writer whose insert wrote the hold closes saves (TESTS' P2 on #248 at 9b5bdc8)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 120 * PER_MIN);
+  await saving(m);
+  let raced = false;
+  let retry = "";
+  const db: Db = { ...w.db, batch: async (ss) => {
+    if (!raced && ss.some(s => s.sql.includes("INSERT INTO save_holds"))) {
+      raced = true;
+      assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+      await queueSave(w.db, m.id, 1, BASE, null);
+      retry = (await w.db.all<{id: string}>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.id;
+    }
+    return w.db.batch(ss);
+  }};
+  await runSaveDeadlines(db, BASE);
+  assert.ok(raced && retry);
+  assert.deepEqual([(await row(retry)).outcome, (await row(retry)).done_ms], [null, null], "a retry queued under the committed hold stays open when another writer inserts no hold");
+});
+
+test("a stopping machine accrued before its end is confirmed is billed to the cap at most, and its close succeeds (TESTS' P1 on #248 at 9b5bdc8)", async () => {
+  const m = await machine();
+  await fund(m, 120 * PER_MIN);
+  await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
+  assert.deepEqual(await holdOf(m.id), []);
+  assert.deepEqual((await accrueAll(w.db, T0 + 3_720_000)).failed, []);
+  await w.db.batch(closeAccrual(m.id, 1, T0 + 3_780_000));
+  await accrueAll(w.db, T0 + 3_780_000);
+  const a = (await w.db.all<{end_ms:number}>(`SELECT end_ms FROM machine_accruals WHERE machine_id = ?`, [m.id]))[0]!;
+  const b = (await w.db.all<{seconds:number}>(`SELECT SUM(seconds) AS seconds FROM ledger_entries WHERE machine_id = ?`, [m.id]))[0]!;
+  assert.equal(a.end_ms, T0 + 3_660_000);
+  assert.ok(b.seconds <= 3660, `charged ${b.seconds} seconds despite a 3660-second cap`);
+});
+
+test("a stop off the minute: the minute-ledger bills the open interval only to the cap (to the second), stops at the cap's minute, and the close lands on the billed minutes (TESTS' P1 on #248, off the minute)", async () => {
+  const m = await machine();
+  await fund(m, 120 * PER_MIN);
+  await saving(m, T0 + 15_000);
+  // (moving until the hour: only the hour ends it)
+  await w.db.batch([saveProgressStmt(m.id, 1, 10 ** 9, T0 + 15_000 + 3_590_000)]);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 15_000 + 3_600_000), 1);
+  const cap = T0 + 15_000 + 3_660_000;
+  assert.deepEqual((await accrueAll(w.db, T0 + 3_780_000)).failed, []);
+  const seconds = async () => (await w.db.all<{ s: number }>(`SELECT SUM(seconds) AS s FROM ledger_entries WHERE machine_id = ?`, [m.id]))[0]!.s;
+  assert.equal(await seconds(), (cap - T0) / 1000, "billed to the cap, to the second");
+  await w.db.batch(closeAccrual(m.id, 1, T0 + 3_800_000));
+  const end = (await w.db.all<{ e: number }>(`SELECT end_ms AS e FROM machine_accruals WHERE machine_id = ?`, [m.id]))[0]!.e;
+  assert.equal(end, T0 + 3_720_000, "closed at the billed minutes (the cap's minute), not before them");
+  await accrueAll(w.db, T0 + 3_900_000);
+  assert.equal(await seconds(), (cap - T0) / 1000, "nothing more");
+});
+
+test("a hold already written: a second hold writer (another failed report) leaves a retry asked during the hold open (SEC's T1 on #248)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1, "held");
+  await queueSave(w.db, m.id, 1, BASE, null);
+  const retry = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.id;
+  // (the final save's failure reported in the hold's own millisecond: its batch runs the hold statements again)
+  w.clock.t = BASE;
+  assert.equal((await status(m.token, stop, { state: "failed", error: "network" })).status, 200);
+  assert.deepEqual([(await row(retry)).outcome, (await launch(m.id)).state], [null, "saving"], "the retry stays open; the pod is kept");
+});
+
 test("a 3 GiB first save at 14 MB/s completes: heartbeats every 30 s move it, the deadline job never ends or holds it, and its done ends the machine normally (SEC's row)", async () => {
   const m = await machine({ first: true });
   const id = await saving(m);

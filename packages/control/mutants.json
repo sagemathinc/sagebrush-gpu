@@ -12445,12 +12445,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
-  "new": "AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)",
-  "note": "pre-stop saves closed with no hold written"
- },
- {
-  "file": "src/commands.ts",
   "old": "        continue;\n      }\n      // (not held.",
   "new": "        continue;\n      }\n      continue;\n      // (not held.",
   "note": "a first save no longer first waits a tick"
@@ -12463,8 +12457,44 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation)), ?)))",
-  "new": "), ?)))",
+  "old": "AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;",
+  "new": ")`;",
   "note": "a hold's billing cut at the hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "new": "AND 1 = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "note": "a racing writer's hold closes saves"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "new": "AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND ? IS NOT NULL AND ? IS NOT NULL)",
+  "note": "any hold closes saves (SEC's survivor)"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": ": last.capMs != null ? ceilMinute(last.capMs) : null;",
+  "new": ": null;",
+  "note": "billing runs on past the cap's minute"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "iv.endMs ?? Math.min(nowMs, iv.capMs ?? nowMs)",
+  "new": "iv.endMs ?? nowMs",
+  "note": "open minutes billed past the cap"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "        (SELECT billed_through_ms FROM machines WHERE id = machine_accruals.machine_id))))",
+  "new": "        (SELECT 0 FROM machines WHERE id = machine_accruals.machine_id))))",
+  "note": "a close below the billed minutes"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(",
+  "new": "CASE WHEN 0 THEN ${stopCapSql(",
+  "note": "no cap read for open intervals"
  }
 ]
