@@ -29,6 +29,10 @@ SAVE_CREDENTIAL = CREDENTIAL_DIR + "/save.json"
 RESTORE_CREDENTIAL = CREDENTIAL_DIR + "/restore.json"
 UPLOADS = 16  # (uploads in flight: fleet2's default, as ruled with #278's 768 MiB buffer)
 FAILED_WORDS = ("over_quota", "storage", "no_key", "error")
+# (the host's save words as control's (@sbgpu/control commands.ts SAVE_FAILURES), for the command's answer and the
+#  heartbeat alike; "exited" is the agent's own: the host's output ended with no result)
+CONTROL_WORDS = {"over_quota": "quota", "storage": "credentials", "no_key": "unreadable", "error": "unreadable",
+                 "exited": "unreadable"}
 
 
 def _write_member_file(path, data, member, dir_mode=None):
@@ -45,16 +49,19 @@ def _write_member_file(path, data, member, dir_mode=None):
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.write(fd, data)
-        os.fchmod(fd, 0o600)
-        os.fchown(fd, member.uid, member.gid)
-        os.fsync(fd)
+        try:
+            view = memoryview(data)
+            while view:  # (all of it: a short write goes on from where it stopped)
+                view = view[os.write(fd, view):]
+            os.fchmod(fd, 0o600)
+            os.fchown(fd, member.uid, member.gid)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
     except BaseException:
-        os.close(fd)
-        os.unlink(tmp)
+        _unlink(tmp)  # (a failed write or rename leaves no temporary copy behind)
         raise
-    os.close(fd)
-    os.replace(tmp, path)
 
 
 def write_stop_file(member, deadline_at_ms, path=STOP_FILE, uploads=UPLOADS):
@@ -174,6 +181,8 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
     try:
         if credential is not None:
             write_credential(member, credential, path=credential_path)
+        else:
+            _unlink(credential_path)  # (no save: a handoff left from before must not be there at the SIGTERM)
         write_stop_file(member, deadline_at_ms, path=stop_path)
         started = clock()
         sc = SaveClock(started, started + max(0, deadline_at_ms - now_ms()) / 1000 + grace)
@@ -184,10 +193,12 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
                 pass
         result = None
         while result is None and sc.may_continue(clock()):
-            try:
-                line = proc.save_lines.get(timeout=LINE_WAIT_S)
+            try:  # (never waiting past the ceiling, and a line read at or after it is too late)
+                line = proc.save_lines.get(timeout=min(LINE_WAIT_S, max(0.0, sc.ceiling - clock())))
             except queue.Empty:
                 continue
+            if not sc.may_continue(clock()):
+                break
             if line is None:
                 result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
                 break
@@ -206,7 +217,7 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
         if result is None:
             result = {"state": "cut", "done_bytes": sc.done}
         else:
-            prov._exited(proc.pid, grace)  # (its own end, briefly; the kill below takes what is left)
+            prov._exited(proc.pid, max(0.0, min(grace, sc.ceiling - clock())))  # (its own end, within the ceiling)
         if proc.returncode is None:
             prov._killpg(proc.pid, signal.SIGKILL)
         return result

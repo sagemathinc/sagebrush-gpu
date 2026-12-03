@@ -166,8 +166,10 @@ class StopTest(unittest.TestCase):
         self.assertEqual(saved, [{"snapshotId": None, "etag": None}])
         with self.assertRaises(prov.ProvisionError):
             lc.gate.admit()  # (closing: no terminal, kernel or daemon starts any more)
-        self.assertIsNone(lc.stop())  # (a second stop saves nothing)
+        del order[:]
+        self.assertEqual(lc.stop(), "saved")  # (a second stop saves nothing: it has the first's result, Codex 8)
         self.assertEqual(len(saved), 1)
+        self.assertEqual(order, [])
 
     def test_a_drain_that_left_a_terminal_process_means_no_save(self):
         # (Codex auto-review at ad81b30, 2: the stop goes on, and the one final save is used up without saving)
@@ -248,8 +250,38 @@ class HostStopTest(unittest.TestCase):
         self.assertEqual(lc.stop(), {"state": "saved"})
         self.assertEqual(calls, [("daemon", True)])
         self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
-        self.assertEqual(lc.stop(), {"state": "nothing"})  # (a second stop: the one final save is used up)
-        self.assertEqual(calls[-1], ("daemon", False))
+        del order[:]
+        self.assertEqual(lc.stop(), {"state": "saved"})  # (a second stop: the first's result, nothing run again)
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, [])
+
+    def test_a_second_stop_waits_for_the_first_and_has_its_result(self):
+        # (Codex 8 on #253: no host_stop(False), daemon stop or sweep beside the first's save; its result for both)
+        order, calls = [], []
+        lc = self.started(order, calls)
+        inside, release = threading.Event(), threading.Event()
+        first = lc.host_stop
+
+        def slow(daemon, member, may_save):
+            inside.set()
+            release.wait(5)
+            return first(daemon, member, may_save)
+        lc.host_stop = slow
+        results = []
+        t1 = threading.Thread(target=lambda: results.append(lc.stop()))
+        t1.start()
+        self.assertTrue(inside.wait(5))
+        t2 = threading.Thread(target=lambda: results.append(lc.stop()))
+        t2.start()
+        t2.join(0.3)
+        self.assertTrue(t2.is_alive())  # (waiting for the first)
+        self.assertEqual(order, [])  # (nothing of the second's beside the save)
+        release.set()
+        t1.join(5)
+        t2.join(5)
+        self.assertEqual(results, [{"state": "saved"}, {"state": "saved"}])
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
 
     def test_no_save_when_the_terminals_didnt_drain(self):
         order, calls = [], []

@@ -36,7 +36,10 @@ LIST_PAGES_MAX = 10_000  # (1000 keys a page: past the design's file-count cap, 
 # The credential's checks (@sbgpu/api storage.ts and ids.ts)
 PURPOSE_ACTIONS = {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put"),
                    "final": ("get", "head", "list", "put")}  # (no delete: @sbgpu/api #239, a pod can't destroy its saves)
-TTL_MAX_S = {"restore": 15 * 60, "save": 15 * 60, "final": 60 * 60}
+# (a restore's is an hour, as a final save's: @sagebrush's ruling Dec 3, a restore outliving a 15-minute credential
+#  fails partway; it stays read-only and scoped to the one repository.  @sbgpu/api STORAGE_RESTORE_TTL_MS, with
+#  control's mint, follows this agent)
+TTL_MAX_S = {"restore": 60 * 60, "save": 15 * 60, "final": 60 * 60}
 CLOCK_SLACK_S = 120
 _ID = "[0-9abcdefghjkmnpqrstvwxyz]{20}"
 PREFIX_RE = re.compile(r"\Ap/prj_%s/m/mbr_%s/mch_%s/\Z" % (_ID, _ID, _ID))

@@ -156,6 +156,10 @@ class CredentialChecks(unittest.TestCase):
         self.assertEqual(s3.credentials(answer("final", expiresAt="2027-01-15T09:00:00Z"), "final", now=NOW).expires_at,
                          NOW + 3600)
         self.refused(answer("final", expiresAt="2027-01-15T09:05:00Z"), "final")
+        # (a restore's: an hour, @sagebrush's ruling Dec 3, so a long restore never outlives its credential)
+        self.assertEqual(s3.credentials(answer("restore", expiresAt="2027-01-15T09:00:00Z"), "restore",
+                                        now=NOW).expires_at, NOW + 3600)
+        self.refused(answer("restore", expiresAt="2027-01-15T09:05:00Z"), "restore")
         # (strict calendar fields: each of these would normalize to a time inside the window)
         for bad in ("2027-01-15 08:15:00Z", "2027-01-15T08:15:00+00:00", "2027-02-30T08:15:00Z", 1800000900, "",
                     "2027-01-14T32:15:00Z", "2027-01-15T07:75:00Z", "2027-01-15T08:09:60Z", "2027-01-15T24:00:00Z",

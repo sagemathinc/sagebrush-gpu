@@ -42,6 +42,9 @@ class Lifecycle:
         self._lock = threading.Lock()
         self._settled = threading.Event()  # (set once start() has returned or raised)
         self._started = False
+        self._stop_lock = threading.Lock()  # (one stop at a time: a second waits for the first and has its result)
+        self._stopped = False
+        self._stop_result = None
 
     # ---- the start
     def start(self):
@@ -102,6 +105,15 @@ class Lifecycle:
             started = self._started
         if started and not self._settled.wait(wait_s):
             return None  # (a start still running: saving beside it could save a home being written)
+        with self._stop_lock:  # (a second stop never signals, sweeps or saves beside the first: it has its result)
+            if not self._stopped:
+                try:
+                    self._stop_result = self._stop(drained)
+                finally:
+                    self._stopped = True
+            return self._stop_result
+
+    def _stop(self, drained):
         if self.daemon is not None and self.member is not None and self.host_stop is not None:
             # (the agent host saves the home itself, as it stops: it may save only with the one final save claimed and
             # the terminals drained; then whatever of the member's is left is ended, as for any member service)

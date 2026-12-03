@@ -189,58 +189,131 @@ def idle_save():
     return {"state": "idle", "lastSavedAt": None, "progress": None, "error": None, "snapshotId": None}
 
 
+def failed_save(word):
+    return {"state": "failed", "lastSavedAt": None, "progress": None, "error": word, "snapshotId": None}
+
+
+# (a command's save answer when no save was made for it: control's SaveFailure word (commands.ts SAVE_FAILURES))
+NOT_SAVED = "unreadable"
+RESTORE_WORD = hoststop.RESTORE_FAILED[1]  # ("restoring": a home not yet restored is never saved)
+
+
+def wake_sleep(wake):
+    """The heartbeat's sleep: `s` seconds, or until a report wakes it, the wake then consumed (one report, one early
+    heartbeat; never a busy loop)."""
+    def sleep(s):
+        if wake.wait(s):
+            wake.clear()
+    return sleep
+
+
 class Agent:
-    def __init__(self, control, enrolled, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, control, enrolled, clock=time.monotonic, sleep=time.sleep, err=None):
         self.control = control
         self.incarnation = enrolled["incarnation"]
         beat = enrolled.get("heartbeatSeconds")
         self.heartbeat_s = min(max(beat if isinstance(beat, int) else 30, HEARTBEAT_MIN_S), HEARTBEAT_MAX_S)
         self.clock = clock
         self.sleep = sleep
+        self.err = err or (lambda s: None)
         self.started = clock()
         self.done_commands = set()
         self.stop_requested = False
         self.save_now = None  # ((state, progress, error) the member service reports, e.g. the host's restore)
+        self.saved = (None, None)  # ((snapshotId, lastSavedAt) of the last save the member service made)
+        self.sent_save = None  # (the save field of the last heartbeat control took)
         self.wake = None  # (set by start: a report wakes the heartbeat at once)
+        self.saving = False  # (the final save is running: its heartbeats go on, and a stop waits for its result)
+        self.pending = []  # (the ids of the commands the final save answers, when it ends)
+        self.final = None  # (the final save's answer, once it has ended: a later command gets the same)
 
-    def report_save(self, state, progress=None, error=None):
-        """The member service's save state for the next heartbeat (G13r: the host's restore), sent at once."""
+    def report_save(self, state, progress=None, error=None, snapshot_id=None, last_saved_at=None):
+        """The member service's save state for the next heartbeat (G13r: the host's restore; its final save), sent
+        at once.  A save that made a snapshot names it, with its time."""
+        if snapshot_id is not None:
+            self.saved = (snapshot_id, last_saved_at)
         self.save_now = (state, progress, error)
         if self.wake is not None:
             self.wake.set()
 
-    def heartbeat_request(self):
+    def save_field(self):
         save = idle_save()
         if self.save_now is not None:
             save["state"], save["progress"], save["error"] = self.save_now
+        save["lastSavedAt"] = self.saved[1]
+        if save["state"] == "idle":  # (a snapshot is named only by a finished save: never while restoring)
+            save["snapshotId"] = self.saved[0]
         save["dirtyBytes"] = 0
+        return save
+
+    def heartbeat_request(self):
         return {
             "incarnation": self.incarnation,
             "uptimeS": int(self.clock() - self.started),
             "activity": {"lastTerminalInputAt": None, "lastJupyterActivityAt": None, "gpuUtilPct": None, "gpuMemUsedMiB": None},
             "idleSince": None,
-            "save": save,
+            "save": self.save_field(),
         }
 
+    def answer(self, command_id, save):
+        """A command's save status (commands.ts parse: idle names its snapshot, failed its word).  One control
+        didn't take is forgotten as done, so its redelivery is answered again."""
+        try:
+            self.control.save_status({"incarnation": self.incarnation, "commandId": command_id, "save": save})
+        except ControlError as e:
+            self.done_commands.discard(command_id)
+            self.err("Save status: %s\n" % ("refused" if e.refused else "not delivered"))
+
+    def refusal(self):
+        """The answer to a save asked for while none can be made now: a home not yet restored (or whose restore
+        failed) says "restoring" (G13r); otherwise the host saves only at its stop."""
+        state, _, error = self.save_now or ("idle", None, None)
+        word = RESTORE_WORD if state in ("restoring", "awaiting_key") or (state, error) == hoststop.RESTORE_FAILED \
+            else NOT_SAVED
+        return failed_save(word)
+
     def handle(self, command):
-        """One command, once (by id).  Returns an exit code to stop with, or None to go on."""
+        """One command, once (by id).  Returns an exit code to stop with, or None to go on.  A stop (or a save) is
+        answered with the final save's result: at once if it has ended, else once it does; a stop during the final
+        save changes nothing, its heartbeats go on."""
         if command["id"] in self.done_commands:
             return None
         self.done_commands.add(command["id"])
         op = command["op"]
         if op == "revoke":
             return EXIT_REFUSED
-        if op in ("stop", "stop-after-save", "save"):
-            # (The workspace sync isn't built yet: report the save as failed, honestly, so control's deadline
-            # and stopReason say so.)
-            save = idle_save()
-            save["state"] = "failed"
-            save["error"] = "not-built"
-            if self.save_now is not None and self.save_now[0] == "failed":  # (a held, unfinished save says why: N4)
-                save["error"] = self.save_now[2]
-            self.control.save_status({"incarnation": self.incarnation, "commandId": command["id"], "save": save})
+        if op not in ("stop", "stop-after-save", "save"):
+            return None  # an op this agent doesn't know: ignored, never guessed at
+        if self.final is not None:  # (after the final save, a held one included: N4)
+            self.answer(command["id"], self.final)
             return EXIT_STOPPED if op != "save" else None
-        return None  # an op this agent doesn't know: ignored, never guessed at
+        if self.saving:
+            self.pending.append(command["id"])
+            return None
+        if op == "save":
+            self.answer(command["id"], self.refusal())
+            return None
+        self.pending.append(command["id"])
+        return EXIT_STOPPED
+
+    def finish(self, save):
+        """The final save has ended with `save` (a command's save status): the commands waiting for it are answered."""
+        self.final = save
+        pending, self.pending = self.pending, []
+        for command_id in pending:
+            self.answer(command_id, save)
+
+    def flush(self):
+        """One more heartbeat if the save state has changed since control last took one (a failed restore, the final
+        save's end), so the last word reaches control before the agent ends; its commands wait for the next."""
+        req = self.heartbeat_request()
+        if req["save"] == self.sent_save:
+            return
+        try:
+            self.control.heartbeat(req)
+            self.sent_save = req["save"]
+        except ControlError:
+            pass
 
     def run(self, max_beats=None):
         beats = 0
@@ -250,7 +323,9 @@ class Agent:
             if self.stop_requested:
                 return EXIT_STOPPED
             try:
-                commands = self.control.heartbeat(self.heartbeat_request())
+                req = self.heartbeat_request()
+                commands = self.control.heartbeat(req)
+                self.sent_save = req["save"]
                 backoff = 1
             except ControlError as e:
                 if e.refused:
@@ -298,6 +373,36 @@ async def stop_member(lifecycle, err, drained):
     if cancelled is not None:
         raise cancelled
     return done.result() if done.done() and not done.cancelled() and done.exception() is None else None
+
+
+async def save_beating(agent, wake, lifecycle, err, drained):
+    """stop_member with the heartbeats going on beside it: control's watchdog sees the final save's progress, and a
+    stop or save command that comes meanwhile waits for its result.  They end with it."""
+    agent.stop_requested = False
+    agent.saving = True
+    beats = asyncio.ensure_future(asyncio.to_thread(agent.run))
+    try:
+        return await stop_member(lifecycle, err, drained)
+    finally:
+        agent.stop_requested = True
+        wake.set()
+        cancelled = None
+        while not beats.done():  # (a cancellation waits for them too, then goes on)
+            try:
+                await asyncio.shield(beats)
+            except asyncio.CancelledError as e:
+                cancelled = e
+            except BaseException:
+                pass
+        agent.saving = False
+        if cancelled is not None:
+            raise cancelled
+
+
+def command_save(result):
+    """The final save's status for the commands that wait for it (host.final_save's); without one, none was made."""
+    save = result.get("save") if isinstance(result, dict) else None
+    return save if save is not None else failed_save(NOT_SAVED)
 
 
 def unsaved(result):
@@ -418,11 +523,15 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 groups_left = await proctree.drain_groups(3.0)
                 drained = not sessions_left and not groups_left
             finally:
+                result = None
                 if lifecycle is not None:
-                    result = await stop_member(lifecycle, err, drained)
-                    if container and unsaved(result):
-                        err("Final save didn't finish: holding the machine and its data.\n")
-                        await hold(agent)
+                    result = await save_beating(agent, wake, lifecycle, err, drained)
+                # (the stop commands get the final save's result; then its last word in a heartbeat)
+                agent.finish(command_save(result))
+                await asyncio.to_thread(agent.flush)
+                if lifecycle is not None and container and unsaved(result):
+                    err("Final save didn't finish: holding the machine and its data.\n")
+                    await hold(agent)
         finally:
             if container:
                 host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)
@@ -505,7 +614,7 @@ def start_vm(prefix, transport=None, run_gpu=owned.run, max_beats=None, sleep=No
         return vm_failed("enroll", err)
     control.transport = transport or https_transport
     wake = threading.Event()
-    agent = Agent(control, enrolled, sleep=sleep or (lambda s: wake.wait(s)))
+    agent = Agent(control, enrolled, sleep=sleep or wake_sleep(wake), err=err)
     if max_beats is not None:
         run = agent.run
         agent.run = lambda: run(max_beats=max_beats)
@@ -538,7 +647,7 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     if not isinstance(enrolled.get("incarnation"), int) or not isinstance(enrolled.get("relayUrl"), str):
         return EXIT_REFUSED
     wake = threading.Event()
-    agent = Agent(control, enrolled, sleep=sleep or (lambda s: wake.wait(s)))
+    agent = Agent(control, enrolled, sleep=sleep or wake_sleep(wake), err=sys.stderr.write)
     if max_beats is not None:
         run = agent.run
         agent.run = lambda: run(max_beats=max_beats)

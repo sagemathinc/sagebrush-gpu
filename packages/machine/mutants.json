@@ -4981,8 +4981,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                    result = await stop_member(lifecycle, err, drained)\n",
-  "new": "                    result = None\n",
+  "old": "                    result = await save_beating(agent, wake, lifecycle, err, drained)\n",
+  "new": "                    pass\n",
   "note": "serve: no member stop or final save"
  },
  {
@@ -5047,8 +5047,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            finally:\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
-  "new": "            except BaseException:\n                raise\n            else:\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
+  "old": "            finally:\n                result = None\n                if lifecycle is not None:\n",
+  "new": "            except BaseException:\n                raise\n            else:\n                result = None\n                if lifecycle is not None:\n",
   "note": "serve: a drain failure skips the member's stop and final save"
  },
  {
@@ -5059,8 +5059,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
-  "new": "                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    result = await stop_member(lifecycle, err, drained)\n",
+  "old": "                result = None\n                if lifecycle is not None:\n                    result = await save_beating",
+  "new": "                result = None\n                if container:\n                    stop_everything()\n                if lifecycle is not None:\n                    result = await save_beating",
   "note": "serve: the container-wide stop before the member's stop"
  },
  {
@@ -5923,7 +5923,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                restore_credential(member)  # (the host reads it once at its start, then deletes it)",
+  "old": "                expires[0] = restore_credential(member)  # (the host reads it at its start, then deletes it)",
   "new": "                pass",
   "note": "host: no restore credential for the host"
  },
@@ -5935,8 +5935,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            check(answer, \"restore\")",
-  "new": "            pass",
+  "old": "            c = check(answer, \"restore\")\n",
+  "new": "            c = None\n",
   "note": "host: the restore credential isn't checked"
  },
  {
@@ -5953,8 +5953,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            report(\"failed\", None, result.get(\"word\") or SAVE_INCOMPLETE)",
-  "new": "            report(\"idle\")",
+  "old": "        return failed(hoststop.CONTROL_WORDS.get(result.get(\"word\"), NOT_SAVED))",
+  "new": "        return {\"state\": \"idle\", \"lastSavedAt\": None, \"progress\": None, \"error\": None, \"snapshotId\": None}",
   "note": "host: a failed or cut save is reported idle"
  },
  {
@@ -6025,8 +6025,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                    if container and unsaved(result):",
-  "new": "                    if False:",
+  "old": "                if lifecycle is not None and container and unsaved(result):",
+  "new": "                if False:",
   "note": "serve: an unfinished final save ends the pod (no hold)"
  },
  {
@@ -6037,8 +6037,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "    agent.stop_requested = False\n",
-  "new": "",
+  "old": "    agent.stop_requested = False\n    loop = asyncio.get_running_loop()\n",
+  "new": "    loop = asyncio.get_running_loop()\n",
   "note": "serve: the hold returns at once (the stop flag still set)"
  },
  {
@@ -6055,14 +6055,254 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            if self.save_now is not None and self.save_now[0] == \"failed\":",
-  "new": "            if False:",
-  "note": "main: a stop during the hold answers not-built (sec2 N4)"
+  "old": "        if self.final is not None:  # (after the final save, a held one included: N4)",
+  "new": "        if False:",
+  "note": "main: a stop during the hold isn't answered with the held save's reason (sec2 N4)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
   "old": "        loop.add_signal_handler(signal.SIGTERM, on_term)\n    except (NotImplementedError, RuntimeError, ValueError):\n        pass\n    try:\n        return await asyncio.to_thread(agent.run)",
   "new": "        pass\n    except (NotImplementedError, RuntimeError, ValueError):\n        pass\n    try:\n        return await asyncio.to_thread(agent.run)",
   "note": "main: a SIGTERM during the hold is ignored (sec2 N5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            while view:  # (all of it: a short write goes on from where it stopped)\n                view = view[os.write(fd, view):]",
+  "new": "            os.write(fd, view)",
+  "note": "hoststop: a short write publishes a prefix (Codex 10)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "        _unlink(tmp)  # (a failed write or rename leaves no temporary copy behind)",
+  "new": "        pass",
+  "note": "hoststop: a failed write or rename leaves its temporary file (Codex 10)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            _unlink(credential_path)  # (no save: a handoff left from before must not be there at the SIGTERM)",
+  "new": "            pass",
+  "note": "hoststop: a stale credential is there at a no-save SIGTERM (Codex 9)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "get(timeout=min(LINE_WAIT_S, max(0.0, sc.ceiling - clock())))",
+  "new": "get(timeout=LINE_WAIT_S)",
+  "note": "hoststop: the line wait passes the ceiling (Codex 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            if not sc.may_continue(clock()):\n                break\n",
+  "new": "",
+  "note": "hoststop: a result read after the ceiling is taken (Codex 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "prov._exited(proc.pid, max(0.0, min(grace, sc.ceiling - clock())))",
+  "new": "prov._exited(proc.pid, grace)",
+  "note": "hoststop: the exit wait gets a fresh grace past the ceiling (Codex 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "\"over_quota\": \"quota\"",
+  "new": "\"over_quota\": \"over_quota\"",
+  "note": "hoststop: the host's word, not control's (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "\"storage\": \"credentials\"",
+  "new": "\"storage\": \"storage\"",
+  "note": "hoststop: the host's word, not control's (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if status == \"restoring\" and restore is not None:",
+  "new": "            if status == \"restoring\":",
+  "note": "host: a malformed restoring line keeps the start alive (Codex 7)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "wall() >= expires[0] - RESTORE_REFRESH_S:",
+  "new": "wall() >= expires[0]:",
+  "note": "host: the restore credential written again only once it has ended (Codex 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "hoststop.restore_save(line)[0] == \"awaiting_key\" and",
+  "new": "hoststop.restore_save(line)[0] == \"restoring\" and",
+  "note": "host: the refresh while restoring, not while the key is awaited (Codex 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    except HostError:\n                        pass  # (control refused",
+  "new": "                    except ValueError:\n                        pass  # (control refused",
+  "note": "host: a refused refresh fails the start (Codex 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        return getattr(c, \"expires_at\", None)",
+  "new": "        return None",
+  "note": "host: the restore writer doesn't say the credential's end (Codex 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "ENGINE_SNAPSHOT.fullmatch(snap)",
+  "new": "ENGINE_SNAPSHOT.match(snap)",
+  "note": "host: a snapshot id with more after it is reported (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if may_save and not result.get(\"attempted\"):\n        return failed(NO_CREDENTIAL)\n",
+  "new": "",
+  "note": "host: no final credential isn't said as credentials (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        return failed(SAVE_CUT)",
+  "new": "        return failed(NOT_SAVED)",
+  "note": "host: a cut save isn't deadline (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        except Exception:\n            result = {\"state\": \"failed\", \"word\": \"error\"}",
+  "new": "        except Exception:\n            raise",
+  "note": "host: a stop that raises loses the attempted save (Codex 11)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        report(save[\"state\"], None, save[\"error\"], save[\"snapshotId\"], save[\"lastSavedAt\"])",
+  "new": "        report(save[\"state\"], None, save[\"error\"])",
+  "note": "host: the heartbeat never names the snapshot (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "\"lastSavedAt\": iso_ms(at_ms)",
+  "new": "\"lastSavedAt\": None",
+  "note": "host: a save with no time (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        result[\"save\"] = save\n",
+  "new": "",
+  "note": "host: the stop's result carries no answer for the commands (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if not self._stopped:\n",
+  "new": "            if True:\n",
+  "note": "lifecycle: a second stop runs again (Codex 8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        with self._stop_lock:  # (",
+  "new": "        if True:  # (",
+  "note": "lifecycle: two stops at once (Codex 8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if wake.wait(s):\n            wake.clear()",
+  "new": "        wake.wait(s)",
+  "note": "main: the wake is never consumed (Codex 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if self.saving:\n            self.pending.append(command[\"id\"])\n            return None\n",
+  "new": "",
+  "note": "main: a stop during the final save ends its heartbeats (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        word = RESTORE_WORD if",
+  "new": "        word = NOT_SAVED if",
+  "note": "main: a save asked during the restore isn't restoring (Codex 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        for command_id in pending:\n            self.answer(command_id, save)",
+  "new": "        pass",
+  "note": "main: the commands waiting for the final save are never answered (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            self.done_commands.discard(command_id)",
+  "new": "            pass",
+  "note": "main: an answer control didn't take is never sent again"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if req[\"save\"] == self.sent_save:\n            return",
+  "new": "        return",
+  "note": "main: the flush never sends (Codex 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                self.sent_save = req[\"save\"]\n                backoff = 1",
+  "new": "                backoff = 1",
+  "note": "main: what control took isn't kept: the flush sends it again"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    beats = asyncio.ensure_future(asyncio.to_thread(agent.run))\n    try:\n        return await stop_member",
+  "new": "    beats = asyncio.ensure_future(asyncio.sleep(0))\n    try:\n        return await stop_member",
+  "note": "main: no heartbeats during the final save (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    agent.stop_requested = False\n    agent.saving = True\n",
+  "new": "    agent.stop_requested = False\n",
+  "note": "main: the final save's heartbeats end at a stop command (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    return save if save is not None else failed_save(NOT_SAVED)",
+  "new": "    return failed_save(NOT_SAVED)",
+  "note": "main: the commands never get the final save's result (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                await asyncio.to_thread(agent.flush)\n",
+  "new": "",
+  "note": "main: no last heartbeat before the end (Codex 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                agent.finish(command_save(result))\n",
+  "new": "",
+  "note": "main: the stop commands are never answered (Codex 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
+  "old": "TTL_MAX_S = {\"restore\": 60 * 60,",
+  "new": "TTL_MAX_S = {\"restore\": 15 * 60,",
+  "note": "s3: a restore credential of an hour is refused (the 1 h restore ruling)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if state == \"nothing\" and may_save and previous is not None:\n",
+  "new": "    if False:\n",
+  "note": "host: nothing new to save is failed, holding a first save's pod (gpu1 on #253)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if state == \"nothing\" and may_save and previous is not None:\n",
+  "new": "    if state == \"nothing\" and previous is not None:\n",
+  "note": "host: nothing to save is done though no save was claimed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if snap is not None and restored is not None:\n                    restored[\"snapshot\"] = snap\n",
+  "new": "                pass\n",
+  "note": "host: the restored snapshot isn't kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return snap if isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap) else None",
+  "new": "    return snap if isinstance(snap, str) else None",
+  "note": "host: any restored snapshot name is kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        save = final_save(result, may_save, now_ms(), (restored or {}).get(\"snapshot\"))",
+  "new": "        save = final_save(result, may_save, now_ms())",
+  "note": "host: the stopper never has the restored snapshot"
  }
 ]
