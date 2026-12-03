@@ -468,7 +468,8 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
 /**
  * A launch marked to end before any create was sent (no provider at the create): terminated at once, its start
  * failed and its liability released, only while it still has no pod id and no cleanup ids. Best effort: a launch
- * this doesn't end stays due for the watchdog.
+ * this doesn't end stays due for the watchdog. Only safe where no create was sent: it closes the accrual without
+ * asking any provider, so keep launchContainer's no-provider path its one caller (SEC's N1 on #207).
  */
 async function endUncreated(env: ContainerEnv, machineId: string, incarnation: number): Promise<void> {
   const at = env.clock();
