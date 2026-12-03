@@ -306,7 +306,9 @@ const runLetters = (s: string) => {
   assert.ok(endAt >= 0, "no END mark");
   const m = new RegExp(`${BEGIN_MARK}\\r?\\n`).exec(s.slice(0, endAt));
   assert.ok(m, "no BEGIN mark before the END mark");
-  return letters(s.slice(m.index + m[0].length, endAt));
+  // (only lines that are all C count: the payload is one such line, and anything else the shell writes between the
+  // marks, such as a trace of the commands (set -x), holds its command text too; Codex on #230, round 3)
+  return s.slice(m.index + m[0].length, endAt).split(/\r?\n/).filter((l) => /^C+\r?$/.test(l)).reduce((t, l) => t + l.replace("\r", "").length, 0);
 };
 
 test("runLetters and ended see only the run's own marks (Codex on #230: startup BEGIN, END and ENDPOINT lines)", () => {
@@ -319,6 +321,9 @@ test("runLetters and ended see only the run's own marks (Codex on #230: startup 
   assert.throws(() => runLetters(startup), /no END mark/);
   assert.throws(() => runLetters(`${END_MARK}\r\n` + run.slice(run.indexOf("C"))), /no BEGIN mark/);
   assert.equal(runCommand(5).includes(BEGIN_MARK) || runCommand(5).includes(END_MARK), false); // (its echo holds neither)
+  const traced = `${BEGIN_MARK}\r\nTRACE C head -c 5 /dev/zero\r\nTRACE C tr '\\0' '\\103'\r\n` + "C".repeat(5) +
+    `\r\nTRACE C printf 'E%sD-%s' N ${TAG}\r\n${END_MARK}\r\n`;
+  assert.equal(runLetters(traced), 5); // (a shell trace between the marks adds no letters: Codex round 3)
 });
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
