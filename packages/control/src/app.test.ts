@@ -419,6 +419,38 @@ test("sessions: /v1/me needs one; it expires, and sign-out revokes it", async ()
   assert.equal(code(await call(w, "GET", "/v1/me", { cookie: c2 })), "unauthenticated");
 });
 
+test("sign-out also answers the WorkOS logout URL for the session's own sid (and only when it has one)", async () => {
+  const w = await world();
+  w.deps.config = {
+    ...w.deps.config,
+    auth: {
+      workos: { env: "test", clientId: "client_01TEST", issuer: "https://api.workos.com/user_management/client_01TEST", jwksUrl: "https://api.workos.com/sso/jwks/client_01TEST", apiKey: "sk_test" },
+      stateKey: "x".repeat(32),
+      refreshKeys: "unused",
+    },
+  };
+  await invite(w, "a@example.com");
+  // a session with a WorkOS sid: revoked, and the logout URL names that sid and this origin
+  const cookie = await signIn(w, "a@example.com");
+  await w.db.run(`UPDATE sessions SET workos_sid = 'session_01ABC' WHERE revoked_ms IS NULL`, []);
+  const out = await call(w, "POST", "/v1/auth/sign-out", { cookie });
+  assert.equal(out.res.status, 200);
+  const url = new URL((out.json as { logoutUrl: string }).logoutUrl);
+  assert.equal(url.origin + url.pathname, "https://api.workos.com/user_management/sessions/logout");
+  assert.equal(url.searchParams.get("session_id"), "session_01ABC");
+  assert.equal(url.searchParams.get("return_to"), `${ORIGIN}/`);
+  assert.equal(code(await call(w, "GET", "/v1/me", { cookie })), "unauthenticated", "our session ended first");
+  // a session without one: signed out locally only
+  const c2 = await signIn(w, "a@example.com");
+  const out2 = await call(w, "POST", "/v1/auth/sign-out", { cookie: c2 });
+  assert.deepEqual(out2.json, { ok: true });
+  // no sign-in configured: no URL either
+  w.deps.config = { ...w.deps.config, auth: null };
+  const c3 = await signIn(w, "a@example.com");
+  await w.db.run(`UPDATE sessions SET workos_sid = 'session_01DEF' WHERE revoked_ms IS NULL`, []);
+  assert.deepEqual((await call(w, "POST", "/v1/auth/sign-out", { cookie: c3 })).json, { ok: true });
+});
+
 test("/v1/me lists org roles and active project memberships only", async () => {
   const w = await world();
   await invite(w, "a@example.com", "assistant");

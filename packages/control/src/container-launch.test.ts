@@ -13,8 +13,10 @@ import {
   CONTAINER_WATCHDOG_SELECT,
   HeldPodsUnknown,
   abandonContainer,
+  containerRow,
   launchContainer,
   observeContainer,
+  resolveProvider,
   recordContainerId,
   recordContainerIntent,
   recordFirstRunning,
@@ -25,7 +27,9 @@ import {
   type ContainerProvider,
 } from "./container.ts";
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
-import { T0, addMember, world, type World } from "./testing/world.ts";
+import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
+import { admitStart } from "./start.ts";
+import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -244,9 +248,132 @@ test("intent: the launch's account is pinned: ours is the platform's; an organiz
   assert.equal(await launchContainer(env(), req(m)), "created");
   const acct = async (x: string) => (await w.db.all<{ credential_kind: string; account_kind: string; account_org_id: string | null }>(`SELECT credential_kind, account_kind, account_org_id FROM launches WHERE machine_id = ?`, [x])).map((r) => [r.credential_kind, r.account_kind, r.account_org_id]);
   assert.deepEqual(await acct(m), [["ours", "platform", null]]);
+  // (an organization's key without the key admitted: no intent, nothing written (0042); a resold organization holds none)
   const m2 = await machine();
-  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "created");
-  assert.deepEqual(await acct(m2), [["org", "org", w.orgId]]);
+  const before = rp.specs.length;
+  // (an organization's launch never runs on our account; with no key admitted, 0042 refuses its intent: nothing
+  // written, no create anywhere)
+  assert.equal(await launchContainer(env(), req(m2, { credentialKind: "org" })), "not-started");
+  assert.deepEqual(await acct(m2), []);
+  assert.equal(rp.specs.length, before, "our provider never created an org launch's pod");
+});
+
+/** A byok organization of its own (project, member, a sealed RunPod key with `status`), its fake RunPod, and an env over both. */
+async function byokFixture(status = "ok", version = 1) {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+  const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
+  const [userId, credId, orgId, projectId] = [newId("user"), newId("credential"), newId("org"), newId("project")];
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: "test", orgId, provider: "runpod", credentialId: credId, version }, KEY);
+  // (only a byok organization holds a key)
+  await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'B', 'byok', 0, ?)`, orgId, T0),
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, margin_bps_override, budget, created_ms) VALUES (?, ?, 'P', ?, ?, NULL, 0, ?)`, projectId, orgId, T0, T0 + 86_400_000, T0),
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, userId, `${userId}@example.com`, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms) VALUES (?, ?, 'runpod', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      credId, orgId, version, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), status, T0, userId, T0,
+    ),
+  ]);
+  const member = await addMember(w, `${newId("member")}@example.com`, "member", { projectId });
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [member]))[0]!.id;
+  const machine = async () => {
+    const id = newId("machine");
+    await w.db.batch([
+      stmt(
+        `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+         VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'A40', 1, 'EU-SE-1', 'starting', 1, ?)`,
+        id, projectId, alloc, member, T0,
+      ),
+    ]);
+    return id;
+  };
+  const org = new FakeRunPod();
+  const opened: string[] = [];
+  // (ours counts every call: an org launch must never reach it)
+  const oursCalls: string[] = [];
+  const ours = new Proxy(rp, { get: (t, name, r) => { const v = Reflect.get(t, name, r); return typeof v === "function" ? (...a: unknown[]) => { oursCalls.push(String(name)); return v.apply(t, a); } : v; } });
+  const orgEnv = (): ContainerEnv => ({ ...env(ours), orgProvider: (k) => { opened.push(k); return org; }, credentialSecrets: secrets });
+  // (as admitted: the organization's key, pinned on the launch (0042), at margin 0)
+  const orgReq = (m: string) => req(m, { credentialKind: "org", credential: { id: credId, version }, rate: { providerCostPerHour: RATE.providerCostPerHour, marginBps: 0 } });
+  return { KEY, credId, org, opened, oursCalls, orgEnv, orgReq, machine, projectId };
+}
+
+test("intent: an organization's launch creates on its own key only while that key is usable (sec2 B1); ours is never called", async () => {
+  const f = await byokFixture("rejected");
+  // the key paused before the intent: 0042 refuses the launch row, so nothing is written and nothing created
+  const m0 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m0)), "not-started");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 0]);
+  // the key paused between the intent and the create: no create anywhere, the launch abandoned
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, f.credId)]);
+  const m = await f.machine();
+  const paused = { ...f.orgEnv(), db: { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    const out = await w.db.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO launches"))) await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'rejected' WHERE id = ?`, f.credId)]);
+    return out;
+  } } } as ContainerEnv;
+  assert.equal(await launchContainer(paused, f.orgReq(m)), "abandoned");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 0]);
+  // usable again: the pod is created on the organization's key (at margin 0, as byok runs), never on ours
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok' WHERE id = ?`, f.credId)]);
+  const m2 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "created");
+  assert.deepEqual([rp.specs.length, f.org.specs.length], [0, 1]);
+  assert.ok(f.opened.length > 0 && f.opened.every((k) => k === f.KEY), "only the organization's key reached its adapter");
+  assert.deepEqual(f.oursCalls, []);
+});
+
+test("intent: the organization's key removed between the intent and the create: abandoned with no create, ended at once so its start fails (Codex on #207)", async () => {
+  const f = await byokFixture();
+  const m = await f.machine();
+  const removed = { ...f.orgEnv(), db: { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    const out = await w.db.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO launches"))) await w.db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, f.credId)]);
+    return out;
+  } } } as ContainerEnv;
+  assert.equal(await launchContainer(removed, f.orgReq(m)), "abandoned");
+  assert.deepEqual([rp.specs.length, f.org.specs.length, f.oursCalls.length], [0, 0, 0]);
+  const ended = (await w.db.all<{ o: string; s: string }>(`SELECT l.outcome AS o, m.state AS s FROM launches l JOIN machines m ON m.id = l.machine_id WHERE l.machine_id = ?`, [m]))[0]!;
+  assert.equal(ended.o, "terminated", "ended at once, not left due for a provider that never comes");
+  assert.notEqual(ended.s, "starting", "its start failed, its capacity released");
+});
+
+test("BYO: every call about an org launch (observe, terminate, abandon, the recovery by name) goes to its own key, never ours (tests4)", async () => {
+  const f = await byokFixture();
+  // observe
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  assert.equal(await observeContainer(f.orgEnv(), m, 1), "pending");
+  // terminate
+  const row = (await containerRow(w.db, m, 1))!;
+  assert.equal(await terminateContainerAttempt(f.orgEnv(), row, "abort"), true);
+  assert.deepEqual(f.org.terminated, [row.provider_machine_id], "terminated on the org's account");
+  // abandon a creating launch, with the id it holds: ended on the org's account
+  const m2 = await f.machine();
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m2)), "unknown");
+  const lost2 = [...f.org.pods.keys()].pop()!;
+  await abandonContainer(f.orgEnv(), m2, 1, "create-failed", [lost2]);
+  assert.ok(f.org.terminated.includes(lost2), "abandoned on the org's account");
+  // abandon's last chance (no write lands, so nothing durable): the held pod is still ended on the org's account
+  const m4 = await f.machine();
+  f.org.mode = "lost";
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m4)), "unknown");
+  const lost4 = [...f.org.pods.keys()].pop()!;
+  const noWrites = { ...f.orgEnv(), db: { ...w.db, batch: async () => { throw new Error("d1 down"); } } } as ContainerEnv;
+  await abandonContainer(noWrites, m4, 1, "create-failed", [lost4]).catch(() => {});
+  assert.ok(f.org.terminated.includes(lost4), "the last chance ends it on the org's account");
+  // a lost create: the recovery by name lists the org's account
+  const m3 = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m3)), "unknown");
+  f.org.mode = "ok";
+  w.clock.t = T0 + CREATE_DEADLINE_MS + 1;
+  await runContainerWatchdog(f.orgEnv());
+  assert.ok(f.org.terminated.length >= 2, "the watchdog ended the lost pod by name on the org's account");
+  assert.deepEqual(f.oursCalls, [], "our provider was never called");
 });
 
 test("intent: all or nothing, and no create without it", async () => {
@@ -1189,4 +1316,60 @@ test("Codex HOLD 2 (r9, r10): cleanup writes that fail twice are tried again: th
   rp.terminateFaults = [];
   await runContainerWatchdog(env());
   assert.ok(!rp.pods.has(known), "the renamed pod is ended by its kept id");
+});
+
+test("byok: a launch on the organization's key, as admitted (version 2), is created on that key and its intent pins exactly it", async () => {
+  const f = await byokFixture("ok", 2);
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  const l = (await w.db.all<Record<string, unknown>>(`SELECT credential_kind, account_kind, credential_id, credential_version FROM launches WHERE machine_id = ?`, [m]))[0];
+  assert.deepEqual({ ...l }, { credential_kind: "org", account_kind: "org", credential_id: f.credId, credential_version: 2 });
+  assert.deepEqual([f.org.specs.length, rp.specs.length, f.oursCalls.length], [1, 0, 0], "one create, on the organization's key");
+});
+
+test("the pin: the key on file at another version (a fault) is unavailable with an alert, never opened; a removed key is gone (sec2 on #207)", async () => {
+  const f = await byokFixture();
+  const m = await f.machine();
+  assert.equal(await launchContainer(f.orgEnv(), f.orgReq(m)), "created");
+  const alerts: string[] = [];
+  const e = (): ContainerEnv => ({ ...f.orgEnv(), alert: (line) => alerts.push(line) });
+  f.opened.length = 0;
+  const calls = () => [f.org.specs.length, f.org.terminated.length, f.opened.length, f.oursCalls.length];
+  const before = calls();
+  // (the row moved to version 2 under the launch, as no route allows while it lives)
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2 WHERE id = ?`, f.credId)]);
+  assert.deepEqual(await resolveProvider(e(), m, 1), { missing: "unavailable" });
+  assert.equal(await observeContainer(e(), m, 1), "unavailable", "never read as ended");
+  assert.deepEqual(calls(), before, "no key opened, no provider call");
+  assert.ok(alerts.length >= 1 && alerts.every((a) => a.includes(m) && a.includes("another version")), JSON.stringify(alerts));
+  // (removed: break-glass, gone)
+  await w.db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, f.credId)]);
+  assert.deepEqual(await resolveProvider(e(), m, 1), { missing: "gone" });
+});
+
+test("byok, end to end (sec2 H1 on #207): a start admitted on the organization's key creates its pod on that key, pinned; ours is never called", async () => {
+  const f = await byokFixture();
+  const email = `${newId("member")}@example.com`;
+  // (the project funded from the organization's credit, as the credit writers do: a byok org's budget is its own)
+  const orgId = (await w.db.all<{ o: string }>(`SELECT org_id AS o FROM projects WHERE id = ?`, [f.projectId]))[0]!.o;
+  await w.db.batch([
+    stmt(`UPDATE orgs SET total_credit = total_credit + ? WHERE id = ?`, 200_000_000, orgId),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'TEST', ?)`, newId("creditEvent"), orgId, 200_000_000, T0),
+    stmt(`UPDATE projects SET budget = budget + ? WHERE id = ?`, 200_000_000, f.projectId),
+    stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), orgId, 200_000_000, f.projectId, T0),
+  ]);
+  await addMember(w, email, "member", { projectId: f.projectId, allocation: 100_000_000 });
+  await signIn(w, email);
+  const userId = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [email]))[0]!.id;
+  const a = await admitStart(w.db, w.clock.t, {
+    userId, projectId: f.projectId, payer: "member", gpuType: "A40", gpuCount: 1,
+    listed: { offer: { provider: "runpod", gpuType: "A40", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: RATE.providerCostPerHour, stock: "high", observedAt: new Date(w.clock.t).toISOString() }, listedAtMs: w.clock.t },
+  });
+  if (!a.ok || a.credentialKind !== "org") return assert.fail(JSON.stringify(a));
+  assert.deepEqual([a.credential, a.rate.marginBps], [{ id: f.credId, version: 1 }, 0]);
+  const r = await launchContainer(f.orgEnv(), { ...req(a.machineId), credentialKind: a.credentialKind, credential: a.credential, rate: a.rate });
+  assert.equal(r, "created");
+  assert.deepEqual([f.org.specs.length, rp.specs.length, f.oursCalls.length], [1, 0, 0], "created on the organization's key; ours never called");
+  assert.ok(f.opened.length > 0 && f.opened.every((k) => k === f.KEY));
+  assert.deepEqual((await w.db.all<{ i: string; v: number }>(`SELECT credential_id AS i, credential_version AS v FROM launches WHERE machine_id = ?`, [a.machineId])).map((x) => [x.i, x.v]), [[f.credId, 1]]);
 });

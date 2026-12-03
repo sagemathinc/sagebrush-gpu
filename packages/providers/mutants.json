@@ -131,11 +131,6 @@
  },
  {
   "file": "src/drift.ts",
-  "old": "check(\"exposedPorts\", [], observed.exposedPorts);",
-  "new": ""
- },
- {
-  "file": "src/drift.ts",
   "old": "check(\"command\", expected.command, observed.command);",
   "new": ""
  },
@@ -268,11 +263,6 @@
   "file": "src/runpod/adapter.ts",
   "old": "cloud: \"SECURE\", count: String(query.gpuCount)",
   "new": "cloud: \"SECURE\", count: \"1\""
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      ports: [],\n      startSsh: false,",
-  "new": "      startSsh: false,"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -2593,41 +2583,6 @@
   "old": "  sha256: \"8de3c4382a7d04c88cd5eb4217c6d89a9da03faa395e7c03df46dd7d7e434324\",",
   "new": "  sha256: \"a9269fd34b5d72f116e1ddfe67e4be034ec64f689e1c00f607b5606b12f7e686\",",
   "note": "pin bytes: the old release"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;\n      out.push(`ssh:${k}`);",
-  "new": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
-  "new": "      if (ssh[k] === null) continue;",
-  "note": "proxy accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "ssh[\"direct\"] === null && Array.isArray(ports)",
-  "new": "Array.isArray(ports)",
-  "note": "proxy needs direct null"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "Array.isArray(ports) && ports.length === 0 &&",
-  "new": "Array.isArray(ports) &&",
-  "note": "proxy needs no ports"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "Array.isArray(ports) && ports.length === 0 && (pod[\"startSsh\"] === undefined || pod[\"startSsh\"] === false)",
-  "new": "Array.isArray(ports) && ports.length === 0",
-  "note": "proxy needs ssh not started"
- },
- {
-  "file": "src/runpod/adapter.ts",
-  "old": "(pod[\"startSsh\"] === undefined || pod[\"startSsh\"] === false)",
-  "new": "(pod[\"startSsh\"] !== true)",
-  "note": "startSsh strict"
  },
  {
   "file": "src/runpod/adapter.ts",
@@ -5161,12 +5116,6 @@
   "note": "205 forgotten"
  },
  {
-  "file": "src/runpod/adapter.ts",
-  "old": "      if (ssh[k] === null || (k === \"proxy\" && proxyOk)) continue;",
-  "new": "      if (ssh[k] === null || k === \"proxy\") continue;",
-  "note": "a proxy route accepted beside a direct route, ports or startSsh (replaces an equivalent mutant: proxyOk implies direct is null)"
- },
- {
   "file": "src/errors.ts",
   "old": "[...new Set([providerMachineId, ...alsoLeft])]",
   "new": "[providerMachineId]",
@@ -5769,6 +5718,192 @@
   "old": "      diskGb: provider === \"runpod\" ? runpodDisk(pod.spec.diskGb) : pod.spec.diskGb,",
   "new": "      diskGb: pod.spec.diskGb,",
   "note": "RunPod reports a disk it can't read as given"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      ports: [...RUNPOD_CONTAINER_PORTS],",
+  "new": "      ports: [],",
+  "note": "the launch exposes no port"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    exposedPorts: RUNPOD_CONTAINER_PORTS,\n",
+  "new": "",
+  "note": "RunPod pods expected to expose nothing"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "(k === \"direct\" && proxyOk && sshEndpointOf(ssh[k]) !== null)",
+  "new": "(k === \"direct\")",
+  "note": "any direct SSH route accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    const proxyOk = pod[\"startSsh\"] === undefined || pod[\"startSsh\"] === false;",
+  "new": "    const proxyOk = true;",
+  "note": "RunPod-started SSH accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "(port as number) < 1 || (port as number) > 65535) return null;",
+  "new": "(port as number) < 1) return null;",
+  "note": "an SSH port past 65535 accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (!proxyOk) out.push(\"startSsh\");\n",
+  "new": "",
+  "note": "RunPod's SSH on with no route reported accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "typeof host !== \"string\" || !sshHostOk(host) ||",
+  "new": "typeof host !== \"string\" ||",
+  "note": "any SSH host string accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (!/^[0-9A-Fa-f:.]+$/.test(host) || !/[0-9A-Fa-f]/.test(host)) return false;\n",
+  "new": "    if (!/^[0-9A-Fa-f:.]+$/.test(host)) return false;\n",
+  "note": "a colon-only SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return new URL(`http://[${host}]/`).hostname !== \"\";",
+  "new": "      return true;",
+  "note": "any hex-and-colon SSH host accepted as IPv6"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
+  "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
+  "note": "an SSH host label with a leading hyphen or empty accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (host.length < 1 || host.length > 253) return false;",
+  "new": "  if (host.length < 1) return false;",
+  "note": "an SSH host past 253 bytes accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    sshEndpoint: isObject(pod[\"ssh\"]) ? sshEndpointOf(pod[\"ssh\"][\"direct\"]) : null,",
+  "new": "    sshEndpoint: null,",
+  "note": "the published sshd never reported"
+ },
+ {
+  "file": "src/drift.ts",
+  "old": "check(\"exposedPorts\", [...expected.exposedPorts].sort(), [...observed.exposedPorts].sort());",
+  "new": "check(\"exposedPorts\", [...expected.exposedPorts], [...observed.exposedPorts]);",
+  "note": "port order matters"
+ },
+ {
+  "file": "src/drift.ts",
+  "old": "    exposedPorts: [...(info.exposedPorts ?? [])],",
+  "new": "    exposedPorts: [],",
+  "note": "an adapter's ports ignored"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "      exposedPorts: provider === \"runpod\" ? [...RUNPOD_CONTAINER_PORTS] : [],",
+  "new": "      exposedPorts: [],",
+  "note": "mock RunPod pods expose nothing"
+ },
+ {
+  "file": "src/mock.ts",
+  "old": "provider === \"runpod\" && state === \"running\" ? {",
+  "new": "provider === \"runpod\" ? {",
+  "note": "the mock publishes sshd before running"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },",
+  "new": "      gpu: { id: gpuId, count: spec.gpuCount },",
+  "note": "the CUDA floor not asked for at create"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const RUNPOD_MIN_CUDA = \"12.2\";",
+  "new": "export const RUNPOD_MIN_CUDA = \"12.0\";",
+  "note": "a CUDA floor below the image's driver"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push(\"cudaVersion:below\");\n",
+  "new": "",
+  "note": "a host below the CUDA floor accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "(have[0] === floor[0] && have[1] < floor[1])",
+  "new": "(have[0] === floor[0] && have[1] <= floor[1])",
+  "note": "the CUDA floor itself refused"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (have === null) out.push(`cudaVersion:${UNREADABLE}`);\n",
+  "new": "    if (have === null) {}\n",
+  "note": "an unreadable host CUDA version accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  const m = /^([0-9]{1,3})\\.([0-9]{1,3})$/.exec(v);",
+  "new": "  const m = /([0-9]{1,3})\\.([0-9]{1,3})/.exec(v);",
+  "note": "a CUDA version unanchored"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (cuda !== undefined && cuda !== null) {",
+  "new": "  if (cuda !== undefined) {",
+  "note": "a not-yet-placed (null) CUDA version drifts"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    const refused = (e: unknown) => e instanceof ProviderError && (e.kind === \"auth\" || e.kind === \"forbidden\");",
+  "new": "    const refused = (e: unknown) => e instanceof ProviderError && e.kind === \"auth\";",
+  "note": "key check: a 403 (read-only key) not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (!isObject(json) || !Array.isArray(json[\"pods\"])) return \"error\";\n",
+  "new": "",
+  "note": "key check: a malformed list accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return \"error\"; // (a pod with that id can't exist",
+  "new": "      return \"ok\"; // (a pod with that id can't exist",
+  "note": "key check: the impossible id deleted is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      if (e instanceof ProviderError && e.kind === \"not_found\") return \"ok\";",
+  "new": "      if (e instanceof ProviderError) return \"ok\";",
+  "note": "key check: any delete error is ok"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      return refused(e) ? \"rejected\" : \"error\";\n    }\n  }",
+  "new": "      return \"error\";\n    }\n  }",
+  "note": "key check: a refused delete is error, not rejected"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "      await this.#call(\"DELETE\", `/v2/pods/${KEY_CHECK_POD_ID}`);\n",
+  "new": "",
+  "note": "key check: no write probe"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const KEY_CHECK_POD_ID = \"sbgpu-keycheck-0\";",
+  "new": "export const KEY_CHECK_POD_ID = \"sbgpukeycheck0\";",
+  "note": "key check: an id RunPod could issue"
  },
  {
   "file": "src/placement.ts",

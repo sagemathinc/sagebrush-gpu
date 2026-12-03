@@ -3,6 +3,7 @@ bounded responses, explicit timeouts.  The transport is injectable so tests run 
 
 import http.client
 import json
+import re
 import socket
 import threading
 import time
@@ -11,6 +12,11 @@ import urllib.request
 
 RESPONSE_MAX = 1024 * 1024  # bytes of any control-plane answer
 TIMEOUT_S = 20
+
+
+PROVISION_HANDOFFS = 3  # (@sbgpu/api AGENT_PROVISION_HANDOFFS)
+PROVISION_TOKEN_MAX_BYTES = 4096  # (@sbgpu/api PROVISION_TOKEN_MAX_BYTES)
+REMOTE_ID_RE = re.compile(r"\Ar[A-Za-z0-9_-]{1,127}\Z")  # (@sbgpu/api REMOTE_ID_PATTERN)
 
 
 class ControlError(Exception):
@@ -260,6 +266,31 @@ class Control:
         if not isinstance(commands, list):
             raise ControlError(None, "heartbeat commands isn't a list")
         return [c for c in commands if isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("op"), str)]
+
+    def provision(self, incarnation, handoff, report):
+        """POST /v1/agent/provision (@sbgpu/api AgentProvisionRequest): `handoff` the latest held (1..3) or None,
+        `report` None to ask for a token, else {"outcome": ...}.  The answer must be exactly one of
+        AgentProvisionResponse's alternatives (parseProvisionResponse): {"kind": "token", "token", "handoff"} or
+        {"kind": "enrolled", "remoteId"}; anything else is a ControlError."""
+        r = self.post("/v1/agent/provision", {"incarnation": incarnation, "handoff": handoff, "report": report})
+        # (a malformed 200 is a final answer, not a transport failure: status 200, which retryable() doesn't retry)
+        kind = r.get("kind")
+        if kind == "enrolled":
+            rid = r.get("remoteId")
+            if sorted(r) != ["kind", "remoteId"] or not isinstance(rid, str) or not REMOTE_ID_RE.match(rid):
+                raise ControlError(200, "provision: malformed answer")
+            return r
+        token, n = r.get("token"), r.get("handoff")
+        if type(n) is float and n.is_integer():
+            n = int(n)  # (JSON's 1.0 and 1e0 are the number 1, as the contract's parser reads them)
+        try:
+            size = len(token.encode("utf-8")) if isinstance(token, str) else None
+        except UnicodeEncodeError:
+            size = None  # (a lone surrogate: no daemon could be handed it)
+        if (kind != "token" or sorted(r) != ["handoff", "kind", "token"] or type(n) is not int
+                or not 1 <= n <= PROVISION_HANDOFFS or not size or size > PROVISION_TOKEN_MAX_BYTES):
+            raise ControlError(200, "provision: malformed answer")
+        return {"kind": "token", "token": token, "handoff": n}
 
     def save_status(self, request):
         return self.post("/v1/agent/save-status", request)

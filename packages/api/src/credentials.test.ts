@@ -89,6 +89,7 @@ test("the refusals: fixed words with their codes, and reauthenticate is a 403", 
       mfaRequired: "forbidden",
       mfaInvalid: "badRequest",
       badExpected: "badRequest",
+      machinesRunning: "conflict",
     },
   );
   const messages = Object.values(CREDENTIAL_REFUSALS).map((r) => r.message);

@@ -202,6 +202,9 @@ test("enroll: one batch (token used, launch enrolled and final, machine running,
       maxSessionEndsAt: new Date(T0 + 30_000 + 8 * 60 * 60_000).toISOString(),
       setupScript: null,
       workspace: { restore: true },
+      hostMachineId: null,
+      fleet: null,
+      sshPublicKeys: [],
     },
   );
   assert.deepEqual([w.alerts, vm.terminated], [[], []]);
@@ -551,4 +554,21 @@ test("refused: the token expiring, or its launch ending, during an unavailable p
     const r = await enroll(body(l));
     assert.deepEqual([r.status, r.retryAfter], [403, null], change);
   }
+});
+
+test("the answer's settings (the member's fleet and keys) are read before the commit: a failed read leaves the token unused, and a retry enrolls", async () => {
+  const l = await issued();
+  const before = await state(l.machineId);
+  const real = w.deps.db;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (sql.includes("FROM user_fleets") || sql.includes("JOIN members b ON b.id = m.member_id")) throw new Error("injected");
+    return real.all<T>(sql, p);
+  } };
+  try {
+    assert.equal((await enroll(body(l))).status, 500);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.deepEqual(await state(l.machineId), before, "nothing changed");
+  assert.equal((await enroll(body(l))).status, 200, "then it enrolls");
 });

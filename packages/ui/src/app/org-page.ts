@@ -34,6 +34,7 @@ function MoveCell({ store, org, project }: { store: Store; org: Organization; pr
     <button disabled=${!add.ok || busy} onClick=${() => go(add)}>Add to budget</button>
     <button class="secondary" disabled=${!back.ok || busy} onClick=${() => go(back)}>Return to the organization</button>
     <p class="muted small">${`Up to ${exactUsd(bounds.maxAdd)} can be added; up to ${exactUsd(bounds.maxReturn)} can be returned.`}</p>
+    ${bounds.maxAdd === 0 ? html`<p class="muted small">Nothing can be added: the organization has no credit left that isn't already given to a project.</p>` : null}
     ${reasons.map((r) => html`<p class="warn small">${r}</p>`)}
   </td>`;
 }

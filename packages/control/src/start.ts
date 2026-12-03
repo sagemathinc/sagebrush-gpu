@@ -1,5 +1,5 @@
 // Starting a machine: admission and the machines row (start-admission design r3, SEC and LIMITS
-// clear; new machines only, resold only). The container start path calls admitStart before its
+// clear; new machines only; BYOK row 4: a byok organization starts on its own checked key). The container start path calls admitStart before its
 // launch intent; it ends a start that never came up with abandonStart / failStartStmts, and the
 // scheduler ends one whose intent never came (failStaleStarts).
 //
@@ -9,7 +9,9 @@
 // - The offer: one control's start path listed from the provider in this same request, at most
 //   60 s old by control's clock, of exactly the requested GPU type and count. Its provider, GPU
 //   type, count, data center and cost are pinned on the row, and the launch is built from them.
-// - The account: control decides (resold: ours, account 'platform'); byok is refused for now.
+// - The account: control decides from the organization's billing mode, never the request. Resold: ours, account
+//   'platform'. Byok: the organization's own key for the offer's provider, checked 'ok' (credentialUnusable
+//   otherwise), pinned on the launch by id and version (0042); never ours.
 // - The price: the all-in full-minute price (entrySplit for 60 s, times 60) at the margin control
 //   resolves (the project's override, else the org's) must not exceed the policy's
 //   maxPricePerHour, nor the caller's quote ceiling.
@@ -109,7 +111,7 @@ export type StartRefusal =
   | "noTeam"
   | "projectNotStarted"
   | "projectEnded"
-  | "byokNotYetAvailable"
+  | "credentialUnusable"
   | "overPolicyPrice"
   | "overQuote"
   | "offerNotAllowed"
@@ -121,7 +123,7 @@ export type StartRefusal =
   | "projectCap"
   | "teamCap";
 
-const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "policy" | "priceCap" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
+const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "credentialUnusable" | "priceCap" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
   restartNotSupported: "invalidState",
   badRequest: "badRequest",
   staleOffer: "noCapacity",
@@ -130,7 +132,7 @@ const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | 
   noTeam: "notFound",
   projectNotStarted: "projectNotStarted",
   projectEnded: "projectEnded",
-  byokNotYetAvailable: "policy",
+  credentialUnusable: "credentialUnusable",
   overPolicyPrice: "priceCap",
   overQuote: "priceCap",
   offerNotAllowed: "policy",
@@ -154,9 +156,11 @@ export type StartAdmission =
       /** Build the LaunchSpec from these alone; maxProviderCostPerHour is the admitted provider cost. */
       launch: { provider: ProviderId; gpuType: string; gpuCount: number; dataCenter: string; maxProviderCostPerHour: number };
       rate: { providerCostPerHour: number; marginBps: number };
-      credentialKind: "ours";
-      accountKind: "platform";
-    }
+    } & (
+      | { credentialKind: "ours"; accountKind: "platform" }
+      /** The organization's own key the launch is made with (its intent pins it: ContainerLaunch.credential). */
+      | { credentialKind: "org"; accountKind: "org"; credential: { id: string; version: number } }
+    )
   | { ok: false; code: (typeof CODE)[StartRefusal]; why: StartRefusal };
 
 const refuse = (why: StartRefusal): StartAdmission => ({ ok: false, code: CODE[why], why });
@@ -176,6 +180,7 @@ interface Context {
   final_save_reserve_minutes: number;
   margin_bps_override: number | null;
   org_margin_bps: number;
+  org_id: string;
   billing_mode: string;
 }
 
@@ -320,7 +325,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   const ctx = (
     await db.all<Context>(
       `SELECT m.id AS member_id, m.team_id, p.starts_ms, p.ends_ms, p.policy_json, p.final_save_reserve_minutes, p.margin_bps_override,
-              o.margin_bps AS org_margin_bps, o.billing_mode
+              o.margin_bps AS org_margin_bps, o.id AS org_id, o.billing_mode
        FROM members m JOIN projects p ON p.id = m.project_id JOIN orgs o ON o.id = p.org_id
        WHERE m.project_id = ? AND m.user_id = ? AND m.status = 'active'`,
       [projectId, userId],
@@ -330,7 +335,13 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   if (nowMs < ctx.starts_ms) return refuse("projectNotStarted");
   if (nowMs >= ctx.ends_ms) return refuse("projectEnded");
   if (payer === "team" && ctx.team_id === null) return refuse("noTeam");
-  if (ctx.billing_mode !== "resold") return refuse("byokNotYetAvailable");
+  // (the account: a byok organization's own checked key for the offer's provider, else no start; never ours)
+  let key: { id: string; version: number } | null = null;
+  if (ctx.billing_mode === "byok") {
+    const k = (await db.all<{ id: string; version: number }>(`SELECT id, version FROM provider_credentials WHERE org_id = ? AND provider = ? AND status = 'ok'`, [ctx.org_id, o.provider]))[0];
+    if (!k) return refuse("credentialUnusable");
+    key = { id: k.id, version: k.version };
+  }
 
   // the price
   let policy: ProjectPolicy;
@@ -410,13 +421,16 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
          WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))
            AND EXISTS (SELECT 1 FROM members x WHERE x.id = ? AND x.project_id = ? AND x.user_id = ? AND x.status = 'active' AND x.team_id IS ?)
            AND EXISTS (SELECT 1 FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?
-             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = 'resold')
+             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?
+             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c
+               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok')))
            AND ${CAPS_HOLD}`,
         machineId, projectId, mn.allocationId, ctx.member_id, o.provider, o.gpuType, o.gpuCount, o.dataCenter, nowMs,
         mKey, tKey, o.providerCostPerHour, marginBps,
         mKey, tKey ?? mKey,
         ctx.member_id, projectId, userId, ctx.team_id,
-        projectId, ctx.starts_ms, ctx.ends_ms, ctx.policy_json, ctx.final_save_reserve_minutes, ctx.margin_bps_override, ctx.org_margin_bps,
+        projectId, ctx.starts_ms, ctx.ends_ms, ctx.policy_json, ctx.final_save_reserve_minutes, ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,
+        key?.id ?? null, key?.version ?? null, o.provider,
         ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),
       ),
       guard,
@@ -431,6 +445,8 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     // (a place taken by another start meanwhile)
     const capped = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
     if (capped !== null) return refuse(capped);
+    // (the organization's key replaced, paused or removed meanwhile: no start on it)
+    if (key && (await db.all(`SELECT 1 FROM provider_credentials WHERE id = ? AND version = ? AND status = 'ok'`, [key.id, key.version])).length === 0) return refuse("credentialUnusable");
     const still = await db.all(`SELECT 1 FROM members WHERE id = ? AND project_id = ? AND user_id = ? AND status = 'active' AND team_id IS ?`, [ctx.member_id, projectId, userId, ctx.team_id]);
     return refuse(still.length === 1 ? "busy" : "notMember");
   }
@@ -443,8 +459,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     teamAreaKey: tKey,
     launch: { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, maxProviderCostPerHour: o.providerCostPerHour },
     rate: { providerCostPerHour: o.providerCostPerHour, marginBps },
-    credentialKind: "ours",
-    accountKind: "platform",
+    ...(key ? { credentialKind: "org" as const, accountKind: "org" as const, credential: key } : { credentialKind: "ours" as const, accountKind: "platform" as const }),
   };
 }
 

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { newId } from "@sbgpu/api";
 import { BOOT_TOKEN_ENV } from "@sbgpu/machine";
-import { mockProviders, type MockProviders } from "@sbgpu/providers";
+import { RUNPOD_CONTAINER_PORTS, mockProviders, type MockProviders } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { launchContainer, observeContainer, type ContainerEnv, type ContainerLaunch } from "./container.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
@@ -31,7 +31,7 @@ function env(): ContainerEnv {
     db: w.db,
     clock: () => w.clock.t,
     provider: m.container.runpod,
-    expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: BOOT_TOKEN_ENV },
+    expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: BOOT_TOKEN_ENV, ports: RUNPOD_CONTAINER_PORTS },
     randomBytes: (n) => Uint8Array.from({ length: n }, (_, i) => (++rnd * 37 + i * 11) & 255),
     elapsedMs: () => 0,
   };

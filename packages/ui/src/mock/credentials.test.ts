@@ -268,3 +268,23 @@ test("the assurance route: a fresh sign-in, then the authenticator's code; owner
   s.b.advance(RECENT_AUTH_WINDOW_MS);
   await refused(verify(owner, "246810"), "reauthenticate");
 });
+
+test("replace: refused while a machine started on the key itself still runs (machinesRunning); a new key set after a removal isn't held by the old key's machines (Codex on #207)", async () => {
+  const s = setup();
+  const b = s.b;
+  b.offers = b.offers.filter((o) => o.provider !== "runpod"); // (so an L4 lands on hyperstack)
+  const ada = s.user(s.demo.emails.member);
+  b.addMember(s.project.id, { email: ada.email, userId: ada.id, allocation: 25_000_000 });
+  const owner = s.as(s.demo.emails.owner);
+  const ownerId = b.currentUserId;
+  const first = (await put(owner, s.org.id, "hyperstack", KEY)) as { id: string; version: number };
+  b.currentUserId = ada.id;
+  assert.equal(b.request("POST", `/v1/projects/${s.project.id}/machines`, {}, { gpuType: "L4" }).status, 200);
+  b.currentUserId = ownerId;
+  await refused(put(owner, s.org.id, "hyperstack", `${KEY}2`, { id: first.id, version: 1 }), "machinesRunning");
+  // (removed, then a new key set: the running machine is on the old key, so the new one may be replaced)
+  await del(owner, s.org.id, "hyperstack", first.id, 1);
+  const second = (await put(owner, s.org.id, "hyperstack", `${KEY}3`)) as { id: string; version: number };
+  const replaced = (await put(owner, s.org.id, "hyperstack", `${KEY}4`, { id: second.id, version: 1 })) as { id: string; version: number };
+  assert.deepEqual([replaced.id, replaced.version], [second.id, 2]);
+});
