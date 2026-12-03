@@ -919,18 +919,47 @@ test("first running with an advisory (e.g. RAM below the floor): still running, 
   rp.override = {};
 });
 
-test("overlapping reads of a pod with an advisory: the older one committing second moves first running back but says nothing more (Codex at 5d1cbbc)", async () => {
+test("overlapping reads of a pod with an advisory: the older one committing second moves first running back but says nothing more (Codex at 5d1cbbc, 16b02ff)", async () => {
   const m = await machine();
   await launchContainer(env(), req(m));
   rp.run("pod1");
   rp.override = { advisories: ["memory:below"] };
   const lines: string[] = [];
-  const e = { ...env(), alert: (l: string) => lines.push(l) };
-  // (the read taken at +2 s commits first; the one taken at +1 s commits after it)
-  w.clock.t = T0 + 2000;
-  assert.equal(await observeContainer(e, m, 1), "running");
-  w.clock.t = T0 + 1000;
-  assert.equal(await observeContainer(e, m, 1), "running");
+  // Two reads truly overlap: each has read the pod and the database before either records first running;
+  // their recording batches are held until both are waiting, then the newer (+2 s) commits first.
+  const batch = w.db.batch.bind(w.db);
+  const held: Array<{ at: number; go: () => void; done: Promise<void> }> = [];
+  let bothWaiting!: () => void;
+  const both = new Promise<void>((ok) => (bothWaiting = ok));
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((st) => /SET first_running_ms = \?/.test(st.sql))) {
+      const at = stmts.find((st) => /SET first_running_ms = \?/.test(st.sql))!.params[0] as number;
+      let finished!: () => void;
+      const done = new Promise<void>((ok) => (finished = ok));
+      await new Promise<void>((go) => {
+        held.push({ at, go, done });
+        if (held.length === 2) bothWaiting();
+      });
+      try {
+        return await batch(stmts);
+      } finally {
+        finished();
+      }
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  try {
+    const read = (at: number) => observeContainer({ ...env(), clock: () => at, alert: (l: string) => lines.push(l) }, m, 1);
+    const reads = [read(T0 + 1000), read(T0 + 2000)];
+    await both;
+    held.sort((x, y) => y.at - x.at);
+    held[0]!.go();
+    await held[0]!.done;
+    held[1]!.go();
+    assert.deepEqual(await Promise.all(reads), ["running", "running"]);
+  } finally {
+    w.db.batch = batch;
+  }
   assert.equal((await launch(m)).first_running_ms, T0 + 1000);
   assert.equal(lines.length, 1, lines.join(" | "));
   rp.override = {};

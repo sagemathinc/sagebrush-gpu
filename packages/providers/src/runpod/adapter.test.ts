@@ -1016,4 +1016,10 @@ test("the host RAM floor (ruling Dec 3): asked for at create per GPU; a pod repo
   assert.deepEqual(st(8).unexpectedSettings, []);
   const b = adapter([{ status: 201, body: { ...POD, gpu: { ...(POD["gpu"] as object), memory: 8 } } }]);
   assert.equal((await b.a.launch(spec)).providerMachineId, POD["id"]);
+  // (nor is an unreadable reading drift, at any count; a create reply carrying one is a launch too: Codex at 16b02ff)
+  for (const bad of ["50", -1, Number.NaN, {}, [50], { gb: 64 }]) {
+    for (const n of [1, 4]) assert.deepEqual(st(bad, n).unexpectedSettings, [], `${JSON.stringify(bad)} x ${n}`);
+  }
+  const c = adapter([{ status: 201, body: { ...POD, gpu: { ...(POD["gpu"] as object), memory: { gb: 64 } } } }]);
+  assert.equal((await c.a.launch(spec)).providerMachineId, POD["id"]);
 });

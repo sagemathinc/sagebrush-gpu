@@ -11878,5 +11878,11 @@
   "old": "    return r[0]!.changes === 1 ? \"first\" : \"earlier\";",
   "new": "    return \"first\";",
   "note": "an older read committing second says the advisories again (Codex at 5d1cbbc)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    const r = await db.batch([\n",
+  "new": "    const was = await db.all<{ first_running_ms: number | null }>(`SELECT first_running_ms FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [machineId, incarnation]);\n    const r = [{ changes: was[0]?.first_running_ms === null ? 1 : 0 }];\n    await db.batch([\n",
+  "note": "first running's 'first' read outside the batch (Codex at 16b02ff)"
  }
 ]
