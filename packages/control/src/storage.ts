@@ -143,8 +143,9 @@ export const STORAGE_HANDLERS: Handlers = {
     // slack is never answered (nor recorded): the window is the deadline, however slow the minter)
     if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused("the final save's window has passed");
     // (and never one past the deadline by its own expiry, nor one with under a second left by the time it's
-    // answered (a final save's window has ended; its minter bounds it by the deadline however late it ran))
-    const credExpiresMs = Math.min(expiresMs, cred.expiresMs ?? expiresMs);
+    // answered (a final save's window has ended; its minter bounds it by the deadline however late it ran). One
+    // with no signed expiry of its own is answered, and recorded, as ending at the deadline at the latest)
+    const credExpiresMs = Math.min(expiresMs, cred.expiresMs ?? expiresMs, deadlineMs);
     if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     // (recorded before it's answered, and only while the machine is still as read, its project and member
     // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
@@ -155,7 +156,7 @@ export const STORAGE_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)
            AND NOT EXISTS (${LIVE_MINT})`,
-        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
+        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, cred.expiresMs === undefined ? Math.min(expiresMs, deadlineMs) : expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
     if (recorded[0]?.changes !== 1) {

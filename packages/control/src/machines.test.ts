@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
-import { SAVE_DEADLINE_BATCH, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
+import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
 import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
@@ -902,13 +902,13 @@ test("the deadline job takes machines already due, soonest first: one due behind
   assert.equal(await stateOf(long[0]!), "saving");
 });
 
-test("the deadline job caps a long save estimate at an hour", async () => {
+test("the deadline job caps a long save estimate at an hour (ended by the last run before it)", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await machine(a.memberId);
   await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 7200 WHERE id = ?`, id)]);
   await stop(a.cookie, id);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS), 1);
 });
 
 test("view: a first save held after its deadline shows until when its pod is kept; once it has ended, null (finalSaveIncomplete says the rest)", async () => {

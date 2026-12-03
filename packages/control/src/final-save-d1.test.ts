@@ -45,16 +45,21 @@ async function saving() {
 }
 const progress = async (id: string) => (await db.all<{ b: number; m: number }>(`SELECT bytes_done AS b, moved_ms AS m FROM save_progress WHERE machine_id = ?`, [id])).map((r) => [r.b, r.m]);
 
-test("on D1: the progress upsert moves only on a megabyte more, on control's clock, and never after the effective deadline", async () => {
+test("on D1: the progress upsert moves only on a megabyte more within a minute of its baseline, on control's clock, and never after the effective deadline", async () => {
   const id = await saving();
   await db.batch([saveProgressStmt(id, 1, 2_000_000, T0 + 100_000)]);
   assert.deepEqual(await progress(id), [[2_000_000, T0 + 100_000]]);
-  await db.batch([saveProgressStmt(id, 1, 2_500_000, T0 + 200_000)]);
-  assert.deepEqual(await progress(id), [[2_000_000, T0 + 100_000]], "under a megabyte more");
-  await db.batch([saveProgressStmt(id, 1, 3_000_000, T0 + 590_000)]);
-  assert.deepEqual(await progress(id), [[3_000_000, T0 + 590_000]]);
+  await db.batch([saveProgressStmt(id, 1, 2_500_000, T0 + 130_000)]);
+  assert.deepEqual(await progress(id), [[2_000_000, T0 + 100_000]], "under a megabyte more, within the minute");
+  await db.batch([saveProgressStmt(id, 1, 2_900_000, T0 + 200_000)]);
+  assert.deepEqual(await progress(id), [[2_900_000, T0 + 100_000]], "a minute on without a megabyte: a new baseline, not moved");
+  await db.batch([saveProgressStmt(id, 1, 3_000_000, T0 + 230_000)]);
+  assert.deepEqual(await progress(id), [[2_900_000, T0 + 100_000]], "old bytes never count: a megabyte over the new baseline is needed (Codex 4 on #222)");
+  await db.batch([saveProgressStmt(id, 1, 3_950_000, T0 + 560_000)]);
+  await db.batch([saveProgressStmt(id, 1, 5_000_000, T0 + 590_000)]);
+  assert.deepEqual(await progress(id), [[5_000_000, T0 + 590_000]], "a megabyte within the minute: moved");
   await db.batch([saveProgressStmt(id, 1, 9_000_000, T0 + 650_000)]);
-  assert.deepEqual(await progress(id), [[3_000_000, T0 + 590_000]], "after the deadline (590 s + 60 s): not written");
+  assert.deepEqual(await progress(id), [[5_000_000, T0 + 590_000]], "after the deadline (590 s + 60 s): not written");
   assert.equal(await runSaveDeadlines(db, T0 + 649_999), 0);
   assert.equal(await runSaveDeadlines(db, T0 + 650_000), 1, "a first save: held");
 });

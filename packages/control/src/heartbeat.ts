@@ -12,7 +12,7 @@
 // through the provider (a container's revokes its boot token first).
 
 import { finalSaveReserveSeconds, isId, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
-import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, deliverCommands } from "./commands.ts";
+import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
 import type { Stmt } from "./db.ts";
@@ -137,14 +137,21 @@ async function enrolledAt(ctx: Ctx, mch: string, inc: number): Promise<{ at_ms: 
  */
 export function saveProgressStmt(machineId: string, incarnation: number, bytesDone: number, nowMs: number): Stmt {
   return {
-    sql: `INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms)
-          SELECT m.id, m.incarnation, ?, CASE WHEN ? >= ${SAVE_MOVED_MIN_BYTES} THEN ? ELSE s.at_ms END
+    // (moved: a megabyte over the baseline, within a minute of it; else, a minute or more after it, a new baseline.
+    // SET reads the row as it was)
+    sql: `INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms)
+          SELECT m.id, m.incarnation, ?, CASE WHEN ? >= ${SAVE_MOVED_MIN_BYTES} THEN ? ELSE s.at_ms END, ?
           FROM machines m ${DEADLINE_JOINS}
           WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? < ${EFFECTIVE_DEADLINE_SQL}
             AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation)
-          ON CONFLICT (machine_id, incarnation) DO UPDATE SET bytes_done = excluded.bytes_done, moved_ms = MAX(save_progress.moved_ms, ?)
-            WHERE excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES}`,
-    params: [bytesDone, bytesDone, nowMs, machineId, incarnation, nowMs, nowMs],
+          ON CONFLICT (machine_id, incarnation) DO UPDATE SET
+            moved_ms = CASE WHEN excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS}
+              THEN MAX(save_progress.moved_ms, ?) ELSE save_progress.moved_ms END,
+            bytes_done = MAX(save_progress.bytes_done, excluded.bytes_done),
+            window_ms = MAX(save_progress.window_ms, ?)
+            WHERE (excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES} AND ? - save_progress.window_ms < ${SAVE_MOVED_WINDOW_MS})
+              OR ? - save_progress.window_ms >= ${SAVE_MOVED_WINDOW_MS}`,
+    params: [bytesDone, bytesDone, nowMs, nowMs, machineId, incarnation, nowMs, nowMs, nowMs, nowMs, nowMs, nowMs],
   };
 }
 
