@@ -5,13 +5,15 @@
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
 #
-# Before it: `cf auth login` (Cloudflare OAuth, in a browser). After it: `cf auth logout`. There is no other manual
-# input: step 1 mints a short-lived, minimally scoped deploy token from that session, holds it in this process's
-# environment only (never an argument, a file or a log), and deletes it on exit. See scripts/DEV-DEPLOY-RUNBOOK.md.
+# The Cloudflare token, in this order: CLOUDFLARE_API_TOKEN in the environment; else the saved DEV deploy token at
+# /run/secrets/cocalc/cloudflare-gpu-dev (so an agent can deploy DEV without anyone signing in); else William's
+# `cf auth login` session (OAuth, in a browser; `cf auth logout` after), from which step 1 mints a short-lived, minimally
+# scoped token. Either way it's held in this process's environment only (never an argument, a log or a printed
+# line). A minted one is deleted on exit; the saved one is left as it is. See scripts/DEV-DEPLOY-RUNBOOK.md.
 #
 # Steps, each failing closed:
 #   0. preflight: tools, a clean checkout that contains the pinned migrations commit, the secret files present
-#   1. Cloudflare: the signed-in cf session (else "run: cf auth login"), the account, a 3-hour deploy token
+#   1. Cloudflare: CLOUDFLARE_API_TOKEN, else the saved DEV token, else one minted from the cf session (else "run: cf auth login")
 #   2. D1: create sbgpu-control if it's missing
 #   3. migrations: the SEC-carried gpu-d1 r8 scripts (verified copy), list mode, then APPLY=1
 #   4. build the UI assets
@@ -58,6 +60,7 @@ GPU_D1=/scratch/sagebrush-coord-share/gpu-d1/r8
 GPU_D1_SUMS_SHA=0a2834b039d16154d39799edb6b6b0d3a18555eb34a23d73e42186efbd1a61d2   # SEC-carried (DEV only)
 GPU_D1_PIN=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32
 SECRETS=/run/secrets/cocalc
+CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
 # the DEV test org's fixed ids (step 6c; Crockford base 32, as ids.ts requires)
 DEV_ORG_ID=org_dev00000000000000001
@@ -105,7 +108,7 @@ for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SEC
 echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read yet)"
 
 # ---------------------------------------------------------------- 1. Cloudflare session, account, deploy token
-step "1. Cloudflare: the signed-in cf session, the account, a short-lived deploy token"
+step "1. Cloudflare: the deploy token (the environment, the saved DEV token, or one minted from the cf session)"
 # William signs in with `cf auth login` (OAuth, in his browser) before the run and `cf auth logout` after. wrangler
 # and the SEC-pinned migration cf take an API token from the environment, so this step mints one from that session:
 # exactly the permissions below, on this account and the sagebrush.space zone only, expiring in 90 minutes (a whole run takes about 30), held in
@@ -140,7 +143,43 @@ cleanup() {
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
 }
-if [ "$DRY" = 1 ]; then
+# (curl with the token in a header read from a process substitution: the value is never on a command line; -q
+# first, so no curlrc can turn on verbose output and print the header; -f, so an HTTP error or a cut-off transfer fails)
+cf_api() { curl -q -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4$1"; }
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && [ -s "$CF_TOKEN_FILE" ]; then FROM_FILE=1; else FROM_FILE=0; fi
+if [ "$DRY" = 1 ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "  would use CLOUDFLARE_API_TOKEN from the environment (value not shown); nothing minted or deleted"
+elif [ "$DRY" = 1 ] && [ "$FROM_FILE" = 1 ]; then
+  echo "  would use the saved DEV deploy token at $CF_TOKEN_FILE (value not read in a dry run): verify it's active,"
+  echo "  require an expiry within 365 days (refuse one with none or later), find its one account, and keep it in this"
+  echo "  process's environment only; no cf sign-in, nothing minted or deleted"
+elif [ "$FROM_FILE" = 1 ]; then
+  CLOUDFLARE_API_TOKEN=$(tr -d '\r\n' < "$CF_TOKEN_FILE") || die "reading the saved DEV deploy token"
+  [ -n "$CLOUDFLARE_API_TOKEN" ] || die "the saved DEV deploy token at $CF_TOKEN_FILE is empty"
+  export CLOUDFLARE_API_TOKEN
+  # (a saved token must be active AND expire within 365 days (SEC, #224; 30 again when DEV and PROD accounts split, #225): a standing token that leaks has an end)
+  VERIFY=$(cf_api /user/tokens/verify) || die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify (Cloudflare refused it, or the request failed)"
+  case "$(printf '%s' "$VERIFY" | python3 -I -c '
+import datetime as d, json, sys
+r = json.load(sys.stdin)
+if not (r.get("success") is True and r["result"].get("status") == "active"): print("inactive"); raise SystemExit
+e = r["result"].get("expires_on")
+if not e: print("no-expiry"); raise SystemExit
+left = d.datetime.fromisoformat(e.replace("Z", "+00:00")) - d.datetime.now(d.timezone.utc)
+print("expired" if left <= d.timedelta(0) else "ok" if left <= d.timedelta(days=365) else "too-long")' 2>/dev/null)" in
+    ok) ;;
+    no-expiry) die "the saved DEV deploy token has no expiry: recreate it with an expiry of 365 days or less" ;;
+    too-long) die "the saved DEV deploy token expires more than 365 days from now: recreate it with an expiry of 365 days or less" ;;
+    *) die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify as active (expired or revoked?)" ;;
+  esac
+  if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+    ACCOUNTS=$(cf_api /accounts) || die "listing the token's accounts"
+    CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNTS" | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["result"]; print(a[0]["id"] if len(a)==1 else "")') || die "listing the token's accounts"
+    [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || die "the saved token sees zero or several accounts: set CLOUDFLARE_ACCOUNT_ID and run again"
+  fi
+  export CLOUDFLARE_ACCOUNT_ID
+  echo "  using the saved DEV deploy token ($CF_TOKEN_FILE, value not shown): active; account $CLOUDFLARE_ACCOUNT_ID"
+elif [ "$DRY" = 1 ]; then
   echo "  would check cf auth whoami (else stop with: run: cf auth login), pick the one account and the $ZONE zone,"
   echo "  then mint $TOKEN_NAME with: $(python3 -I -c 'import json,sys; print(", ".join(n for n,_ in json.loads(sys.argv[1])))' "$PERMS"),"
   echo "  expiring in 90 minutes, kept in this process's environment only, deleted on exit if the sign-in allows it"
@@ -516,7 +555,9 @@ if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
   # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
   # id: WRANGLER_CONFIG points its D1 and R2 calls at the generated config; set here, so an inherited value never counts)
-  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
+  # (the saved DEV token has R2 Read only, so its smoke checks the bucket without writing; R2_SMOKE is set here, never inherited)
+  R2_SMOKE=$([ "$FROM_FILE" = 1 ] && echo read || echo write)
+  R2_BUCKET="$R2_BUCKET" R2_SMOKE="$R2_SMOKE" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
     "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0
