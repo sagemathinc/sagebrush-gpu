@@ -21,7 +21,7 @@
 #   0. preflight: tools, a clean checkout that contains the pinned migrations commit, the secret files present
 #   1. Cloudflare: CLOUDFLARE_API_TOKEN, else the saved DEV token, else one minted from the cf session (else "run: cf auth login")
 #   2. D1: create sbgpu-control if it's missing
-#   3. migrations: the SEC-carried gpu-d1 r8 scripts (verified copy), list mode, then APPLY=1
+#   3. migrations: the SEC-carried gpu-d1 r9 scripts (verified copy), list mode, then APPLY=1
 #   4. build the UI assets
 #   5. deploy the Worker with a generated config (the real database id, the DEV vars, the custom domain route)
 #   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated; --ci: checked only)
@@ -71,9 +71,9 @@ DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never cre
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
-# (GPU_D1: the SEC-carried gpu-d1 r8, vendored in the checkout as scripts/gpu-d1 without its README; set below)
-GPU_D1_SUMS_SHA=0a2834b039d16154d39799edb6b6b0d3a18555eb34a23d73e42186efbd1a61d2   # SEC-carried (DEV only)
-GPU_D1_PIN=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32
+# (GPU_D1: the SEC-carried gpu-d1 r9 (r8 re-pinned to main with 0041 and 0042), vendored as scripts/gpu-d1; set below)
+GPU_D1_SUMS_SHA=feb93d21708ac33ea9194775c9ea45ddbb16a05aa37f6a27e65520d6e2658943   # SEC-carried (DEV only; r9)
+GPU_D1_PIN=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -312,17 +312,15 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 3. migrations (gpu-d1 r8, SEC-carried)
-step "3. migrations with gpu-d1 r8 (verified copy; list, then apply)"
+# ---------------------------------------------------------------- 3. migrations (gpu-d1 r9, SEC-carried)
+step "3. migrations with gpu-d1 r9 (verified copy; list, then apply)"
 if [ "$DRY" = 1 ]; then
   echo "  would check $GPU_D1/SHA256SUMS is $GPU_D1_SUMS_SHA, copy the folder, sha256sum -c, install cf from its lockfile,"
   echo "  then run gpu-d1-dev.sh in list mode and with APPLY=1 (DB_ID, CF_DIR, GPU_D1_REPO=this checkout's git dir)"
 else
-  [ "$(sha256sum < "$GPU_D1/SHA256SUMS" | cut -c1-64)" = "$GPU_D1_SUMS_SHA" ] || die "gpu-d1 r8 SHA256SUMS isn't the carried one"
+  [ "$(sha256sum < "$GPU_D1/SHA256SUMS" | cut -c1-64)" = "$GPU_D1_SUMS_SHA" ] || die "gpu-d1 r9 SHA256SUMS isn't the carried one"
   cp -a "$GPU_D1" "$TMP/gpu-d1" && chmod -R u+w "$TMP/gpu-d1" || die "copy gpu-d1"
-  # (every listed file but the README (not vendored) must be present and match)
-  (cd "$TMP/gpu-d1" && awk '{print $2}' SHA256SUMS | grep -vx README.md | while read -r f; do [ -f "$f" ] || { echo "missing: $f" >&2; exit 1; }; done \
-    && sha256sum -c --quiet --ignore-missing SHA256SUMS) || die "gpu-d1 files don't match SHA256SUMS"
+  (cd "$TMP/gpu-d1" && sha256sum -c --quiet SHA256SUMS) || die "gpu-d1 files don't match SHA256SUMS"
   mkdir -p "$TMP/cf" && cp "$TMP/gpu-d1/cf-package.json" "$TMP/cf/package.json" && cp "$TMP/gpu-d1/cf-package-lock.json" "$TMP/cf/package-lock.json" \
     && (cd "$TMP/cf" && npm ci --ignore-scripts --silent) || die "installing the pinned cf CLI"
   mkdir -p "$LOGS"

@@ -10,6 +10,8 @@
 #   - the pending set is EXACTLY the rest of the pinned ordered list, and what's applied EXACTLY its prefix,
 #   - the read-only PRAGMA foreign_key_check is empty (an orphan row would fail a rebuild whole),
 # then read-only post-checks (nothing pending, foreign keys clean, the 0031 and 0032 schema facts).
+# r9 (DEV only): r8 re-pinned to main with 0041_agent_host.sql and 0042_launch_credential.sql (main's code needs both);
+# every check is r8's. PROD stays at r8 (gpu-d1-prod.sh, SUMS.prod) until William's per-file OK.
 # Ordering (r8): #131's migration landed as 0039 (numbered above main's highest, as ruled), so DEV applies the
 # pinned list strictly in name order; nothing is applied out of order.
 # CF_DIR: a fresh directory where cf-package.json and cf-package-lock.json (copied as package.json and
@@ -21,8 +23,8 @@ die() { echo "FAILED: $*"; exit 1; }
 ENVNAME=DEV
 DBNAME=sbgpu-control
 REPO=${GPU_D1_REPO:-/home/user/sagebrush-gpu/.git}   # (CI: the checkout's .git, with full history)
-SHA=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32   # sagebrush-gpu main after #166 (r8: #131's 0039 is in; 0001-0039, 34 files)
-REQUIRE="0027_org_payments.sql 0031_vast_providers.sql 0032_d1_patterns.sql 0033_rowid_kept.sql *_credit_reference_once.sql"   # by name (0039 is #131's)
+SHA=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0   # sagebrush-gpu main after the sign-out fix (r9: 0001-0042, 36 files; 0041 and 0042 are new)
+REQUIRE="0027_org_payments.sql 0031_vast_providers.sql 0032_d1_patterns.sql 0033_rowid_kept.sql *_credit_reference_once.sql 0041_agent_host.sql 0042_launch_credential.sql"   # by name (0039 is #131's)
 HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/gpu-d1-lib.sh"
 main

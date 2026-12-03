@@ -8,6 +8,8 @@ PK=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-$(mktemp -d "${TMPDIR:-/tmp}/gpu-d1-planted-XXXX")}
 ID=11111111-2222-3333-4444-555555555555
 ALL=$(cut -c67- "$PK/SUMS.dev" | sort | tr '\n' ' ' | sed 's/ $//')
+# (r9: PROD stays at r8's pin, so its list is SUMS.prod's, which can be shorter than DEV's)
+ALLP=$(cut -c67- "$PK/SUMS.prod" | sort | tr '\n' ' ' | sed 's/ $//')
 # (the last two pinned files, and everything before them, for the partly-applied rows)
 TAIL2=$(echo $ALL | tr ' ' '\n' | tail -2 | tr '\n' ' ' | sed 's/ $//')
 HEADN=$(echo $ALL | tr ' ' '\n' | head -n -2 | tr '\n' ' ' | sed 's/ $//')
@@ -71,7 +73,7 @@ run() { export STUB_KEEP_REQUIRE STUB_LOGDIR STUB_APPLY_OUT STUB_LIST STUB_PENDI
 
 base; run control-dev-list-fresh dev list ok no
 base; run control-dev-apply-fresh dev apply ok yes
-base; STUB_LIST=$GOODLISTP; run control-prod-apply-fresh prod apply ok yes
+base; STUB_LIST=$GOODLISTP; STUB_PENDING=$(js_names "$ALLP"); STUB_AFTER=$(rows_names "$ALLP"); run control-prod-apply-fresh prod apply ok yes
 base; STUB_PENDING='wrangler output changed: no JSON array here'; run Z09-F1-pending-unknown-text dev apply refuse no
 base; STUB_PENDING=''; run pending-empty-stdout dev apply refuse no
 base; STUB_PENDING='{"result":[]}'; run pending-wrapped-object dev apply refuse no

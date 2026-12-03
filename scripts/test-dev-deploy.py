@@ -16,7 +16,11 @@
 2. wrangler, which holds the token, is never run through npx (npx would install it, and run its dependencies' install
    scripts, at deploy time): dev-deploy.sh installs scripts/wrangler's lockfile with npm ci --ignore-scripts and runs
    that binary; the lockfile pins exactly WRANGLER_VERSION. Each rule's mutant is applied here and must be refused.
-3. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
+3. The migration bundle (scripts/gpu-d1, DEV) covers every migration in this checkout: SUMS.dev lists exactly the
+   .sql files in packages/control/migrations, with their sha256, and the bundle's pin, SHA256SUMS and dev-deploy.sh's
+   GPU_D1_PIN / GPU_D1_SUMS_SHA agree. A new or edited migration without a re-pinned bundle fails here, not on DEV
+   (where code would meet a database without its columns). Each rule's mutant is applied here and must be refused.
+4. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
    and that a saved token (R2 Read only) gets the read-only R2 smoke (R2_SMOKE=read) while other tokens get the
    write round trip (#229).
 """
@@ -202,6 +206,61 @@ def wrangler_mutants(src, pkg, lock):
     return m
 
 
+def bundle_state():
+    import hashlib
+    g = os.path.join(ROOT, "scripts", "gpu-d1")
+    mig = os.path.join(ROOT, "packages", "control", "migrations")
+    files = {f: hashlib.sha256(open(os.path.join(mig, f), "rb").read()).hexdigest() for f in os.listdir(mig) if f.endswith(".sql")}
+    return {
+        "sums_dev": open(os.path.join(g, "SUMS.dev")).read(),
+        "files": files,
+        "dev_sh": open(os.path.join(g, "gpu-d1-dev.sh")).read(),
+        "sha256sums": open(os.path.join(g, "SHA256SUMS"), "rb").read(),
+        "deploy": open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(),
+        "listed": {line.split()[1]: hashlib.sha256(open(os.path.join(g, line.split()[1]), "rb").read()).hexdigest()
+                   for line in open(os.path.join(g, "SHA256SUMS")).read().splitlines() if line.strip()},
+    }
+
+
+def bundle_problems(b):
+    import hashlib
+    p = []
+    pinned = {}
+    for line in b["sums_dev"].splitlines():
+        if line.strip():
+            h, name = line.split()
+            pinned[name] = h
+    if pinned != b["files"]:
+        missing = sorted(set(b["files"]) - set(pinned)); extra = sorted(set(pinned) - set(b["files"]))
+        changed = sorted(f for f in set(pinned) & set(b["files"]) if pinned[f] != b["files"][f])
+        p.append(f"SUMS.dev doesn't match packages/control/migrations (re-pin the bundle): missing {missing}, extra {extra}, changed {changed}")
+    m = re.search(r"^SHA=([0-9a-f]{40})", b["dev_sh"], re.M)
+    d = re.search(r"^GPU_D1_PIN=([0-9a-f]{40})", b["deploy"], re.M)
+    if not m or not d or m.group(1) != d.group(1):
+        p.append("gpu-d1-dev.sh's SHA and dev-deploy.sh's GPU_D1_PIN must be the same commit")
+    want = re.search(r"^GPU_D1_SUMS_SHA=([0-9a-f]{64})", b["deploy"], re.M)
+    if not want or hashlib.sha256(b["sha256sums"]).hexdigest() != want.group(1):
+        p.append("dev-deploy.sh's GPU_D1_SUMS_SHA must be the sha256 of scripts/gpu-d1/SHA256SUMS")
+    for line in b["sha256sums"].decode().splitlines():
+        if line.strip():
+            h, name = line.split()
+            if b["listed"].get(name) != h:
+                p.append(f"scripts/gpu-d1/{name} doesn't match SHA256SUMS")
+    return p
+
+
+def bundle_mutants(b):
+    m = []
+    lines = [l for l in b["sums_dev"].splitlines() if l.strip()]
+    m.append(("a migration missing from SUMS.dev (not re-pinned)", {**b, "sums_dev": "\n".join(lines[:-1]) + "\n"}))
+    m.append(("a migration edited after the pin", {**b, "files": {**b["files"], sorted(b["files"])[0]: "0" * 64}}))
+    m.append(("a new migration on main", {**b, "files": {**b["files"], "0099_new.sql": "1" * 64}}))
+    m.append(("the deploy pinned to another commit", {**b, "deploy": re.sub(r"^GPU_D1_PIN=[0-9a-f]{40}", "GPU_D1_PIN=" + "a" * 40, b["deploy"], flags=re.M)}))
+    m.append(("SHA256SUMS changed without the carried hash", {**b, "sha256sums": b["sha256sums"] + b"\n"}))
+    m.append(("a bundle file edited", {**b, "listed": {**b["listed"], "gpu-d1-lib.sh": "f" * 64}}))
+    return m
+
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -229,6 +288,14 @@ def main():
     for name, s2, p2, l2 in wm:
         if not wrangler_problems(s2, p2, l2):
             fails.append(f"wrangler mutant not refused: {name}")
+    bs = bundle_state()
+    got = bundle_problems(bs)
+    if got:
+        fails.append(f"migration bundle: {got}")
+    bm = bundle_mutants(bs)
+    for name, b2 in bm:
+        if not bundle_problems(b2):
+            fails.append(f"bundle mutant not refused: {name}")
     with tempfile.TemporaryDirectory() as t:
         fake = "fakeTOKENvalue_9f3c"
         secrets = os.path.join(t, "secrets"); os.mkdir(secrets)
@@ -266,7 +333,7 @@ def main():
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(rows)} dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(rows)} dry-run rows)")
     sys.exit(1 if fails else 0)
 
 
