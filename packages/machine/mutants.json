@@ -5698,5 +5698,11 @@
   "old": "            if not poller.poll(int(min(left, 1.0) * 1000) + 1):",
   "new": "            if not select.select([proc.stdout], [], [], min(left, 1.0))[0]:",
   "note": "host: select for the pairing's output (descriptors 1024 and up fail; Codex round 3 on #221, item 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if clock() >= end:\n            return False  # (no report begins at or after the deadline, the paired one included)\n",
+  "new": "",
+  "note": "host: the paired report begins after the pairing deadline (cx3 on #221 at 6552433)"
  }
 ]

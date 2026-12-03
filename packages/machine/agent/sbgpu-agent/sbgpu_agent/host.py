@@ -242,6 +242,8 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
         killer.cancel()
         proc.stdout.close()
     if paired and code == 0:
+        if clock() >= end:
+            return False  # (no report begins at or after the deadline, the paired one included)
         report(paired=True)
         return True
     return False

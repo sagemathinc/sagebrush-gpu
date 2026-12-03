@@ -486,6 +486,22 @@ class PairRound3Test(unittest.TestCase):
             self.assertFalse(self.pair("closes-then-ends", lambda *a, **k: None, deadline_s=5, popen=Reaping))
         self.assertNotIn(True, signals)  # (never a signal after the reap: either before it, or none once reaped)
 
+    def test_no_paired_report_after_the_deadline(self):
+        # (cx3 on #221 at 6552433: the command paired and ended in time, but the start got to it only after the deadline)
+        class PausedReap(owned.Popen):
+            pause = 0.4
+
+            def wait(self, *a, **k):
+                out = owned.Popen.wait(self, *a, **k)
+                time.sleep(self.pause)  # (a scheduling pause after the reap, past the 0.2 s deadline)
+                return out
+        reports = []
+        self.assertFalse(self.pair("already", lambda *a, **k: reports.append(k), deadline_s=0.2, popen=PausedReap))
+        self.assertEqual(reports, [])
+        PausedReap.pause = 0.0  # (the twin: no pause, paired in time)
+        self.assertTrue(self.pair("already", lambda *a, **k: reports.append(k), deadline_s=5, popen=PausedReap))
+        self.assertEqual(reports, [{"paired": True}])
+
     def test_no_report_begins_after_the_deadline(self):
         reports = []
 
