@@ -6,7 +6,11 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { options, render } from "preact";
 import { App, html, type Nav } from "./components.ts";
-import { controllable, FakeTimers } from "./testkit.ts";
+import { createClient } from "../client.ts";
+import { mockFetch } from "../mock/fetch.ts";
+import { seedDemo } from "../mock/seed.ts";
+import { NOT_IMPLEMENTED_MESSAGE, Store } from "./store.ts";
+import { controllable, FakeTimers, signInAs } from "./testkit.ts";
 
 let win: Window;
 before(() => {
@@ -137,5 +141,51 @@ test("Open Jupyter opens the checked link in a new tab, and a hostile link not a
   await settle();
   assert.equal(opened.length, 1);
   assert.match(page.text(), /isn't the machine's own address/);
+  page.unmount();
+});
+
+/** A signed-in store on the demo whose `missing` routes answer control's "not implemented yet" 404, as DEV did on Dec 3. */
+async function withMissingRoutes(missing: RegExp, email?: (e: ReturnType<typeof seedDemo>["emails"]) => string) {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    missing.test(new URL(input, "https://mock.invalid").pathname)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, email ? email(demo.emails) : demo.emails.owner);
+  return { demo, store };
+}
+
+for (const [label, path] of [
+  ["the project page", (p: string) => `/p/${p}`],
+  ["the manage page", (p: string) => `/p/${p}/manage`],
+] as const) {
+  test(`${label} renders, with machines 'coming soon', when the server lacks the GPU types, quote and machines routes`, async () => {
+    const t = await withMissingRoutes(/\/(gpu-types|quote|machines)\b/);
+    const timers = new FakeTimers();
+    const page = mount(t as unknown as Awaited<ReturnType<typeof controllable>>, path(t.demo.projectId), timers);
+    await settle();
+    assert.match(page.text(), /Fine-tuning lab/);
+    assert.doesNotMatch(page.text(), /Loading…/);
+    assert.equal(page.root.querySelector('[role="alert"]'), null, "no error banner");
+    assert.doesNotMatch(page.text(), /not implemented yet/);
+    if (label === "the project page") {
+      assert.match(page.text(), /Machines: coming soon/);
+      assert.match(page.text(), /Machine list: coming soon/);
+      assert.doesNotMatch(page.text(), /None yet\. Start one above\./, "an unavailable list isn't shown as empty");
+    }
+    page.unmount();
+  });
+}
+
+test("the student's project view renders too, with machines 'coming soon'", async () => {
+  const t = await withMissingRoutes(/\/(gpu-types|quote|machines)\b/, (e) => e.member);
+  const timers = new FakeTimers();
+  const page = mount(t as unknown as Awaited<ReturnType<typeof controllable>>, `/p/${t.demo.projectId}`, timers);
+  await settle();
+  assert.match(page.text(), /Your allocation/);
+  assert.match(page.text(), /Machines: coming soon/);
+  assert.equal(page.root.querySelector('[role="alert"]'), null);
   page.unmount();
 });
