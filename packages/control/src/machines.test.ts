@@ -116,6 +116,21 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   assert.deepEqual([v.pricePerHour, v.terminalAvailable, v.startedAt, v.maxSessionEndsAt], [{ providerCost: 0, margin: 0, total: 0 }, false, null, null]);
 });
 
+test("view: the ssh line (0045) while the machine runs with its agent enrolled; none before enrollment, while ending, or once stopped", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const ssh = (id: string) => w.db.batch([stmt(`UPDATE launches SET ssh_host = '203.0.113.7', ssh_port = 40022 WHERE machine_id = ?`, id)]);
+  const view = async (id: string) => ((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine).sshEndpoint;
+  const running = await machine(a.memberId, "enrolled");
+  assert.equal(await view(running), null, "none recorded yet");
+  await ssh(running);
+  assert.deepEqual(await view(running), { host: "203.0.113.7", port: 40022 });
+  for (const stage of ["creating", "terminating", "stopped"] as const) {
+    const id = await machine(a.memberId, stage);
+    await ssh(id);
+    assert.equal(await view(id), null, stage);
+  }
+});
+
 test("reads: a member sees their own machines only; staff see any (list with all=1); a deleted machine is gone", async () => {
   const a = await person(w, "a@example.com", "member");
   const b = await person(w, "b@example.com", "member");

@@ -12106,5 +12106,17 @@
   "old": " AND substr(ssh_host, 1, 1) <> '-'));",
   "new": "));",
   "note": "a stored ssh host may start with a dash"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "new": "    sshEndpoint: r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "note": "the ssh line shown for a machine not running (ended, stopped, or before enrollment)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "new": "    sshEndpoint: null,",
+  "note": "the recorded ssh line never shown"
  }
 ]
