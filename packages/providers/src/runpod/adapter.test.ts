@@ -723,6 +723,7 @@ test("podStatus reads the fixture pod", () => {
     providerCostPerHour: 690_000,
     observedAt: "t",
     sshEndpoint: { host: "203.0.113.7", port: 40022 },
+    advisories: [],
   });
 });
 
