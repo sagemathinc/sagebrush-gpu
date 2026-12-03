@@ -466,6 +466,31 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
 }
 
 /**
+ * A launch marked to end before any create was sent (no provider at the create): terminated at once, its start
+ * failed and its liability released, only while it still has no pod id and no cleanup ids. Best effort: a launch
+ * this doesn't end stays due for the watchdog.
+ */
+async function endUncreated(env: ContainerEnv, machineId: string, incarnation: number): Promise<void> {
+  const at = env.clock();
+  try {
+    await env.db.batch([
+      {
+        sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate' AND provider_machine_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM launch_cleanup WHERE machine_id = ? AND incarnation = ?)`,
+        params: [at, machineId, incarnation, machineId, incarnation],
+      },
+      TOOK,
+      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [machineId, incarnation] },
+      ...failStartStmts(machineId, incarnation),
+      ...closeAccrual(machineId, incarnation, at),
+    ]);
+  } catch {
+    // (left due: the watchdog ends it, or alerts)
+  }
+}
+
+/**
  * Held pods that could be neither recorded nor confirmed gone (every write failed, and no exact
  * status read them terminated): the only record of them is this error's ids. The caller must keep
  * them and retry or report them. The launch's boot token may not be revoked either.
@@ -578,6 +603,10 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });
   if (!p) {
     await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (no create was ever sent, so no pod can exist under the name: ended here, as the watchdog ends a launch it
+    // confirms gone. Else a launch whose account can't be opened (its key removed) would wait for a provider that
+    // never comes, its start never failing (Codex on #207))
+    await endUncreated(env, l.machineId, l.incarnation);
     return "abandoned";
   }
   type Created = { id: string } | { error: unknown } | "late";

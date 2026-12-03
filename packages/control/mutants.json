@@ -5325,8 +5325,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "`UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`",
-  "new": "`UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`",
+  "old": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },",
+  "new": "      { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ?`, params: [r.machine_id, r.incarnation] },",
   "note": "a starting machine stopped once the pod is gone"
  },
  {
@@ -6322,8 +6322,8 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");\n    const v =",
-  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");\n    const v =",
   "note": "put guard after the swap"
  },
  {
@@ -11689,7 +11689,7 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    if (e0 && (await pinnedLive(deps.db, e0.id))) throw credentialRefusal(\"machinesRunning\");",
+  "old": "    if (e0 && (await pinnedLive(deps.db, e0, orgId, provider))) throw credentialRefusal(\"machinesRunning\");",
   "new": "",
   "note": "a replacement with live launches asks the provider and spends the quota first"
  },
@@ -11701,19 +11701,19 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome <> 'terminated'`;",
-  "new": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome NOT IN ('terminate', 'terminated')`;",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome NOT IN ('terminate', 'terminated')`;",
   "note": "a launch still ending doesn't hold its key"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ? AND outcome <> 'terminated'`;",
-  "new": "const PINNED_LIVE = `SELECT 1 FROM launches WHERE credential_id = ?`;",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ?`;",
   "note": "an ended launch holds its key forever"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");",
+  "old": "throw credentialRefusal(e && (await pinnedLive(deps.db, e, orgId, provider)) ? \"machinesRunning\" : \"busy\");",
   "new": "throw credentialRefusal(\"busy\");",
   "note": "a swap lost to a pinned launch answers busy"
  },
@@ -11752,5 +11752,23 @@
   "old": "  if (opened.reason === \"mismatch\") {\n    env.alert?.(",
   "new": "  if (opened.reason === \"mismatch\") {\n    void (",
   "note": "a version mismatch raises no alert"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND l.outcome <> 'terminated'`;",
+  "note": "machinesRunning answered for another organization's or a stale key"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND c.version = ? AND l.outcome <> 'terminated'`;",
+  "new": "  WHERE c.id = ? AND c.org_id = ? AND c.provider = ? AND ? IS NOT NULL AND l.outcome <> 'terminated'`;",
+  "note": "machinesRunning answered for a stale version"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
+  "new": "",
+  "note": "a launch with no provider at its create left due forever"
  }
 ]

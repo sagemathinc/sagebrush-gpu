@@ -660,3 +660,21 @@ test("replace: a launch pinned to the key between the check and the swap refuses
   assert.equal(pinned, true);
   assert.deepEqual((await rows()).map((r) => r.version), [1]);
 });
+
+test("replace: naming another organization's key, or a stale version, is busy whether or not launches are pinned to it; only the own current key says machinesRunning (Codex on #207)", async () => {
+  const p = await owner();
+  const q = await owner();
+  const theirs = await setKey(q);
+  const mine = await setKey(p);
+  // (each refused replace uses a check of p's hourly quota: the cases are the leak's, within it)
+  await assure(p);
+  refused(await put(p, KEY2, { id: theirs.id, version: 1 }), "busy", "another organization's key, no launch");
+  await pinnedLaunch(q, theirs);
+  await pinnedLaunch(p, mine);
+  await assure(p);
+  refused(await put(p, KEY2, { id: theirs.id, version: 1 }), "busy", "another organization's key, a launch pinned to it");
+  await assure(p);
+  refused(await put(p, KEY2, { id: mine.id, version: 2 }), "busy", "a stale version of the own key");
+  await assure(p);
+  refused(await put(p, KEY2, { id: mine.id, version: 1 }), "machinesRunning", "the own current key");
+});

@@ -319,6 +319,21 @@ test("intent: an organization's launch creates on its own key only while that ke
   assert.deepEqual(f.oursCalls, []);
 });
 
+test("intent: the organization's key removed between the intent and the create: abandoned with no create, ended at once so its start fails (Codex on #207)", async () => {
+  const f = await byokFixture();
+  const m = await f.machine();
+  const removed = { ...f.orgEnv(), db: { ...w.db, async batch(ss: Parameters<typeof w.db.batch>[0]) {
+    const out = await w.db.batch(ss);
+    if (ss.some((s) => s.sql.includes("INSERT INTO launches"))) await w.db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, f.credId)]);
+    return out;
+  } } } as ContainerEnv;
+  assert.equal(await launchContainer(removed, f.orgReq(m)), "abandoned");
+  assert.deepEqual([rp.specs.length, f.org.specs.length, f.oursCalls.length], [0, 0, 0]);
+  const ended = (await w.db.all<{ o: string; s: string }>(`SELECT l.outcome AS o, m.state AS s FROM launches l JOIN machines m ON m.id = l.machine_id WHERE l.machine_id = ?`, [m]))[0]!;
+  assert.equal(ended.o, "terminated", "ended at once, not left due for a provider that never comes");
+  assert.notEqual(ended.s, "starting", "its start failed, its capacity released");
+});
+
 test("BYO: every call about an org launch (observe, terminate, abandon, the recovery by name) goes to its own key, never ours (tests4)", async () => {
   const f = await byokFixture();
   // observe
