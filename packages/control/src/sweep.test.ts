@@ -536,7 +536,7 @@ async function byok(status = "ok", KEY = "rpa_ORGKEY0123456789abcdefghijklmnop")
         `m:${projectId}:${member}`, machineId, projectId, alloc, member, T0,
       ),
     ]);
-    await recordContainerIntent(w.db, { machineId, incarnation: 1, agentSha256: sha("a"), credentialKind: "org", rate: { providerCostPerHour: RATE.providerCostPerHour, marginBps: 0 }, createdMs: T0, tokenSha256: sha(machineId) });
+    await recordContainerIntent(w.db, { machineId, incarnation: 1, agentSha256: sha("a"), credentialKind: "org", credential: { id: credId, version: 1 }, rate: { providerCostPerHour: RATE.providerCostPerHour, marginBps: 0 }, createdMs: T0, tokenSha256: sha(machineId) });
     if (podId !== null) assert.equal(await recordContainerId(w.db, machineId, 1, podId), "recorded");
     return machineId;
   };
