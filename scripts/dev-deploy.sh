@@ -125,13 +125,26 @@ HEAD_SHA=$(git rev-parse HEAD)
 # (main is fetched from the canonical repository into a fresh, throwaway bare repository with no git config at all
 # (no system, global or GIT_CONFIG_* settings, so no url.insteadOf or remote can redirect it), and HEAD_SHA, saved
 # above and the commit the migrations get, must be an ancestor of it there: a commit not on main isn't even in it)
+# (every git call here runs under env -i with a fresh HOME: no GIT_* variable (config, template, SSL, object or
+# namespace settings), no ~/.gitconfig and no init template reaches it; the fetch is bounded by a timeout)
 on_main() {
   local g rc; g=$(mktemp -d) || return 2
-  ( unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_DIR GIT_WORK_TREE
-    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-    git init -q --bare "$g" && git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main || exit 2
-    git -C "$g" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null && git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main )
-  rc=$?; rm -rf "$g"; return $rc
+  local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)
+  if "${cleangit[@]}" init -q --bare --template= "$g/r" \
+     && timeout 60 "${cleangit[@]}" -C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main; then
+    "${cleangit[@]}" -C "$g/r" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
+      && "${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main; rc=$?
+    [ "$rc" = 2 ] && rc=1   # (2 means "couldn't fetch" below; an ancestry error is just "not on main")
+  else
+    rc=2
+  fi
+  rm -rf "$g"; return $rc
+}
+# (the checkout must still be the approved commit, unchanged, when migrations run and when the Worker is built)
+still_approved() {
+  [ "$DRY" = 1 ] && return 0
+  [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ] \
+    || die "the checkout changed after the main check (HEAD isn't $HEAD_SHA, or it has edits): run again"
 }
 on_main; MAINRC=$?
 if [ "$MAINRC" = 0 ]; then
@@ -339,6 +352,7 @@ fi
 
 # ---------------------------------------------------------------- 3. migrations (gpu-d1 r9, SEC-carried)
 step "3. migrations with gpu-d1 r9 (verified copy; list, then apply)"
+still_approved
 if [ "$DRY" = 1 ]; then
   echo "  would check $GPU_D1/SHA256SUMS is $GPU_D1_SUMS_SHA, copy the folder, sha256sum -c, install cf from its lockfile,"
   echo "  then run gpu-d1-dev.sh in list mode and with APPLY=1 (DB_ID, CF_DIR, GPU_D1_REPO=this checkout's git dir, GPU_D1_SHA=$HEAD_SHA)"
@@ -370,6 +384,7 @@ fi
 
 # ---------------------------------------------------------------- 5. config and deploy
 step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"
+still_approved
 gen_config() {
   if [ "$CI" = 1 ]; then
     WORKOS_CLIENT_ID=$DEV_WORKOS_CLIENT_ID   # (public: it's in every sign-in link; checked in the preflight)

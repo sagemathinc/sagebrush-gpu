@@ -251,13 +251,19 @@ def bundle_problems(b):
     if re.search(r"^SHA=[0-9a-f]{40}", b["dev_sh"], re.M) or 'SHA=${GPU_D1_SHA:-}' not in b["dev_sh"]:
         p.append("gpu-d1-dev.sh must take SHA from GPU_D1_SHA (no fixed DEV pin)")
     code = "\n".join(l for l in b["deploy"].splitlines() if not l.lstrip().startswith("#"))
-    for need in ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null',
-                 'unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_DIR GIT_WORK_TREE',
-                 'git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main',
-                 'git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main',
+    for need in ('local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)',
+                 '"${cleangit[@]}" init -q --bare --template= "$g/r"',
+                 'timeout 60 "${cleangit[@]}" -C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main',
+                 '"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main',
+                 '[ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ]',
+                 '|| die "the checkout changed after the main check',
                  'die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"'):
         if need not in code:
             p.append(f"dev-deploy.sh must deploy DEV only from origin/main (missing: {need[:50]})")
+    for st in ('step "3. migrations', 'step "5. deploy the Worker'):
+        i = code.find(st); j = code.find("\n", code.find("\n", i) + 1)
+        if i < 0 or code[code.find("\n", i) + 1:j].strip() != "still_approved":
+            p.append(f"the approved commit must be re-checked first thing in {st[6:]}")
     if code.count('GPU_D1_SHA="$HEAD_SHA" ') != 2:
         p.append("both gpu-d1-dev.sh runs (list and apply) must get GPU_D1_SHA=\"$HEAD_SHA\"")
     want = re.search(r"^GPU_D1_SUMS_SHA=([0-9a-f]{64})", b["deploy"], re.M)
@@ -278,11 +284,15 @@ def bundle_mutants(b):
     m.append(("a migration edited after the pin", {**b, "files": {**b["files"], sorted(b["files"])[0]: "0" * 64}}))
     m.append(("a new migration on main", {**b, "files": {**b["files"], "0099_new.sql": "1" * 64}}))
     m.append(("a fixed DEV pin again", {**b, "dev_sh": b["dev_sh"].replace("SHA=${GPU_D1_SHA:-}", "SHA=" + "a" * 40, 1)}))
-    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace('git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'true', 1)}))
-    m.append(("the check uses the moving HEAD", {**b, "deploy": b["deploy"].replace('git -C "$g" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'git merge-base --is-ancestor HEAD origin/main', 1)}))
+    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace('"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'true', 1)}))
+    m.append(("the check uses the moving HEAD", {**b, "deploy": b["deploy"].replace('"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'git merge-base --is-ancestor HEAD origin/main', 1)}))
+    m.append(("git not isolated (no env -i)", {**b, "deploy": b["deploy"].replace('local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)', 'local cleangit=(git)', 1)}))
+    m.append(("the init template applies", {**b, "deploy": b["deploy"].replace('init -q --bare --template= "$g/r"', 'init -q --bare "$g/r"', 1)}))
+    m.append(("an unbounded fetch", {**b, "deploy": b["deploy"].replace('timeout 60 "${cleangit[@]}" -C "$g/r" fetch', '"${cleangit[@]}" -C "$g/r" fetch', 1)}))
+    m.append(("no re-check before the Worker deploy", {**b, "deploy": b["deploy"].replace('step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"\nstill_approved\n', 'step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"\n', 1)}))
+    m.append(("a changed checkout only warns", {**b, "deploy": b["deploy"].replace('|| die "the checkout changed after the main check', '|| echo "the checkout changed after the main check', 1)}))
     m.append(("a real run off main only warns", {**b, "deploy": b["deploy"].replace('die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"', 'echo "warning: not on main"', 1)}))
-    m.append(("main fetched with the user's git config", {**b, "deploy": b["deploy"].replace("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null", "true", 1)}))
-    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace('git -C "$g" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main', 'git -C "$g" fetch -q "$(git remote get-url origin)" +refs/heads/main:refs/heads/main', 1)}))
+    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace('-C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git', '-C "$g/r" fetch -q "$(git remote get-url origin)"', 1)}))
     m.append(("the apply run without the deployed commit", {**b, "deploy": b["deploy"].replace('GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 'DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 1)}))
     m.append(("SHA256SUMS changed without the carried hash", {**b, "sha256sums": b["sha256sums"] + b"\n"}))
     m.append(("a bundle file edited", {**b, "listed": {**b["listed"], "gpu-d1-lib.sh": "f" * 64}}))
