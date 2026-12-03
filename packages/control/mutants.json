@@ -7569,13 +7569,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -11860,5 +11860,29 @@
   "old": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,",
   "new": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND 0`,",
   "note": "the attempt never written"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === \"first\" && s.advisories && s.advisories.length > 0) {",
+  "new": "  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) && s.advisories && s.advisories.length > 0) {",
+  "note": "advisories said at every read, not once"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(\", \")}`);\n",
+  "new": "",
+  "note": "advisories never said to staff"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    return r[0]!.changes === 1 ? \"first\" : \"earlier\";",
+  "new": "    return \"first\";",
+  "note": "an older read committing second says the advisories again (Codex at 5d1cbbc)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    const r = await db.batch([\n",
+  "new": "    const was = await db.all<{ first_running_ms: number | null }>(`SELECT first_running_ms FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [machineId, incarnation]);\n    const r = [{ changes: was[0]?.first_running_ms === null ? 1 : 0 }];\n    await db.batch([\n",
+  "note": "first running's 'first' read outside the batch (Codex at 16b02ff)"
  }
 ]
