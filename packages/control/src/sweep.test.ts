@@ -253,8 +253,10 @@ test("the cap counts attempts, not confirmations: terminations that are rejected
 test("no termination once the run's time budget is spent; the orphans left are reported for the next run", async () => {
   rp.add("pod-a", name(newId("machine")));
   elapsed = 60_000;
-  await assert.rejects(runContainerSweep(env()), /^Error: the run's time was spent with orphans left$/);
+  const sqls: string[] = [];
+  await assert.rejects(runContainerSweep({ ...env(), db: spendingDb((sql) => void sqls.push(sql)) }), /^Error: the run's time was spent with orphans left$/);
   assert.equal(rp.calls, 0);
+  assert.ok(!sqls.some((q) => q.includes("sweep_attempts (provider")), "no attempt claimed, so none to give back");
   elapsed = 59_999;
   assert.equal(await runContainerSweep(env()), 1);
 });
@@ -465,15 +467,16 @@ test("Y05 r3 (TESTS H1): a run paused between its claim and the restamp still ho
   const first = runContainerSweep({ ...env(), elapsedMs: () => w.clock.t - T }).catch(() => {});
   try {
     await claimed;
-    // (paused to just inside the first run's time: past it, the first run wouldn't call the provider either)
-    w.clock.t = T + 59_000;
+    // (paused to the first run's deadline: the second run sees the claim, stamped at its own time, and waits)
+    w.clock.t = T + 60_000;
     await runContainerSweep(env()).catch(() => {});
   } finally {
     release();
     await first;
     w.db.run = run;
   }
-  assert.equal(rp.callsById.get("pod-claim-gap"), 1, "the second run waited: only the first called the provider");
+  // (the second run waited on the claim; the first, its time spent when it resumed, sent nothing either)
+  assert.equal(rp.callsById.get("pod-claim-gap"), undefined, "no run called the provider");
 });
 
 test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget another run's newer claim on it", async () => {
@@ -871,4 +874,15 @@ test("a pod seen only through another account's key isn't proved kept: its back-
   await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'bpod', 1, ?)`, [w.clock.t - 1]);
   await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
   assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'bpod'`)).length, 1);
+});
+
+test("an unsent attempt is given back though the clock moved between the claim and its restamp", async () => {
+  rp.add("drift", machineName("test", newId("machine"), 1));
+  const db = spendingDb((sql) => {
+    if (sql.startsWith(SWEEP_CLAIM)) w.clock.t += 5;
+    if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) elapsed = WATCHDOG_BUDGET_MS;
+  });
+  await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
+  assert.equal(rp.calls, 0);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'drift'`), []);
 });
