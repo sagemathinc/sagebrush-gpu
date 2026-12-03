@@ -7,10 +7,12 @@
 //   the pods it already made keep their key (container.ts opens a launch's pinned key whatever its status).
 // - A key the provider takes again turns ok: an organization that fixed its key at the provider recovers without
 //   setting it again.
-// - An answer that isn't definite (the provider unreachable or slow, a check that throws) records nothing: a
-//   provider's outage never pauses every organization's launches. Staff are alerted, one line a run.
-// - Fair turns: the due keys, oldest checked first, are taken from an offset that moves on RECHECK_BATCH each minute,
-//   so keys that never answer can't hold the batch and every due key gets its turn.
+// - An answer that isn't definite (the provider unreachable or slow, a check that throws) leaves the key's status as
+//   it is: a provider's outage never pauses every organization's launches. Only the attempt is recorded (a check
+//   event with status 'error'), and staff are alerted, one line a run.
+// - Fair turns: the due keys are taken least recently attempted first (a check event, of any answer), and a key
+//   attempted within RECHECK_RETRY_MS waits; so keys that never answer, or a run cut short by its budget, can't
+//   hold the batch: every due key gets its turn.
 // - Bounded: each check at most RECHECK_CALL_DEADLINE_MS, no check begun past RECHECK_BUDGET_MS. The Worker runs it
 //   after the cleanup jobs (worker.ts), so slow checks never take their time.
 // - No credential store (its secrets unset): nothing is read or checked.
@@ -18,7 +20,7 @@
 
 import type { ProviderId } from "@sbgpu/api";
 import type { Db } from "./db.ts";
-import { recordCheck, type CredentialCheck } from "./credential-routes.ts";
+import { recordAttempt, recordCheck, type CredentialCheck } from "./credential-routes.ts";
 import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { withDeadline } from "./vm.ts";
 
@@ -30,8 +32,8 @@ export const RECHECK_BATCH = 20;
 export const RECHECK_CALL_DEADLINE_MS = 10_000;
 /** No check is begun once a run has taken this long. */
 export const RECHECK_BUDGET_MS = 20_000;
-/** The turn's step: the window moves on RECHECK_BATCH each of these. */
-const TURN_MS = 60_000;
+/** A key whose check wasn't definite is tried again after this, at the soonest. */
+export const RECHECK_RETRY_MS = 10 * 60_000;
 
 export interface RecheckEnv {
   db: Db;
@@ -51,19 +53,15 @@ export async function runCredentialRecheck(env: RecheckEnv): Promise<number> {
   if (c.providers.length === 0 || !env.credentialSecrets.CREDENTIAL_KEKS || !env.credentialSecrets.CREDENTIAL_FINGERPRINT_KEY) return 0;
   const began = Date.now();
   const elapsed = env.elapsedMs ?? (() => Date.now() - began);
-  const due = `FROM provider_credentials WHERE provider IN (${c.providers.map(() => "?").join(", ")}) AND (last_checked_ms IS NULL OR last_checked_ms <= ?)`;
-  const dueParams = [...c.providers, now - RECHECK_EVERY_MS];
-  const n = (await db.all<{ n: number }>(`SELECT COUNT(*) AS n ${due}`, dueParams))[0]?.n ?? 0;
-  if (n === 0) return 0;
-  // (this minute's window of the due keys, oldest checked first, wrapping to the start)
-  const start = n <= RECHECK_BATCH ? 0 : (Math.floor(now / TURN_MS) * RECHECK_BATCH) % n;
-  const page = (limit: number, offset: number) =>
-    db.all<{ org_id: string; provider: ProviderId; id: string; version: number }>(
-      `SELECT org_id, provider, id, version ${due} ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ? OFFSET ?`,
-      [...dueParams, limit, offset],
-    );
-  const keys = await page(RECHECK_BATCH, start);
-  if (start > 0 && keys.length < RECHECK_BATCH) keys.push(...(await page(Math.min(RECHECK_BATCH - keys.length, start), 0)));
+  // (the key's last attempt: its latest check event, whatever the answer)
+  const attempted = `(SELECT MAX(e.at_ms) FROM credential_events e WHERE e.org_id = c.org_id AND e.provider = c.provider AND e.credential_id = c.id AND e.credential_version = c.version AND e.kind = 'check')`;
+  const keys = await db.all<{ org_id: string; provider: ProviderId; id: string; version: number }>(
+    `SELECT org_id, provider, id, version FROM provider_credentials c
+     WHERE provider IN (${c.providers.map(() => "?").join(", ")}) AND (last_checked_ms IS NULL OR last_checked_ms <= ?)
+       AND COALESCE(${attempted}, 0) <= ?
+     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,
+    [...c.providers, now - RECHECK_EVERY_MS, now - RECHECK_RETRY_MS, RECHECK_BATCH],
+  );
   let recorded = 0;
   const unanswered: string[] = [];
   for (const k of keys) {
@@ -77,6 +75,8 @@ export async function runCredentialRecheck(env: RecheckEnv): Promise<number> {
     const key = opened.key;
     const status = await withDeadline<"ok" | "rejected" | "revoked" | "error">(() => c.check(k.provider, key), "error", env.callDeadlineMs ?? RECHECK_CALL_DEADLINE_MS);
     if (status === "error") {
+      // (the attempt only, for its turn: the key's status and last check stand)
+      await recordAttempt(db, { orgId: k.org_id, provider: k.provider, id: k.id, version: k.version }, now);
       unanswered.push(`${k.org_id} (${k.provider})`);
       continue;
     }

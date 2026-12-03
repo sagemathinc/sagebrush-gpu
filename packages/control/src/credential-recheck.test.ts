@@ -13,7 +13,7 @@ import { credentialFingerprint, credentialKeys, sealCredential } from "./credent
 import type { CredentialSecrets } from "./credentials.ts";
 import type { CredentialCheck } from "./credential-routes.ts";
 import { recordCheck } from "./credential-routes.ts";
-import { RECHECK_BATCH, RECHECK_BUDGET_MS, RECHECK_EVERY_MS, runCredentialRecheck } from "./credential-recheck.ts";
+import { RECHECK_BATCH, RECHECK_BUDGET_MS, RECHECK_EVERY_MS, RECHECK_RETRY_MS, runCredentialRecheck } from "./credential-recheck.ts";
 import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, credentialRecheck } from "./jobs.ts";
 
 const KEY = "rpa_TESTKEY0123456789abcdefghijklmnop";
@@ -87,13 +87,13 @@ test("a key checked within RECHECK_EVERY_MS isn't checked again; an unchecked on
   assert.equal(await runCredentialRecheck({ db: u.db, now: T0, credentialCheck: checker("ok"), credentialSecrets: S }), 1);
 });
 
-test("an answer that isn't definite (the provider unreachable, a check that throws) records nothing: the status stands, staff are alerted", async () => {
+test("an answer that isn't definite (the provider unreachable, a check that throws) records only the attempt: the status and last check stand, staff are alerted", async () => {
   for (const a of ["error", "throw"] as const) {
     const { db, rows } = await setup();
     const alerts: string[] = [];
     assert.equal(await runCredentialRecheck({ db, now: LATER, credentialCheck: checker(a), credentialSecrets: S, alert: (l) => alerts.push(l) }), 0, a);
     assert.deepEqual({ ...(await keyOf(db, rows[0]!.id)) }, { status: "ok", last_checked_ms: T0, version: 1 }, a);
-    assert.deepEqual(await checks(db), [], a);
+    assert.deepEqual((await checks(db)).map((e) => [e.credential_id, e.status]), [[rows[0]!.id, "error"]], `${a}: the attempt, for its turn`);
     assert.ok(alerts.length === 1 && alerts[0]!.includes(rows[0]!.orgId), JSON.stringify(alerts));
   }
 });
@@ -101,17 +101,11 @@ test("an answer that isn't definite (the provider unreachable, a check that thro
 test("RECHECK_BATCH a run; the rest wait for the next run, and every due key is checked once", async () => {
   const n = RECHECK_BATCH + 5;
   const { db, rows } = await setup(n);
-  // (a minute whose window starts partway down the due keys: it wraps to the start for a full batch)
-  let at = LATER + n;
-  while ((Math.floor(at / 60_000) * RECHECK_BATCH) % n === 0) at += 60_000;
-  assert.equal(await runCredentialRecheck({ db, now: at, credentialCheck: checker("ok"), credentialSecrets: S }), RECHECK_BATCH);
-  assert.equal(await runCredentialRecheck({ db, now: at + 60_000, credentialCheck: checker("ok"), credentialSecrets: S }), 5);
+  assert.equal(await runCredentialRecheck({ db, now: LATER + n, credentialCheck: checker("ok"), credentialSecrets: S }), RECHECK_BATCH);
+  assert.deepEqual((await checks(db)).map((e) => e.credential_id), rows.slice(0, RECHECK_BATCH).map((r) => r.id), "the oldest checked first");
+  assert.equal(await runCredentialRecheck({ db, now: LATER + n + 60_000, credentialCheck: checker("ok"), credentialSecrets: S }), 5);
   const checked = (await checks(db)).map((e) => e.credential_id);
   assert.deepEqual([...checked].sort(), rows.map((r) => r.id).sort(), "each once");
-  // with no more than a batch due, the oldest checked first
-  const few = await setup(3);
-  await runCredentialRecheck({ db: few.db, now: LATER + 3, credentialCheck: checker("ok"), credentialSecrets: S });
-  assert.deepEqual((await checks(few.db)).map((e) => e.credential_id), few.rows.map((r) => r.id));
 });
 
 test("fair turns: keys that never answer can't hold the batch; the next key gets its turn, with one alert line a run (Codex HOLD 3)", async () => {
@@ -124,7 +118,47 @@ test("fair turns: keys that never answer can't hold the batch; the next key gets
   for (let m = 0; m < 3; m++) await runCredentialRecheck({ db, now: LATER + n + m * 60_000, credentialCheck: c, credentialSecrets: S, alert: (l) => alerts.push(l) });
   assert.equal((await keyOf(db, rows[n - 1]!.id)).status, "rejected", "its turn came");
   for (const r of rows.slice(0, RECHECK_BATCH)) assert.deepEqual({ ...(await keyOf(db, r.id)) }, { status: "ok", last_checked_ms: T0 + rows.indexOf(r), version: 1 });
-  assert.equal(alerts.length, 3, "one line a run");
+  assert.equal(alerts.length, 1, "one line a run; the unanswered keys wait RECHECK_RETRY_MS");
+  // (and are tried again after it)
+  const again: string[] = [];
+  await runCredentialRecheck({ db, now: LATER + n + RECHECK_RETRY_MS, credentialCheck: c, credentialSecrets: S, alert: (l) => again.push(l) });
+  assert.equal(again.length, 1);
+});
+
+test("fair turns with slow checks: a run cut short by its budget, over a few keys, still lets the next key have its turn (TESTS' row on #217)", async () => {
+  const keyAt = (i: number) => `rpa_KEY${String(i).padStart(30, "0")}`;
+  const { db, rows } = await setup(3, { key: keyAt });
+  let t = 0;
+  const seen: number[] = [];
+  // (the two oldest take half the budget each and never answer; the third is refused)
+  const c: CredentialCheck = {
+    providers: ["runpod"],
+    async check(_p, key) {
+      const i = Number(key.slice(7));
+      seen.push(i);
+      if (i === 2) return "rejected";
+      t += RECHECK_BUDGET_MS / 2;
+      return "error";
+    },
+  };
+  for (let m = 0; m < 5; m++) {
+    t = 0;
+    await runCredentialRecheck({ db, now: LATER + 3 + m * 60_000, credentialCheck: c, credentialSecrets: S, elapsedMs: () => t });
+  }
+  assert.deepEqual(seen, [0, 1, 2], "the budget-cut run's skipped key first next run; the unanswered ones wait their retry");
+  assert.equal((await keyOf(db, rows[2]!.id)).status, "rejected");
+  // (once the retry is due, turns go by the last attempt: the skipped key before the two just tried again)
+  const late = await setup(3, { key: keyAt });
+  seen.length = 0;
+  const runs: number[][] = [];
+  for (const at of [LATER + 3, LATER + 3 + RECHECK_RETRY_MS]) {
+    t = 0;
+    seen.length = 0;
+    await runCredentialRecheck({ db: late.db, now: at, credentialCheck: c, credentialSecrets: S, elapsedMs: () => t });
+    runs.push([...seen]);
+  }
+  assert.deepEqual(runs[0], [0, 1], "the budget cut the first run at two");
+  assert.equal(runs[1]![0], 2, "at the retry, the never-tried key first");
 });
 
 test("crossing runs: an answer older than the one recorded never replaces it (Codex HOLD 2)", async () => {

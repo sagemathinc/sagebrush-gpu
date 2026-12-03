@@ -11773,18 +11773,6 @@
  },
  {
   "file": "src/credential-recheck.ts",
-  "old": "AND (last_checked_ms IS NULL OR last_checked_ms <= ?)`;",
-  "new": "AND (last_checked_ms IS NULL OR last_checked_ms <= ? OR 1)`;",
-  "note": "every key checked every run"
- },
- {
-  "file": "src/credential-recheck.ts",
-  "old": "ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ? OFFSET ?",
-  "new": "ORDER BY COALESCE(last_checked_ms, 0) DESC, id LIMIT ? OFFSET ?",
-  "note": "the most recently checked keys first"
- },
- {
-  "file": "src/credential-recheck.ts",
   "old": "    if (status === \"error\") {",
   "new": "    if (false) {",
   "note": "a provider's outage pauses every organization's launches"
@@ -11806,18 +11794,6 @@
   "old": "    env.alert?.(`control: alert: ${unanswered.length} organization key(s)",
   "new": "    void (`control: alert: ${unanswered.length} organization key(s)",
   "note": "an indefinite re-check raises no alert"
- },
- {
-  "file": "src/credential-recheck.ts",
-  "old": "const start = n <= RECHECK_BATCH ? 0 : (Math.floor(now / TURN_MS) * RECHECK_BATCH) % n;",
-  "new": "const start = 0;",
-  "note": "keys that never answer hold the batch (Codex HOLD 3)"
- },
- {
-  "file": "src/credential-recheck.ts",
-  "old": "  if (start > 0 && keys.length < RECHECK_BATCH) keys.push(",
-  "new": "  if (false) keys.push(",
-  "note": "the window never wraps"
  },
  {
   "file": "src/credential-recheck.ts",
@@ -11848,5 +11824,41 @@
   "old": "  const lateJobs = o.lateJobs ?? (o.jobs !== undefined ? [] : AFTER_CLEANUP_JOBS);",
   "new": "  const lateJobs: readonly ScheduledJob[] = [];",
   "note": "the late jobs never run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "AND (last_checked_ms IS NULL OR last_checked_ms <= ?)\n",
+  "new": "AND (last_checked_ms IS NULL OR last_checked_ms <= ? OR 1)\n",
+  "note": "every key checked every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ?`,",
+  "note": "turns by the last answer, not the last attempt (TESTS' row on #217)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)), id LIMIT ?`,",
+  "new": "     ORDER BY MAX(COALESCE(${attempted}, 0), COALESCE(last_checked_ms, 0)) DESC, id LIMIT ?`,",
+  "note": "the most recently attempted first"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "       AND COALESCE(${attempted}, 0) <= ?\n",
+  "new": "       AND COALESCE(${attempted}, 0) <= ? + 1e12\n",
+  "note": "no retry spacing: unanswered keys retried every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "      await recordAttempt(db, { orgId: k.org_id, provider: k.provider, id: k.id, version: k.version }, now);\n",
+  "new": "",
+  "note": "an unanswered attempt not recorded: it holds the batch (Codex HOLD 3)"
+ },
+ {
+  "file": "src/credential-routes.ts",
+  "old": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,",
+  "new": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND 0`,",
+  "note": "the attempt never written"
  }
 ]

@@ -273,6 +273,22 @@ export const CREDENTIAL_HANDLERS: Handlers = {
 };
 
 /**
+ * The scheduled check's attempt that got no definite answer: a check event with status 'error' on the exact key read
+ * (its id and version), the key's own status and last check untouched (an outage never pauses its launches). Its
+ * time orders the next turns (credential-recheck.ts).
+ */
+export async function recordAttempt(db: Db, k: { orgId: string; provider: string; id: string; version: number }, nowMs: number): Promise<void> {
+  await db.batch([
+    stmt(
+      `INSERT INTO credential_events (org_id, provider, credential_id, credential_version, kind, fingerprint, status, actor, at_ms)
+       SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials
+       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,
+      nowMs, k.orgId, k.provider, k.id, k.version,
+    ),
+  ]);
+}
+
+/**
  * The scheduled check's record (later, with the pause): a status, only on the exact key it
  * checked (org, provider, id and version read before its provider call), with a check event
  * in the same batch. An older check never marks a newer key, and an answer older than the one
