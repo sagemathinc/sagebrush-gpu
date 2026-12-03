@@ -4984,5 +4984,23 @@
   "old": "    kw.setdefault(\"start_new_session\", True)\n",
   "new": "",
   "note": "owned children: run not in a session of its own"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    if p.returncode is None:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "new": "    if True:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "note": "owned children: an error after the reap kills a reused pid's group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n                owned.reap()\n",
+  "new": "",
+  "note": "owned children: PID 1's heartbeat never reaps orphans"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n",
+  "new": "            if True:\n",
+  "note": "owned children: a non-PID-1 agent reaps"
  }
 ]

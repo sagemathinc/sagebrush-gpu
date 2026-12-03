@@ -41,11 +41,13 @@ class Popen(subprocess.Popen):
 def _end(p):
     """A run that timed out or failed: SIGKILL its whole process group (it runs in its own session, so a descendant
     holding a pipe dies too), then drain the pipes for at most DRAIN_S and close them; never an unbounded wait on a
-    pipe.  The child itself is then reaped (it was killed, so that wait is short)."""
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        p.kill()
+    pipe.  The child itself is then reaped (it was killed, so that wait is short).  A child already reaped is never
+    signalled: its pid, and so its group id, may already be another process's."""
+    if p.returncode is None:  # (not yet reaped: only this owner reaps it, so the pid is still ours)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            p.kill()
     try:
         p.communicate(timeout=DRAIN_S)
     except (subprocess.TimeoutExpired, ValueError, OSError):

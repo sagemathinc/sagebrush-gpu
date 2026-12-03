@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from sbgpu_agent import eradication, main
 from sbgpu_agent.control import Control, ControlError
@@ -391,6 +392,18 @@ class StartTest(unittest.TestCase):
         control = FakeControl({"/v1/agent/enroll": [(403, {})]})
         self.start(control)
         self.assertIsNone(control.calls[0][2]["providerMachineId"])
+
+    def test_pid_1_reaps_orphans_after_each_heartbeat(self):
+        # (Codex auto-review on #205 at 00a56b2, finding 3: as PID 1 the heartbeat loop calls owned.reap(), and only
+        # as PID 1)
+        for pid, expected in ((1, 2), (4242, 0)):
+            reaps = []
+            control = Control("https://control.example.com", FakeControl({"/v1/agent/heartbeat": [(200, {"commands": []})]}))
+            control.token = "agent-tok-1"
+            agent = main.Agent(control, ENROLLED, sleep=lambda s: None)
+            with mock.patch.object(main.os, "getpid", lambda: pid), mock.patch.object(main.owned, "reap", lambda: reaps.append(1)):
+                agent.run(max_beats=2)
+            self.assertEqual(len(reaps), expected, pid)
 
     def test_heartbeat_refused_stops(self):
         self.fs.boot()

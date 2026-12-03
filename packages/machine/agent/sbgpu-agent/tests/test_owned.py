@@ -150,6 +150,26 @@ class ReaperTest(unittest.TestCase):
                 except ProcessLookupError:
                     pass
 
+    def test_an_error_after_the_child_was_reaped_signals_no_group(self):
+        # (Codex auto-review on #205 at 00a56b2, finding 1: once reaped, the pid and its group id may belong to
+        # someone else, so the error cleanup must not killpg it)
+        killed = []
+
+        class Boom(Exception):
+            pass
+
+        real = owned.Popen.communicate
+
+        def communicate(self, *a, **k):
+            out = real(self, *a, **k)
+            self.wait()  # (reaped by its owner: returncode is set)
+            raise Boom()
+        with mock.patch.object(owned.Popen, "communicate", communicate), \
+                mock.patch.object(owned.os, "killpg", lambda pid, sig: killed.append(pid)):
+            with self.assertRaises(Boom):
+                owned.run(["sh", "-c", "exit 0"], capture_output=True, timeout=10)
+        self.assertEqual(killed, [])
+
     def test_a_stale_release_leaves_a_reused_pids_new_owner_registered(self):
         # (Codex auto-review on #205 at e5daaf2, finding 1: an old handle's second wait or poll after the kernel
         # reused its pid must not drop the new owner's entry, or the reaper would take the new child's status)
