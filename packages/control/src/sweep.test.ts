@@ -963,3 +963,52 @@ test("a claim another sweep cleared, or cleared and re-claimed, between this swe
     assert.deepEqual((await w.db.all<{ last_ms: number }>(`SELECT last_ms FROM sweep_attempts WHERE provider_machine_id = ?`, [id])).map((r) => r.last_ms), reclaim ? [w.clock.t + 500] : [], id);
   }
 });
+
+test("pins (tests4, sec2 N1): the restamp only on this run's own claim; a give-back neither backdates nor removes another run's attempt", async () => {
+  // (1) the row replaced by an OLDER-stamped claim between the read-back and the restamp: no restamp, nothing sent
+  rp = new FakeRunPod();
+  rp.add("pin1", machineName("test", newId("machine"), 1));
+  let n = 0;
+  const older = w.clock.t - 10;
+  let db = spendingDb(async (sql) => {
+    if (sql.startsWith("SELECT attempts FROM sweep_attempts") && n++ === 0) {
+      await w.db.run(`UPDATE sweep_attempts SET last_ms = ? WHERE provider_machine_id = 'pin1'`, [older]);
+    }
+  });
+  await runContainerSweep({ ...env(), db });
+  assert.equal(rp.calls, 0);
+  assert.deepEqual((await w.db.all<{ last_ms: number }>(`SELECT last_ms FROM sweep_attempts WHERE provider_machine_id = 'pin1'`)).map((r) => r.last_ms), [older]);
+  // (2) cleared and re-claimed between this run's read and its claim (so the claim counts from the other's 1, not the
+  // read's 2), then out of time: the attempt isn't given back to the stale read, never backdated
+  rp = new FakeRunPod();
+  elapsed = 0;
+  rp.add("pin2", machineName("test", newId("machine"), 1));
+  const stale = w.clock.t - 7_200_000;
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'pin2', 2, ?)`, [stale]);
+  let swapped = false;
+  db = spendingDb(async (sql) => {
+    if (!swapped && sql.startsWith("SELECT provider_machine_id, attempts, last_ms FROM sweep_attempts")) {
+      swapped = true;
+      await w.db.run(`UPDATE sweep_attempts SET attempts = 1, last_ms = ? WHERE provider_machine_id = 'pin2'`, [w.clock.t - 3_600_000]);
+    }
+    if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) elapsed = WATCHDOG_BUDGET_MS;
+  });
+  await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
+  assert.equal(rp.calls, 0);
+  const r2 = (await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'pin2'`))[0]!;
+  assert.equal(r2.attempts, 2);
+  assert.notEqual(r2.last_ms, stale, "never backdated to the stale read");
+  // (3) a first attempt replaced by another run's first attempt after the restamp, then out of time: the other's row stays
+  rp = new FakeRunPod();
+  elapsed = 0;
+  rp.add("pin3", machineName("test", newId("machine"), 1));
+  const theirs = w.clock.t + 500;
+  db = spendingDb(async (sql) => {
+    if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) {
+      elapsed = WATCHDOG_BUDGET_MS;
+      await w.db.run(`UPDATE sweep_attempts SET last_ms = ? WHERE provider_machine_id = 'pin3'`, [theirs]);
+    }
+  });
+  await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
+  assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'pin3'`)).map((r) => [r.attempts, r.last_ms]), [[1, theirs]]);
+});

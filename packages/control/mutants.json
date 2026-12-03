@@ -12070,5 +12070,23 @@
   "old": "  return r[0]?.attempts ?? null;",
   "new": "  return r[0]?.attempts ?? 1;",
   "note": "a missing claim read as ours"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [\n            restampedAt,",
+  "new": "WHERE provider = ? AND provider_machine_id = ? AND (attempts = ? OR 1) AND (last_ms = ? OR 1)`, [\n            restampedAt,",
+  "note": "the restamp without its claim key (tests4)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  } else if (before !== undefined && Math.min(before.attempts + 1, 1_000_000) === attempts) {",
+  "new": "  } else if (before !== undefined) {",
+  "note": "give-back to a read the claim didn't count from (sec2 N1)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND attempts = 1 AND last_ms = ?`, [SWEEP_PROVIDER, id, stamp]",
+  "new": "`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND attempts = 1 AND ? > 0`, [SWEEP_PROVIDER, id, stamp]",
+  "note": "a first attempt's give-back without its stamp (tests4)"
  }
 ]
