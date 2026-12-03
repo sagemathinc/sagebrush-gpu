@@ -12040,5 +12040,23 @@
   "old": "${allocationId === undefined ? \"\" : \" AND m.allocation_id = ?\"}",
   "new": "${allocationId === undefined ? \"\" : \" AND ? IS NOT NULL\"}",
   "note": "every allocation's machines counted against one hold"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "  for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));\n  let perMinute = 0;",
+  "new": "  let perMinute = 0;",
+  "note": "an ended interval's pending charge not owed (SEC's R1)"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      perMinute = checkedAdd(perMinute, fullMinuteCharge(x.m.intervals.at(-1)!));",
+  "new": "      perMinute = perMinute || fullMinuteCharge(x.m.intervals.at(-1)!);",
+  "note": "only one running machine's rate (SEC's R2)"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "  if (runningId !== undefined && !running.some((x) => x.m.id === runningId)) throw new RangeError(\"the machine isn't accruing\");\n",
+  "new": "",
+  "note": "a held machine not accruing reckoned as covered (SEC's N1)"
  }
 ]

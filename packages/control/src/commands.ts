@@ -157,7 +157,7 @@ export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: stri
       // once, as the row is kept)
       let cover: { coverMs: number; perHour: number } | null = null;
       try {
-        cover = await allocationCoverMs(db, r.allocation_id, nowMs);
+        cover = await allocationCoverMs(db, r.allocation_id, nowMs, r.id);
       } catch {
         // (unreckoned: held only the overdraft)
       }

@@ -11,7 +11,7 @@ import { stmt, type Db } from "./db.ts";
 import { SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
 import { saveProgressStmt } from "./heartbeat.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
-import { accrueAll, fullMinuteCharge, openAccrual } from "./ledger.ts";
+import { accrueAll, closeAccrual, fullMinuteCharge, openAccrual } from "./ledger.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -33,8 +33,11 @@ beforeEach(async () => {
 });
 
 /** An enrolled container machine of a new member, running, and its agent token. */
-async function machine(o: { first?: boolean } = {}) {
-  const memberId = await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
+async function machine(o: { first?: boolean; sharing?: { id: string } } = {}) {
+  // (a new member's, or on the same member and allocation as `sharing`)
+  const memberId = o.sharing
+    ? (await w.db.all<{ m: string }>(`SELECT member_id AS m FROM machines WHERE id = ?`, [o.sharing.id]))[0]!.m
+    : await addMember(w, `${newId("user").slice(4, 12)}@example.com`, "member", { allocation: 0 });
   const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
   const id = newId("machine");
   await w.db.batch([
@@ -587,6 +590,32 @@ test("the hold's money bound: holds at once (an outage) each respect their own a
   assert.equal(await runSaveDeadlines(broken, BASE, (l) => alerts.push(l)), 1);
   assert.deepEqual(await holdOf(d.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
   assert.ok(alerts[0]!.includes("couldn't be reckoned"), JSON.stringify(alerts));
+});
+
+test("the hold's money bound on a shared allocation (SEC's R1, R2): another machine's ended, unbilled interval is owed first; two running machines are covered at their summed rate", async () => {
+  const accrue = (x: { id: string }) => openAccrual(x.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 });
+  // R1: a machine that ran 5 minutes on the same allocation, stopped, not yet billed
+  const m = await machine({ first: true });
+  const stopped = await machine({ sharing: m });
+  await fund(m, 125 * PER_MIN);
+  await w.db.batch([...accrue(stopped), ...closeAccrual(stopped.id, 1, T0 + 5 * MIN)]);
+  await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(m.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "its 5 minutes owed first");
+  // R2: two running on one allocation, one held: the money lasts half as long
+  const a = await machine({ first: true });
+  const b = await machine({ sharing: a });
+  await fund(a, 10 * PER_MIN + 240 * PER_MIN);
+  await w.db.batch(accrue(b));
+  await saving(a);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(a.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "at both machines' rate");
+  // (N1: a held machine not accruing can't be reckoned: the hour alone, never the day)
+  const n = await machine({ first: true });
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 100000000 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, n.id)]);
+  await saving(n);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(n.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
 });
 
 test("the deadline job's writes re-read that the machine is still due: progress committed after its read keeps the save (no end, no hold) (TESTS' race on #222)", async () => {

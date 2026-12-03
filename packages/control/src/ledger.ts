@@ -366,14 +366,16 @@ export interface HardStop {
  * How long from `nowMs` what an allocation has left covers its running machines, at their open placements' rates,
  * in whole minutes (ms; 0 when nothing is left), with what they cost an hour together, reckoned as findHardStops does: its amount less what's billed,
  * every ended interval's pending charge and the running machines' unbilled time to now (each minute in full).
- * Throws when it can't be reckoned: the caller fails closed. (The first-save hold's money bound, commands.ts.)
+ * Throws when it can't be reckoned, or when `runningId` (the held machine) isn't among the running ones: the caller
+ * fails closed. (The first-save hold's money bound, commands.ts.)
  */
-export async function allocationCoverMs(db: Db, allocationId: string, nowMs: number): Promise<{ coverMs: number; perHour: number }> {
+export async function allocationCoverMs(db: Db, allocationId: string, nowMs: number, runningId?: string): Promise<{ coverMs: number; perHour: number }> {
   const list = await loadUnbilled(db, allocationId);
   const amount = list[0]?.row.amount ?? (await db.all<{ amount: number }>(`SELECT amount FROM allocations WHERE id = ?`, [allocationId]))[0]?.amount;
   if (amount === undefined) throw new RangeError("no such allocation");
   const spent = (await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]))[0]?.spent ?? 0;
   const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);
+  if (runningId !== undefined && !running.some((x) => x.m.id === runningId)) throw new RangeError("the machine isn't accruing");
   let owed = spent;
   for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));
   let perMinute = 0;
