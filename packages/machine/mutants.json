@@ -5104,5 +5104,107 @@
   "old": "                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
   "new": "                if lifecycle is not None:\n                    await stop_member(lifecycle, err, True)\n                client.terms.stop_all()\n                sessions_left = await drain_sessions(3.0)\n",
   "note": "serve: the member's stop ahead of the terminals' stop and drain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "            if pid in OWNED:\n                continue\n",
+  "new": "",
+  "note": "owned children: the reaper takes an owned child's exit status"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        with LOCK:  # (registered before reap() can look: it takes the same lock)\n            super().__init__(*a, **k)\n            OWNED[self.pid] = self\n",
+  "new": "        super().__init__(*a, **k)\n        OWNED[self.pid] = self\n",
+  "note": "owned children: registered outside the reaper's lock"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        code = super().wait(timeout)\n        release(self.pid, self)\n",
+  "new": "        code = super().wait(timeout)\n",
+  "note": "owned children: never released after the owner's wait"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "            for pid in [pid for pid in OWNED if pid not in live]:\n                del OWNED[pid]\n",
+  "new": "            pass\n",
+  "note": "owned children: a pid gone from /proc kept registered"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def ensure_member(run=owned.run,",
+  "new": "def ensure_member(run=subprocess.run,",
+  "note": "owned children: useradd through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "def start_daemon(member, token, popen=owned.Popen,",
+  "new": "def start_daemon(member, token, popen=subprocess.Popen,",
+  "note": "owned children: the member service through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                owned.reap()\n",
+  "new": "                os.waitpid(-1, os.WNOHANG)\n",
+  "note": "owned children: PID 1 back to waitpid(-1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "def gpu_info(run=owned.run):",
+  "new": "def gpu_info(run=subprocess.run):",
+  "note": "owned children: nvidia-smi through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/terminal.py",
+  "old": "self.proc = owned.Popen(",
+  "new": "self.proc = subprocess.Popen(",
+  "note": "owned children: a terminal's leader through a plain Popen"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/proctree.py",
+  "old": "r = owned.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "new": "r = subprocess.run([\"ps\", \"-A\", \"-o\", \"pid=,pgid=,stat=\"]",
+  "note": "owned children: ps through a plain subprocess.run"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        if OWNED.get(pid) is owner:\n            del OWNED[pid]\n",
+  "new": "        OWNED.pop(pid, None)\n",
+  "note": "owned children: a stale release drops a reused pid's new owner"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        os.killpg(p.pid, signal.SIGKILL)\n",
+  "new": "        p.kill()\n",
+  "note": "owned children: a timeout kills the child, not its group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "        p.communicate(timeout=DRAIN_S)\n",
+  "new": "        p.communicate()\n",
+  "note": "owned children: an unbounded drain after a timeout"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    kw.setdefault(\"start_new_session\", True)\n",
+  "new": "",
+  "note": "owned children: run not in a session of its own"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/owned.py",
+  "old": "    if p.returncode is None:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "new": "    if True:  # (not yet reaped: only this owner reaps it, so the pid is still ours)\n",
+  "note": "owned children: an error after the reap kills a reused pid's group"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n                owned.reap()\n",
+  "new": "",
+  "note": "owned children: PID 1's heartbeat never reaps orphans"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if os.getpid() == 1:\n",
+  "new": "            if True:\n",
+  "note": "owned children: a non-PID-1 agent reaps"
  }
 ]

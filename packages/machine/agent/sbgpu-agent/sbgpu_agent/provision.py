@@ -29,6 +29,8 @@ import re
 import select
 import signal
 import subprocess
+
+from sbgpu_agent import owned
 import time
 
 SAGEBRUSH = "/usr/local/bin/sagebrush"
@@ -150,7 +152,7 @@ class Member:
         return "/run/user/%d" % self.uid
 
 
-def ensure_member(run=subprocess.run, getpwnam=None, makedirs=os.makedirs, chown=os.chown, chmod=os.chmod,
+def ensure_member(run=owned.run, getpwnam=None, makedirs=os.makedirs, chown=os.chown, chmod=os.chmod,
                   name=MEMBER_NAME):
     """The member's ordinary user (made if absent), and their runtime directory.  A user that is root, or whose uid
     or gid is 0, is refused: the daemon never runs as root."""
@@ -188,7 +190,7 @@ def as_member(member, switch=True):
     return kw
 
 
-def start_daemon(member, token, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH):
+def start_daemon(member, token, popen=owned.Popen, switch=True, sagebrush=SAGEBRUSH):
     """`sagebrush remote --provisioned --token-fd N` as the member, the token (a bytearray, zeroed here once written)
     in a pipe whose read end only the child inherits.  Returns the process, its stdout a pipe."""
     # (the token is one opaque line's worth of bytes, written exactly: no newline or carriage return anywhere, a
@@ -412,7 +414,7 @@ def _discard(proc):
     proc.stdout = None
 
 
-def provision(member, fetch_token, report_remote, popen=subprocess.Popen, switch=True, sagebrush=SAGEBRUSH,
+def provision(member, fetch_token, report_remote, popen=owned.Popen, switch=True, sagebrush=SAGEBRUSH,
               timeout=ENROLL_TIMEOUT_S, processes=member_processes, gate=None):
     """Steps 2-4: a token, the daemon, its remote id reported.  Returns (process, remote id).
 
@@ -473,7 +475,7 @@ def _provision(member, fetch_token, report_remote, popen, switch, sagebrush, tim
     raise ReplaceMachine()
 
 
-def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=subprocess.Popen, sweep=None):
+def _run_bounded(argv, kw, limit, timeout, clock=time.monotonic, popen=owned.Popen, sweep=None):
     """stdout of argv (at most `limit` bytes), or None: a failure, a timeout or too much output.  Read as it comes,
     never more than limit + 1 bytes held; on a timeout, too much or any error, the child's process group is killed,
     `sweep(sid)` kills what of its session left the group, and the child is reaped."""
@@ -546,7 +548,7 @@ def dirty_bytes(status):
         return None
 
 
-def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, popen=subprocess.Popen,
+def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, popen=owned.Popen,
            processes=None):
     """`sagebrush remote status --json` as the member: the parsed object, or None."""
     kw = as_member(member, switch)
@@ -568,7 +570,7 @@ def final_save_reserve_seconds(dirty):
 
 
 def drain(member, proc, dirty, switch=True, sagebrush=SAGEBRUSH, grace=STOP_GRACE_S, processes=None,
-          popen=subprocess.Popen):
+          popen=owned.Popen):
     """Before a planned stop: `sagebrush remote drain --timeout S --json` as the member, then the daemon is stopped.
     The whole of it fits the final-save reserve R for the last reported `dirty` bytes: S = R - 3 x grace, the drain
     child is cut at S + grace, and the stop takes at most 2 x grace more (SIGTERM, then SIGKILL), so S + 3 x grace = R.

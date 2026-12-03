@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 
-from sbgpu_agent import boottime, eradication, proctree, vmboot
+from sbgpu_agent import boottime, eradication, owned, proctree, vmboot
 from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, https_transport
 from sbgpu_agent.lifecycle import Lifecycle
 from sbgpu_agent.relayclient import Fatal, RelayClient
@@ -157,7 +157,7 @@ def vm_transport(method, url, headers, body, timeout):
     return status, data
 
 
-def gpu_info(run=subprocess.run):
+def gpu_info(run=owned.run):
     """{name, count, memoryMiB} of the first GPU type, from nvidia-smi; None without one."""
     try:
         r = run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -253,19 +253,8 @@ class Agent:
                     return code
             self.sleep(self.heartbeat_s)
             if os.getpid() == 1:
-                reap()
+                owned.reap()
         return EXIT_STOPPED
-
-
-def reap():
-    """PID 1's duty: collect orphans that ended (DESIGN.md section 1.3)."""
-    while True:
-        try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            return
-        if pid == 0:
-            return
 
 
 def terminal_env(home="/root"):
@@ -415,7 +404,7 @@ def container_left_s(clock=time.monotonic):
     return lambda: end - clock()
 
 
-def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sleep=None, cwd="/root",
+def start_vm(prefix, transport=None, run_gpu=owned.run, max_beats=None, sleep=None, cwd="/root",
              relay_sleep=asyncio.sleep, hostname=socket.gethostname, err=None, enroll_sleep=time.sleep):
     """VM mode, from the two files to the end.  Returns the exit code."""
     try:
@@ -446,7 +435,7 @@ def start_vm(prefix, transport=None, run_gpu=subprocess.run, max_beats=None, sle
     return asyncio.run(serve(agent, enrolled["relayUrl"], False, cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake))
 
 
-def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=subprocess.run, max_beats=None, sleep=None,
+def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max_beats=None, sleep=None,
           stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep,
           lifecycle=Lifecycle):
     """Everything from boot.json to the end, in container mode.  Returns the exit code.  `lifecycle` makes the

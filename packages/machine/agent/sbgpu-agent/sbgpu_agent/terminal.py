@@ -55,6 +55,7 @@ import subprocess
 import sys
 import termios
 
+from sbgpu_agent import owned
 from sbgpu_agent.proctree import exit_status, kill_tree, session_groups
 from sbgpu_agent.terminal_output import Attachment, IN_MAX, OUT_MAX, canonical_b64
 
@@ -174,9 +175,9 @@ class Session:
             if not (os.path.isabs(shell) and os.access(shell, os.X_OK)):
                 shell = "/bin/sh"
             env = dict(env, TERM="xterm-256color")
-            self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _CTTY, shell, "-l"], stdin=slave,
-                                         stdout=slave, stderr=slave, cwd=cwd, env=env, start_new_session=True,
-                                         close_fds=True)
+            self.proc = owned.Popen([sys.executable, "-I", "-S", "-c", _CTTY, shell, "-l"], stdin=slave,
+                                    stdout=slave, stderr=slave, cwd=cwd, env=env, start_new_session=True,
+                                    close_fds=True)
         except BaseException:
             os.close(master)
             raise
@@ -317,6 +318,7 @@ class Session:
         if pid == 0:
             return False
         self.proc.returncode = 0  # (reaped here: Popen mustn't wait for it again)
+        owned.release(self.leader, self.proc)
         code, sig = exit_status(status) if status is not None else (None, None)
         self.exit = {"code": code, "signal": sig}
         if self.pidfd is not None:
