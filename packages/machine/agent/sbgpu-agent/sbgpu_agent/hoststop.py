@@ -36,8 +36,12 @@ def _write_member_file(path, data, member, dir_mode=None):
     d = os.path.dirname(path)
     if dir_mode is not None:
         os.makedirs(d, mode=dir_mode, exist_ok=True)
-        os.chown(d, member.uid, member.gid)
-        os.chmod(d, dir_mode)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # (a symlink in its place is refused: sec2 N1)
+        try:
+            os.fchown(dfd, member.uid, member.gid)
+            os.fchmod(dfd, dir_mode)
+        finally:
+            os.close(dfd)
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:

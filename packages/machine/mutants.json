@@ -6046,5 +6046,11 @@
   "old": "        result = dict(result, attempted=cred is not None)",
   "new": "        result = dict(result, attempted=True)",
   "note": "host: a save without a credential counts as attempted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)",
+  "new": "os.O_RDONLY | os.O_DIRECTORY)",
+  "note": "hoststop: a symlinked credential directory is followed (sec2 N1)"
  }
 ]

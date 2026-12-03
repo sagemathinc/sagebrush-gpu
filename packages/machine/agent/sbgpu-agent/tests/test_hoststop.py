@@ -50,6 +50,14 @@ class FilesTest(unittest.TestCase):
                                             "expires_at": "2026-12-03T10:00:00.000Z"})
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        # (sec2 N1 on #253: a symlink where the credential directory goes is refused, never followed)
+        target, link = os.path.join(self.tmp, "elsewhere"), os.path.join(self.tmp, "linked")
+        os.mkdir(target, 0o755)
+        os.symlink(target, link)
+        with self.assertRaises(OSError):
+            hoststop.write_credential(member(self.tmp), CRED, path=os.path.join(link, "save.json"))
+        self.assertEqual(os.listdir(target), [])
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o755)
         for k in hoststop.CREDENTIAL_KEYS:  # (every field is needed: a temporary credential without its token fails)
             for bad in (None, "", 1):
                 with self.assertRaises(ValueError, msg=(k, bad)):
