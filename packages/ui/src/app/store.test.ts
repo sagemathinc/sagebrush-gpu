@@ -50,6 +50,59 @@ test("a signed-out load asks the session check only: no /v1/me, so no 401; signe
   assert.match(store.error.value ?? "", /down/);
 });
 
+test("a session check answered late changes nothing: a stale 'signed out' after a newer sign-in, or a stale 'signed in' after a sign-out (no /v1/me then) (Codex 1 on #249)", async () => {
+  for (const order of ["false after a sign-in", "true after a sign-out"] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    const log: string[] = [];
+    let holdNext = false;
+    let held: ((r: Response) => void) | null = null;
+    const store = new Store(createClient({
+      fetch: (url, init) => {
+        log.push(`${init.method} ${new URL(url, "https://x.test").pathname}`);
+        if (holdNext && url.endsWith("/v1/auth/session")) {
+          holdNext = false;
+          return new Promise<Response>((r) => (held = r));
+        }
+        return inner(url, init);
+      },
+    }));
+    if (order === "true after a sign-out") await signInAs(store, demo.backend, demo.emails.member);
+    holdNext = true;
+    const late = store.loadMe();
+    if (order === "false after a sign-in") {
+      await signInAs(store, demo.backend, demo.emails.member);
+      held!(Response.json({ signedIn: false }));
+      await late;
+      assert.equal(store.me.value?.user.email, demo.emails.member, order);
+    } else {
+      await store.signOut();
+      log.length = 0;
+      held!(Response.json({ signedIn: true }));
+      await late;
+      assert.deepEqual([store.me.value, log], [null, []], order);
+    }
+    assert.equal(store.error.value, null, order);
+  }
+});
+
+test("the session check failing, a 401 included, is reported (it never answers 401 by design); /v1/me isn't asked (Codex 2 on #249)", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  const log: string[] = [];
+  const store = new Store(createClient({
+    fetch: (url, init) => {
+      log.push(`${init.method} ${new URL(url, "https://x.test").pathname}`);
+      if (url.endsWith("/v1/auth/session")) return Promise.resolve(Response.json({ error: { code: "unauthenticated", message: "the check refused" } }, { status: 401 }));
+      return inner(url, init);
+    },
+  }));
+  await store.loadMe();
+  assert.deepEqual(log, ["GET /v1/auth/session"]);
+  assert.match(store.error.value ?? "", /the check refused/);
+  assert.deepEqual([store.me.value, store.meLoaded.value], [null, true]);
+});
+
 test("sessionStarted loads the new session's /me; signing out says so, but not a 401", async () => {
   const demo = seedDemo();
   const store = new Store(createClient({ fetch: mockFetch(demo.backend) }));

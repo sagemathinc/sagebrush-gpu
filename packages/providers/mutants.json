@@ -341,31 +341,6 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (p * bps) / 10_000n;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (2n * p * bps + 9_999n) / 20_000n;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "if (exactTotal(mid, bps) <= max) lo = mid;",
-  "new": "if (exactTotal(mid, bps) < max) lo = mid;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "let hi = max + 1n;",
-  "new": "let hi = max;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "while (hi - lo > 1n) {",
-  "new": "while (hi - lo > 2n) {"
- },
- {
-  "file": "src/placement.ts",
   "old": "if (!isBasisPoints(marginBps)) throw",
   "new": "if (false) throw"
  },
@@ -5800,12 +5775,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);",
-  "new": "    return true;",
-  "note": "any all-numeric SSH host accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
   "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
   "note": "an SSH host label with a leading hyphen or empty accepted"
@@ -5989,5 +5958,77 @@
   "old": "  const out: string[] = [];\n  if (pod[\"cloud\"] !== \"SECURE\")",
   "new": "  const out: string[] = advisories(pod).filter((x) => x === \"memory:unreadable\");\n  if (pod[\"cloud\"] !== \"SECURE\")",
   "note": "unreadable RAM made drift (Codex at 16b02ff)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    return h !== null && h <= maxTotal;",
+  "new": "    return h === null || h <= maxTotal;",
+  "note": "an unpriceable cost taken as fitting"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    if (fits(mid)) lo = mid;",
+  "new": "    if (fits(mid + 1)) lo = mid;",
+  "note": "the search off by one"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  let hi = top; // fits(hi) never holds",
+  "new": "  let hi = top - 1; // fits(hi) never holds",
+  "note": "the search's upper end one short"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  while (hi - lo > 1) {",
+  "new": "  while (hi - lo > 2) {",
+  "note": "the search stops one early"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const top = Math.min(maxTotal + 30, Number.MAX_SAFE_INTEGER);",
+  "new": "  const top = Math.min(maxTotal, Number.MAX_SAFE_INTEGER);",
+  "note": "HOLD 3: the search stops at max (a price below its cost is missed)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    return checkedMul(entrySplit(p, 60, bps).total, 60);",
+  "new": "    return checkedMul(entrySplit(p, 3600, bps).total, 1);",
+  "note": "HOLD 3: priced as one hour's entry, not 60 minutes'"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  if (fits(top)) return top;",
+  "new": "  if (fits(top - 1)) return top;",
+  "note": "the top cost returned without fitting"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0|[1-9][0-9]{0,2})$/.test(l)",
+  "new": "/^[0-9]{1,3}$/.test(l)",
+  "note": "a dotted quad with leading zeros accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (ipLike || labels.every((l) => /^[0-9]+$/.test(l))) {",
+  "new": "  if (labels.every((l) => /^[0-9]+$/.test(l))) {",
+  "note": "hex or short-numeric IPv4 spellings pass as names (Codex at 222fa75)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "|| labels.every((l) => /^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "|| labels.some((l) => /^0x[0-9a-f]*$/i.test(l));",
+  "note": "a DNS name with a hex-looking label refused (Codex final)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "/^(0x[0-9a-f]*|[0-9]+)$/.test(l));",
+  "note": "upper-case hex IPv4 parts pass (tests4)"
  }
 ]

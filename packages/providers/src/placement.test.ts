@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProviderError } from "./errors.ts";
 import { PRESET_COUNTRIES } from "./locality.ts";
-import { priceSplit, DEFAULT_POLICY } from "@sbgpu/api";
+import { checkedMul, entrySplit, priceSplit, DEFAULT_POLICY } from "@sbgpu/api";
 
 const EUROPE = PRESET_COUNTRIES.europe;
 import {
@@ -72,42 +72,54 @@ test("rankOffers with locality any keeps every country", () => {
   assert.equal(r.length, 2);
 });
 
-test("providerCapForTotal is the largest provider cost whose total fits", () => {
+/** The ledger's hourly price in BigInt, as an independent oracle: 60 times a minute's entry (cost, then margin, each round-half-up). */
+function oracleHourly(p: bigint, bps: bigint): bigint {
+  const half = (n: bigint, d: bigint) => { const q = n / d; return 2n * (n - q * d) >= d ? q + 1n : q; };
+  const minute = half(p * 60n, 3600n);
+  return 60n * (minute + half(minute * bps, 10_000n));
+}
+
+test("providerCapForTotal is the largest provider cost whose price as the ledger charges it fits", () => {
   for (const bps of [0, 1, 2500, 3000, 3333, 10_000]) {
-    for (const total of [0, 1, 2, 3, 99, 100, 129, 130, 131, 899_999, 900_000, 1_000_000, 2_000_000, 12_345_678]) {
-      const p = providerCapForTotal(total, bps);
-      assert.ok(priceSplit(p, bps).total <= total, `${bps} ${total} ${p}`);
-      assert.ok(priceSplit(p + 1, bps).total > total, `${bps} ${total} ${p}+1`);
+    for (const total of [0, 1, 2, 3, 59, 60, 99, 100, 129, 130, 131, 899_999, 900_000, 1_000_000, 1_300_000, 1_300_020, 2_000_000, 12_345_678]) {
+      const p = BigInt(providerCapForTotal(total, bps));
+      assert.ok(oracleHourly(p, BigInt(bps)) <= BigInt(total), `${bps} ${total} ${p}`);
+      assert.ok(oracleHourly(p + 1n, BigInt(bps)) > BigInt(total), `${bps} ${total} ${p}+1`);
     }
   }
-  assert.equal(providerCapForTotal(1_300_000, 3000), 1_000_000);
-  assert.equal(providerCapForTotal(1_300_000, 0), 1_300_000);
+  // (the Codex HOLD's cases: at 30% a cost of 1,000,000 is charged 1,300,020, so a 1,300,000 cap
+  // excludes it; a 1,300,020 cap admits a cost of 1,000,019)
+  assert.ok(providerCapForTotal(1_300_000, 3000) < 1_000_000);
+  assert.ok(providerCapForTotal(1_300_020, 3000) >= 1_000_019);
   assert.throws(() => providerCapForTotal(-1, 3000), RangeError);
   assert.throws(() => providerCapForTotal(1.5, 3000), RangeError);
   assert.throws(() => providerCapForTotal(2 ** 53, 3000), RangeError);
   for (const bps of [-1, 1.5, Number.NaN, 1_000_001]) assert.throws(() => providerCapForTotal(100, bps), RangeError, String(bps));
 });
 
-/** priceSplit's total in BigInt, as an independent oracle at the safe-integer edges. */
-function oracleTotal(p: bigint, bps: bigint): bigint {
-  const n = p * bps;
-  const q = n / 10_000n;
-  return p + (2n * (n - q * 10_000n) >= 10_000n ? q + 1n : q);
+/** Admission's own hourly price (control's hourlyPrice), or null where its checked arithmetic refuses the cost. */
+function admissionHourly(p: number, bps: number): number | null {
+  try {
+    return checkedMul(entrySplit(p, 60, bps as never).total, 60);
+  } catch {
+    return null;
+  }
 }
 
-test("providerCapForTotal is exact at the safe-integer edges", () => {
+test("providerCapForTotal is exact at the safe-integer edges: a cost admission can price, the next one not (or over)", () => {
   const max = Number.MAX_SAFE_INTEGER;
   for (const bps of [0, 1, 3000, 9999, 10_000, 1_000_000]) {
-    for (const total of [max, max - 1, max - 3, 9007199254740988, 2 ** 52, 2 ** 52 + 1, 1e15 + 7]) {
-      const p = BigInt(providerCapForTotal(total, bps));
-      const t = BigInt(total);
-      const b = BigInt(bps);
-      assert.ok(oracleTotal(p, b) <= t, `${bps} ${total} ${p}`);
-      assert.ok(oracleTotal(p + 1n, b) > t, `${bps} ${total} ${p}+1`);
+    for (const total of [max, max - 1, max - 3, 9007199254740988, 2 ** 52, 2 ** 52 + 1, 1e15 + 7, 1e12 + 3]) {
+      const p = providerCapForTotal(total, bps);
+      const h = admissionHourly(p, bps);
+      assert.ok(h !== null && h <= total, `${bps} ${total} ${p}: priced ${h}`);
+      const h1 = admissionHourly(p + 1, bps);
+      assert.ok(h1 === null || h1 > total, `${bps} ${total} ${p}+1: priced ${h1}`);
+      assert.ok(oracleHourly(BigInt(p), BigInt(bps)) === BigInt(h!), `${bps} ${total}: the BigInt oracle agrees`);
     }
   }
-  assert.equal(providerCapForTotal(9007199254740988, 0), 9007199254740988);
-  assert.equal(providerCapForTotal(max, 0), max);
+  // (Codex's HOLD 4: at the largest cap and a 10,000% margin, the largest cost admission can price)
+  assert.equal(providerCapForTotal(max, 1_000_000), 540_431_955_269);
 });
 
 test("placementPolicy reads the project policy", () => {
@@ -115,7 +127,7 @@ test("placementPolicy reads the project policy", () => {
     { ...DEFAULT_POLICY, allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: "europe", allowedCountries: ["SE", "US"], maxPricePerHour: 1_300_000 },
     3000,
   );
-  assert.deepEqual(p, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: ["SE"], maxProviderCostPerHour: 1_000_000 });
+  assert.deepEqual(p, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: ["SE"], maxProviderCostPerHour: 999_989 }); // (charged 1,299,960; one micro more is charged 1,300,020)
 });
 
 test("rankOffers orders by price, then stock, then provider and data center", () => {

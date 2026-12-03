@@ -102,8 +102,10 @@ reaches a second origin (`src/redirects.test.ts` checks this natively, with two 
 
 - `placementPolicy(projectPolicy, marginBps)`: the project policy as placement reads it. The
   policy's price cap is the total with margin; the provider cap is the largest provider cost whose
-  `priceSplit` total fits (`providerCapForTotal`: a BigInt binary search, exact for every safe
-  integer cap and every valid margin; other inputs are refused).
+  price as admission charges it (`chargedHourly`: the minute ledger's rounding, not an hourly
+  `priceSplit`) fits (`providerCapForTotal`: a BigInt binary search, exact for every safe integer cap
+  and every valid margin; other inputs are refused). For example, a 1,300,000 µUSD/hour cap at a 30%
+  margin admits provider costs up to 999,989 µUSD/hour.
 - `rankOffers(offers, policy, request)`: the requested GPU type (if the policy allows it) and
   count, allowed providers, allowed countries, provider cost at most the cap, and stock other than
   `none`; cheapest first, then the better stock label, then provider and data center, so the same

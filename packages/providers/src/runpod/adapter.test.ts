@@ -957,11 +957,13 @@ test("the pod's published sshd: RunPod's direct mapping of 22/tcp, as host and p
 
 test("an ssh host is a DNS name, a dotted-quad IPv4 or an IPv6 literal, nothing else (Codex, #182)", () => {
   const at = (host: string) => podStatus({ ...POD, ssh: { proxy: null, direct: { host, port: 22 } } }, "t");
-  for (const good of ["203.0.113.7", "ssh.example.com", "a", "pod-1.eu.example", "2001:db8::1", "::1", "::ffff:192.0.2.1", "x".repeat(63)]) {
+  for (const good of ["203.0.113.7", "10.0.0.1", "ssh.example.com", "a", "pod-1.eu.example", "0xface.ssh.example", "2001:db8::1", "::1", "::ffff:192.0.2.1", "x".repeat(63)]) {
     assert.deepEqual(at(good).sshEndpoint, { host: good, port: 22 }, good);
     assert.deepEqual(at(good).unexpectedSettings, [], good);
   }
-  const bads = [":::", ":", "::", "::::", "-oProxyCommand", "a.-b", "a-.b", "a..b", ".a", "a.", "256.1.1.1", "1.2.3", "1.2.3.4.5", "0001.2.3.4",
+  const bads = [":::", ":", "::", "::::", "-oProxyCommand", "a.-b", "a-.b", "a..b", ".a", "a.", "256.1.1.1", "1.2.3", "1.2.3.4.5", "0001.2.3.4", "010.1.1.1", "1.2.3.04", "00.1.1.1",
+    // (other IPv4 spellings a resolver accepts: hex parts, or a numeric last part, Codex at 222fa75)
+    "0xcb.0.113.7", "0XCB.0.113.7", "0XCB.0X0.0X71.0X7", "1.2.3.0X4", "203.0.113.0x7", "0x7f.1", "0xcb000071", "203.7", "a.1", "example.123",
     "2001:db8::1::2", "2001:db8:::1", "g::1", "1:2:3:4:5:6:7:8:9", "x".repeat(64), `${"a.".repeat(126)}ab`, "a_b", "[::1]"];
   for (const bad of bads) {
     assert.equal(at(bad).sshEndpoint, null, bad);
