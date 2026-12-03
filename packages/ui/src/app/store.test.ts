@@ -694,6 +694,63 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(await t.store.deleteTeam(teamId), false);
 });
 
+test("sign-out follows control's WorkOS logout URL (WorkOS's logout endpoint only), after our session has ended", async () => {
+  for (const [answer, expect] of [
+    ["https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x", "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x"],
+    ["javascript:alert(1)", null],
+    ["https://evil.example/user_management/sessions/logout?session_id=x", null],
+    ["https://api.workos.com/user_management/authorize?x=1", null],
+    ["https://user@api.workos.com/user_management/sessions/logout", null],
+    [undefined, null],
+  ] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    const fetchFn = async (input: string, init: RequestInit) =>
+      /\/v1\/auth\/sign-out$/.test(new URL(input, "https://mock.invalid").pathname)
+        ? Response.json(answer === undefined ? { ok: true } : { ok: true, logoutUrl: answer })
+        : inner(input, init);
+    const went: string[] = [];
+    const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now(), { navigate: (u) => went.push(u) });
+    await signInAs(store, demo.backend, demo.emails.member);
+    await store.signOut();
+    assert.equal(store.me.value, null, "signed out here first");
+    assert.deepEqual(went, expect === null ? [] : [expect]);
+  }
+});
+
+test("sign-out: a second click while it's pending does nothing, and a navigation meanwhile keeps the WorkOS logout", async () => {
+  const LOGOUT = "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x";
+  for (const meanwhile of ["click again", "open a project"] as const) {
+    const demo = seedDemo();
+    const inner = mockFetch(demo.backend);
+    let calls = 0;
+    let answer!: () => void;
+    const fetchFn = async (input: string, init: RequestInit) => {
+      if (!/\/v1\/auth\/sign-out$/.test(new URL(input, "https://mock.invalid").pathname)) return inner(input, init);
+      calls++;
+      await new Promise<void>((r) => (answer = r));
+      return Response.json({ ok: true, logoutUrl: LOGOUT });
+    };
+    const went: string[] = [];
+    const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now(), { navigate: (u) => went.push(u) });
+    await signInAs(store, demo.backend, demo.emails.member);
+    const first = store.signOut();
+    await new Promise((r) => setTimeout(r, 0));
+    if (meanwhile === "click again") {
+      await store.signOut();
+      assert.notEqual(store.me.value, null, `${meanwhile}: still signed in until control answers`);
+    } else {
+      await store.openProject(demo.projectId);
+    }
+    answer();
+    await first;
+    assert.equal(calls, 1, meanwhile);
+    assert.equal(store.me.value, null, meanwhile);
+    assert.equal(store.signInNotice.value, "signedOut", meanwhile);
+    assert.deepEqual(went, [LOGOUT], meanwhile);
+  }
+});
+
 /** The demo's mock, except that `missing` routes answer as control does for a declared route with no handler yet. */
 function withMissingRoutes(demo: Demo, missing: RegExp) {
   const inner = mockFetch(demo.backend);

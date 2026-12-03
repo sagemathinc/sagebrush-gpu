@@ -17,6 +17,7 @@ import {
   type ProjectRole,
   type Quote,
   type SignInOutcome,
+  type SignOutResponse,
   type SpendMeter,
   type UpdateProjectRequest,
   type ErrorCode,
@@ -47,6 +48,8 @@ export interface StoreOptions {
   monotonic?: () => number;
   /** The reauth window's timer (default the real one). */
   timers?: PollTimers;
+  /** A top-level navigation (default location.assign): sign-out's WorkOS logout. */
+  navigate?: (url: string) => void;
 }
 
 /**
@@ -54,6 +57,16 @@ export interface StoreOptions {
  * project, and a bound on what one refresh can fetch. Past it the page says so.
  */
 export const MAX_LIST_PAGES = 25;
+
+/** WorkOS's session logout endpoint, exactly (https, its API host, that path): the only place sign-out navigates to. */
+export function isWorkosLogout(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.host === "api.workos.com" && u.pathname === "/user_management/sessions/logout" && u.username === "" && u.password === "";
+  } catch {
+    return false;
+  }
+}
 
 /** The message control answers for a route it declares but doesn't implement yet (control's app.ts, its dispatch). */
 export const NOT_IMPLEMENTED_MESSAGE = "not implemented yet";
@@ -264,10 +277,27 @@ export class Store {
   }
 
   async signOut(): Promise<void> {
-    const ok = await this.#act("signout", () => this.client.call("signOut", { body: {} }));
+    // (not through #act: a navigation while it's pending must not drop control's answer, and the logout URL
+    // in it; a second click while one is pending does nothing, rather than ending the session here early)
+    if (this.busy.value.has("signout")) return;
+    this.busy.value = new Set([...this.busy.value, "signout"]);
+    let ok: SignOutResponse | null = null;
+    try {
+      ok = await this.client.call("signOut", { body: {} });
+    } catch (err) {
+      // (a 401: the session had already ended, so there's nothing to report)
+      if (!(err instanceof ApiError && err.code === "unauthenticated")) this.error.value = err instanceof Error ? err.message : String(err);
+    } finally {
+      const next = new Set(this.busy.value);
+      next.delete("signout");
+      this.busy.value = next;
+    }
     this.#endSession();
-    // Only this site's session ends; the person stays signed in to Sagebrush.
     if (ok != null) this.signInNotice.value = "signedOut";
+    // Then this site's WorkOS session too (when control names it), so the next sign-in asks for a method again.
+    // Only WorkOS's own logout endpoint is followed, whatever else control's answer says.
+    const url = ok?.logoutUrl;
+    if (typeof url === "string" && isWorkosLogout(url)) (this.#options.navigate ?? ((u: string) => window.location.assign(u)))(url);
   }
 
   // ---------------------------------------------------------------- organization
