@@ -8,6 +8,7 @@ import { stmt } from "./db.ts";
 import { recordContainerId, recordContainerIntent, type ContainerProvider } from "./container.ts";
 import { SWEEP_BACKOFF_BASE_MS, SWEEP_BACKOFF_CAP_MS, SWEEP_CLAIM, SWEEP_END_BATCH, backoffMs, runContainerSweep, type SweepEnv } from "./sweep.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
+import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const RATE = { providerCostPerHour: 590_000, marginBps: 3000 };
@@ -503,4 +504,111 @@ test("Y05 r2 F1: a sweep that listed before an orphan appeared doesn't forget an
   w.clock.t = T + 2;
   await runContainerSweep(env()).catch(() => {});
   assert.equal(rp.callsById.get("pod-late"), 1, "one termination request in the first 60 s");
+});
+
+// ---------------------------------------------------------------- each organization's own account (BYO, #204)
+
+/** A byok organization with a sealed RunPod key (status `status`), a project and a member; launches on its own account. */
+async function byok(status = "ok") {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 3)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 190 - i)).toString("base64");
+  const secrets = { env: "test", CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(secrets.CREDENTIAL_KEKS, secrets.CREDENTIAL_FINGERPRINT_KEY))!;
+  const [userId, credId, orgId, projectId] = [newId("user"), newId("credential"), newId("org"), newId("project")];
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: "test", orgId, provider: "runpod", credentialId: credId, version: 1 }, KEY);
+  await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms) VALUES (?, 'B', 'byok', 0, ?)`, orgId, T0),
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, margin_bps_override, budget, created_ms) VALUES (?, ?, 'P', ?, ?, NULL, 0, ?)`, projectId, orgId, T0, T0 + 86_400_000, T0),
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, userId, `${userId}@example.com`, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms) VALUES (?, ?, 'runpod', 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      credId, orgId, sealed.sealed, sealed.nonce, sealed.kekVersion, await credentialFingerprint(keys, KEY), status, T0, userId, T0,
+    ),
+  ]);
+  const member = await addMember(w, `${newId("member")}@example.com`, "member", { projectId });
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [member]))[0]!.id;
+  const orgLaunch = async (podId: string | null = null) => {
+    const machineId = newId("machine");
+    await w.db.batch([
+      stmt(
+        `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+         VALUES (?, ?, ?, ?, ?, 'runpod', 'A40', 1, 'EU-SE-1', 'starting', 1, ?)`,
+        `m:${projectId}:${member}`, machineId, projectId, alloc, member, T0,
+      ),
+    ]);
+    await recordContainerIntent(w.db, { machineId, incarnation: 1, agentSha256: sha("a"), credentialKind: "org", rate: { providerCostPerHour: RATE.providerCostPerHour, marginBps: 0 }, createdMs: T0, tokenSha256: sha(machineId) });
+    if (podId !== null) assert.equal(await recordContainerId(w.db, machineId, 1, podId), "recorded");
+    return machineId;
+  };
+  const org = new FakeRunPod();
+  const keysSeen: string[] = [];
+  const orgEnv = (o: Partial<SweepEnv> = {}): SweepEnv => ({ ...env(), orgProvider: (k) => { keysSeen.push(k); return org; }, credentialSecrets: secrets, ...o });
+  return { orgId, credId, KEY, org, keysSeen, orgEnv, orgLaunch };
+}
+
+test("BYO sweep: an org's account is listed with its own key; its orphans are ended there, its live pods kept, ours untouched", async () => {
+  const b = await byok();
+  const kept = await b.orgLaunch("orgpod1");
+  b.org.add("orgpod1", machineName("test", kept, 1));
+  b.org.add("orgpod2", machineName("test", newId("machine"), 1)); // (no launch: an orphan on the org's account)
+  b.org.add("orgpod3", machineName("othr", newId("machine"), 1)); // (another installation: left alone)
+  assert.equal(await runContainerSweep(b.orgEnv()), 1);
+  assert.deepEqual(b.org.terminated, ["orgpod2"]);
+  assert.deepEqual(rp.terminated, [], "our provider ends nothing of the org's");
+  assert.deepEqual(b.keysSeen, [b.KEY], "the org's key, opened once for this run");
+  assert.ok(alerts.some((a) => /orgpod2 on organization .*'s account .*no-launch; ended/.test(a)), alerts.join(" | "));
+  assert.ok(alerts.some((a) => /1 pod\(s\) of another installation/.test(a)));
+});
+
+test("BYO sweep: a pod kept only on its own launch's account: a platform launch's pod on an org account, or an org launch's on ours, is an orphan there", async () => {
+  const b = await byok();
+  const plat = await launch("platpod");
+  const orgm = await b.orgLaunch("orgpod");
+  // (each pod named for a launch of the OTHER account)
+  b.org.add("platpod", machineName("test", plat, 1));
+  rp.add("orgpod", machineName("test", orgm, 1));
+  await runContainerSweep(b.orgEnv());
+  assert.deepEqual(b.org.terminated, ["platpod"]);
+  assert.deepEqual(rp.terminated, ["orgpod"]);
+  assert.ok(alerts.filter((a) => /another-account; ended/.test(a)).length === 2, alerts.join(" | "));
+});
+
+test("BYO sweep: a paused key still sweeps its own account; a key that can't be opened is alerted and the run goes on with the others", async () => {
+  for (const status of ["rejected", "revoked", "error"]) {
+    const b = await byok(status);
+    b.org.add(`orph-${status}`, machineName("test", newId("machine"), 1));
+    await runContainerSweep(b.orgEnv());
+    assert.ok(b.org.terminated.includes(`orph-${status}`), status);
+  }
+  // another store's KEKs: the key doesn't open; alerted, ours still swept, nothing thrown for it
+  const b = await byok();
+  b.org.add("orgorph", machineName("test", newId("machine"), 1));
+  rp.add("ourorph", machineName("test", newId("machine"), 1));
+  alerts = [];
+  await runContainerSweep(b.orgEnv({ credentialSecrets: { env: "test" } }));
+  assert.ok(rp.terminated.includes("ourorph"));
+  assert.ok(!b.org.terminated.includes("orgorph"));
+  assert.ok(alerts.some((a) => /organization .* can't be checked \(its key doesn't open: unavailable\)/.test(a)), alerts.join(" | "));
+});
+
+test("BYO sweep: an org list that can't be read fails the run by name after the others are swept, and no attempt is forgotten that run", async () => {
+  const b = await byok();
+  b.org.listFails = true;
+  rp.add("ourorph", machineName("test", newId("machine"), 1));
+  // an attempt recorded earlier for a pod this run can't see (it may be on the org's account)
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'unseen', 1, ?)`, [w.clock.t - 1]);
+  await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
+  assert.ok(rp.terminated.includes("ourorph"));
+  assert.deepEqual(await w.db.all(`SELECT provider_machine_id FROM sweep_attempts WHERE provider_machine_id = 'unseen'`), [{ provider_machine_id: "unseen" }]);
+  assert.ok(alerts.some((a) => /can't be checked \(its pod list couldn't be read\)/.test(a)));
+});
+
+test("BYO sweep: without the org adapter or the store, only our account is swept (as before)", async () => {
+  const b = await byok();
+  b.org.add("orgorph", machineName("test", newId("machine"), 1));
+  await runContainerSweep(b.orgEnv({ orgProvider: undefined }));
+  await runContainerSweep(b.orgEnv({ credentialSecrets: undefined }));
+  assert.deepEqual(b.org.terminated, []);
+  assert.deepEqual(b.keysSeen, []);
 });
