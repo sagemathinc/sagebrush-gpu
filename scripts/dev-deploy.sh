@@ -143,8 +143,9 @@ cleanup() {
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
 }
-# (curl with the token in a header read from a process substitution: the value is never on a command line)
-cf_api() { curl -sS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4$1"; }
+# (curl with the token in a header read from a process substitution: the value is never on a command line; -q
+# first, so no curlrc can turn on verbose output and print the header; -f, so an HTTP error or a cut-off transfer fails)
+cf_api() { curl -q -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4$1"; }
 if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && [ -s "$CF_TOKEN_FILE" ]; then FROM_FILE=1; else FROM_FILE=0; fi
 if [ "$DRY" = 1 ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
   echo "  would use CLOUDFLARE_API_TOKEN from the environment (value not shown); nothing minted or deleted"
@@ -157,21 +158,23 @@ elif [ "$FROM_FILE" = 1 ]; then
   [ -n "$CLOUDFLARE_API_TOKEN" ] || die "the saved DEV deploy token at $CF_TOKEN_FILE is empty"
   export CLOUDFLARE_API_TOKEN
   # (a saved token must be active AND expire within 365 days (SEC, #224; 30 again when DEV and PROD accounts split, #225): a standing token that leaks has an end)
-  case "$(cf_api /user/tokens/verify | python3 -I -c '
+  VERIFY=$(cf_api /user/tokens/verify) || die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify (Cloudflare refused it, or the request failed)"
+  case "$(printf '%s' "$VERIFY" | python3 -I -c '
 import datetime as d, json, sys
 r = json.load(sys.stdin)
 if not (r.get("success") is True and r["result"].get("status") == "active"): print("inactive"); raise SystemExit
 e = r["result"].get("expires_on")
 if not e: print("no-expiry"); raise SystemExit
 left = d.datetime.fromisoformat(e.replace("Z", "+00:00")) - d.datetime.now(d.timezone.utc)
-print("ok" if left <= d.timedelta(days=365) else "too-long")' 2>/dev/null)" in
+print("expired" if left <= d.timedelta(0) else "ok" if left <= d.timedelta(days=365) else "too-long")' 2>/dev/null)" in
     ok) ;;
     no-expiry) die "the saved DEV deploy token has no expiry: recreate it with an expiry of 365 days or less" ;;
     too-long) die "the saved DEV deploy token expires more than 365 days from now: recreate it with an expiry of 365 days or less" ;;
     *) die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify as active (expired or revoked?)" ;;
   esac
   if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-    CLOUDFLARE_ACCOUNT_ID=$(cf_api /accounts | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["result"]; print(a[0]["id"] if len(a)==1 else "")') || die "listing the token's accounts"
+    ACCOUNTS=$(cf_api /accounts) || die "listing the token's accounts"
+    CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNTS" | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["result"]; print(a[0]["id"] if len(a)==1 else "")') || die "listing the token's accounts"
     [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || die "the saved token sees zero or several accounts: set CLOUDFLARE_ACCOUNT_ID and run again"
   fi
   export CLOUDFLARE_ACCOUNT_ID
