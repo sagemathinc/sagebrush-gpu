@@ -739,14 +739,14 @@ test("BYO sweep: our list unreadable still sweeps the organizations' accounts, t
 });
 
 /** The world's database, with `after(sql)` run after each statement it answers (to spend the run's time there). */
-const spendingDb = (after: (sql: string) => void) =>
+const spendingDb = (after: (sql: string) => void | Promise<void>) =>
   new Proxy(w.db, {
     get(target, prop, recv) {
       const v = Reflect.get(target, prop, recv);
       if (prop !== "all" && prop !== "run") return v;
       return async (sql: string, params?: unknown[]) => {
         const r = await (v as (s: string, p?: unknown[]) => Promise<unknown>).call(target, sql, params);
-        after(sql);
+        await after(sql);
         return r;
       };
     },
@@ -777,7 +777,45 @@ test("no provider call once the run's time is spent: not an org's list after its
     });
     await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent with orphans left/);
     assert.equal(rp.calls, 0, spender);
-    assert.deepEqual((await w.db.all<{ attempts: number }>(`SELECT attempts FROM sweep_attempts WHERE provider_machine_id = ?`, [late])).map((r) => r.attempts), [1]);
+    // (nothing was sent, so the attempt is given back: the next run, a second later, tries it at once; Codex at bb2e4df)
+    assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = ?`, [late]), []);
+    elapsed = 0;
+    w.clock.t += 1000;
+    await runContainerSweep(env());
+    assert.deepEqual(rp.terminated, [late]);
+  }
+});
+
+test("the run's time spent as the termination is sent (the last check passed): nothing sent, an earlier attempt's row given back as it was (Codex at bb2e4df)", async () => {
+  rp.add("waited", machineName("test", newId("machine"), 1));
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'waited', 2, ?)`, [w.clock.t - 3_600_000]);
+  // (every check before the restamp reads 59,999 ms; the time runs out after it: the check made with the request sees it)
+  let sawRestamp = false;
+  const db = spendingDb((sql) => {
+    if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) sawRestamp = true;
+  });
+  const e = { ...env(), db, elapsedMs: () => (sawRestamp ? WATCHDOG_BUDGET_MS : WATCHDOG_BUDGET_MS - 1) };
+  await assert.rejects(runContainerSweep(e), /the run's time was spent with orphans left/);
+  assert.equal(rp.calls, 0);
+  assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'waited'`)).map((r) => [r.attempts, r.last_ms]), [[2, w.clock.t - 3_600_000]]);
+});
+
+test("an attempt another run has written since this run's claim (even in the same millisecond) isn't given back", async () => {
+  for (const [id, prior] of [["busy-new", null], ["busy-old", 3]] as const) {
+    rp = new FakeRunPod();
+    elapsed = 0;
+    rp.add(id, machineName("test", newId("machine"), 1));
+    if (prior !== null) await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', ?, ?, ?)`, [id, prior, w.clock.t - 7_200_000]);
+    const db = spendingDb(async (sql) => {
+      if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) {
+        elapsed = WATCHDOG_BUDGET_MS;
+        // (another run's claim lands right after ours, stamped the same millisecond)
+        await w.db.run(`UPDATE sweep_attempts SET attempts = attempts + 1 WHERE provider_machine_id = ?`, [id]);
+      }
+    });
+    await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
+    assert.equal(rp.calls, 0);
+    assert.deepEqual((await w.db.all<{ attempts: number }>(`SELECT attempts FROM sweep_attempts WHERE provider_machine_id = ?`, [id])).map((r) => r.attempts), [(prior ?? 0) + 2], id);
   }
 });
 

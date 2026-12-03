@@ -8505,8 +8505,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock(), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
-  "new": "      [SWEEP_PROVIDER, s.providerMachineId, env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0), SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],",
+  "old": "    const claimedAt = env.clock();\n",
+  "new": "    const claimedAt = env.clock() - (env.elapsedMs() > 0 ? env.elapsedMs() : 0);\n",
   "note": "Y05 H1: a claim stamped with the run's start time"
  },
  {
@@ -11965,8 +11965,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    // (the claim's writes take time too: past the run's time, the pod is left for the next run, its attempt counted)\n    if (spent()) {",
-  "new": "    // (the claim's writes take time too: past the run's time, the pod is left for the next run, its attempt counted)\n    if (false) {",
+  "old": "      if (spent()) {\n        late = true;",
+  "new": "      if (false) {\n        late = true;",
   "note": "Codex 1: a termination after the claim spent the run's time"
  },
  {
@@ -11998,5 +11998,29 @@
   "old": "  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
   "new": "  if (r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
   "note": "tests4: a launch being ended loses its unnamed pod to the sweep"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      await unclaim(env, s.providerMachineId, before, Math.max(claimedAt, restampedAt)).catch(() => {});\n",
+  "new": "",
+  "note": "an unsent attempt kept (Codex at bb2e4df)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "WHERE provider = ? AND provider_machine_id = ? AND attempts = 1 AND last_ms = ?`",
+  "new": "WHERE provider = ? AND provider_machine_id = ? AND last_ms = ?`",
+  "note": "a new orphan's row given back though another run wrote it"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, Math.min(before.attempts + 1, 1_000_000), stampedAt],",
+  "new": "AND provider_machine_id = ? AND (attempts = ? OR 1) AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, Math.min(before.attempts + 1, 1_000_000), stampedAt],",
+  "note": "a row given back though another run wrote it since"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      await unclaim(env, s.providerMachineId, before, Math.max(claimedAt, restampedAt))",
+  "new": "      await unclaim(env, s.providerMachineId, before, claimedAt)",
+  "note": "give-back misses the restamped row"
  }
 ]
