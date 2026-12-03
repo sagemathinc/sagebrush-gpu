@@ -34,8 +34,8 @@ SMALL_MAX = 64 * 1024  # bytes of an error body, a HEAD's or a PUT's answer
 LIST_PAGES_MAX = 10_000  # (1000 keys a page: past the design's file-count cap, with room)
 
 # The credential's checks (@sbgpu/api storage.ts and ids.ts)
-PURPOSE_ACTIONS = {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put", "delete"),
-                   "final": ("get", "head", "list", "put", "delete")}
+PURPOSE_ACTIONS = {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put"),
+                   "final": ("get", "head", "list", "put")}  # (no delete: @sbgpu/api #239, a pod can't destroy its saves)
 TTL_MAX_S = {"restore": 15 * 60, "save": 15 * 60, "final": 60 * 60}
 CLOCK_SLACK_S = 120
 _ID = "[0-9abcdefghjkmnpqrstvwxyz]{20}"

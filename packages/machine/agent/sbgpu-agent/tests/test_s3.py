@@ -105,8 +105,8 @@ class CredentialChecks(unittest.TestCase):
 
     def test_each_purpose_with_its_own_actions_only(self):
         # (control's table, @sbgpu/api storage.ts: a restore lists; a save and a final save also put and delete)
-        self.assertEqual(s3.PURPOSE_ACTIONS, {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put", "delete"),
-                                              "final": ("get", "head", "list", "put", "delete")})
+        self.assertEqual(s3.PURPOSE_ACTIONS, {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put"),
+                                              "final": ("get", "head", "list", "put")})
         for purpose in ("restore", "save", "final"):
             self.assertEqual(s3.credentials(answer(purpose), purpose, now=NOW).actions, s3.PURPOSE_ACTIONS[purpose])
         self.refused(answer("save"), "restore")
@@ -114,7 +114,8 @@ class CredentialChecks(unittest.TestCase):
         self.refused(answer("save"), "final")
         self.refused(answer("restore", actions=["get", "head", "put"]), "restore")
         self.refused(answer("restore", actions=["head", "get", "list"]), "restore")
-        self.refused(answer("save", actions=["get", "head", "list", "put"]))
+        self.refused(answer("save", actions=["get", "head", "list", "put", "delete"]))  # (a delete: never, since #239)
+        self.refused(answer("final", actions=["get", "head", "list", "put", "delete"]), "final")
         self.refused(answer("save"), "delete")
 
     def test_exactly_the_fields(self):
