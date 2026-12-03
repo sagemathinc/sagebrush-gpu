@@ -321,10 +321,10 @@ test("schema (0037): one open command per op per incarnation; delivered once and
 
 // ---------------------------------------------------------------- stop after save (design r1 C)
 
-async function saving(m: { id: string }) {
+async function saving(m: { id: string }, stopMs = T0) {
   await w.db.batch([
     stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, m.id),
-    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, m.id, T0),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, m.id, stopMs),
   ]);
   return command(m.id, "stop-after-save");
 }
@@ -477,16 +477,72 @@ test("progress: bytes that stand still, go back, or grow by under a megabyte nev
   await assert.rejects(w.db.batch([stmt(`UPDATE save_progress SET bytes_done = 1 WHERE machine_id = ?`, m.id)]), /only moves forward/);
 });
 
-test("the hour: a save still moving is ended by the last run before the stop's hour (a tick early, never a tick late: Codex 3 on #222), and the progress can't carry it past", async () => {
+test("the hour: a save still moving is ended at the stop's hour, and the progress can't carry it past", async () => {
   const m = await machine();
   const id = await saving(m);
   await w.db.batch([stmt(`INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms) VALUES (?, 1, ?, ?, ?)`, m.id, 10 ** 9, T0 + 3_599_000, T0 + 3_599_000)]);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS - 1), 0);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS), 1, "the run a tick before the hour");
-  // (the tick is the Worker's cron, every minute: wrangler.json "* * * * *")
-  assert.equal(T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS, T0 + 3_540_000);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
   assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
 });
+
+/** A save stopped 15 s past a tick (T0 + 15 s; its hour ends at T0 + 3,615 s, between the ticks at 3,600 s and 3,660 s), moving at the hour. */
+async function stoppedOffTick(o: { first?: boolean } = {}) {
+  // (its agent token signed near the hour, as a refreshing agent's is)
+  w.clock.t = T0 + 3_000_000;
+  const m = await machine(o);
+  const id = await saving(m, T0 + 15_000);
+  await w.db.batch([
+    stmt(`INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms) VALUES (?, 1, ?, ?, ?)`, m.id, 10 ** 9, T0 + 3_590_000, T0 + 3_590_000),
+  ]);
+  return { m, id };
+}
+
+test("the hour, off the tick (the amended condition 2, Dec 3): a final save running at the hour finishes if it can before the first tick at or after it (a save done at 3,610 s completes)", async () => {
+  assert.equal(SAVE_DEADLINE_TICK_MS, 60_000, "the Worker's cron: every minute");
+  const { m, id } = await stoppedOffTick();
+  // (the tick before the hour: not yet due, the save runs on)
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0);
+  assert.equal((await launch(m.id)).state, "saving");
+  // (it completes at 3,610 s, before the hour (3,615 s): the final save, done)
+  w.clock.t = T0 + 3_610_000;
+  const snap = newId("snapshot");
+  assert.equal((await status(m.token, id, { snapshotId: snap })).status, 200);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).snapshot_id], ["done", snap]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+});
+
+test("the hour, off the tick: a final save still running at the first tick at or after the hour is cut there (at most 60 s past the hour, measured from the hour) and marked incomplete", async () => {
+  const { m, id } = await stoppedOffTick();
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 0, "before the hour");
+  // (the next tick, 45 s past the hour: cut)
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_660_000), 1);
+  assert.ok(T0 + 3_660_000 - (T0 + 3_615_000) <= SAVE_DEADLINE_TICK_MS, "at most one tick past the hour");
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  // (and nothing new starts past the hour: no save can be queued while saving without a hold)
+  await assert.rejects(queueSave(w.db, m.id, 1, T0 + 3_620_000, null), /only a running machine/);
+});
+
+test("a save asked for BEFORE the stop whose success arrives during a first-save hold never closes the final save; a retry asked for during the hold does (Codex 2 on #222 at 0139043)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const early = await command(m.id, "save", T0 - 10_000);
+  const stop = await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1, "held");
+  // (the early save reports success during the hold: its snapshot predates the stop)
+  w.clock.t = BASE + 1000;
+  assert.equal((await status(m.token, early, { snapshotId: newId("snapshot") })).status, 200);
+  assert.deepEqual([(await row(stop)).outcome, (await launch(m.id)).state], [null, "saving"], "the final save stays open; the pod is kept");
+  // (a retry asked for during the hold completes: the final save)
+  await queueSave(w.db, m.id, 1, BASE + 2000, null);
+  const retry = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.id;
+  const snap = newId("snapshot");
+  assert.equal((await status(m.token, retry, { snapshotId: snap })).status, 200);
+  assert.deepEqual([(await row(stop)).outcome, (await row(stop)).snapshot_id, (await launch(m.id)).state], ["done", snap, "stopping"]);
+});
+
+
 
 test("a 3 GiB first save at 14 MB/s completes: heartbeats every 30 s move it, the deadline job never ends or holds it, and its done ends the machine normally (SEC's row)", async () => {
   const m = await machine({ first: true });

@@ -307,7 +307,7 @@ test("the hard stop is scheduled", () => {
   assert.equal(containerHardStop.run, runContainerHardStop);
 });
 
-test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end by the hour, none a minute late (Codex 2 on #222 at 653ad5b)", async () => {
+test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end at the first tick at or after the hour, billed at most one tick past it (Codex 2 on #222 at 653ad5b; the amended condition 2)", async () => {
   assert.equal(WATCHDOG_BATCH, 20);
   const stopAt = T0 + 15_000;
   const ms: { machineId: string; pid: string }[] = [];
@@ -323,14 +323,14 @@ test("a full batch of saves at their stop's hour all end in the run that marks t
     ]);
     ms.push(c);
   }
-  // (the cron's last run before the hour: 15 s before it; the deadline job, then the watchdog, as the Worker runs them)
-  w.clock.t = stopAt + 3_585_000;
+  // (the cron's first run at or after the hour: 45 s past it; the deadline job, then the watchdog, as the Worker runs them)
+  w.clock.t = stopAt + 3_645_000;
   assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
   assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
   assert.deepEqual(new Set(rp.terminated), new Set(ms.map((c) => c.pid)));
   for (const c of ms) assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["terminated", "stopped"]);
   const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
-  assert.ok(ended[0]!.t <= stopAt + 3_600_000, `billed to ${ended[0]!.t - stopAt} ms after the stop`);
+  assert.ok(ended[0]!.t <= stopAt + 3_600_000 + 60_000, `billed to ${ended[0]!.t - stopAt} ms after the stop: at most one tick past the hour`);
 });
 
 test("the container watchdog: launches still due after their attempt (not yet confirmed gone) never crowd out one behind them in the same run", async () => {

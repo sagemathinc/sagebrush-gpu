@@ -12037,8 +12037,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms",
-  "new": "(${EFFECTIVE_DEADLINE_SQL} < ? OR s.at_ms",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} < ?`;",
   "note": "the deadline one millisecond late"
  },
  {
@@ -12049,8 +12049,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
-  "new": "(? IS NOT NULL OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `? IS NOT NULL`;",
   "note": "the deadline job ends a save before its deadline"
  },
  {
@@ -12175,20 +12175,20 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due5 }),",
+  "old": "      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due4 }),",
   "new": "      ...endSavingStmts(r.id, r.incarnation, nowMs),",
   "note": "the launch's end not re-guarded: a raced save's pod stopped"
  },
  {
   "file": "src/commands.ts",
-  "old": "           AND ${STILL_DUE_SQL}`,\n        nowMs, r.id, r.incarnation, ...due5,",
-  "new": "           AND EXISTS (SELECT ?, ?, ?, ?, ?)`,\n        nowMs, r.id, r.incarnation, ...due5,",
+  "old": "           AND ${STILL_DUE_SQL}`,\n        nowMs, r.id, r.incarnation, ...due4,",
+  "new": "           AND EXISTS (SELECT ?, ?, ?, ?)`,\n        nowMs, r.id, r.incarnation, ...due4,",
   "note": "the command's failure not re-guarded: a raced save closed as failed"
  },
  {
   "file": "src/commands.ts",
-  "old": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due5 })]);",
-  "new": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?, ?)\", params: due5 })]);",
+  "old": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due4 })]);",
+  "new": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?)\", params: due4 })]);",
   "note": "the hold not re-guarded: a raced save held"
  },
  {
@@ -12271,12 +12271,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "const DUE_AT_SQL = `(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
-  "new": "const DUE_AT_SQL = `(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + 0)`;",
-  "note": "ended a tick past the hour (Codex 3 on #222)"
- },
- {
-  "file": "src/commands.ts",
   "old": "export const SAVE_DEADLINE_TICK_MS = 60_000;",
   "new": "export const SAVE_DEADLINE_TICK_MS = 120_000;",
   "note": "two ticks early"
@@ -12289,14 +12283,14 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL AND ${HELD_SQL}\n",
-  "new": "               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL AND 0 AND ${HELD_SQL}\n",
+  "old": "AND op = 'stop-after-save' AND done_ms IS NULL AND ${HELD_RETRY_SQL}`,",
+  "new": "AND op = 'stop-after-save' AND done_ms IS NULL AND 0 AND ${HELD_RETRY_SQL}`,",
   "note": "the held stop's save left open after its retry"
  },
  {
   "file": "src/commands.ts",
-  "old": "            ...endSavingStmts(c.mch, c.inc, now, { sql: `${HELD_SQL} AND EXISTS",
-  "new": "            ...endSavingStmts(c.mch, c.inc, now, { sql: `1 AND EXISTS",
+  "old": "            ...endSavingStmts(c.mch, c.inc, now, { sql: HELD_RETRY_SQL, params: [...held.params, r.commandId] }),",
+  "new": "            ...endSavingStmts(c.mch, c.inc, now, { sql: \"? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL\", params: [...held.params, r.commandId] }),",
   "note": "any completed save stops a running machine"
  },
  {
@@ -12385,8 +12379,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
-  "new": "                           AND c.done_ms >= sh.since_ms)",
+  "old": "                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "                           AND c.created_ms >= sh.since_ms)",
   "note": "a retry done after the hold's end counts as the final save"
  },
  {
@@ -12406,5 +12400,23 @@
   "old": "as before the record)\n    if (credExpiresMs - deps.now() < 1000)",
   "new": "as before the record)\n    if (false)",
   "note": "a credential recorded past the ceiling still answered (Codex 6)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND rc.outcome = 'done' AND rc.created_ms >= h.since_ms)`;",
+  "new": "AND rc.outcome = 'done')`;",
+  "note": "a save asked for before the stop closes the final save (Codex 2 at 0139043)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ? + 60000`;",
+  "note": "cut a tick early: a save finishing before the hour is lost (the amended condition 2)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                           AND c.created_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "                           AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "note": "the view counts a pre-stop save reported during the hold as the final save"
  }
 ]
