@@ -6354,18 +6354,6 @@
   "note": "check without the version"
  },
  {
-  "file": "src/credential-routes.ts",
-  "old": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
-  "new": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
-  "note": "check without the org scope"
- },
- {
-  "file": "src/credential-routes.ts",
-  "old": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
-  "new": "      `UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND (last_checked_ms IS NULL OR last_checked_ms < ?)`,",
-  "note": "check without the provider scope"
- },
- {
   "file": "src/db.ts",
   "old": "typeof r[i]?.meta?.changes === \"number\" ? r[i]!.meta!.changes! : -1",
   "new": "typeof r[i]?.meta?.changes === \"number\" ? r[i]!.meta!.changes! : 1",
