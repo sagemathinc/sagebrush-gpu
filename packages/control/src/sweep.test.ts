@@ -600,7 +600,7 @@ test("BYO sweep: an org list that can't be read fails the run by name after the 
   await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'unseen', 1, ?)`, [w.clock.t - 1]);
   await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
   assert.ok(rp.terminated.includes("ourorph"));
-  assert.deepEqual(await w.db.all(`SELECT provider_machine_id FROM sweep_attempts WHERE provider_machine_id = 'unseen'`), [{ provider_machine_id: "unseen" }]);
+  assert.deepEqual((await w.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM sweep_attempts WHERE provider_machine_id = 'unseen'`)).map((r) => r.provider_machine_id), ["unseen"]);
   assert.ok(alerts.some((a) => /can't be checked \(its pod list couldn't be read\)/.test(a)));
 });
 

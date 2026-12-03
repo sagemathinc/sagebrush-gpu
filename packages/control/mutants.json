@@ -11608,5 +11608,59 @@
   "old": "  return { env: config.appOrigin, CREDENTIAL_KEKS",
   "new": "  return { env: \"https://other.example\", CREDENTIAL_KEKS",
   "note": "T4: wrong seal environment"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (!same) return \"another-account\";\n",
+  "new": "",
+  "note": "BYO sweep: a pod on the wrong account is kept"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "const same = account.kind === \"platform\" ? r.account_kind === \"platform\" : r.account_kind === \"org\" && r.account_org_id === account.orgId;",
+  "new": "const same = account.kind === \"platform\" ? r.account_kind === \"platform\" : r.account_kind === \"org\";",
+  "note": "BYO sweep: another org's launch keeps a pod"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "const same = account.kind === \"platform\" ? r.account_kind === \"platform\" :",
+  "new": "const same = account.kind === \"platform\" ? true :",
+  "note": "BYO sweep: an org launch keeps a pod on ours"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (env.orgProvider && env.credentialSecrets) {",
+  "new": "  if (false) {",
+  "note": "BYO sweep: org accounts never swept"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "{ anyStatus: true }).catch(() => null);",
+  "new": "{}).catch(() => null);",
+  "note": "BYO sweep: a paused key's account not swept"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "        st.allListed = false;\n        env.alert(`organization ${orgId}: the pods on its own RunPod account can't be checked (its pod list couldn't be read)`);",
+  "new": "        env.alert(`organization ${orgId}: the pods on its own RunPod account can't be checked (its pod list couldn't be read)`);",
+  "note": "BYO sweep: attempts forgotten after an unread org list"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "        st.problems.push(`organization ${orgId}: the pod list couldn't be read`);\n",
+  "new": "",
+  "note": "BYO sweep: an unread org list doesn't fail the run"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (!opened || opened.reason !== \"no-credential\") {",
+  "new": "    if (false) {",
+  "note": "BYO sweep: an unopenable org key not alerted"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      await sweepList(env, op, { kind: \"org\", orgId }, list, st);",
+  "new": "      await sweepList(env, p, { kind: \"org\", orgId }, list, st);",
+  "note": "BYO sweep: org orphans ended with our key"
  }
 ]
