@@ -174,6 +174,13 @@ export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
  */
 export const RUNPOD_MIN_CUDA = "12.2";
 
+/**
+ * The host RAM floor, in GB per GPU (ruling, Dec 3): the save engine buffers up to about 768 MiB of packs in flight,
+ * so no pod is placed on a host with less than this. The create body asks RunPod for it (`gpu.minRamPerGpu`, v2's
+ * name for v1's minRAMPerGPU: a placement filter), and a pod reporting less (`gpu.memory`) drifts and is ended.
+ */
+export const RUNPOD_MIN_RAM_GB = 16;
+
 /** "major.minor" as [major, minor], or null for anything else. */
 function cudaOf(v: string): [number, number] | null {
   const m = /^([0-9]{1,3})\.([0-9]{1,3})$/.exec(v);
@@ -250,6 +257,14 @@ function unexpectedSettings(pod: Record<string, unknown>): string[] {
     const floor = cudaOf(RUNPOD_MIN_CUDA)!;
     if (have === null) out.push(`cudaVersion:${UNREADABLE}`);
     else if (have[0] < floor[0] || (have[0] === floor[0] && have[1] < floor[1])) out.push("cudaVersion:below");
+  }
+  // The pod's RAM, once RunPod reports it (gpu.memory, GB; absent or null: not placed yet): at least the floor per GPU
+  const g = isObject(pod["gpu"]) ? pod["gpu"] : {};
+  const mem = g["memory"];
+  if (mem !== undefined && mem !== null) {
+    const n = typeof g["count"] === "number" && Number.isSafeInteger(g["count"]) && g["count"] > 0 ? g["count"] : 1;
+    if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) out.push(`memory:${UNREADABLE}`);
+    else if (mem < RUNPOD_MIN_RAM_GB * n) out.push("memory:below");
   }
   if (pod["template"] !== null) out.push(`template:${typeof pod["template"] === "string" ? pod["template"] : UNREADABLE}`);
   const gn = pod["globalNetworking"];
@@ -509,7 +524,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA, minRamPerGpu: RUNPOD_MIN_RAM_GB },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,

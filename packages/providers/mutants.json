@@ -5929,5 +5929,53 @@
   "old": "export const KEY_CHECK_POD_ID = \"sbgpu-keycheck-0\";",
   "new": "export const KEY_CHECK_POD_ID = \"sbgpukeycheck0\";",
   "note": "key check: an id RunPod could issue"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": ", minRamPerGpu: RUNPOD_MIN_RAM_GB },",
+  "new": " },",
+  "note": "RAM floor not asked for at create"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "export const RUNPOD_MIN_RAM_GB = 16;",
+  "new": "export const RUNPOD_MIN_RAM_GB = 8;",
+  "note": "a RAM floor below the ruling"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    else if (mem < RUNPOD_MIN_RAM_GB * n) out.push(\"memory:below\");\n",
+  "new": "",
+  "note": "a host below the RAM floor accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "mem < RUNPOD_MIN_RAM_GB * n",
+  "new": "mem < RUNPOD_MIN_RAM_GB",
+  "note": "the RAM floor not scaled by the GPU count"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "mem < RUNPOD_MIN_RAM_GB * n",
+  "new": "mem <= RUNPOD_MIN_RAM_GB * n",
+  "note": "the RAM floor itself refused"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    if (typeof mem !== \"number\" || !Number.isFinite(mem) || mem < 0) out.push(`memory:${UNREADABLE}`);\n    else if",
+  "new": "    if (false) out.push(`memory:${UNREADABLE}`);\n    else if",
+  "note": "unreadable pod RAM accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (mem !== undefined && mem !== null) {",
+  "new": "  if (mem !== undefined) {",
+  "note": "a not-yet-placed (null) RAM drifts"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "? g[\"count\"] : 1;",
+  "new": "? g[\"count\"] : 0;",
+  "note": "an unreadable count holds the pod to no RAM floor"
  }
 ]
