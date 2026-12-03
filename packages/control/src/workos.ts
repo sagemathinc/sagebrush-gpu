@@ -203,6 +203,16 @@ export async function verifyAccessToken(c: WorkosConfig, token: unknown, opts: {
   return { ok: false, kind: "invalid", why: "kid" };
 }
 
+/**
+ * Where to send the browser to end its WorkOS session too (a top-level navigation, never a server call): the
+ * session's own sid, from our sessions row; `returnTo` must be one of the environment's Sign-out redirects.
+ */
+export function logoutUrl(c: WorkosConfig, sid: string, returnTo: string): string {
+  const u = new URL(`${api(c)}/user_management/sessions/logout`);
+  u.search = new URLSearchParams({ session_id: sid, return_to: returnTo }).toString();
+  return u.toString();
+}
+
 /** Where to send the browser: AuthKit's hosted sign-in, with PKCE (S256). */
 export function authorizeUrl(c: WorkosConfig, a: { redirectUri: string; state: string; challenge: string; reauth?: boolean }): string {
   const u = new URL(`${api(c)}/user_management/authorize`);

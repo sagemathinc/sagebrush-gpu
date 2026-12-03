@@ -4,20 +4,28 @@
 #   scripts/dev-deploy.sh --dry-run     # prints every step, does nothing (no network, no files)
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
+#   scripts/dev-deploy.sh --ci          # the GitHub workflow (.github/workflows/dev-deploy.yml): the saved DEV token from
+#                                       # CLOUDFLARE_GPU_DEV_TOKEN only, no secret files; the Worker's secrets and the WorkOS
+#                                       # redirect must already be set (checked, never written)
+#   scripts/dev-deploy.sh --ci --prebuilt   # the same, with the UI already built (packages/ui/dist/web) by a job without
+#                                       # the token, and node_modules installed with --ignore-scripts: no install or
+#                                       # build code runs while the token is in any process's environment
 #
-# Before it: `cf auth login` (Cloudflare OAuth, in a browser). After it: `cf auth logout`. There is no other manual
-# input: step 1 mints a short-lived, minimally scoped deploy token from that session, holds it in this process's
-# environment only (never an argument, a file or a log), and deletes it on exit. See scripts/DEV-DEPLOY-RUNBOOK.md.
+# The Cloudflare token, in this order: CLOUDFLARE_API_TOKEN in the environment; else the saved DEV deploy token at
+# /run/secrets/cocalc/cloudflare-gpu-dev (so an agent can deploy DEV without anyone signing in); else William's
+# `cf auth login` session (OAuth, in a browser; `cf auth logout` after), from which step 1 mints a short-lived, minimally
+# scoped token. Either way it's held in this process's environment only (never an argument, a log or a printed
+# line). A minted one is deleted on exit; the saved one is left as it is. See scripts/DEV-DEPLOY-RUNBOOK.md.
 #
 # Steps, each failing closed:
 #   0. preflight: tools, a clean checkout that contains the pinned migrations commit, the secret files present
-#   1. Cloudflare: the signed-in cf session (else "run: cf auth login"), the account, a 3-hour deploy token
+#   1. Cloudflare: CLOUDFLARE_API_TOKEN, else the saved DEV token, else one minted from the cf session (else "run: cf auth login")
 #   2. D1: create sbgpu-control if it's missing
-#   3. migrations: the SEC-carried gpu-d1 r8 scripts (verified copy), list mode, then APPLY=1
+#   3. migrations: the SEC-carried gpu-d1 r9 scripts (verified copy), list mode, then APPLY=1
 #   4. build the UI assets
 #   5. deploy the Worker with a generated config (the real database id, the DEV vars, the custom domain route)
-#   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated)
-#   6b. WorkOS: the DEV callback is an allowed redirect (added with the API if it isn't)
+#   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated; --ci: checked only)
+#   6b. WorkOS: the DEV callback is an allowed redirect (added with the API if it isn't; --ci: checked only)
 #   6c. with --owner EMAIL only: the DEV test org, its owner, a class project and its budget (operator SQL, idempotent)
 #   7. smoke checks, PASS/FAIL each
 #
@@ -29,18 +37,27 @@
 set -uo pipefail
 
 DRY=0
+CI=0
+PREBUILT=0
 OWNER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --ci) CI=1 ;;
+    --prebuilt) PREBUILT=1 ;;
     # (a value is required, never another option; one --owner only; a newline is refused, not stripped)
     --owner) [[ $# -ge 2 && -n "$2" && "$2" != -* && "$2" != *$'\n'* && -z "$OWNER" ]] \
-               || { echo "usage: $0 [--dry-run] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
+               || { echo "usage: $0 [--dry-run] [--ci [--prebuilt]] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
              OWNER="$2"; shift ;;
-    *) echo "usage: $0 [--dry-run] [--owner EMAIL]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--dry-run] [--ci [--prebuilt]] [--owner EMAIL]" >&2; exit 2 ;;
   esac
   shift
 done
+[ "$PREBUILT" = 0 ] || [ "$CI" = 1 ] || { echo "usage: --prebuilt is for --ci only" >&2; exit 2; }
+# (the GitHub workflow passes the saved DEV token as CLOUDFLARE_GPU_DEV_TOKEN: it moves into an unexported shell variable
+# at once, so no child process (the UI install and build included) ever has it in its environment)
+SAVED_ENV_TOKEN=${CLOUDFLARE_GPU_DEV_TOKEN:-}
+unset CLOUDFLARE_GPU_DEV_TOKEN
 # (the owner's sign-in email: stored lower-cased, as users.email requires; a strict shape, so it can't carry SQL)
 if [ -n "$OWNER" ]; then
   OWNER=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
@@ -54,10 +71,11 @@ DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never cre
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
-GPU_D1=/scratch/sagebrush-coord-share/gpu-d1/r8
-GPU_D1_SUMS_SHA=0a2834b039d16154d39799edb6b6b0d3a18555eb34a23d73e42186efbd1a61d2   # SEC-carried (DEV only)
-GPU_D1_PIN=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32
-SECRETS=/run/secrets/cocalc
+# (GPU_D1: the SEC-carried gpu-d1 r9 (r8 re-pinned to main with 0041 and 0042), vendored as scripts/gpu-d1; set below)
+GPU_D1_SUMS_SHA=d95cb7d17ad7c88c0e247134b407f119f73607bdf590a71c73a5a757b42d1efd   # SEC-carried (DEV only; r9)
+GPU_D1_PIN=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0
+SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
+CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
 # the DEV test org's fixed ids (step 6c; Crockford base 32, as ids.ts requires)
 DEV_ORG_ID=org_dev00000000000000001
@@ -78,6 +96,7 @@ act() { if [ "$DRY" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from inside the sagebrush-gpu checkout"
 cd "$ROOT" || die "cd $ROOT"
+GPU_D1="$ROOT/scripts/gpu-d1"
 CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
@@ -90,22 +109,47 @@ if [ "$DRY" = 0 ]; then
   TMP=$(mktemp -d) || die "mktemp"
   chmod 700 "$TMP"
 fi
-wrangler() { (cd "$CONTROL" && npx --yes "wrangler@$WRANGLER_VERSION" "$@"); }
+# wrangler holds the token, so it's pinned with its whole tree (scripts/wrangler: package.json and package-lock.json),
+# installed with npm ci --ignore-scripts (no install code runs) in step 0, and run from there: never npx
+WRANGLER_BIN=""
+wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }
 
 # ---------------------------------------------------------------- 0. preflight
 step "0. preflight"
-for t in git node npx pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
+for t in git node npm pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
 if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
 HEAD_SHA=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$GPU_D1_PIN" HEAD || die "HEAD $HEAD_SHA doesn't contain the pinned migrations commit ${GPU_D1_PIN:0:9}"
 echo "  deploying commit $HEAD_SHA (contains the migrations pin ${GPU_D1_PIN:0:9})"
-for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
-echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read yet)"
+# (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
+if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then
+  [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)" || die "--prebuilt: no packages/ui/dist/web/index.html"
+fi
+if [ "$CI" = 1 ]; then
+  # (the workflow: the saved token only, and the public WorkOS client id; no secret files, nothing minted)
+  [ -n "$SAVED_ENV_TOKEN" ] || die "--ci: CLOUDFLARE_GPU_DEV_TOKEN is unset (the dev environment's secret)"
+  [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || die "--ci: CLOUDFLARE_API_TOKEN must be unset (only the saved DEV token is used)"
+  [[ "${DEV_WORKOS_CLIENT_ID:-}" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || die "--ci: DEV_WORKOS_CLIENT_ID isn't a WorkOS client id"
+  echo "  CI: the saved DEV token from CLOUDFLARE_GPU_DEV_TOKEN (value not shown), WorkOS client $DEV_WORKOS_CLIENT_ID"
+else
+  for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
+  echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read yet)"
+fi
+
+if [ "$DRY" = 1 ]; then
+  echo "  would install wrangler $WRANGLER_VERSION from scripts/wrangler's lockfile (npm ci --ignore-scripts, in a temp directory)"
+else
+  mkdir -p "$TMP/wrangler" && cp "$ROOT/scripts/wrangler/package.json" "$ROOT/scripts/wrangler/package-lock.json" "$TMP/wrangler/" \
+    && (cd "$TMP/wrangler" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci --ignore-scripts --silent) || die "installing the pinned wrangler"
+  WRANGLER_BIN="$TMP/wrangler/node_modules/.bin/wrangler"
+  [ "$("$WRANGLER_BIN" --version 2>/dev/null | tail -n 1)" = "$WRANGLER_VERSION" ] || die "the pinned wrangler isn't $WRANGLER_VERSION"
+  echo "  wrangler $WRANGLER_VERSION installed from the lockfile (no install scripts)"
+fi
 
 # ---------------------------------------------------------------- 1. Cloudflare session, account, deploy token
-step "1. Cloudflare: the signed-in cf session, the account, a short-lived deploy token"
+step "1. Cloudflare: the deploy token (the environment, the saved DEV token, or one minted from the cf session)"
 # William signs in with `cf auth login` (OAuth, in his browser) before the run and `cf auth logout` after. wrangler
 # and the SEC-pinned migration cf take an API token from the environment, so this step mints one from that session:
 # exactly the permissions below, on this account and the sagebrush.space zone only, expiring in 90 minutes (a whole run takes about 30), held in
@@ -140,7 +184,50 @@ cleanup() {
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
 }
-if [ "$DRY" = 1 ]; then
+# (curl with the token in a header read from a process substitution: the value is never on a command line; -q
+# first, so no curlrc can turn on verbose output and print the header; -f, so an HTTP error or a cut-off transfer fails)
+cf_api() { curl -q -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4$1"; }
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && { [ -n "$SAVED_ENV_TOKEN" ] || [ -s "$CF_TOKEN_FILE" ]; }; then SAVED=1; else SAVED=0; fi
+# (where the saved token comes from, for messages: never its value)
+if [ -n "$SAVED_ENV_TOKEN" ]; then SAVED_FROM="CLOUDFLARE_GPU_DEV_TOKEN"; else SAVED_FROM="$CF_TOKEN_FILE"; fi
+if [ "$DRY" = 1 ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "  would use CLOUDFLARE_API_TOKEN from the environment (value not shown); nothing minted or deleted"
+elif [ "$DRY" = 1 ] && [ "$SAVED" = 1 ]; then
+  echo "  would use the saved DEV deploy token from $SAVED_FROM (value not read in a dry run): verify it's active,"
+  echo "  require an expiry within 400 days (refuse one with none or later), find its one account, and keep it in this"
+  echo "  process's environment only; no cf sign-in, nothing minted or deleted"
+elif [ "$SAVED" = 1 ]; then
+  if [ -n "$SAVED_ENV_TOKEN" ]; then
+    CLOUDFLARE_API_TOKEN=$(printf '%s' "$SAVED_ENV_TOKEN" | tr -d '\r\n')
+  else
+    CLOUDFLARE_API_TOKEN=$(tr -d '\r\n' < "$CF_TOKEN_FILE") || die "reading the saved DEV deploy token"
+  fi
+  SAVED_ENV_TOKEN=""
+  [ -n "$CLOUDFLARE_API_TOKEN" ] || die "the saved DEV deploy token from $SAVED_FROM is empty"
+  export CLOUDFLARE_API_TOKEN
+  # (a saved token must be active AND expire within 400 days (SEC, #224; about a year, as a date picker sets it; 30 again when DEV and PROD accounts split, #225): a standing token that leaks has an end)
+  VERIFY=$(cf_api /user/tokens/verify) || die "the saved DEV deploy token from $SAVED_FROM doesn't verify (Cloudflare refused it, or the request failed)"
+  case "$(printf '%s' "$VERIFY" | python3 -I -c '
+import datetime as d, json, sys
+r = json.load(sys.stdin)
+if not (r.get("success") is True and r["result"].get("status") == "active"): print("inactive"); raise SystemExit
+e = r["result"].get("expires_on")
+if not e: print("no-expiry"); raise SystemExit
+left = d.datetime.fromisoformat(e.replace("Z", "+00:00")) - d.datetime.now(d.timezone.utc)
+print("expired" if left <= d.timedelta(0) else "ok" if left <= d.timedelta(days=400) else "too-long")' 2>/dev/null)" in
+    ok) ;;
+    no-expiry) die "the saved DEV deploy token has no expiry: recreate it with an expiry of 400 days or less" ;;
+    too-long) die "the saved DEV deploy token expires more than 400 days from now: recreate it with an expiry of 400 days or less" ;;
+    *) die "the saved DEV deploy token from $SAVED_FROM doesn't verify as active (expired or revoked?)" ;;
+  esac
+  if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+    ACCOUNTS=$(cf_api /accounts) || die "listing the token's accounts"
+    CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNTS" | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["result"]; print(a[0]["id"] if len(a)==1 else "")') || die "listing the token's accounts"
+    [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || die "the saved token sees zero or several accounts: set CLOUDFLARE_ACCOUNT_ID and run again"
+  fi
+  export CLOUDFLARE_ACCOUNT_ID
+  echo "  using the saved DEV deploy token ($SAVED_FROM, value not shown): active; account $CLOUDFLARE_ACCOUNT_ID"
+elif [ "$DRY" = 1 ]; then
   echo "  would check cf auth whoami (else stop with: run: cf auth login), pick the one account and the $ZONE zone,"
   echo "  then mint $TOKEN_NAME with: $(python3 -I -c 'import json,sys; print(", ".join(n for n,_ in json.loads(sys.argv[1])))' "$PERMS"),"
   echo "  expiring in 90 minutes, kept in this process's environment only, deleted on exit if the sign-in allows it"
@@ -229,17 +316,17 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 3. migrations (gpu-d1 r8, SEC-carried)
-step "3. migrations with gpu-d1 r8 (verified copy; list, then apply)"
+# ---------------------------------------------------------------- 3. migrations (gpu-d1 r9, SEC-carried)
+step "3. migrations with gpu-d1 r9 (verified copy; list, then apply)"
 if [ "$DRY" = 1 ]; then
   echo "  would check $GPU_D1/SHA256SUMS is $GPU_D1_SUMS_SHA, copy the folder, sha256sum -c, install cf from its lockfile,"
   echo "  then run gpu-d1-dev.sh in list mode and with APPLY=1 (DB_ID, CF_DIR, GPU_D1_REPO=this checkout's git dir)"
 else
-  [ "$(sha256sum < "$GPU_D1/SHA256SUMS" | cut -c1-64)" = "$GPU_D1_SUMS_SHA" ] || die "gpu-d1 r8 SHA256SUMS isn't the carried one"
+  [ "$(sha256sum < "$GPU_D1/SHA256SUMS" | cut -c1-64)" = "$GPU_D1_SUMS_SHA" ] || die "gpu-d1 r9 SHA256SUMS isn't the carried one"
   cp -a "$GPU_D1" "$TMP/gpu-d1" && chmod -R u+w "$TMP/gpu-d1" || die "copy gpu-d1"
   (cd "$TMP/gpu-d1" && sha256sum -c --quiet SHA256SUMS) || die "gpu-d1 files don't match SHA256SUMS"
   mkdir -p "$TMP/cf" && cp "$TMP/gpu-d1/cf-package.json" "$TMP/cf/package.json" && cp "$TMP/gpu-d1/cf-package-lock.json" "$TMP/cf/package-lock.json" \
-    && (cd "$TMP/cf" && npm ci --ignore-scripts --silent) || die "installing the pinned cf CLI"
+    && (cd "$TMP/cf" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci --ignore-scripts --silent) || die "installing the pinned cf CLI"
   mkdir -p "$LOGS"
   GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
   export GPU_D1_REPO="$GITDIR" GPU_D1_LOG_DIR="$LOGS"
@@ -249,19 +336,28 @@ fi
 
 # ---------------------------------------------------------------- 4. UI assets
 step "4. build the UI assets (packages/ui -> dist/web)"
-# (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-# (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
-act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
-[ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
+if [ "$PREBUILT" = 1 ]; then
+  # (built by the workflow's build job, which has no token; this job installed with --ignore-scripts; checked in step 0)
+  echo "  prebuilt: packages/ui/dist/web from the build job (no install or build code runs here)"
+else
+  # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
+  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
+  [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
+fi
 
 # ---------------------------------------------------------------- 5. config and deploy
 step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"
 gen_config() {
+  if [ "$CI" = 1 ]; then
+    WORKOS_CLIENT_ID=$DEV_WORKOS_CLIENT_ID   # (public: it's in every sign-in link; checked in the preflight)
+  else
   WORKOS_CLIENT_ID=$(python3 -I -c 'import sys
 for l in open(sys.argv[1]):
     k,_,v=l.strip().partition("=")
     if k=="WORKOS_CLIENT_ID": print(v.strip())' "$SECRETS/workos") || return 1
+  fi
   [[ "$WORKOS_CLIENT_ID" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || { echo "WORKOS_CLIENT_ID in $SECRETS/workos isn't a client id" >&2; return 1; }
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
@@ -297,7 +393,7 @@ EOF
 }
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
-  echo "  SBGPU_INSTALLATION=$INSTALLATION, SBGPU_CONTAINER_LAUNCH=off, WORKOS_CLIENT_ID from $SECRETS/workos, ISSUER/JWKS_URL from its discovery document),"
+  echo "  SBGPU_INSTALLATION=$INSTALLATION, SBGPU_CONTAINER_LAUNCH=off, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
   echo "  R2: check the existing DEV bucket ${R2_BUCKET:-$DEV_R2_BUCKET} (wrangler r2 bucket info) and bind it as STORAGE_BUCKET"
   echo "  route $DOMAIN (custom domain), then: wrangler deploy --config $(basename "$GEN") (wrangler@$WRANGLER_VERSION)"
 else
@@ -320,7 +416,9 @@ fi
 R2_BUCKET=${R2_BUCKET:-}
 step "6. Worker secrets (only those not set yet; existing ones are never rotated)"
 NAMES="WORKOS_API_KEY STATE_KEY REFRESH_KEYS CREDENTIAL_KEKS CREDENTIAL_FINGERPRINT_KEY AGENT_SIGNING_JWK AGENT_SIGNING_KID AGENT_PUBLIC_KEYS RELAY_TOKEN_KEYS RUNPOD_API_KEY"
-if [ "$DRY" = 1 ]; then
+if [ "$DRY" = 1 ] && [ "$CI" = 1 ]; then
+  echo "  would list the Worker's secret names and fail unless all are set: $NAMES (--ci writes none)"
+elif [ "$DRY" = 1 ]; then
   echo "  would list the Worker's secret names, then set only the missing ones with wrangler secret bulk, from one 0600 file:"
   echo "    WORKOS_API_KEY ($SECRETS/workos), RUNPOD_API_KEY ($SECRETS/runpod),"
   echo "    STATE_KEY, REFRESH_KEYS, CREDENTIAL_KEKS, CREDENTIAL_FINGERPRINT_KEY, the agent signing key, kid and public keys,"
@@ -330,6 +428,12 @@ else
   HAVE=$(wrangler secret list --config "$(basename "$GEN")" --format json | python3 -c 'import json,sys; print(" ".join(s["name"] for s in json.load(sys.stdin)))') \
     || die "listing the Worker's secret names"
   echo "  already set: ${HAVE:-none}"
+  if [ "$CI" = 1 ]; then
+    # (the workflow never writes secrets: they were set by a deploy from the host, and must all be there)
+    MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$HAVE" "$NAMES")
+    [ -z "$MISSING" ] || die "--ci: the Worker lacks secrets: $MISSING (run scripts/dev-deploy.sh once from the host, which sets them)"
+    echo "  secrets: all $(echo $NAMES | wc -w) set; none written (--ci)"
+  else
   umask 077
   python3 -I - "$TMP/secrets.json" "$SECRETS" "$HAVE" <<'EOF' || die "preparing secrets"
 import base64, json, os, subprocess, sys, time
@@ -385,6 +489,7 @@ EOF
   [ -z "$MISSING" ] || die "secrets still missing after wrangler secret bulk: $MISSING"
   echo "  secrets: all $(echo $NAMES | wc -w) set ($NAMES)"
   rm -f "$TMP/secrets.json"
+  fi
   echo "  Stripe secrets: SKIPPED (not needed for the E2E: billing pages answer unavailable without them)"
 fi
 
@@ -396,15 +501,24 @@ redirect_ok() {
   local loc
   loc=$(curl -sS -o /dev/null -w '%{redirect_url}' "https://api.workos.com/user_management/authorize?$(python3 -I -c 'import sys,urllib.parse as u
 print(u.urlencode({"client_id": sys.argv[1], "redirect_uri": sys.argv[2], "response_type": "code", "provider": "authkit", "state": "dev-deploy-probe"}))' "$WORKOS_CLIENT_ID" "$CALLBACK")") || return 2
-  case "$loc" in *redirect-uri-invalid*) return 1 ;; "") return 2 ;; *) return 0 ;; esac
+  # (allowed: WorkOS sends the browser to its AuthKit host; not allowed: AuthKit's redirect-uri-invalid page; anything else
+  # (no redirect, another host, plain http) is unknown and refuses)
+  python3 -I -c 'import re, sys, urllib.parse as u
+p = u.urlparse(sys.argv[1])
+if p.scheme != "https" or not re.fullmatch(r"[a-z0-9-]+\.authkit\.app", p.hostname or "") or p.username or p.port: sys.exit(2)
+sys.exit(1 if p.path.rstrip("/") == "/redirect-uri-invalid" else 0)' "$loc"
 }
-if [ "$DRY" = 1 ]; then
+if [ "$DRY" = 1 ] && [ "$CI" = 1 ]; then
+  echo "  would probe WorkOS's authorize with this callback, and fail if it's not allowed (--ci adds nothing)"
+elif [ "$DRY" = 1 ]; then
   echo "  would probe WorkOS's authorize with this callback; if it's not allowed, add it with the API"
   echo "  (POST /user_management/redirect_uris, WORKOS_API_KEY from $SECRETS/workos through a 0600 header file), then probe again"
 else
   redirect_ok; rc=$?
   if [ "$rc" = 0 ]; then
     echo "  allowed already"
+  elif [ "$CI" = 1 ]; then
+    die "--ci: WorkOS doesn't allow $CALLBACK (run scripts/dev-deploy.sh once from the host, which adds it)"
   else
     umask 077
     python3 -I -c 'import sys
@@ -505,8 +619,10 @@ fi
 
 # ---------------------------------------------------------------- 7. smoke
 step "7. smoke checks"
+# (the saved DEV token has R2 Read only, so its smoke checks the bucket without writing; R2_SMOKE is set here, never inherited)
+R2_SMOKE=$([ "$SAVED" = 1 ] && echo read || echo write)
 if [ "$DRY" = 1 ]; then
-  [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
+  [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_SMOKE=$R2_SMOKE, R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
   echo "  would check: the app page (200 HTML), the API (/v1/me answers 401 JSON), D1 (d1_migrations has every pinned file),"
   echo "  WorkOS sign-in (/v1/auth/start redirects to WorkOS with this origin's callback); R2: SKIP (control has no R2 binding yet)"
   echo; echo "DRY RUN: nothing was done."
@@ -516,7 +632,7 @@ if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
   # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
   # id: WRANGLER_CONFIG points its D1 and R2 calls at the generated config; set here, so an inherited value never counts)
-  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
+  R2_BUCKET="$R2_BUCKET" R2_SMOKE="$R2_SMOKE" WORKOS_CLIENT_ID="$WORKOS_CLIENT_ID" D1_NAME="$DBNAME" WRANGLER="$WRANGLER_BIN" WRANGLER_CONFIG="$(basename "$GEN")" \
     "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0

@@ -3,6 +3,7 @@
 # Run at the end of scripts/dev-deploy.sh, or alone:
 #
 #   scripts/dev-smoke.sh https://gpu-dev.sagebrush.space
+#   scripts/dev-smoke.sh --public https://gpu-dev.sagebrush.space   # signed out, no credentials: the UI, API and sign-in checks only
 #
 # Checks: the app origin serves the UI; the API answers (a signed-out /v1/me is 401 JSON, not 500
 # "misconfigured", so the Worker's config parsed); D1 is reachable and migrated; the DEV R2 bucket takes a
@@ -16,12 +17,15 @@
 #                dev-deploy.sh passes its generated one, which carries the real D1 database id
 #   D1_NAME      the D1 database (default: sbgpu-control)
 #   R2_BUCKET    the DEV bucket (required for the R2 check; the check FAILs if unset)
+#   WORKOS_CLIENT_ID  the DEV WorkOS client id (public); when unset, read from WORKOS_FILE
 #   WORKOS_FILE  the DEV WorkOS secret file (default: /run/secrets/cocalc/workos)
 set -uo pipefail
 
+public=0
+if [[ "${1:-}" == "--public" ]]; then public=1; shift; fi
 origin="${1:-}"
 if [[ ! "$origin" =~ ^https://[a-z0-9.-]+$ ]]; then
-  echo "usage: $0 https://<app host>" >&2
+  echo "usage: $0 [--public] https://<app host>" >&2
   exit 2
 fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,20 +38,27 @@ failed=0
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s: %s\n' "$1" "$2"; failed=1; }
 
-# 1. The UI: the origin's root is the app's HTML.
-body="$(curl -sS --max-time 20 "$origin/" 2>&1)" && [[ "$body" == *"<html"* || "$body" == *"<!doctype html"* || "$body" == *"<!DOCTYPE html"* ]] \
+# 1. The UI: the origin's root is the app's HTML, with HTTP 200 (-f: an error page with HTML in it doesn't count).
+body="$(curl -q -fsS --max-time 20 "$origin/" 2>&1)" && [[ "$body" == *"<html"* || "$body" == *"<!doctype html"* || "$body" == *"<!DOCTYPE html"* ]] \
   && pass "ui: $origin/ serves the app" \
   || fail "ui" "$origin/ did not return the app's HTML"
 
-# 2. The API: signed out, /v1/me is a 401 with a JSON error (a 500 means the Worker's config didn't parse).
-read -r code ctype < <(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{content_type}\n' "$origin/v1/me" 2>/dev/null || echo "000 -")
-if [[ "$code" == "401" && "$ctype" == application/json* ]]; then
+# 2. The API: signed out, /v1/me is a 401 whose body is our JSON error, {"error": {"code": "unauthenticated", ...}}
+# (a 500 means the Worker's config didn't parse; a JSON content type over another body doesn't count).
+apibody="$(mktemp)"
+read -r code ctype < <(curl -q -sS --max-time 20 -o "$apibody" -w '%{http_code} %{content_type}\n' "$origin/v1/me" 2>/dev/null || echo "000 -")
+if [[ "$code" == "401" && "$ctype" == application/json* ]] \
+   && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if e["code"] == "unauthenticated" and isinstance(e.get("message"), str) else 1)' "$apibody" 2>/dev/null; then
   pass "api: /v1/me is 401 JSON signed out"
 else
-  fail "api" "/v1/me answered $code ($ctype); expected 401 application/json"
+  fail "api" "/v1/me answered $code ($ctype); expected 401 with our JSON error"
 fi
+rm -f "$apibody"
 
 # 3. D1: reachable, and migrated (the orgs table exists).
+if [[ $public -eq 1 ]]; then
+  echo "SKIP  d1 and r2 (--public: signed out, no credentials)"
+else
 d1out="$(cd "$here/packages/control" && $wrangler d1 execute "$d1" --remote --json ${config[@]+"${config[@]}"} \
   --command "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'orgs'" 2>&1)"
 if [[ $? -eq 0 ]] && python3 -I -c 'import json,sys; r=json.loads(sys.stdin.read()); sys.exit(0 if r[0]["results"][0]["n"]==1 else 1)' <<<"$d1out" 2>/dev/null; then
@@ -56,9 +67,18 @@ else
   fail "d1" "$d1 not reachable, or its orgs table is missing"
 fi
 
-# 4. R2: a probe object goes in, comes back byte for byte, and is removed.
+# 4. R2: a probe object goes in, comes back byte for byte, and is removed. With R2_SMOKE=read (a deploy token
+# with R2 Read only, e.g. the saved DEV token), only the bucket is checked to be reachable, and the write check is
+# reported as SKIP (not PASS): nothing is written.
 if [[ -z "${R2_BUCKET:-}" ]]; then
   fail "r2" "R2_BUCKET is unset"
+elif [[ "${R2_SMOKE:-}" == "read" ]]; then
+  if (cd "$here/packages/control" && $wrangler r2 bucket info "$R2_BUCKET" ${config[@]+"${config[@]}"} >/dev/null 2>&1); then
+    pass "r2: $R2_BUCKET reachable (bucket info)"
+    echo "SKIP r2 write: put/get round trip not run (the saved DEV token has R2 Read only; it runs on the cf-login path)"
+  else
+    fail "r2" "$R2_BUCKET not reachable with the deploy token"
+  fi
 else
   probe="$(mktemp)"; back="$(mktemp)"
   key="smoke/$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
@@ -72,21 +92,22 @@ else
   (cd "$here/packages/control" && $wrangler r2 object delete "$R2_BUCKET/$key" --remote ${config[@]+"${config[@]}"} >/dev/null 2>&1) || true
   rm -f "$probe" "$back"
 fi
+fi
 
 # 5. Sign-in: /v1/auth/start redirects to WorkOS's authorize URL with our client id and our callback.
 loc="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$origin/v1/auth/start" 2>/dev/null || echo "000")"
-if python3 -I - "$loc" "$origin" "$workos_file" <<'EOF'
+if python3 -I - "$loc" "$origin" "$workos_file" "${WORKOS_CLIENT_ID:-}" <<'EOF'
 import sys, urllib.parse
 status, _, url = sys.argv[1].partition(" ")
-origin, secret = sys.argv[2], sys.argv[3]
-client = ""
-for line in open(secret):
-    k, sep, v = line.partition("=")
-    if sep and k.strip() == "WORKOS_CLIENT_ID":
-        client = v.strip()
+origin, secret, client = sys.argv[2], sys.argv[3], sys.argv[4]
+if not client:
+    for line in open(secret):
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == "WORKOS_CLIENT_ID":
+            client = v.strip()
 u = urllib.parse.urlsplit(url)
 q = urllib.parse.parse_qs(u.query)
-ok = (status in ("302", "303") and u.scheme == "https" and u.hostname is not None and u.hostname.endswith("workos.com")
+ok = (status in ("302", "303") and u.scheme == "https" and u.hostname == "api.workos.com" and u.path == "/user_management/authorize" and not u.username and u.port is None
       and client != "" and q.get("client_id") == [client]
       and q.get("redirect_uri") == [origin + "/v1/auth/callback"])
 sys.exit(0 if ok else 1)
