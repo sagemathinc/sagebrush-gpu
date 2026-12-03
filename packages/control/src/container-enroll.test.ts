@@ -678,3 +678,75 @@ test("first running holds the pod to its expected ports exactly, in any order; n
   assert.equal(await observeContainer(env(), l.machineId, 1), "ended");
   rp.override = {};
 });
+
+test("Codex at 222fa75: an older reading committing after a newer one keeps the newer endpoint; a failed endpoint write still records first running and says the advisory", async () => {
+  const { observeContainer, recordFirstRunning } = await import("./container.ts");
+  const ssh = async (m: string) => (await w.db.all<{ ssh_host: string | null; ssh_port: number | null }>(`SELECT ssh_host, ssh_port FROM launches WHERE machine_id = ?`, [m]))[0]!;
+  w.clock.t = T0;
+  const l = await launched();
+  const pod = (await w.db.all<{ p: string }>(`SELECT provider_machine_id AS p FROM launches WHERE machine_id = ?`, [l.machineId]))[0]!.p;
+  // (the newer reading (+2 s, port 40023) commits first, then the older one (+1 s, port 40022))
+  await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 2000, { host: "203.0.113.7", port: 40023 });
+  await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 1000, { host: "203.0.113.7", port: 40022 });
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40023 });
+  // (two readings in one millisecond: the later commit wins (Codex final round))
+  await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 2000, { host: "203.0.113.7", port: 40024 });
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40024 });
+  // a failed endpoint write: first running is still recorded, the enrollment window opened, the advisory said
+  w.clock.t = T0;
+  const n = await launched();
+  rp.override = { sshEndpoint: { host: "203.0.113.8", port: 40030 }, advisories: ["memory:below"] };
+  const lines: string[] = [];
+  const db = w.db;
+  const e = { ...env(), alert: (x: string) => lines.push(x), db: { all: (q: string, p?: unknown[]) => db.all(q, p as never), run: (q: string, p?: unknown[]) => (q.includes("SET ssh_host") ? Promise.reject(new Error("write lost")) : db.run(q, p as never)), batch: (ss: never) => db.batch(ss) } };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(e as never, n.machineId, 1), "running");
+  rp.override = {};
+  const r = (await w.db.all<{ first_running_ms: number | null; outcome: string }>(`SELECT first_running_ms, outcome FROM launches WHERE machine_id = ?`, [n.machineId]))[0]!;
+  assert.deepEqual([r.first_running_ms, r.outcome], [T0 + 1000, "issued"]);
+  assert.equal(lines.length, 1, lines.join(" | "));
+  assert.deepEqual({ ...(await ssh(n.machineId)) }, { ssh_host: null, ssh_port: null });
+});
+
+test("first running records where the pod's sshd is published; a later read without one keeps it, a changed one replaces it", async () => {
+  const { observeContainer } = await import("./container.ts");
+  const ssh = async (m: string) => (await w.db.all<{ ssh_host: string | null; ssh_port: number | null }>(`SELECT ssh_host, ssh_port FROM launches WHERE machine_id = ?`, [m]))[0]!;
+  w.clock.t = T0;
+  const l = await launched();
+  rp.override = { sshEndpoint: { host: "203.0.113.7", port: 40022 } };
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), l.machineId, 1), "running");
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40022 });
+  rp.override = { sshEndpoint: null };
+  w.clock.t = T0 + 2000;
+  await observeContainer(env(), l.machineId, 1);
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "203.0.113.7", ssh_port: 40022 }, "kept");
+  rp.override = { sshEndpoint: { host: "pod-7.example.net", port: 41000 } };
+  await observeContainer(env(), l.machineId, 1);
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, "replaced");
+  rp.override = {};
+  // (the columns refuse what an ssh line can't carry, whatever writes them)
+  for (const [host, port] of [["a b", 22], ["", 22], ["-oProxyCommand=x", 22], ["-p2222", 22], ["h", 0], ["h", 65536], ["h", 22.5]] as const) {
+    await assert.rejects(w.db.run(`UPDATE launches SET ssh_host = ?, ssh_port = ? WHERE machine_id = ?`, [host, port, l.machineId]), JSON.stringify([host, port]));
+  }
+  // a pod that never reports one records nothing
+  w.clock.t = T0;
+  const n = await launched();
+  w.clock.t = T0 + 1000;
+  assert.equal(await observeContainer(env(), n.machineId, 1), "running");
+  assert.deepEqual({ ...(await ssh(n.machineId)) }, { ssh_host: null, ssh_port: null });
+  // (sec2 N1) only this launch's own pod, and only while it's creating or issued: a report for another pod id, or
+  // one after the launch moved on, changes nothing
+  const { recordFirstRunning } = await import("./container.ts");
+  const pod = (await w.db.all<{ p: string }>(`SELECT provider_machine_id AS p FROM launches WHERE machine_id = ?`, [l.machineId]))[0]!.p;
+  await recordFirstRunning(w.db, l.machineId, 1, "pod-other", T0 + 3000, { host: "198.51.100.9", port: 50000 });
+  assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, "another pod's report");
+  for (const outcome of ["enrolled", "terminate"] as const) {
+    await w.db.run(
+      `UPDATE launches SET outcome = ?, terminate_reason = ?, max_end_ms = COALESCE(max_end_ms, ?), heartbeat_due_ms = COALESCE(heartbeat_due_ms, ?), next_ms = ? WHERE machine_id = ?`,
+      [outcome, outcome === "terminate" ? "member-stop" : null, T0 + 3_600_000, T0 + 200_000, outcome === "enrolled" ? null : T0 + 5000, l.machineId],
+    );
+    await recordFirstRunning(w.db, l.machineId, 1, pod, T0 + 4000, { host: "198.51.100.9", port: 50000 });
+    assert.deepEqual({ ...(await ssh(l.machineId)) }, { ssh_host: "pod-7.example.net", ssh_port: 41000 }, outcome);
+  }
+});
