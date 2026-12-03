@@ -83,7 +83,7 @@ class RestoreSaveTest(unittest.TestCase):
         self.assertEqual(hoststop.restore_save(line(restoring={"done_bytes": 5, "total_bytes": 9})),
                          ("restoring", {"bytesDone": 5, "bytesTotal": 9}, None))
         self.assertEqual(hoststop.restore_save(line(restoring={"done_bytes": 5, "total_bytes": None})),
-                         ("restoring", None, None))  # (no total yet: no progress, not a stuck 0%)
+                         ("restoring", {"bytesDone": 5, "bytesTotal": None}, None))  # (no total yet: done alone)
         self.assertEqual(hoststop.restore_save(line(restored={"snapshot": "s", "bytes": 1})), ("idle", None, None))
         self.assertEqual(hoststop.restore_save(line(restored=None)), ("idle", None, None))
         self.assertEqual(hoststop.restore_save(line(restore_failed="storage")), ("failed", None, "restoring"))

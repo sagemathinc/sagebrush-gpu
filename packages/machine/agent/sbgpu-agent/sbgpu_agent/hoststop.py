@@ -211,8 +211,8 @@ RESTORE_FAILED = ("failed", "restoring")  # (save.state and save.error for a fai
 
 def restore_save(line):
     """A restore line of the host's as the heartbeat's save (state, progress, error), or None for any other line:
-    waiting for the student's key is "awaiting_key"; progress is "restoring" with {bytesDone, bytesTotal}, or no
-    progress while the total is unknown; restored (or a new, empty home) is "idle"; a failed restore is
+    waiting for the student's key is "awaiting_key"; progress is "restoring" with {bytesDone, bytesTotal}, the total
+    null while unknown; restored (or a new, empty home) is "idle"; a failed restore is
     RESTORE_FAILED."""
     try:
         o = json.loads(line)
@@ -229,7 +229,7 @@ def restore_save(line):
             if type(done) is int and done >= 0 and type(total) is int and total >= done:
                 return ("restoring", {"bytesDone": done, "bytesTotal": total}, None)
             if type(done) is int and done >= 0 and total is None:
-                return ("restoring", None, None)
+                return ("restoring", {"bytesDone": done, "bytesTotal": None}, None)  # (gpu1's 0044: total may be null)
         return None
     if "restored" in o:
         return ("idle", None, None)
