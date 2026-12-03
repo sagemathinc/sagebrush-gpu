@@ -11305,8 +11305,8 @@
  },
  {
   "file": "src/r2.ts",
-  "old": "paths: { prefixPaths: [r.prefix], objectPaths: [] }",
-  "new": "paths: { prefixPaths: [\"\"], objectPaths: [] }",
+  "old": "paths: storageLayout(r.prefix) })",
+  "new": "paths: { prefixPaths: [\"\"], objectPaths: [] } })",
   "note": "a whole-bucket credential"
  },
  {
@@ -11860,5 +11860,11 @@
   "old": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,",
   "new": "SELECT org_id, provider, id, version, 'check', fingerprint, 'error', NULL, ? FROM provider_credentials\n       WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND 0`,",
   "note": "the attempt never written"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "paths: storageLayout(r.prefix) })",
+  "new": "paths: { prefixPaths: [r.prefix], objectPaths: [] } })",
+  "note": "the whole machine prefix, not rustic's layout (G3b)"
  }
 ]
