@@ -542,7 +542,7 @@ def status(member, switch=True, sagebrush=SAGEBRUSH, timeout=STATUS_TIMEOUT_S, p
 
 
 def _finite(x):
-    return type(x) in (int, float) and math.isfinite(x)
+    return type(x) is int or (type(x) is float and math.isfinite(x))
 
 
 def final_save_reserve_seconds(dirty, measured=None):
@@ -551,6 +551,8 @@ def final_save_reserve_seconds(dirty, measured=None):
     if not _nonneg(dirty):
         return FINAL_SAVE_MAX_SECONDS
     rate = measured if _finite(measured) and 0 < measured < FINAL_SAVE_BYTES_PER_SECOND else FINAL_SAVE_BYTES_PER_SECOND
+    if dirty >= rate * (FINAL_SAVE_MAX_SECONDS - FINAL_SAVE_FIXED_SECONDS):
+        return FINAL_SAVE_MAX_SECONDS  # (at the cap anyway; and dirty / rate could overflow a float)
     return min(FINAL_SAVE_FIXED_SECONDS + math.ceil(dirty / rate), FINAL_SAVE_MAX_SECONDS)
 
 

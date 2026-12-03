@@ -10,12 +10,14 @@ import {
  * second by finalSaveMayContinue as control and the agent do.  Returns [completed, seconds it ran]. */
 function simulate(total: number, rate: number, opts: { stallAt?: number; measured?: number } = {}): [boolean, number] {
   const reserve = finalSaveReserveSeconds(total, opts.measured);
-  const up: number[] = [0];
+  const up: number[] = [0]; // (bytes uploaded at the end of each second)
+  const at = (i: number): number => up[i] ?? 0;
   for (let t = 1; ; t++) {
-    const was = up[t - 1];
-    up.push(Math.min(total, opts.stallAt !== undefined && was >= opts.stallAt ? was : was + rate));
-    if (up[t] >= total) return [true, t];
-    const moved = up[t] - up[Math.max(0, t - FINAL_SAVE_PROGRESS_WINDOW_SECONDS)];
+    const was = at(t - 1);
+    const now = Math.min(total, opts.stallAt !== undefined && was >= opts.stallAt ? was : was + rate);
+    up.push(now);
+    if (now >= total) return [true, t];
+    const moved = now - at(Math.max(0, t - FINAL_SAVE_PROGRESS_WINDOW_SECONDS));
     if (!finalSaveMayContinue(t, reserve, moved)) return [false, t];
   }
 }

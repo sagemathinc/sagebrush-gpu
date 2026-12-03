@@ -925,6 +925,12 @@ class TestStatusAndDrain(Base):
         self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 50_000_000), P.final_save_reserve_seconds(10 ** 10))
         for bad in (0, -1, float("nan"), float("inf"), "5", True):
             self.assertEqual(P.final_save_reserve_seconds(10 ** 10, bad), 1060, bad)
+        # (Codex on #208, F2: absurd inputs reach the cap or are ignored, never an OverflowError)
+        self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 1e-320), 3600)
+        self.assertEqual(P.final_save_reserve_seconds(10 ** 400), 3600)
+        self.assertEqual(P.final_save_reserve_seconds(10 ** 10, 10 ** 400), 1060)
+        self.assertEqual(P.final_save_reserve_seconds(35_399_999_999), 3600)  # (the cap's edge: 60 + 3540 s)
+        self.assertEqual(P.final_save_reserve_seconds(35_389_999_999), 3599)
         self.assertTrue(P.final_save_may_continue(99, 100, 0))
         self.assertFalse(P.final_save_may_continue(100, 100, 999_999))  # (stalled: ends at its reserve)
         self.assertTrue(P.final_save_may_continue(100, 100, 1_000_000))

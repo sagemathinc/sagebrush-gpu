@@ -4924,5 +4924,17 @@
   "old": "    if not _finite(elapsed) or elapsed < 0 or elapsed >= FINAL_SAVE_MAX_SECONDS:\n",
   "new": "    if not _finite(elapsed) or elapsed < 0:\n",
   "note": "provisioning: a moving save extended past the hour"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    if dirty >= rate * (FINAL_SAVE_MAX_SECONDS - FINAL_SAVE_FIXED_SECONDS):\n        return FINAL_SAVE_MAX_SECONDS  # (at the cap anyway; and dirty / rate could overflow a float)\n",
+  "new": "",
+  "note": "provisioning: the reserve divides before checking the cap (overflow)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
+  "old": "    return type(x) is int or (type(x) is float and math.isfinite(x))\n",
+  "new": "    return type(x) in (int, float) and math.isfinite(x)\n",
+  "note": "provisioning: a huge integer rate overflows the finiteness check"
  }
 ]
