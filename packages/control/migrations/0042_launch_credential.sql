@@ -6,9 +6,10 @@
 -- - at the intent, the row named is that organization's key for the launch's provider, at that version, checked
 --   ('ok'): never another organization's, another provider's, or a key a check refused;
 -- - both are fixed once written. A key is never replaced while a launch pinned to it hasn't ended (the credential
---   route refuses: machinesRunning), so a live launch's calls open exactly the key it was made with, at that version;
---   one whose pinned id and version aren't on file has none (unavailable), never another key and never ours. A
---   removal is break-glass: the owner's choice, warned that the running machines are left unreachable.
+--   route refuses: machinesRunning), so a live launch's calls open exactly the key it was made with, at that version.
+--   The pinned key removed (break-glass: the owner's choice, warned that its running machines are left unreachable)
+--   leaves the launch with none (gone); found at another version (a fault) it is unavailable, with an alert. Never
+--   another key, never ours.
 -- Nothing launches on an organization's key before this: admission refused byok until now, so no row needs both.
 
 ALTER TABLE launches ADD COLUMN credential_id TEXT

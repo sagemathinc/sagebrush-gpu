@@ -3752,12 +3752,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,",
-  "new": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS + 1, i.createdMs,",
-  "note": "the create deadline a millisecond late"
- },
- {
-  "file": "src/container.ts",
   "old": "SELECT 0 WHERE changes() <> 1`",
   "new": "SELECT 0 WHERE changes() < 0`",
   "note": "every changes() guard disabled"
@@ -5145,7 +5139,7 @@
  },
  {
   "file": "src/credentials.ts",
-  "old": "  if (!usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
+  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };\n",
   "new": "",
   "note": "paused key opened"
  },
@@ -6244,8 +6238,8 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    const store = await requireStore(ctx);\n    const binding",
-  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    const binding",
+  "old": "    const store = await requireStore(ctx);\n    // (a replacement never",
+  "new": "    const store = (await requireStore({ ...ctx, deps: { ...ctx.deps, alert: () => {} } }))!;\n    // (a replacement never",
   "note": "put store failure silent"
  },
  {
@@ -6292,25 +6286,25 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE ? IS NOT NULL AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the org scope"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND ? IS NOT NULL AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the provider scope"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
-  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
+  "new": "           WHERE org_id = ? AND provider = ? AND ? IS NOT NULL AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "note": "replace without the id"
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ?`,\n          sealed.sealed,",
+  "old": "           WHERE org_id = ? AND provider = ? AND id = ? AND version = ? AND NOT EXISTS (${PINNED_LIVE})`,\n          sealed.sealed,",
   "new": "           WHERE org_id = ? AND provider = ? AND id = ? AND ? IS NOT NULL`,\n          sealed.sealed,",
   "note": "replace without the version"
  },
@@ -6328,8 +6322,8 @@
  },
  {
   "file": "src/credential-routes.ts",
-  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(\"busy\");\n    const v =",
-  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(\"busy\");\n    const v =",
+  "old": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");\n    const v =",
+  "new": "    if (!(await commit(deps.db, [...consumeAssurance(binding, at), swap, stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`), event]))) throw credentialRefusal(e && (await pinnedLive(deps.db, e.id)) ? \"machinesRunning\" : \"busy\");\n    const v =",
   "note": "put guard after the swap"
  },
  {
@@ -9339,48 +9333,6 @@
  },
  {
   "file": "src/start.ts",
-  "old": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
-  "new": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
-  "note": "the guard after the machine dropped"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the project's start"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the project's end"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the policy"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the reserve"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the margin override"
- },
- {
-  "file": "src/start.ts",
-  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
-  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = ?\n",
-  "note": "the write doesn't re-check the org's margin"
- },
- {
-  "file": "src/start.ts",
   "old": "(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ?\n           AND",
   "new": "(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ? + 1\n           AND",
   "note": "the write's member cap one place loose"
@@ -11029,8 +10981,8 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "  const on = launchDeps(config, p.provider, expect);",
-  "new": "  const on = containerDepsFrom(config, provider, expect);",
+  "old": "  const on = launchDeps(config, p.provider, expect, orgProvider);",
+  "new": "  const on = containerDepsFrom(config, provider, expect, orgProvider);",
   "note": "F3: cleanup asks its provider source a second time"
  },
  {
@@ -11460,6 +11412,198 @@
   "note": "an answer advertising past the credential's own expiry"
  },
  {
+  "file": "src/container.ts",
+  "old": "  if (l.account_kind === \"platform\") return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "new": "  if (l.account_kind !== \"org\") return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "note": "BYO: an org launch, or an unknown account, on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"unavailable\" };",
+  "new": "  if (!env.orgProvider || !env.credentialSecrets) return env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "note": "BYO: no org adapter falls back to ours"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!l || l.provider !== \"runpod\") return { missing: \"gone\" };",
+  "new": "  if (!l) return { missing: \"gone\" };",
+  "note": "BYO: a launch on another provider gets RunPod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"runpod\", env.clock(), {\n    anyStatus: !o.forCreate,",
+  "new": "\"runpod\", env.clock(), {\n    anyStatus: false,",
+  "note": "BYO: a paused key cuts off the pods it made"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (!o.anyStatus && !usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
+  "new": "  if (!usableCredentialStatus(r.status)) return { ok: false, reason: \"paused\" };",
+  "note": "anyStatus ignored"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  return { missing: opened.reason === \"no-credential\" ? \"gone\" : \"unavailable\" };",
+  "new": "  return { missing: \"gone\" };",
+  "note": "BYO: a key that can't open now reads as gone"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"unavailable\" };",
+  "new": "  if (!env.orgProvider || !env.credentialSecrets) return { missing: \"gone\" };",
+  "note": "BYO: no store reads as gone"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (r && \"missing\" in resolved && resolved.missing === \"unavailable\" && (r.outcome === \"creating\" || r.outcome === \"issued\")) return \"unavailable\";\n",
+  "new": "",
+  "note": "observe refuses a pod whose org key can't open now"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "\"runpod\", env.clock(), {\n    anyStatus: !o.forCreate,",
+  "new": "\"runpod\", env.clock(), {\n    anyStatus: true,",
+  "note": "BYO B1: a paused key creates a new pod"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });",
+  "new": "  const p = await providerFor(env, l.machineId, l.incarnation);",
+  "note": "BYO B1: create opens any status"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, machineId, incarnation);\n  if (!p || env.installation === null) return \"unavailable\";",
+  "new": "  const p = env.provider;\n  if (!p || env.installation === null) return \"unavailable\";",
+  "note": "T4: podsNamed on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, r.machine_id, r.incarnation);\n  if (!p) return true;",
+  "new": "  const p = env.provider;\n  if (!p) return true;",
+  "note": "T4: terminate attempt on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, machineId, incarnation);\n  const left: string[] = [];",
+  "new": "  const p = env.provider;\n  const left: string[] = [];",
+  "note": "T4: abandon on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });\n  if (!p) {",
+  "new": "  const p = env.provider;\n  if (!p) {",
+  "note": "T4: launch create on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  const resolved = await resolveProvider(env, machineId, incarnation);",
+  "new": "  const resolved: { provider: ContainerProvider } | { missing: \"gone\" | \"unavailable\" } = env.provider ? { provider: env.provider } : { missing: \"gone\" };",
+  "note": "T4: observe on our provider"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  if (opened.reason === \"mismatch\")",
+  "new": "  if (opened.ok) return { provider: env.orgProvider(opened.key) };\n  if (env.provider) return { provider: env.provider };\n  if (opened.reason === \"mismatch\")",
+  "note": "T4: unopenable org key falls back to ours"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "WHERE machine_id = ? AND incarnation = ?`,\n    [machineId, incarnation],",
+  "new": "WHERE machine_id = ? ORDER BY incarnation LIMIT 1`,\n    [machineId],",
+  "note": "T4: another incarnation's account"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),",
+  "new": "    credentialSecrets: credentialSecretsOf(deps.config),",
+  "note": "T4: enroll has no org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              orgProvider: live.orgProvider,\n",
+  "new": "",
+  "note": "T4: watchdog has no org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "              credentialSecrets: credentialSecretsOf(config),\n",
+  "new": "",
+  "note": "T4: watchdog has no credential secrets"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV }, ...(orgProvider ? { orgProvider } : {}) } };",
+  "new": "expect: { image: \"\", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };",
+  "note": "T4: cleanup-only deps drop the org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return { deps: { provider, expect: e, ...(orgProvider ? { orgProvider } : {}) } };",
+  "new": "  return { deps: { provider, expect: e } };",
+  "note": "T4: launch deps drop the org adapter"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return (key) => new RunPodAdapter({ apiKey: key, fetch: (input, init) => f(input, init) });",
+  "new": "  return (key) => new RunPodAdapter({ apiKey: \"x\" + key, fetch: (input, init) => f(input, init) });",
+  "note": "T4: org adapter gets a wrong key"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  return { env: config.appOrigin, CREDENTIAL_KEKS",
+  "new": "  return { env: \"https://other.example\", CREDENTIAL_KEKS",
+  "note": "T4: wrong seal environment"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,",
+  "new": "i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS + 1, i.createdMs,",
+  "note": "the create deadline a millisecond late"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
+  "new": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
+  "note": "the guard after the machine dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND ? IS NOT NULL AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the project's start"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND ? IS NOT NULL AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the project's end"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND ? IS NOT NULL\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the policy"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND ? IS NOT NULL AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the reserve"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND (? IS NULL OR 1) AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the margin override"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?\n",
+  "new": "WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?\n             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND ? IS NOT NULL AND o.billing_mode = ?\n",
+  "note": "the write doesn't re-check the org's margin"
+ },
+ {
   "file": "src/start.ts",
   "old": "    if (!k) return refuse(\"credentialUnusable\");",
   "new": "    if (!k) return refuse(\"busy\");",
@@ -11578,5 +11722,35 @@
   "old": "      ...(l.credential ? { credential: l.credential } : {}),\n",
   "new": "",
   "note": "the launch doesn't hand the admitted key to its intent"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    pinned: { id: l.credential_id, version: l.credential_version },\n",
+  "new": "",
+  "note": "a launch's calls open whatever key is on file now"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (!r || (o.pinned && r.id !== o.pinned.id)) return { ok: false, reason: \"no-credential\" };",
+  "new": "  if (!r) return { ok: false, reason: \"no-credential\" };",
+  "note": "another key on file opened for a launch pinned to a removed one"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"mismatch\" };",
+  "new": "",
+  "note": "the pinned key opened at another version"
+ },
+ {
+  "file": "src/credentials.ts",
+  "old": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"mismatch\" };",
+  "new": "  if (o.pinned && r.version !== o.pinned.version) return { ok: false, reason: \"no-credential\" };",
+  "note": "a version mismatch read as gone (a running pod left unwatched)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (opened.reason === \"mismatch\") {\n    env.alert?.(",
+  "new": "  if (opened.reason === \"mismatch\") {\n    void (",
+  "note": "a version mismatch raises no alert"
  }
 ]

@@ -25,6 +25,7 @@ import type { LaunchSpec, ProviderMachineStatus } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
+import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { closeAccrual } from "./ledger.ts";
 import { failStartStmts } from "./start.ts";
 import { BOOT_TOKEN_TTL_MS, CREATE_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, withDeadline, type JobEnv } from "./vm.ts";
@@ -55,6 +56,13 @@ export interface ContainerExpect {
 export interface ContainerDeps {
   provider: ContainerProvider;
   expect: ContainerExpect;
+  /** The provider over an organization's own key (BYO); absent, such launches have none. */
+  orgProvider?: ((key: string) => ContainerProvider) | undefined;
+}
+
+/** The credential store's secrets, as the app's config carries them (the seal's environment is the app's origin). */
+export function credentialSecretsOf(config: { appOrigin: string; credentialKeks?: string | undefined; credentialFingerprintKey?: string | undefined }): CredentialSecrets {
+  return { env: config.appOrigin, CREDENTIAL_KEKS: config.credentialKeks, CREDENTIAL_FINGERPRINT_KEY: config.credentialFingerprintKey };
 }
 
 export interface ContainerEnv {
@@ -68,6 +76,60 @@ export interface ContainerEnv {
   randomBytes(n: number): Uint8Array;
   /** Milliseconds since the run began (the watchdog's budget). */
   elapsedMs(): number;
+  /**
+   * An organization's own key (BYO): the provider over that key, and the store it's opened from. Absent,
+   * a launch on an organization's account has no provider (it stays due; never ours instead).
+   */
+  orgProvider?: ((key: string) => ContainerProvider) | undefined;
+  credentialSecrets?: CredentialSecrets | undefined;
+  /** An operator alert line (the Worker's log); absent, none. */
+  alert?: ((line: string) => void) | undefined;
+}
+
+/**
+ * The provider for a call about this launch: the account it pinned at its intent (launches.account_kind,
+ * account_org_id), never the organization's current mode. Ours is `env.provider`. An organization's is
+ * its own RunPod key, opened for this call only (credentials.ts) whatever the key's status now: a key
+ * that turned rejected stops new launches (admission) but never cuts off the pods it already made. No
+ * key on file, or no org adapter here: null, which the caller treats as unavailable. Never ours instead.
+ * The key opened is exactly the one the launch pinned (0042: credential_id, at credential_version).
+ */
+export async function providerFor(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<ContainerProvider | null> {
+  const r = await resolveProvider(env, machineId, incarnation, o);
+  return "provider" in r ? r.provider : null;
+}
+
+/**
+ * providerFor, with why there is none: "gone" when the launch's account has no key on file (the organization
+ * removed it) or the launch is unknown; "unavailable" when this deployment can't open the key right now (no
+ * credential store, no org adapter, or a key that doesn't open), which a caller retries rather than refuses. A launch's
+ * pinned key at another version (a fault: a replacement is refused while it lives), or an organization's launch with
+ * no pin, is unavailable with an alert: never another key, never ours, and never read as ended (sec2 on #207).
+ */
+export async function resolveProvider(env: ContainerEnv, machineId: string, incarnation: number, o: { forCreate?: boolean } = {}): Promise<{ provider: ContainerProvider } | { missing: "gone" | "unavailable" }> {
+  const l = (await env.db.all<{ provider: unknown; account_kind: unknown; account_org_id: string | null; credential_id: string | null; credential_version: number | null }>(
+    `SELECT provider, account_kind, account_org_id, credential_id, credential_version FROM launches WHERE machine_id = ? AND incarnation = ?`,
+    [machineId, incarnation],
+  ))[0];
+  if (!l || l.provider !== "runpod") return { missing: "gone" };
+  if (l.account_kind === "platform") return env.provider ? { provider: env.provider } : { missing: "gone" };
+  if (l.account_kind !== "org" || l.account_org_id === null) return { missing: "gone" };
+  if (!env.orgProvider || !env.credentialSecrets) return { missing: "unavailable" };
+  if (l.credential_id === null || l.credential_version === null) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} is on an organization's account with no pinned key; it stays unavailable`);
+    return { missing: "unavailable" };
+  }
+  // (a new pod only on a usable key: one paused since admission creates nothing; calls about pods it already
+  // made open it whatever its status, so those are never cut off; sec2 B1)
+  const opened = await openCredential(env.db, env.credentialSecrets, l.account_org_id, "runpod", env.clock(), {
+    anyStatus: !o.forCreate,
+    pinned: { id: l.credential_id, version: l.credential_version },
+  });
+  if (opened.ok) return { provider: env.orgProvider(opened.key) };
+  if (opened.reason === "mismatch") {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation}'s pinned key ${l.credential_id} v${l.credential_version} is at another version on file; it stays unavailable`);
+  }
+  return { missing: opened.reason === "no-credential" ? "gone" : "unavailable" };
 }
 
 /** The connect window: enroll within this of first running, or the pod is ended. */
@@ -239,7 +301,7 @@ export async function containerRow(db: Db, machineId: string, incarnation: numbe
  * this incarnation). "unavailable" if the whole list can't be read, or the name can't be built.
  */
 async function podsNamed(env: ContainerEnv, machineId: string, incarnation: number): Promise<string[] | "unavailable"> {
-  const p = env.provider;
+  const p = await providerFor(env, machineId, incarnation);
   if (!p || env.installation === null) return "unavailable";
   let name: string;
   try {
@@ -345,7 +407,7 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   } catch {
     return false;
   }
-  const p = env.provider;
+  const p = await providerFor(env, r.machine_id, r.incarnation);
   if (!p) return true; // (no adapter: the row stays due)
   // the cleanup ids: those held now and any an earlier attempt kept (unread: the row stays due)
   let cleanup: string[];
@@ -457,7 +519,7 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
   } catch {
     // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
   }
-  const p = env.provider;
+  const p = await providerFor(env, machineId, incarnation);
   const left: string[] = [];
   for (const id of held) {
     if (p) await withDeadline(() => p.terminate(id), undefined);
@@ -513,7 +575,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
   } catch {
     return "not-started";
   }
-  const p = env.provider;
+  const p = await providerFor(env, l.machineId, l.incarnation, { forCreate: true });
   if (!p) {
     await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
     return "abandoned";
@@ -558,7 +620,10 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  */
 export async function observeContainer(env: ContainerEnv, machineId: string, incarnation: number): Promise<"running" | "pending" | "unavailable" | "ended" | "gone" | "refused"> {
   const r = await containerRow(env.db, machineId, incarnation);
-  const p = env.provider;
+  const resolved = await resolveProvider(env, machineId, incarnation);
+  // (an organization's key this deployment can't open right now: retried, never refused)
+  if (r && "missing" in resolved && resolved.missing === "unavailable" && (r.outcome === "creating" || r.outcome === "issued")) return "unavailable";
+  const p = "provider" in resolved ? resolved.provider : null;
   // (no launch left to observe: not this incarnation's, past issued, or no pod id or adapter)
   if (!r || !p || r.provider_machine_id === null || (r.outcome !== "creating" && r.outcome !== "issued")) return "gone";
   const id = r.provider_machine_id;
