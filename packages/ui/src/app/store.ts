@@ -86,6 +86,8 @@ export class Store {
   readonly meters = signal<SpendMeter[]>([]);
   readonly machines = signal<Machine[]>([]);
   readonly gpuTypes = signal<PriceListItem[]>([]);
+  /** True when the GPU list can't be read here (a deployment without starts yet): the page shows the rest, and says so. */
+  readonly startUnavailable = signal(false);
   readonly quotes = signal<Readonly<Record<string, Quote>>>({});
   /** The last start refused in words the page can show (startRefusalText), beside its GPU type. */
   readonly startRefusal = signal<{ gpuType: string; text: string } | null>(null);
@@ -353,12 +355,13 @@ export class Store {
         const params = { projectId };
         const [project, gpuTypes] = await Promise.all([
           this.client.call("getProject", { params }),
-          this.client.call("listGpuTypes", { params }),
+          this.#listGpuTypes(params),
         ]);
         if (generation !== this.#generation) return;
         batch(() => {
           this.project.value = project;
-          this.gpuTypes.value = gpuTypes.items;
+          this.gpuTypes.value = gpuTypes?.items ?? [];
+          this.startUnavailable.value = gpuTypes === null;
         });
         await this.#refresh(generation);
       } catch (err) {
@@ -423,6 +426,18 @@ export class Store {
     return { items, truncated: true };
   }
 
+  /**
+   * The project's GPU list, or null when it can't be read (a deployment whose start path isn't there yet answers it
+   * "not implemented"): only the start panel depends on it, so the rest of the page never waits on it or fails with it.
+   */
+  async #listGpuTypes(params: { projectId: string }) {
+    try {
+      return await this.client.call("listGpuTypes", { params: params as never });
+    } catch {
+      return null;
+    }
+  }
+
   async #refresh(generation: number): Promise<void> {
     const projectId = this.projectId.value;
     if (projectId == null) return;
@@ -434,7 +449,7 @@ export class Store {
       this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })),
       Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
       // (for the paused providers: a pause can begin or end while the page is open)
-      this.client.call("listGpuTypes", { params }),
+      this.#listGpuTypes(params),
       this.#readSaves(projectId, "member"),
       this.#readSaves(projectId, "team"),
       staff
@@ -453,7 +468,8 @@ export class Store {
       const cut = new Set<string>();
       if (machines.truncated) cut.add("machines");
       this.quotes.value = Object.fromEntries(quotes.map((q) => [q.gpuType, q]));
-      this.paused.value = prices.paused;
+      this.paused.value = prices?.paused ?? [];
+      this.startUnavailable.value = prices === null;
       this.#publishSaves(memberSaves);
       this.#publishSaves(teamSaves);
       if (managed) {

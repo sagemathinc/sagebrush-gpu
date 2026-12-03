@@ -434,7 +434,7 @@ if [ -n "$OWNER" ]; then
   step "6c. DEV test org: $OWNER as its owner"
   if [ "$DRY" = 1 ]; then
     echo "  would write, once: org $DEV_ORG_ID (DEV test org, resold) and org $DEV_BYO_ORG_ID (DEV BYO org, byok), user + org owner $OWNER,"
-    echo "  in each a project (DEV class) with \$40 org credit, a \$40 budget, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
+    echo "  in each a project (DEV class) with a \$40 budget, \$20 more credit left unassigned, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
   else
     # The fixed ids belong to one owner. Before writing anything, refuse an owner other than the one already there
     # (a typo'd first run, say): a rerun would otherwise fail part-way on a fixed id, after some rows were written.
@@ -452,6 +452,9 @@ out, email, org, prj, usr, mbr, alc, now = sys.argv[1:9]
 byo = sys.argv[9:13]
 assert re.fullmatch(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", email) and len(email) <= 254
 now = int(now); credit = 40_000_000; budget = 40_000_000; alloc = 20_000_000; ends = now + 60 * 86_400_000
+# (a further $20 credited once and left unassigned, so the org page's "Add to budget" can be tried: its event first,
+# then the balances only from the org's original total, so no rerun or partial apply ever credits it twice)
+topup = 20_000_000
 q = lambda v: "'" + str(v).replace("'", "''") + "'"
 e = q(email)
 users = f"""
@@ -479,6 +482,12 @@ INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id
 INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms)
   SELECT {q(alc)}, {q(prj)}, 'member', m.id, {alloc}, {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {e}
     AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
+INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms)
+  SELECT 'cre_' || lower(hex(randomblob(10))), {q(org)}, 'credit', {topup}, 'DEV BOOTSTRAP TOP-UP', {now}
+  WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP TOP-UP');
+UPDATE orgs SET total_credit = total_credit + {topup}, unassigned_credit = unassigned_credit + {topup}
+  WHERE id = {q(org)} AND total_credit = {credit}
+    AND EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP TOP-UP');
 """
 # (the resold org, then the byok one: a byok org runs at margin 0 and holds no key until its owner sets one)
 sql = users + org_sql(org, "DEV test org", "resold", prj, mbr, alc) + org_sql(byo[0], "DEV BYO org", "byok", byo[1], byo[2], byo[3])

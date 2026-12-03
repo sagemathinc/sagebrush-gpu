@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createClient } from "../client.ts";
+import { createClient, type FetchFn } from "../client.ts";
 import { mockFetch } from "../mock/fetch.ts";
 import { seedDemo, type Demo } from "../mock/seed.ts";
 import { FAST_POLL_MS, MAX_LIST_PAGES, SLOW_POLL_MS, Store } from "./store.ts";
@@ -692,4 +692,29 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(await t.store.deleteTeam(teamId), true);
   assert.equal(t.store.teams.value.some((x) => x.id === teamId), false);
   assert.equal(await t.store.deleteTeam(teamId), false);
+});
+
+test("openProject: a deployment without the GPU list (\"not implemented yet\") still shows the project, its machines and meters; only starting says it isn't available", async () => {
+  const demo = seedDemo();
+  const base = mockFetch(demo.backend);
+  const fetch: FetchFn = async (input, init) => {
+    if (new URL(input, "http://x").pathname.endsWith("/gpu-types")) return new Response(JSON.stringify({ error: { code: "notFound", message: "not implemented yet" } }), { status: 404, headers: { "content-type": "application/json" } });
+    return base(input, init);
+  };
+  const store = new Store(createClient({ fetch }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.error.value, null, "no error banner");
+  assert.equal(store.project.value?.id, demo.projectId, "the project loaded");
+  assert.equal(store.startUnavailable.value, true);
+  assert.deepEqual(store.gpuTypes.value, []);
+  assert.ok(store.meters.value !== null, "the meters loaded");
+  await store.refresh();
+  assert.equal(store.error.value, null, "a refresh doesn't fail on it either");
+  assert.equal(store.startUnavailable.value, true);
+  // (and with the list there, as before)
+  const ok = await signedIn();
+  await ok.store.openProject(ok.demo.projectId);
+  assert.equal(ok.store.startUnavailable.value, false);
+  assert.ok(ok.store.gpuTypes.value.length > 0);
 });

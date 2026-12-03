@@ -222,7 +222,9 @@ export function StartPanel({ store }: { store: Store }): VNode {
   const labels = store.labels.value;
   return html`<section class="card">
     <h2>Start a machine</h2>
-    ${items.length === 0
+    ${store.startUnavailable.value
+      ? html`<p>Starting machines isn't available here yet. Everything else on this page works.</p>`
+      : items.length === 0
       ? html`<p>No GPU types are allowed in this ${labels.project} yet.</p>`
       : html`<table class="gpus">
           <thead><tr><th scope="col">GPU</th><th scope="col">Price per hour</th><th scope="col"></th><th scope="col"></th></tr></thead>
