@@ -123,7 +123,7 @@ export type StartRefusal =
   | "projectCap"
   | "teamCap";
 
-const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "credentialUnusable" | "priceCap" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
+const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "credentialUnusable" | "priceCap" | "policy" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
   restartNotSupported: "invalidState",
   badRequest: "badRequest",
   staleOffer: "noCapacity",

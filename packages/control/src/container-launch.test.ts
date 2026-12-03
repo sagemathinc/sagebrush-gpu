@@ -1242,12 +1242,12 @@ test("Codex at 2c60b1a (2): a stop completed before the create returned, then a 
     rp.duringLaunch = null;
     assert.equal((await launch(m)).outcome, "terminated");
     assert.ok([...rp.pods.values()].every((p) => p.machineId !== m), "the late pod was ended by its id");
-    // (a pod that can't be confirmed gone stays unknown)
+    // (a pod that can't be confirmed gone, and can't be handed over to a launch already terminated, is reported: HeldPodsUnknown)
     const m2 = await machine();
     rp.duringLaunch = () =>
       w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m2]);
     rp.statusFails = true;
-    assert.equal(await launchContainer(env(), req(m2)), "unknown", mode);
+    await assert.rejects(launchContainer(env(), req(m2)), HeldPodsUnknown, mode);
     rp.statusFails = false;
     rp.duringLaunch = null;
   }
@@ -1411,6 +1411,8 @@ test("byok, end to end (sec2 H1 on #207): a start admitted on the organization's
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms) VALUES (?, ?, 'credit', ?, 'TEST', ?)`, newId("creditEvent"), orgId, 200_000_000, T0),
     stmt(`UPDATE projects SET budget = budget + ? WHERE id = ?`, 200_000_000, f.projectId),
     stmt(`INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms) VALUES (?, ?, 'to_project', ?, ?, ?)`, newId("creditEvent"), orgId, 200_000_000, f.projectId, T0),
+    // (the offer inside the project's policy: admission checks the offer against it, #114)
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedGpuTypes: ["A40"], allowedProviders: ["runpod"] }), f.projectId),
   ]);
   await addMember(w, email, "member", { projectId: f.projectId, allocation: 100_000_000 });
   await signIn(w, email);
