@@ -369,7 +369,7 @@ test("scheduled: the container watchdog runs only when container launch is on an
     assert.equal(r.sqls.includes(CONTAINER_WATCHDOG_SELECT), ran, JSON.stringify(vars));
     assert.deepEqual([logs, other], [lines, ["ran"]], JSON.stringify(vars));
   }
-  // a failing container watchdog fails the run by name, after the other jobs; a bad deploy config only skips it
+  // a failing container watchdog (and sweep) fails the run by name, after the other jobs; a bad deploy config only skips it
   const logs: string[] = [];
   const failing = recordingD1(true);
   await withRunPod(() =>
@@ -379,7 +379,8 @@ test("scheduled: the container watchdog runs only when container launch is on an
         { DB: failing.d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k" } as never,
         { waitUntil() {} },
       ),
-      /scheduled jobs failed: container watchdog$/,
+      // (with the database down, the sweep fails too: it reads which organizations hold keys, #204)
+      /scheduled jobs failed: container watchdog, container sweep$/,
     ),
   );
   assert.deepEqual(logs, ["control: scheduled job container watchdog failed (Error)"]);
