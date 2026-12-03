@@ -202,3 +202,37 @@ def stop_and_save(proc, member, credential, deadline_at_ms, reserve, now_ms=None
         return result
     finally:
         _unlink(credential_path)  # (read once by the host; never left behind, whatever happened)
+
+
+# (how the host's restore reaches the heartbeat's save field, @sbgpu/api G13r: one table, so a change of the
+#  contract is one line here)
+RESTORE_FAILED = ("failed", "restoring")  # (save.state and save.error for a failed restore)
+
+
+def restore_save(line):
+    """A restore line of the host's as the heartbeat's save (state, progress, error), or None for any other line:
+    waiting for the student's key is "awaiting_key"; progress is "restoring" with {bytesDone, bytesTotal}, or no
+    progress while the total is unknown; restored (or a new, empty home) is "idle"; a failed restore is
+    RESTORE_FAILED."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(o, dict) or type(o.get("v")) is not int or o["v"] != 1:
+        return None
+    if "restoring" in o:
+        r = o["restoring"]
+        if r == "waiting_for_key":
+            return ("awaiting_key", None, None)
+        if isinstance(r, dict):
+            done, total = r.get("done_bytes"), r.get("total_bytes")
+            if type(done) is int and done >= 0 and type(total) is int and total >= done:
+                return ("restoring", {"bytesDone": done, "bytesTotal": total}, None)
+            if type(done) is int and done >= 0 and total is None:
+                return ("restoring", None, None)
+        return None
+    if "restored" in o:
+        return ("idle", None, None)
+    if "restore_failed" in o:
+        return (RESTORE_FAILED[0], None, RESTORE_FAILED[1])
+    return None

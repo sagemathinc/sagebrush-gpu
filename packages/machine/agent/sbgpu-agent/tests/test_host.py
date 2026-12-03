@@ -395,7 +395,7 @@ class LauncherTest(unittest.TestCase):
                                                 lifecycle=life), "life")
         self.assertEqual(made["incarnation"], 3)
         self.assertEqual(sorted(made), ["ensure_member", "incarnation", "provision"])
-        with mock.patch.object(host, "launcher", lambda *a: a):  # (the machine's own id, for its stable machine-id)
+        with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
 
@@ -874,8 +874,9 @@ class RunTest(unittest.TestCase):
         proc = host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=1.0, on_restoring=seen.append)
         try:
             self.assertGreater(time.monotonic() - t0, 1.5)  # (past one ready_s, kept alive by the restore)
-            self.assertEqual(len(seen), 6)
+            self.assertEqual(len(seen), 7)  # (the wait, five progress lines, then restored: every restore line)
             self.assertEqual(json.loads(seen[0]), {"v": 1, "restoring": "waiting_for_key"})
+            self.assertEqual(json.loads(seen[-1]), {"v": 1, "restored": {"snapshot": "s1", "bytes": 9}})
         finally:
             prov.stop(proc, grace=2)
 

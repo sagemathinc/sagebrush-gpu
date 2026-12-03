@@ -74,6 +74,25 @@ class LinesTest(unittest.TestCase):
             self.assertIsNone(hoststop.save_line(other), other)
 
 
+class RestoreSaveTest(unittest.TestCase):
+    """The host's restore as the heartbeat's save (G13r, final Dec 3: no restore_failed state)."""
+
+    def test_the_table(self):
+        line = lambda **o: json.dumps(dict({"v": 1}, **o))  # noqa: E731
+        self.assertEqual(hoststop.restore_save(line(restoring="waiting_for_key")), ("awaiting_key", None, None))
+        self.assertEqual(hoststop.restore_save(line(restoring={"done_bytes": 5, "total_bytes": 9})),
+                         ("restoring", {"bytesDone": 5, "bytesTotal": 9}, None))
+        self.assertEqual(hoststop.restore_save(line(restoring={"done_bytes": 5, "total_bytes": None})),
+                         ("restoring", None, None))  # (no total yet: no progress, not a stuck 0%)
+        self.assertEqual(hoststop.restore_save(line(restored={"snapshot": "s", "bytes": 1})), ("idle", None, None))
+        self.assertEqual(hoststop.restore_save(line(restored=None)), ("idle", None, None))
+        self.assertEqual(hoststop.restore_save(line(restore_failed="storage")), ("failed", None, "restoring"))
+        for other in (line(restoring={"done_bytes": 9, "total_bytes": 5}), line(restoring={"done_bytes": -1}),
+                      line(restoring={"done_bytes": True, "total_bytes": None}), line(restoring="other"),
+                      line(state="PAIRED"), json.dumps({"v": 2, "restored": None}), "x"):
+            self.assertIsNone(hoststop.restore_save(other), other)
+
+
 class SaveClockTest(unittest.TestCase):
     """sec2's F1 rows for the extension (on #208), here on the host's done_bytes."""
 

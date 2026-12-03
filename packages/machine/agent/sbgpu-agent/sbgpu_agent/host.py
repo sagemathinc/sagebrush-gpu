@@ -354,12 +354,12 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 if _exited(proc):
                     break  # (it said its state, then exited before the start took it: not a start)
                 return proc
+            if on_restoring is not None and hoststop.restore_save(line) is not None:
+                on_restoring(line)  # (every restore line, its end and its failure included, for the heartbeat)
             if status == "failed":
                 break
             if status == "restoring":  # (alive: a restore has no time limit while it says so, every 5 to 60 s)
                 end = read_at + ready_s
-                if on_restoring is not None:
-                    on_restoring(line)
     finally:
         starting.clear()
     _kill_group(proc)
@@ -380,7 +380,7 @@ def _exited(proc):
 
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
-             do_run=run):
+             do_run=run, hooks=None):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
@@ -397,7 +397,10 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
-            return do_run(member, guard=lambda: unless_stopping(g)), None
+            on_restoring = (hooks or {}).get("restore")
+            if on_restoring is None:
+                return do_run(member, guard=lambda: unless_stopping(g)), None
+            return do_run(member, guard=lambda: unless_stopping(g), on_restoring=on_restoring), None
     return start
 
 
@@ -477,6 +480,12 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
     from sbgpu_agent.lifecycle import Lifecycle
-    return (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+    hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
+    life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
-                                                                       enrolled.get("fleet")))
+                                                       enrolled.get("fleet"), hooks=hooks))
+    try:
+        life.hooks = hooks
+    except AttributeError:
+        pass
+    return life

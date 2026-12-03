@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -415,6 +416,24 @@ class StartTest(unittest.TestCase):
                        sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1000,
                        stop_everything=lambda: [], lifecycle=Life)
         self.assertEqual(seen, {"closing": True})
+
+    def test_the_hosts_restore_reaches_the_heartbeat_at_once(self):
+        # (G13r: the restore's state rides the heartbeat's save; each report wakes the heartbeat)
+        agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b"{}")), ENROLLED)
+        agent.wake = threading.Event()
+        self.assertEqual(agent.heartbeat_request()["save"]["state"], "idle")
+        agent.report_save("awaiting_key")
+        self.assertTrue(agent.wake.is_set())
+        self.assertEqual({k: agent.heartbeat_request()["save"][k] for k in ("state", "progress", "error")},
+                         {"state": "awaiting_key", "progress": None, "error": None})
+        agent.report_save("failed", None, "restoring")
+        self.assertEqual(agent.heartbeat_request()["save"]["error"], "restoring")
+
+    def test_host_lifecycle_hooks_reach_the_launcher(self):
+        from sbgpu_agent import host
+        life = host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                   dict(ENROLLED, fleet=None))
+        self.assertEqual(life.hooks, {})
 
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
         # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)
