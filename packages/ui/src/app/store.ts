@@ -57,6 +57,16 @@ export interface StoreOptions {
  */
 export const MAX_LIST_PAGES = 25;
 
+/** WorkOS's session logout endpoint, exactly (https, its API host, that path): the only place sign-out navigates to. */
+export function isWorkosLogout(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.host === "api.workos.com" && u.pathname === "/user_management/sessions/logout" && u.username === "" && u.password === "";
+  } catch {
+    return false;
+  }
+}
+
 /** Poll fast while something is changing, slowly otherwise. */
 export const FAST_POLL_MS = 2_000;
 export const SLOW_POLL_MS = 15_000;
@@ -254,9 +264,9 @@ export class Store {
     this.#endSession();
     if (ok != null) this.signInNotice.value = "signedOut";
     // Then this site's WorkOS session too (when control names it), so the next sign-in asks for a method again.
-    // Only an https URL control gave us is followed.
+    // Only WorkOS's own logout endpoint is followed, whatever else control's answer says.
     const url = ok?.logoutUrl;
-    if (typeof url === "string" && url.startsWith("https://")) (this.#options.navigate ?? ((u: string) => window.location.assign(u)))(url);
+    if (typeof url === "string" && isWorkosLogout(url)) (this.#options.navigate ?? ((u: string) => window.location.assign(u)))(url);
   }
 
   // ---------------------------------------------------------------- organization

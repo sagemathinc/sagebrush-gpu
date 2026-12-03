@@ -694,10 +694,13 @@ test("team actions send their request, then reload; a refusal is false with the 
   assert.equal(await t.store.deleteTeam(teamId), false);
 });
 
-test("sign-out follows control's WorkOS logout URL (an https one only), after our session has ended", async () => {
+test("sign-out follows control's WorkOS logout URL (WorkOS's logout endpoint only), after our session has ended", async () => {
   for (const [answer, expect] of [
     ["https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x", "https://api.workos.com/user_management/sessions/logout?session_id=session_01ABC&return_to=x"],
     ["javascript:alert(1)", null],
+    ["https://evil.example/user_management/sessions/logout?session_id=x", null],
+    ["https://api.workos.com/user_management/authorize?x=1", null],
+    ["https://user@api.workos.com/user_management/sessions/logout", null],
     [undefined, null],
   ] as const) {
     const demo = seedDemo();
