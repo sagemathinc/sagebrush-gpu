@@ -1,0 +1,469 @@
+"""The agent host on a container machine (the agent-host launch contract v1): the member's service on the pod.
+
+At the start, after the member's user and the restore, as the life cycle's member service (lifecycle.py):
+1. /etc/machine-id, the same for every incarnation of the machine: derived from the enroll answer's machineId
+   (the host's identity marker holds the machine id it was made on); nothing depends on it surviving;
+2. host.json in the host's state directory, written fresh: the listener on 7780 for every address.  The state
+   directory is outside the member's home and isn't saved: each pod has a fresh host identity, and the member
+   approves it (a saved identity needs one live holder at a time, which nothing enforces yet);
+3. `sagebrush-agent host --user pair --no-tty --fleet <fingerprint> --service <origin>` as the member, when the
+   member has a fleet: its stdout read line by line until it exits, at most PAIR_DEADLINE_S in all.  A code line is
+   relayed to control (POST /v1/agent/pairing, its expiry held to at most an hour) and the host's fingerprint
+   written to /etc/motd; the paired line is reported as paired.  At the deadline the command's whole process group
+   is killed and the pairing fails.  With no fleet the host runs unpaired, serving nothing;
+4. `sagebrush-agent host --user run` as the member, in its own session.  Its status lines (stderr, joined with
+   stdout) are read until it says its state (up: paired and serving, or unpaired and idle); a refusal, a failure,
+   its exit, or no state within RUN_READY_S fails the start.  After that its output is drained, and main.serve
+   watches it: the host ending on its own ends the machine (exit 3), as a failed start does.
+
+The stop (the host's save and its deadline) is the next part; until then the life cycle's stop ends the host as it
+ends any member service."""
+
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+import queue
+import re
+import secrets
+import select
+import signal
+import subprocess
+import threading
+import time
+
+from sbgpu_agent import owned
+from sbgpu_agent import provision as prov
+
+AGENT = "/usr/local/bin/sagebrush-agent"
+MEMBER = "sagebrush"  # (the image's user, uid and gid 1000: the host's user and the member's)
+# (the host's state is $XDG_STATE_HOME/sagebrush; the image makes /var/lib/sagebrush/host the member's, 0700)
+STATE_HOME = "/var/lib/sagebrush/host"
+STATE_DIR = STATE_HOME + "/sagebrush"
+LISTEN = ["0.0.0.0:7780"]
+MACHINE_ID = "/etc/machine-id"
+MOTD = "/etc/motd"
+PAIR_DEADLINE_S = 15 * 60  # (a code lives ten minutes; the command gets a quarter hour in all)
+LINE_MAX = 4096  # (bytes in one line of the command's stdout; a longer one ends the read)
+PAIRING_TTL_MAX_MS = 60 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS)
+CODE_RE = re.compile(r"[A-Z0-9]{4}-[A-Z0-9]{4}")  # (@sbgpu/api PAIRING_CODE_PATTERN)
+FINGERPRINT_RE = re.compile(r"[\x21-\x7e]{1,128}")  # (@sbgpu/api isFingerprint)
+# (an https origin as URL serializes it, @sbgpu/api isServiceOrigin: a lowercase domain of the characters URL keeps
+#  in one, or a bracketed IPv6 address; a port only when it isn't 443, with no leading zero)
+ORIGIN_RE = re.compile(r"https://(?:([a-z0-9!\"$&'()*+,;=_`{}~.-]+)|\[([0-9a-f:]+)\])(?::(0|[1-9][0-9]{0,4}))?")
+ORIGIN_MAX = 256
+DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
+HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
+OVERLONG = object()  # (the reader's mark for a line past LINE_MAX)
+EXIT_POLL_S = 0.05  # (how often the pairing looks for its command's exit once its output has ended)
+RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
+# (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
+HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+class HostError(Exception):
+    """A fixed word: why the host couldn't be started."""
+
+
+def host_env(member):
+    """The host's environment, built from nothing: no SAGEBRUSH_* name and nothing of the agent's."""
+    return {"PATH": HOST_PATH, "HOME": member.home, "USER": member.name, "LOGNAME": member.name, "LANG": "C.UTF-8",
+            "XDG_STATE_HOME": STATE_HOME}
+
+
+def as_host(member, switch=True):
+    """Popen arguments for the host's commands: the member's ids and no supplementary groups (prov.as_member), its
+    own session, cwd the member's home, and the host's environment."""
+    kw = prov.as_member(member, switch)
+    kw["env"] = host_env(member)
+    return kw
+
+
+def _write_atomic(path, data, mode, uid=None, gid=None):
+    tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, mode)
+        if uid is not None:
+            os.fchown(fd, uid, gid)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def host_machine_id(machine_id):
+    """The host's machine id for a machine: 32 lowercase hex, the same across its incarnations, a different one for
+    each machine."""
+    return hashlib.sha256(b"sagebrush host machine id\0" + machine_id.encode()).hexdigest()[:32]
+
+
+def write_machine_id(machine_id, path=MACHINE_ID):
+    """/etc/machine-id for this machine (host_machine_id), written before the host starts."""
+    mid = host_machine_id(machine_id)
+    _write_atomic(path, (mid + "\n").encode(), 0o444)
+    return mid
+
+
+def write_host_json(member, state_dir=STATE_DIR):
+    """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
+    state directory the member's, 0700."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    os.chown(state_dir, member.uid, member.gid)
+    os.chmod(state_dir, 0o700)
+    _write_atomic(os.path.join(state_dir, "host.json"), json.dumps({"listen": LISTEN}).encode(), 0o600,
+                  member.uid, member.gid)
+
+
+def iso_ms(ms):
+    """Epoch milliseconds as @sbgpu/api's IsoTime (JavaScript's toISOString)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000)
+
+
+def _v1(o):
+    """A record of version 1: an object whose "v" is the integer 1 (not true, not 1.0)."""
+    return isinstance(o, dict) and type(o.get("v")) is int and o["v"] == 1
+
+
+def pairing_line(line, now_ms):
+    """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to an hour from now), or
+    None for any other line."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    p = o.get("pairing") if _v1(o) else None
+    if not isinstance(p, dict):
+        return None
+    code, fp, exp = p.get("code"), p.get("host_fingerprint"), p.get("expires_ms")
+    if (not isinstance(code, str) or not CODE_RE.fullmatch(code) or not isinstance(fp, str)
+            or not FINGERPRINT_RE.fullmatch(fp) or type(exp) is not int or exp <= now_ms):
+        return None
+    return code, fp, iso_ms(min(exp, now_ms + PAIRING_TTL_MAX_MS))
+
+
+def is_paired_line(line):
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return False
+    return _v1(o) and sorted(o) == ["paired", "v"] and o["paired"] is True
+
+
+def write_motd(fingerprint, path=MOTD):
+    _write_atomic(path, ("This machine's host fingerprint: %s\n" % fingerprint).encode(), 0o644)
+
+
+def _kill_group(proc):
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    proc.wait()
+
+
+_PAIRINGS = {}  # (each running pairing's (lock, reaped), by the lock's id: quiesce_pairings() marks them reaped)
+_PAIRINGS_LOCK = threading.Lock()
+
+
+def quiesce_pairings():
+    """Before the container-wide stop reaps everything: every pairing still running is marked reaped under its own
+    lock, so its deadline timer never signals a group whose leader someone else has reaped (and whose id may be
+    reused)."""
+    with _PAIRINGS_LOCK:
+        live = list(_PAIRINGS.values())
+    for lock, reaped in live:
+        with lock:
+            reaped.append(True)
+
+
+def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monotonic, now_ms=None,
+         deadline_s=PAIR_DEADLINE_S, motd=write_motd, agent=AGENT):
+    """Pair the host with the member's fleet.  `report(code, fingerprint, expires_at)` relays a code;
+    `report(paired=True)` reports the host paired.  True once paired; False if the command ended without pairing or
+    its deadline passed (its whole process group is then killed).  Its stdout is read until it exits."""
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    argv = [agent, "host", "--user", "pair", "--no-tty", "--fleet", fleet["fingerprint"],
+            "--service", fleet["serviceOrigin"]]
+    try:
+        proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **as_host(member, switch))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    end, buf, paired = clock() + deadline_s, b"", False
+    # (the deadline kills the group on its own: a report that is slow to return can't hold the command past it)
+    lock, reaped = threading.Lock(), []
+    entry = (lock, reaped)
+    with _PAIRINGS_LOCK:
+        _PAIRINGS[id(lock)] = entry
+
+    def at_deadline():
+        with lock:  # (the reaps below hold it too: once the child is reaped, its group id is never signalled)
+            if not reaped and proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+    def kill_and_reap():
+        with lock:
+            if not reaped:  # (quiesced: the container-wide stop reaps it, and its group id is no longer ours)
+                _kill_group(proc)
+            reaped.append(True)
+    killer = threading.Timer(deadline_s, at_deadline)
+    killer.daemon = True
+    killer.start()
+    poller = select.poll()  # (poll, not select: any descriptor number, 1024 and up included)
+    poller.register(proc.stdout.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
+    try:
+        while True:
+            left = end - clock()
+            if left <= 0:
+                kill_and_reap()
+                return False
+            if not poller.poll(int(min(left, 1.0) * 1000) + 1):
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                if len(raw) > LINE_MAX:  # (a whole line past the limit is refused as a partial one is)
+                    kill_and_reap()
+                    return False
+                line = raw.decode("utf-8", "replace")
+                code = pairing_line(line, now_ms())
+                if code is not None:
+                    if clock() >= end:  # (no report begins at or after the deadline)
+                        kill_and_reap()
+                        return False
+                    report(*code)
+                    motd(code[1])
+                elif is_paired_line(line):
+                    paired = True
+            if len(buf) > LINE_MAX:
+                kill_and_reap()
+                return False
+        # (its output ended: wait for its exit by the deadline, never holding the lock while waiting, so
+        # quiesce_pairings() is never held up; once quiesced, its exit status is not ours to read)
+        while True:
+            with lock:
+                if reaped:
+                    return False
+                if _exited(proc):
+                    code = proc.wait()
+                    reaped.append(True)
+                    break
+            if clock() >= end:
+                kill_and_reap()
+                return False
+            time.sleep(EXIT_POLL_S)
+    finally:
+        if proc.returncode is None:
+            kill_and_reap()
+        with lock:
+            reaped.append(True)
+        killer.cancel()
+        with _PAIRINGS_LOCK:
+            _PAIRINGS.pop(id(lock), None)
+        proc.stdout.close()
+    if paired and code == 0:
+        if clock() >= end:
+            return False  # (no report begins at or after the deadline, the paired one included)
+        report(paired=True)
+        return True
+    return False
+
+
+def run_status(line):
+    """A status line of the host's: "up" (it says its state), "failed" (a refusal or a failure), else None."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    if not _v1(o):
+        return None
+    if "refused" in o or "failed" in o:
+        return "failed"
+    return "up" if isinstance(o.get("state"), str) else None
+
+
+def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic,
+        guard=contextlib.nullcontext):
+    """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
+    with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
+    Returns once the host says its state; its refusal or failure, its exit, or no state within `ready_s` first is
+    HostError("host_failed"), its group killed.  `guard()` is held while it is started (the launcher's: no start once
+    a stop has begun)."""
+    with guard():
+        try:
+            proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         **as_host(member, switch))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise HostError("host_failed")
+    proc.last_line = None
+    lines, starting = queue.Queue(), threading.Event()
+    starting.set()
+
+    def drain():
+        long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
+        try:
+            for raw in iter(lambda: proc.stdout.readline(LINE_MAX + 1), b""):
+                if long:
+                    long = not raw.endswith(b"\n")
+                    continue
+                if len(raw) > LINE_MAX and not raw.endswith(b"\n"):
+                    long = True
+                    if starting.is_set():
+                        lines.put((clock(), OVERLONG))  # (a line past the limit during the start fails it)
+                    continue
+                proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
+                if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
+                    lines.put((clock(), proc.last_line))
+        except (OSError, ValueError):
+            pass
+        finally:
+            lines.put((clock(), None))
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    end = clock() + ready_s
+    try:
+        while True:
+            try:
+                read_at, line = lines.get(timeout=max(0.0, end - clock()))
+            except queue.Empty:
+                break  # (no state in time)
+            if read_at >= end:
+                break  # (read at or after the deadline, however long it waited in the queue: too late)
+            if line is None or line is OVERLONG:
+                break  # (its output ended: it exited, or closed it; or a line past the limit)
+            status = run_status(line)
+            if status == "up":
+                if _exited(proc):
+                    break  # (it said its state, then exited before the start took it: not a start)
+                return proc
+            if status == "failed":
+                break
+    finally:
+        starting.clear()
+    _kill_group(proc)
+    reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
+    if not reader.is_alive():
+        proc.stdout.close()
+    raise HostError("host_failed")
+
+
+def _exited(proc):
+    """Whether the process has ended, without reaping it (main.serve's watcher waits on it later)."""
+    if proc.returncode is not None:
+        return True
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
+             do_run=run):
+    """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
+    member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
+    (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
+    silent start unpaired."""
+
+    def report(code=None, fp=None, expires=None, paired=False):
+        control.pairing(incarnation, code, fp, expires, paired=paired)
+
+    def start(member, fetch_token, report_remote, gate=None, processes=None):
+        g = gate or prov.MemberGate()
+        with g.handoff():
+            fleet = fleet_of(enrolled_fleet)
+            machine_id(machine)
+            host_json(member)
+            if fleet is not None and not do_pair(member, fleet, report):
+                raise HostError("pairing_failed")
+            return do_run(member, guard=lambda: unless_stopping(g)), None
+    return start
+
+
+@contextlib.contextmanager
+def unless_stopping(gate):
+    """The host's start, held against the stop: a stop that began before it is Stopping (the host never starts);
+    one that begins during it waits for the start to finish, then ends the host as the life cycle's stop does."""
+    from sbgpu_agent.lifecycle import Stopping
+    with gate.unless_closing() as open_:
+        if not open_:
+            raise Stopping()
+        yield
+
+
+def is_origin(x):
+    """@sbgpu/api isServiceOrigin's shape: a string equal to its own https origin."""
+    m = ORIGIN_RE.fullmatch(x) if isinstance(x, str) and len(x) <= ORIGIN_MAX else None
+    if m is None or (m.group(3) is not None and (int(m.group(3)) > 65535 or m.group(3) == "443")):
+        return False
+    if m.group(2) is not None:
+        try:
+            return url_ipv6(ipaddress.IPv6Address(m.group(2))) == m.group(2)
+        except ValueError:
+            return False
+    host = m.group(1)
+    if ends_in_a_number(host):  # (URL parses it as IPv4 and writes it as a dotted quad: only that spelling is an origin)
+        parts = host.split(".")
+        return len(parts) == 4 and all(DECIMAL_OCTET_RE.fullmatch(p) and int(p) <= 255 for p in parts)
+    return True
+
+
+def ends_in_a_number(host):
+    """The URL standard's "ends in a number" test: the last label (after one trailing dot) is all digits, or 0x and
+    hex digits.  Such a host is parsed as IPv4, whatever its other labels are."""
+    parts = host.split(".")
+    if parts[-1] == "":
+        if len(parts) == 1:
+            return False
+        parts.pop()
+    last = parts[-1]
+    if last != "" and last.isascii() and last.isdigit():
+        return True
+    return HEX_NUMBER_RE.fullmatch(last) is not None
+
+
+def url_ipv6(addr):
+    """An IPv6 address as URL writes it: eight hex pieces, the first longest run of two or more zero pieces as "::"
+    (an IPv4-mapped one in hex too, unlike Python's own)."""
+    h = [int.from_bytes(addr.packed[i:i + 2], "big") for i in range(0, 16, 2)]
+    best, start = (0, -1), None
+    for i, v in enumerate(h + [1]):
+        if v == 0 and start is None:
+            start = i
+        elif v != 0 and start is not None:
+            if i - start > best[0]:
+                best = (i - start, start)
+            start = None
+    if best[0] < 2:
+        return ":".join("%x" % v for v in h)
+    n, i = best
+    return ":".join("%x" % v for v in h[:i]) + "::" + ":".join("%x" % v for v in h[i + n:])
+
+
+def fleet_of(f):
+    """The enroll answer's fleet, checked (@sbgpu/api isFleet): None for none (null or absent); one that isn't a
+    fleet is HostError("fleet")."""
+    if f is None:
+        return None
+    if (isinstance(f, dict) and sorted(f) == ["fingerprint", "serviceOrigin"]
+            and isinstance(f["fingerprint"], str) and FINGERPRINT_RE.fullmatch(f["fingerprint"])
+            and is_origin(f["serviceOrigin"])):
+        return {"fingerprint": f["fingerprint"], "serviceOrigin": f["serviceOrigin"]}
+    raise HostError("fleet")
+
+
+def host_lifecycle(control, enrolled, lifecycle=None):
+    """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
+    the fleet from the enroll answer."""
+    from sbgpu_agent.lifecycle import Lifecycle
+    return (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+                                    provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
+                                                                       enrolled.get("fleet")))
