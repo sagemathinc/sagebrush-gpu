@@ -17,6 +17,7 @@ import {
   type ProjectRole,
   type Quote,
   type SignInOutcome,
+  type SignOutResponse,
   type SpendMeter,
   type UpdateProjectRequest,
   type ErrorCode,
@@ -260,7 +261,21 @@ export class Store {
   }
 
   async signOut(): Promise<void> {
-    const ok = await this.#act("signout", () => this.client.call("signOut", { body: {} }));
+    // (not through #act: a navigation while it's pending must not drop control's answer, and the logout URL
+    // in it; a second click while one is pending does nothing, rather than ending the session here early)
+    if (this.busy.value.has("signout")) return;
+    this.busy.value = new Set([...this.busy.value, "signout"]);
+    let ok: SignOutResponse | null = null;
+    try {
+      ok = await this.client.call("signOut", { body: {} });
+    } catch (err) {
+      // (a 401: the session had already ended, so there's nothing to report)
+      if (!(err instanceof ApiError && err.code === "unauthenticated")) this.error.value = err instanceof Error ? err.message : String(err);
+    } finally {
+      const next = new Set(this.busy.value);
+      next.delete("signout");
+      this.busy.value = next;
+    }
     this.#endSession();
     if (ok != null) this.signInNotice.value = "signedOut";
     // Then this site's WorkOS session too (when control names it), so the next sign-in asks for a method again.
