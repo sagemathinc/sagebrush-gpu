@@ -220,7 +220,7 @@ export function PauseBanner({ store, nav }: { store: Store; nav?: Nav | undefine
 export function StartPanel({ store }: { store: Store }): VNode {
   const items = store.gpuTypes.value;
   const labels = store.labels.value;
-  if (store.unavailable.value.has("gpuTypes")) {
+  if (store.unavailable.value.has("gpuTypes") || store.unavailable.value.has("quotes")) {
     return html`<section class="card">
       <h2>Start a machine</h2>
       <p>Machines: coming soon. Starting GPU machines isn't available on this server yet.</p>

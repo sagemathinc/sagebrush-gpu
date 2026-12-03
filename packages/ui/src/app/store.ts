@@ -97,7 +97,7 @@ export class Store {
   readonly meters = signal<SpendMeter[]>([]);
   readonly machines = signal<Machine[]>([]);
   /**
-   * Features this server declares but doesn't implement yet ("gpuTypes", "machines"): their
+   * Features this server declares but doesn't implement yet ("gpuTypes", "quotes", "machines"): their
    * routes answer 404 "not implemented yet". The page renders everything else and shows these
    * as coming soon, instead of failing as a whole.
    */
@@ -466,7 +466,7 @@ export class Store {
     const [spend, machines, quotes, prices, memberSaves, teamSaves, managed] = await Promise.all([
       this.client.call("getSpend", { params }),
       this.#optional("machines", () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), NO_PAGES),
-      this.#optional("gpuTypes", () => Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))), []),
+      this.#optional("quotes", () => Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))), []),
       // (for the paused providers: a pause can begin or end while the page is open)
       this.#optional("gpuTypes", () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
       this.#readSaves(projectId, "member"),

@@ -710,7 +710,7 @@ test("a server without the GPU types, quotes or machines routes still opens the 
   await store.openProject(demo.projectId);
   assert.equal(store.project.value?.name, "Fine-tuning lab");
   assert.equal(store.error.value, null);
-  assert.deepEqual([...store.unavailable.value].sort(), ["gpuTypes", "machines"]);
+  assert.deepEqual([...store.unavailable.value].sort(), ["gpuTypes", "machines"]); // (no types, so no quote is asked)
   assert.deepEqual(store.gpuTypes.value, []);
   assert.deepEqual(store.machines.value, []);
   assert.ok(store.meters.value.length > 0, "the meters still load");
@@ -751,4 +751,28 @@ test("a feature marked unavailable becomes available again once its route answer
   await store.openProject(demo.projectId);
   assert.equal(store.unavailable.value.has("gpuTypes"), false);
   assert.ok(store.gpuTypes.value.length > 0);
+});
+
+test("polling never flickers a missing feature back to available (the empty quote batch must not clear 'gpuTypes')", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/(gpu-types|quote|machines)\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  const seen: boolean[] = [];
+  const stop = store.unavailable.subscribe((v) => seen.push(v.has("gpuTypes")));
+  for (let i = 0; i < 3; i++) assert.equal(await store.poll(), true);
+  stop();
+  assert.ok(seen.length > 0);
+  assert.deepEqual(seen.filter((x) => !x), [], "gpuTypes stayed unavailable through every poll");
+});
+
+test("GPU types present but the quote route missing: quotes are marked unavailable, and the panel says coming soon", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/quote\b/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.gpuTypes.value.length > 0);
+  assert.ok(store.unavailable.value.has("quotes"));
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.equal(store.error.value, null);
 });
