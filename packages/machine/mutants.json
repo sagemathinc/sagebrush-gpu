@@ -4987,7 +4987,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "    life = lifecycle(control, enrolled[\"incarnation\"]) if container and lifecycle is not None else None\n",
+  "old": "    life = lifecycle(control, enrolled) if container and lifecycle is not None else None\n",
   "new": "    life = None\n",
   "note": "start: no member life cycle"
  },
@@ -5236,5 +5236,233 @@
   "old": "    return type(x) is int or (type(x) is float and math.isfinite(x))\n",
   "new": "    return type(x) in (int, float) and math.isfinite(x)\n",
   "note": "provisioning: a huge integer rate overflows the finiteness check"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "LISTEN = [\"0.0.0.0:7780\"]",
+  "new": "LISTEN = [\"127.0.0.1:7780\"]",
+  "note": "host: listens on loopback only (the default), unreachable from the proxy"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "STATE_HOME = \"/var/lib/sagebrush/host\"",
+  "new": "STATE_HOME = \"/var/lib/sagebrush\"",
+  "note": "host: the state home isn't the member's directory the image made"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            \"XDG_STATE_HOME\": STATE_HOME}",
+  "new": "            \"XDG_STATE_HOME\": member.home + \"/.local/state\"}",
+  "note": "host: the state goes into the saved home (ruled out: one live identity isn't enforced)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "HOST_PATH = \"/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin\"",
+  "new": "HOST_PATH = \"/usr/local/bin:/opt/node/bin:/opt/bun/bin:/usr/bin:/bin\"",
+  "note": "host: the Python sagebrush before the npm one"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    kw[\"env\"] = host_env(member)\n",
+  "new": "    kw[\"env\"] = dict(os.environ, **host_env(member))\n",
+  "note": "host: the agent's environment leaks into the host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return hashlib.sha256(b\"sagebrush host machine id\\0\" + machine_id.encode()).hexdigest()[:32]",
+  "new": "    return secrets.token_hex(16)",
+  "note": "host: a fresh random machine id per pod (reads as a clone)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "hexdigest()[:32]",
+  "new": "hexdigest()[:31]",
+  "note": "host: a 31-digit machine id"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    _write_atomic(path, (mid + \"\\n\").encode(), 0o444)",
+  "new": "    _write_atomic(path, (mid + \"\\n\").encode(), 0o666)",
+  "note": "host: machine id writable by anyone"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        os.fchmod(fd, mode)\n",
+  "new": "",
+  "note": "host: the umask decides the mode"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    os.chmod(state_dir, 0o700)\n",
+  "new": "",
+  "note": "host: an existing state dir keeps a loose mode"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "json.dumps({\"listen\": LISTEN}).encode(), 0o600,",
+  "new": "json.dumps({\"listen\": LISTEN}).encode(), 0o644,",
+  "note": "host: host.json group/other readable"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return time.strftime(\"%Y-%m-%dT%H:%M:%S\", time.gmtime(ms // 1000)) + \".%03dZ\" % (ms % 1000)",
+  "new": "    return time.strftime(\"%Y-%m-%dT%H:%M:%S\", time.gmtime(ms // 1000)) + \"Z\"",
+  "note": "host: no milliseconds in the expiry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "or not CODE_RE.fullmatch(code)",
+  "new": "or not CODE_RE.match(code)",
+  "note": "host: a code with trailing junk is relayed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            or not FINGERPRINT_RE.fullmatch(fp) or type(exp)",
+  "new": "            or type(exp)",
+  "note": "host: an unchecked host fingerprint is relayed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "type(exp) is not int or exp <= now_ms)",
+  "new": "type(exp) not in (int, float, bool) or exp <= now_ms)",
+  "note": "host: a non-integer expiry is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "or exp <= now_ms)",
+  "new": "or exp < now_ms)",
+  "note": "host: an expiry of exactly now is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return code, fp, iso_ms(min(exp, now_ms + PAIRING_TTL_MAX_MS))",
+  "new": "    return code, fp, iso_ms(exp)",
+  "note": "host: the expiry isn't held to an hour"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    p = o.get(\"pairing\") if isinstance(o, dict) and o.get(\"v\") == 1 else None",
+  "new": "    p = o.get(\"pairing\") if isinstance(o, dict) else None",
+  "note": "host: any version's code line is relayed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return isinstance(o, dict) and o == {\"v\": 1, \"paired\": True}",
+  "new": "    return isinstance(o, dict) and o.get(\"paired\") is True",
+  "note": "host: any paired-ish line counts"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    motd(code[1])\n",
+  "new": "",
+  "note": "host: the motd isn't written"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    paired = True\n",
+  "new": "                    pass\n",
+  "note": "host: the paired line is ignored"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if len(buf) > LINE_MAX:\n",
+  "new": "            if len(buf) > LINE_MAX * 1000:\n",
+  "note": "host: no line limit"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if left <= 0:\n                _kill_group(proc)\n                return False",
+  "new": "            if left <= -3600:\n                _kill_group(proc)\n                return False",
+  "note": "host: the deadline isn't kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            os.killpg(proc.pid, signal.SIGKILL)",
+  "new": "            os.kill(proc.pid, signal.SIGKILL)",
+  "note": "host: only the leader is killed, a grandchild holds the pipe"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if paired and code == 0:",
+  "new": "    if paired:",
+  "note": "host: paired but a failing exit counts as paired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if paired and code == 0:",
+  "new": "    if code == 0:",
+  "note": "host: an exit 0 with no paired line counts as paired"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    except (OSError, subprocess.SubprocessError, ValueError):\n        return False",
+  "new": "    except (subprocess.SubprocessError, ValueError):\n        return False",
+  "note": "host: a missing command raises out of the start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if fleet is not None and not do_pair(member, fleet, report):\n                raise HostError(\"pairing_failed\")",
+  "new": "            if fleet is not None:\n                do_pair(member, fleet, report)",
+  "note": "host: a failed pairing still runs the host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            machine_id(machine)\n            host_json(member)\n",
+  "new": "            host_json(member)\n",
+  "note": "host: no machine id written"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        with (gate or prov.MemberGate()).handoff():\n",
+  "new": "        if True:\n",
+  "note": "host: the start runs outside the gate's handoff"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "and sorted(f) == [\"fingerprint\", \"serviceOrigin\"]",
+  "new": "and set(f) >= {\"fingerprint\", \"serviceOrigin\"}",
+  "note": "host: a fleet with extra keys is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "and isinstance(f[\"serviceOrigin\"], str) and ORIGIN_RE.fullmatch(f[\"serviceOrigin\"])",
+  "new": "and isinstance(f[\"serviceOrigin\"], str)",
+  "note": "host: an unchecked service origin goes into argv"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "ORIGIN_RE = re.compile(r\"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?\")",
+  "new": "ORIGIN_RE = re.compile(r\"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?\")",
+  "note": "host: an http service origin is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "enrolled[\"machineId\"],\n",
+  "new": "\"mch_0000000000000000\",\n",
+  "note": "host: every machine gets the same machine id"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "            return self.post(\"/v1/agent/pairing\", {\"incarnation\": incarnation, \"paired\": True})",
+  "new": "            return self.post(\"/v1/agent/pairing\", {\"incarnation\": incarnation, \"paired\": True, \"code\": code})",
+  "note": "control: the paired report carries a code key"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "\"hostFingerprint\": host_fingerprint, \"expiresAt\": expires_at})",
+  "new": "\"hostFingerprint\": host_fingerprint})",
+  "note": "control: the code report has no expiry"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    life = lifecycle(control, enrolled) if container and lifecycle is not None else None",
+  "new": "    life = lifecycle(control, enrolled) if lifecycle is not None else None",
+  "note": "start: a VM gets the container life cycle"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    os.chown(state_dir, member.uid, member.gid)\n",
+  "new": "",
+  "note": "host: the state dir stays root's; the host can't write it"
  }
 ]

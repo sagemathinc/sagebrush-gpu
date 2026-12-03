@@ -1,0 +1,304 @@
+"""The agent host's start (host.py): the machine id, host.json, the pairing and its deadline, the host's run.  Real
+children of the test process only, as the test's own user (no user switch): a stand-in for sagebrush-agent."""
+
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from sbgpu_agent import host, owned  # noqa: E402
+from sbgpu_agent import provision as prov  # noqa: E402
+from sbgpu_agent.control import Control  # noqa: E402
+
+NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
+
+# (the stand-in: `host --user pair --no-tty --fleet <fp> --service <origin>` behaves by the fleet fingerprint;
+#  `host --user run` prints one line and waits)
+STAND_IN = textwrap.dedent('''\
+    #!%s
+    import os, sys, time
+    a = sys.argv[1:]
+    if a[:3] == ["host", "--user", "run"]:
+        print('{"v":1,"ready":true}', flush=True)
+        time.sleep(30)
+        sys.exit(0)
+    fp = a[a.index("--fleet") + 1]
+    code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
+    if fp == "paired":
+        print(code, flush=True); print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "already":
+        print('{"v":1,"paired":true}', flush=True); sys.exit(0)
+    if fp == "fails":
+        print(code, flush=True); sys.exit(4)
+    if fp == "paired-then-fails":
+        print('{"v":1,"paired":true}', flush=True); sys.exit(1)
+    if fp == "hangs":
+        print(code, flush=True)
+        g = os.fork()
+        if g:
+            with open(os.environ["HOME"] + "/grandchild", "w") as f:
+                f.write(str(g))
+        if g == 0:
+            time.sleep(60); os._exit(0)  # (a grandchild in the same group: the deadline kills it too)
+        time.sleep(60); sys.exit(0)
+    if fp == "long-line":
+        sys.stdout.write("x" * 10000); sys.stdout.flush(); time.sleep(60)
+    if fp == "bad-lines":
+        print("not json"); print('{"v":2,"pairing":{"code":"ABCD-EF12","host_fingerprint":"x","expires_ms":%d}}')
+        print('{"v":1,"pairing":{"code":"abcd-ef12","host_fingerprint":"x","expires_ms":%d}}')
+        print('{"v":2,"paired":true}'); sys.exit(0)
+    sys.exit(9)
+''' % (sys.executable, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000))
+
+
+def member(home):
+    return prov.Member(prov.MEMBER_NAME, os.getuid(), os.getgid(), home)
+
+
+class PairTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.reports, self.motds = [], []
+
+    def pair(self, fp, deadline_s=20):
+        def report(code=None, fpr=None, expires=None, paired=False):
+            self.reports.append(("paired",) if paired else (code, fpr, expires))
+        return host.pair(member(self.tmp), {"fingerprint": fp, "serviceOrigin": "https://fleet.example.com"}, report,
+                         switch=False, now_ms=lambda: NOW_MS, deadline_s=deadline_s, motd=self.motds.append,
+                         agent=self.agent)
+
+    def test_a_code_relayed_then_paired(self):
+        self.assertTrue(self.pair("paired"))
+        self.assertEqual(self.reports, [("ABCD-EF12", "aadq-4fi4-emvd-cob7-izgv", host.iso_ms(NOW_MS + 10 * 60_000)),
+                                        ("paired",)])
+        self.assertEqual(self.motds, ["aadq-4fi4-emvd-cob7-izgv"])
+
+    def test_an_already_paired_host_reports_paired_with_no_code(self):
+        # (pair --no-tty runs at every start; a host paired before answers paired at once)
+        self.assertTrue(self.pair("already"))
+        self.assertEqual(self.reports, [("paired",)])
+
+    def test_a_command_that_fails_is_not_paired(self):
+        self.assertFalse(self.pair("fails"))
+        self.assertEqual([r[0] for r in self.reports], ["ABCD-EF12"])  # (the code went out; no paired)
+        self.assertFalse(self.pair("paired-then-fails"))  # (a paired line but a failing exit: not paired)
+        self.assertNotIn(("paired",), self.reports)
+
+    def test_the_deadline_kills_the_whole_group(self):
+        # (the fleet2/@sagebrush rule: read until exit, bounded; at the deadline the command's group is killed)
+        t0 = time.monotonic()
+        before = set(owned.OWNED)
+        self.assertFalse(self.pair("hangs", deadline_s=1.5))
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual([r[0] for r in self.reports], ["ABCD-EF12"])  # (the code was relayed before the deadline)
+        self.assertEqual(set(owned.OWNED) - before, set())
+        with open(os.path.join(self.tmp, "grandchild")) as f:
+            grandchild = int(f.read())
+        for _ in range(100):  # (the grandchild is the test process's orphan now; a zombie or gone means it ended)
+            try:
+                with open("/proc/%d/stat" % grandchild, "rb") as f:
+                    st = f.read()
+            except OSError:
+                break
+            if st[st.rfind(b")") + 2:].split()[0] == b"Z":
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, 9)
+            self.fail("the deadline left the command's grandchild running")
+
+    def test_a_line_past_the_limit_ends_the_read(self):
+        t0 = time.monotonic()
+        self.assertFalse(self.pair("long-line"))
+        self.assertLess(time.monotonic() - t0, 10)
+
+    def test_malformed_lines_are_neither_relayed_nor_paired(self):
+        self.assertFalse(self.pair("bad-lines"))
+        self.assertEqual(self.reports, [])
+
+    def test_a_missing_command_is_not_paired(self):
+        self.agent = os.path.join(self.tmp, "nonexistent")
+        self.assertFalse(self.pair("paired"))
+
+
+class LinesTest(unittest.TestCase):
+    def test_the_code_line_is_checked_and_its_expiry_held_to_an_hour(self):
+        line = lambda **p: json.dumps({"v": 1, "pairing": dict({"code": "ABCD-EF12", "host_fingerprint": "aadq-4fi4",
+                                                                 "expires_ms": NOW_MS + 600_000}, **p)})
+        self.assertEqual(host.pairing_line(line(), NOW_MS), ("ABCD-EF12", "aadq-4fi4", host.iso_ms(NOW_MS + 600_000)))
+        # (a later expiry is held to an hour from now: @sbgpu/api PAIRING_TTL_MAX_MS)
+        self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 10 * 3600_000), NOW_MS)[2],
+                         host.iso_ms(NOW_MS + 3600_000))
+        for bad in (dict(code="abcd-ef12"), dict(code="ABCDEF12"), dict(code="ABCD-EF12\n"), dict(host_fingerprint="a b"),
+                    dict(host_fingerprint="x" * 129), dict(host_fingerprint=""), dict(expires_ms=NOW_MS),
+                    dict(expires_ms=float(NOW_MS + 1)), dict(expires_ms=True)):
+            self.assertIsNone(host.pairing_line(line(**bad), NOW_MS), bad)
+        for bad in ("", "{}", "[]", '{"v":2,"pairing":{}}', "nope"):
+            self.assertIsNone(host.pairing_line(bad, NOW_MS))
+        self.assertTrue(host.is_paired_line('{"v":1,"paired":true}'))
+        for bad in ('{"v":1,"paired":false}', '{"v":1,"paired":true,"x":1}', '{"v":2,"paired":true}', "paired"):
+            self.assertFalse(host.is_paired_line(bad))
+
+    def test_iso_ms_is_javascripts_toisostring(self):
+        self.assertEqual(host.iso_ms(0), "1970-01-01T00:00:00.000Z")
+        self.assertEqual(host.iso_ms(1_796_000_000_123), "2026-11-30T00:53:20.123Z")
+
+
+class FilesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_host_json_is_fresh_and_the_members_alone(self):
+        state = os.path.join(self.tmp, "state", "sagebrush")
+        chowned = []
+        with mock.patch.object(host.os, "chown", lambda p, u, g: chowned.append((p, u, g))):
+            host.write_host_json(member(self.tmp), state_dir=state)
+        self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
+        path = os.path.join(state, "host.json")
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"]})
+        st = os.stat(path)
+        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)
+        os.chmod(state, 0o755)
+        with open(os.path.join(state, "identity"), "w") as f:
+            f.write("kept")
+        host.write_host_json(member(self.tmp), state_dir=state)  # (written fresh at every start)
+        self.assertEqual(sorted(os.listdir(state)), ["host.json", "identity"])  # (the host's state kept; no temporary)
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)  # (a loose mode tightened)
+
+    def test_the_machine_id_is_the_machines_across_incarnations(self):
+        # (fleet2 on the a0279a8 pin: the host's identity marker keeps the machine id; a different one is a clone)
+        path = os.path.join(self.tmp, "machine-id")
+        a = host.write_machine_id("mch_0000000000000001", path=path)
+        with open(path) as f:
+            self.assertEqual(f.read(), a + "\n")
+        self.assertRegex(a, r"^[0-9a-f]{32}$")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o444)
+        old = os.umask(0o277)
+        try:  # (the mode is set, never left to the umask)
+            host.write_machine_id("mch_0000000000000001", path=path)
+            host.write_motd("fp", path=os.path.join(self.tmp, "motd"))
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.tmp, "motd")).st_mode), 0o644)
+        self.assertEqual(host.write_machine_id("mch_0000000000000001", path=path), a)  # (rewritten: the same)
+        self.assertEqual(a, hashlib.sha256(b"sagebrush host machine id\0mch_0000000000000001").hexdigest()[:32])
+        self.assertNotEqual(host.host_machine_id("mch_0000000000000002"), a)
+
+    def test_the_motd_names_the_host_fingerprint(self):
+        path = os.path.join(self.tmp, "motd")
+        host.write_motd("aadq-4fi4-emvd-cob7-izgv", path=path)
+        with open(path) as f:
+            self.assertIn("aadq-4fi4-emvd-cob7-izgv", f.read())
+
+    def test_the_hosts_environment_is_built_from_nothing(self):
+        env = host.host_env(member("/home/sagebrush"))
+        self.assertEqual(sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "USER", "XDG_STATE_HOME"])
+        # (outside the home, never saved: each pod a fresh host identity; absolute, as a relative one is ignored)
+        self.assertEqual(env["XDG_STATE_HOME"], "/var/lib/sagebrush/host")
+        self.assertEqual(host.STATE_DIR, "/var/lib/sagebrush/host/sagebrush")
+        # (the npm sagebrush, the host's engine, before the Python one: tests4 on #215)
+        path = env["PATH"].split(":")
+        self.assertLess(path.index("/opt/node/bin"), path.index("/usr/local/bin"))
+        kw = host.as_host(member("/home/sagebrush"), switch=True)
+        self.assertEqual(kw["env"], env)  # (the host's environment alone, nothing of the agent's)
+        self.assertEqual((kw["user"], kw["extra_groups"], kw["start_new_session"], kw["cwd"]),
+                         (os.getuid(), [], True, "/home/sagebrush"))
+
+
+class LauncherTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.m = member("/home/sagebrush")
+
+    def launch(self, fleet, paired=True):
+        def do_pair(m, f, report):
+            self.calls.append(("pair", f))
+            report("ABCD-EF12", "aadq", "2026-01-01T00:00:00.000Z")
+            return paired
+        start = host.launcher(self.control, 7, "mch_1", fleet, machine_id=lambda m: self.calls.append(("machine-id", m)),
+                              host_json=lambda m: self.calls.append("host-json"), do_pair=do_pair,
+                              do_run=lambda m: self.calls.append("run") or "proc")
+        self.gate = prov.MemberGate()
+        return start(self.m, None, None, gate=self.gate)
+
+    def control(self):
+        pass
+
+    def setup_control(self):
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b'{"ok":true}'
+        self.control = Control("https://control.example.com", transport)
+        self.control.token = "agent-tok"
+        return sent
+
+    def test_machine_id_then_host_json_then_pairing_then_the_host(self):
+        sent = self.setup_control()
+        fleet = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
+        self.assertEqual(self.launch(fleet), ("proc", None))
+        self.assertEqual(self.calls, [("machine-id", "mch_1"), "host-json", ("pair", fleet), "run"])
+        self.assertEqual(sent, [("/agent/pairing", {"incarnation": 7, "code": "ABCD-EF12", "hostFingerprint": "aadq",
+                                                    "expiresAt": "2026-01-01T00:00:00.000Z"})])
+        self.gate.admit()  # (the handoff completed: member processes are admitted from now on)
+
+    def test_no_fleet_means_the_host_runs_unpaired(self):
+        self.setup_control()
+        self.assertEqual(self.launch(None), ("proc", None))
+        self.assertEqual(self.calls, [("machine-id", "mch_1"), "host-json", "run"])
+
+    def test_a_failed_pairing_fails_the_start_and_never_runs_the_host(self):
+        self.setup_control()
+        with self.assertRaises(host.HostError):
+            self.launch({"fingerprint": "f", "serviceOrigin": "https://fleet.example.com"}, paired=False)
+        self.assertNotIn("run", self.calls)
+        with self.assertRaises(prov.ProvisionError):
+            self.gate.admit()  # (the handoff failed: nothing of the member's is admitted)
+
+    def test_paired_is_reported_as_its_own_shape(self):
+        sent = self.setup_control()
+        self.control.pairing(7, paired=True)
+        self.assertEqual(sent, [("/agent/pairing", {"incarnation": 7, "paired": True})])
+
+    def test_the_fleet_from_the_enroll_answer_is_checked(self):
+        good = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
+        self.assertEqual(host.fleet_of({"fleet": good}), good)
+        for bad in (None, {}, dict(good, extra=1), dict(good, fingerprint="a b"), dict(good, serviceOrigin="http://x.com"),
+                    dict(good, serviceOrigin="https://x.com/path"), dict(good, fingerprint=1), "fleet"):
+            self.assertIsNone(host.fleet_of({"fleet": bad}), bad)
+        self.assertIsNone(host.fleet_of({}))
+
+    def test_host_lifecycle_runs_the_image_user_with_the_host_as_its_service(self):
+        made = {}
+
+        def life(control, incarnation, **kw):
+            made.update(kw, incarnation=incarnation)
+            return "life"
+        self.setup_control()
+        self.assertEqual(host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None},
+                                                lifecycle=life), "life")
+        self.assertEqual(made["incarnation"], 3)
+        self.assertEqual(sorted(made), ["ensure_member", "incarnation", "provision"])
+        with mock.patch.object(host, "launcher", lambda *a: a):  # (the machine's own id, for its stable machine-id)
+            host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
+        self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

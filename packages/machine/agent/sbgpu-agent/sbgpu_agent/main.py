@@ -26,9 +26,8 @@ import sys
 import threading
 import time
 
-from sbgpu_agent import boottime, eradication, owned, proctree, vmboot
+from sbgpu_agent import boottime, eradication, host, owned, proctree, vmboot
 from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, https_transport
-from sbgpu_agent.lifecycle import Lifecycle
 from sbgpu_agent.relayclient import Fatal, RelayClient
 from sbgpu_agent.terminal import Terminals, drain_sessions
 
@@ -437,9 +436,10 @@ def start_vm(prefix, transport=None, run_gpu=owned.run, max_beats=None, sleep=No
 
 def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max_beats=None, sleep=None,
           stop_everything=proctree.stop_everything, cwd="/root", relay_sleep=asyncio.sleep, enroll_sleep=time.sleep,
-          lifecycle=Lifecycle):
+          lifecycle=host.host_lifecycle):
     """Everything from boot.json to the end, in container mode.  Returns the exit code.  `lifecycle` makes the
-    member's life cycle from (control, incarnation); None runs without one (tests of the transport alone)."""
+    member's life cycle from (control, the enroll answer): by default the agent host as the member's service
+    (host.host_lifecycle); None runs without one (tests of the transport alone)."""
     try:
         boot = read_boot(prefix)
     except (OSError, ValueError, BootError):
@@ -465,7 +465,7 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
         run = agent.run
         agent.run = lambda: run(max_beats=max_beats)
     container = boot["mode"] == "container"
-    life = lifecycle(control, enrolled["incarnation"]) if container and lifecycle is not None else None
+    life = lifecycle(control, enrolled) if container and lifecycle is not None else None
     return asyncio.run(serve(agent, enrolled["relayUrl"], container, stop_everything=stop_everything,
                              cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake, lifecycle=life))
 

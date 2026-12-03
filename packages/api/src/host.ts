@@ -3,10 +3,10 @@
 // own fleet setting. A pod joins its student's fleet only: the saved work is readable by that student's
 // devices alone, never an instructor's.
 //
-// - The host machine id is always null: the agent writes a fresh random /etc/machine-id for each pod, and
-//   the host needs nothing persistent from it. The stable key, for host.json's machine, the machine's repo
-//   and its backup binding, is the enroll answer's machineId, the same across the machine's incarnations
-//   (one machine, one repo, one writer), never a per-pod id.
+// - The host machine id is always null: the agent derives /etc/machine-id from the enroll answer's
+//   machineId, the same for every incarnation of the machine (the host's identity marker keeps the machine
+//   id it was made on, and a different one reads as a clone). That machineId is the stable key, for the
+//   machine's repo and its backup binding too (one machine, one repo, one writer), never a per-pod id.
 // - The fleet is the member's own: its fingerprint and its service's origin (https). With none set
 //   (null), the agent runs the host unpaired, and it serves nothing.
 // - A pairing code lives at most an hour; the member sees it on their own machine (staff see only that

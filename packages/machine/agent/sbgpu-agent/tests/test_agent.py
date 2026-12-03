@@ -308,13 +308,13 @@ class StartTest(unittest.TestCase):
         return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                           sleep=self.sleeps.append, cwd=self.fs.root, relay_sleep=no_sleep, **kw)
 
-    def test_container_start_hands_the_member_life_cycle_control_and_the_incarnation(self):
+    def test_container_start_hands_the_member_life_cycle_control_and_the_enroll_answer(self):
         self.fs.boot()
         made = []
 
         class Life:
-            def __init__(self, control, incarnation):
-                made.append((control.token, incarnation))
+            def __init__(self, control, enrolled):
+                made.append((control.token, enrolled["incarnation"], enrolled.get("fleet")))
                 self.settled = __import__("threading").Event()
 
             def start(self):
@@ -327,9 +327,18 @@ class StartTest(unittest.TestCase):
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
                                "/v1/agent/heartbeat": [(200, {"commands": []})] * 3})
         self.assertEqual(self.start(control, max_beats=3, lifecycle=Life), 0)
-        self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"]))
+        self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"], ENROLLED.get("fleet")))
         self.assertEqual(made[-1], "stop")
         self.assertIn("start", made)
+
+    def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
+        # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)
+        self.fs.boot(mode="vm")
+        made = []
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        self.start(control, max_beats=1, lifecycle=lambda c, e: made.append(1))
+        self.assertEqual(made, [])
+        self.assertEqual([c[0] for c in control.calls][:1], ["/v1/agent/enroll"])  # (it did get as far as the start)
 
     def test_enroll_then_heartbeats(self):
         self.fs.boot()
