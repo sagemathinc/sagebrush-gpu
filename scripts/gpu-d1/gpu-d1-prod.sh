@@ -14,7 +14,7 @@ set -uo pipefail
 die() { echo "FAILED: $*"; exit 1; }
 ENVNAME=PROD
 DBNAME=sbgpu-control-prod
-REPO=${GPU_D1_REPO:-/home/user/sagebrush-gpu/.git}   # (CI: the checkout's .git, with full history)
+REPO=${GPU_D1_REPO:-$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)}   # (default: this checkout's .git, which has the full history; CI sets it too)
 SHA=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32   # sagebrush-gpu main after #166 (r8: #131's 0039 is in; 0001-0039, 34 files)
 REQUIRE="0027_org_payments.sql 0031_vast_providers.sql 0032_d1_patterns.sql 0033_rowid_kept.sql *_credit_reference_once.sql"   # by name (0039 is #131's)
 HERE=$(cd "$(dirname "$0")" && pwd)
