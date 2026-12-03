@@ -11770,5 +11770,47 @@
   "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
   "new": "",
   "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "WHERE provider IN (${c.providers.map(() => \"?\").join(\", \")}) AND (last_checked_ms IS NULL OR last_checked_ms <= ?)",
+  "new": "WHERE provider IN (${c.providers.map(() => \"?\").join(\", \")}) AND (last_checked_ms IS NULL OR last_checked_ms <= ? OR 1)",
+  "note": "a key checked again every run"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "     ORDER BY COALESCE(last_checked_ms, 0), id LIMIT ?`,",
+  "new": "     ORDER BY COALESCE(last_checked_ms, 0) DESC, id LIMIT ?`,",
+  "note": "the most recently checked keys first"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "    if (status === \"error\") {",
+  "new": "    if (false) {",
+  "note": "a provider's outage pauses every organization's launches"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "      status = \"error\";\n    }",
+  "new": "      status = \"rejected\";\n    }",
+  "note": "a check that throws rejects the key"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "{ anyStatus: true, pinned: { id: k.id, version: k.version } }",
+  "new": "{ anyStatus: false, pinned: { id: k.id, version: k.version } }",
+  "note": "a rejected key never re-checked (never recovers)"
+ },
+ {
+  "file": "src/credential-recheck.ts",
+  "old": "      env.alert?.(`control: alert: organization ${k.org_id}'s ${k.provider} key couldn't be re-checked",
+  "new": "      void (`control: alert: organization ${k.org_id}'s ${k.provider} key couldn't be re-checked",
+  "note": "an indefinite re-check raises no alert"
+ },
+ {
+  "file": "src/jobs.ts",
+  "old": "vmWatchdog, credentialRecheck]);",
+  "new": "vmWatchdog]);",
+  "note": "the key re-check never scheduled"
  }
 ]

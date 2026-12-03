@@ -247,8 +247,20 @@ export function createWorker(o: WorkerOptions = {}) {
       const db: Db = d1Db(env.DB);
       const t = now();
       const began = Date.now();
-      // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land)
-      const jobEnv = { db, now: t, vm: null, elapsedMs: () => Date.now() - began };
+      // (the deploy config, read once for the jobs and the container watchdog below)
+      let config: AppConfig | null = null;
+      try {
+        config = configure(env as unknown as Record<string, unknown>);
+      } catch {
+        // (the fetch path logs a bad config per request; here only when container launch was asked for)
+        if (env.SBGPU_CONTAINER_LAUNCH === "on") log("control: the deploy config is invalid; no container watchdog");
+      }
+      // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land; the key re-check
+      // runs only with a usable config, which carries the credential store's secrets)
+      const jobEnv = {
+        db, now: t, vm: null, elapsedMs: () => Date.now() - began, alert: log,
+        ...(config !== null ? { credentialCheck: providerCredentialCheck(fetch), credentialSecrets: credentialSecretsOf(config) } : {}),
+      };
       const failed: string[] = [];
       for (const job of jobs) {
         try {
@@ -263,13 +275,6 @@ export function createWorker(o: WorkerOptions = {}) {
       // any container launch is still due after they're switched off (off stops new launches, not
       // cleanup). On but unusable: one alert line a run (why nothing launches); due launches that
       // the watchdog can't reach (no installation or key): one alert line a run (why they can't end).
-      let config: AppConfig | null = null;
-      try {
-        config = configure(env as unknown as Record<string, unknown>);
-      } catch {
-        // (the fetch path logs a bad config per request; here only when container launch was asked for)
-        if (env.SBGPU_CONTAINER_LAUNCH === "on") log("control: the deploy config is invalid; no container watchdog");
-      }
       if (config !== null) {
         const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
         if ("unusable" in d) log(`control: alert: container launch is on but ${d.unusable}: launches not started`);
