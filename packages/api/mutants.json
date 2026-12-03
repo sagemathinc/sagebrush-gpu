@@ -1599,8 +1599,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "final: Object.freeze([\"saving\"] as const),\n});",
-  "new": "final: Object.freeze([\"running\", \"saving\"] as const),\n});",
+  "old": "final: Object.freeze([\"saving\"] as const),\n  forget",
+  "new": "final: Object.freeze([\"running\", \"saving\"] as const),\n  forget",
   "note": "a final save's credential while running"
  },
  {
@@ -1659,8 +1659,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  if (!isStoragePrefix(prefix)) throw",
-  "new": "  if (false) throw",
+  "old": "  if (!isStoragePrefix(prefix)) throw new RangeError(\"not a member",
+  "new": "  if (false) throw new RangeError(\"not a member",
   "note": "keys under any prefix"
  },
  {
@@ -1731,8 +1731,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "export const STORAGE_PURPOSES = Object.freeze([\"restore\", \"save\", \"final\"] as const);",
-  "new": "export const STORAGE_PURPOSES = [\"restore\", \"save\", \"final\"] as const;",
+  "old": "export const STORAGE_PURPOSES = Object.freeze([\"restore\", \"save\", \"final\", \"forget\"] as const);",
+  "new": "export const STORAGE_PURPOSES = [\"restore\", \"save\", \"final\", \"forget\"] as const;",
   "note": "the purposes can grow at runtime"
  },
  {
@@ -2235,14 +2235,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
-  "new": "save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
-  "note": "a save can't delete (forget fails)"
- },
- {
-  "file": "src/storage.ts",
-  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
-  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n});",
+  "old": "final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n  forget",
+  "new": "final: Object.freeze([\"get\", \"head\", \"list\"] as const),\n  forget",
   "note": "a final save can't write"
  },
  {
@@ -2277,14 +2271,14 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
-  "new": "  save: ([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "  save: ([\"get\", \"head\", \"list\", \"put\"] as const),",
   "note": "an unfrozen table entry: save: Object.freeze([\"get\", \"h"
  },
  {
   "file": "src/storage.ts",
-  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
-  "new": "  final: ([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),\n});",
+  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),\n  forget",
+  "new": "  final: ([\"get\", \"head\", \"list\", \"put\"] as const),\n  forget",
   "note": "an unfrozen table entry: final: Object.freeze([\"get\", \""
  },
  {
@@ -2352,5 +2346,41 @@
   "old": "    ? Math.max(1, Math.floor(measured)) : FINAL_SAVE_BYTES_PER_SECOND;",
   "new": "    ? measured : FINAL_SAVE_BYTES_PER_SECOND;",
   "note": "reserve: a fractional measured rate not rounded down (the ceiling one second short)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "  save: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "note": "a periodic save can delete (G3b)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\"] as const),",
+  "new": "  final: Object.freeze([\"get\", \"head\", \"list\", \"put\", \"delete\"] as const),",
+  "note": "a final save can delete (G3b)"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  forget: Object.freeze([] as const),",
+  "new": "  forget: Object.freeze([\"running\"] as const),",
+  "note": "forget minted while running"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_LAYOUT_OBJECTS = Object.freeze([\"config\"] as const);",
+  "new": "export const STORAGE_LAYOUT_OBJECTS = Object.freeze([] as const);",
+  "note": "rustic's config out of scope"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "export const STORAGE_LAYOUT_DIRS = Object.freeze([\"data/\", \"index/\", \"snapshots/\", \"keys/\"] as const);",
+  "new": "export const STORAGE_LAYOUT_DIRS = Object.freeze([\"data/\", \"index/\", \"snapshots/\", \"keys/\", \"locks/\"] as const);",
+  "note": "a locks/ path rustic doesn't use"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (!isStoragePrefix(prefix)) throw new RangeError(\"a storage layout needs a machine's prefix\");",
+  "new": "",
+  "note": "a layout under any prefix"
  }
 ]

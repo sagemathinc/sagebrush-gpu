@@ -10990,12 +10990,6 @@
  },
  {
   "file": "src/r2.ts",
-  "old": "paths: { prefixPaths: [r.prefix], objectPaths: [] }",
-  "new": "paths: { prefixPaths: [\"\"], objectPaths: [] }",
-  "note": "a whole-bucket credential"
- },
- {
-  "file": "src/r2.ts",
   "old": "        .setAudience(new URL(endpoint).host)\n",
   "new": "",
   "note": "no audience"
@@ -12358,6 +12352,18 @@
   "old": "as before the record)\n    if (credExpiresMs - deps.now() < 1000)",
   "new": "as before the record)\n    if (false)",
   "note": "a credential recorded past the ceiling still answered (Codex 6)"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "paths: storageLayout(r.prefix) })",
+  "new": "paths: { prefixPaths: [\"\"], objectPaths: [] } })",
+  "note": "a whole-bucket credential"
+ },
+ {
+  "file": "src/r2.ts",
+  "old": "paths: storageLayout(r.prefix) })",
+  "new": "paths: { prefixPaths: [r.prefix], objectPaths: [] } })",
+  "note": "the whole machine prefix, not rustic's layout (G3b)"
  },
  {
   "file": "src/machines.ts",
