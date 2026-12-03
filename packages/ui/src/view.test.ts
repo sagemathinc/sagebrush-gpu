@@ -23,6 +23,8 @@ export function machine(over: Partial<Machine> = {}): Machine {
     stopReason: null,
     finalSaveIncomplete: false,
     saveHeldUntil: null,
+    startStage: null,
+    restorePercent: null,
     startFailure: null,
     save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null },
     spent: { providerCost: 0, margin: 0, total: 0 },

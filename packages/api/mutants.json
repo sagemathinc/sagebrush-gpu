@@ -2382,5 +2382,29 @@
   "old": "  if (!isStoragePrefix(prefix)) throw new RangeError(\"a storage layout needs a machine's prefix\");",
   "new": "",
   "note": "a layout under any prefix"
+ },
+ {
+  "file": "src/ids.ts",
+  "old": "export const ENGINE_SNAPSHOT_ID = /^[0-9a-f]{64}$/;",
+  "new": "export const ENGINE_SNAPSHOT_ID = /^[0-9a-fA-F]{64}$/;",
+  "note": "uppercase engine ids"
+ },
+ {
+  "file": "src/ids.ts",
+  "old": "export const ENGINE_SNAPSHOT_ID = /^[0-9a-f]{64}$/;",
+  "new": "export const ENGINE_SNAPSHOT_ID = /[0-9a-f]{64}/;",
+  "note": "unanchored engine ids"
+ },
+ {
+  "file": "src/ids.ts",
+  "old": "export const ENGINE_SNAPSHOT_ID = /^[0-9a-f]{64}$/;",
+  "new": "export const ENGINE_SNAPSHOT_ID = /^[0-9a-f]{63,64}$/;",
+  "note": "short engine ids"
+ },
+ {
+  "file": "src/ids.ts",
+  "old": "return isId(\"snapshot\", x) || (typeof x === \"string\" && ENGINE_SNAPSHOT_ID.test(x));",
+  "new": "return isId(\"snapshot\", x);",
+  "note": "no engine ids"
  }
 ]

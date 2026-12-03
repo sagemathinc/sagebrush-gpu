@@ -11,7 +11,7 @@
 // - A report with no command (a periodic save, or the best effort on SIGTERM) is accepted and changes
 //   nothing here: the heartbeat's own save field is the machine's record of it.
 
-import { STORAGE_FINAL_TTL_MAX_MS, isId, isIsoTime, newId, reserveSeconds, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
+import { STORAGE_FINAL_TTL_MAX_MS, isId, isIsoTime, isSnapshotRef, newId, reserveSeconds, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db, type SqlValue, type Stmt } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -286,9 +286,9 @@ function parse(b: unknown, inc: number): Report {
   if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();
   if (s.progress !== null) {
     const p = s.progress;
-    if (!exactKeys(p, "bytesDone,bytesTotal") || !int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, p.bytesTotal as number)) throw BAD();
+    if (!exactKeys(p, "bytesDone,bytesTotal") || !(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)) throw BAD();
   }
-  if (s.snapshotId !== null && !isId("snapshot", s.snapshotId)) throw BAD();
+  if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();
   if (s.error !== null && !(SAVE_FAILURES as readonly unknown[]).includes(s.error)) throw BAD();
   // (each state's own fields: done names its snapshot; failed names its word; saving names neither)
   if (s.state === "idle" && (s.error !== null || (b.commandId !== null && s.snapshotId === null))) throw BAD();

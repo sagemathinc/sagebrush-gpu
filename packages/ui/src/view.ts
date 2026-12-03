@@ -189,10 +189,10 @@ export function machineActions(m: Machine): MachineActions {
   };
 }
 
-/** Whole percent of a save, 0..100; null when no save is in progress. */
+/** Whole percent of a save, 0..100; null when no save is in progress or its total isn't known yet. */
 export function savePercent(m: Machine): number | null {
   const p = m.save.progress;
-  if (p == null) return null;
+  if (p == null || p.bytesTotal == null) return null;
   if (p.bytesTotal <= 0) return 100;
   return Math.max(0, Math.min(100, Math.floor((p.bytesDone * 100) / p.bytesTotal)));
 }

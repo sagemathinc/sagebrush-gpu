@@ -690,6 +690,64 @@ test("a FIRST save whose agent reports it failed is held, not ended (as at its d
   assert.deepEqual([await holdOf(later.id), (await launch(later.id)).state], [[], "stopping"]);
 });
 
+test("heartbeat: the restore states (G13r) and the engine's snapshot ids, exactly; a done count with its total unknown; everything else a 400 (a user-owned pod's report is untrusted)", async () => {
+  const m = await machine({ first: true });
+  const hb = (save: Record<string, unknown>) =>
+    post(m.token, "/v1/agent/heartbeat", {
+      incarnation: 1, uptimeS: 10, idleSince: null,
+      activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+      save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0, ...save },
+    });
+  const stored = async () => ({ ...(await w.db.all<Record<string, unknown>>(`SELECT save_state, save_bytes_done, save_bytes_total, save_snapshot_id FROM machine_heartbeats WHERE machine_id = ? AND incarnation = 1`, [m.id]))[0] });
+  const HEX = "0123456789abcdef".repeat(4);
+  const ok: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+    [{ state: "awaiting_key" }, { save_state: "awaiting_key", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: null }],
+    [{ state: "restoring", progress: { bytesDone: 5, bytesTotal: null } }, { save_state: "restoring", save_bytes_done: 5, save_bytes_total: null, save_snapshot_id: null }],
+    [{ state: "restoring", progress: { bytesDone: 50, bytesTotal: 200 } }, { save_state: "restoring", save_bytes_done: 50, save_bytes_total: 200, save_snapshot_id: null }],
+    [{ state: "idle", snapshotId: HEX }, { save_state: "idle", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: HEX }],
+    [{ state: "failed", error: "restoring" }, { save_state: "failed", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: null }],
+  ];
+  for (const [save, row] of ok) {
+    w.clock.t += 1000;
+    const r = await hb(save);
+    assert.equal(r.status, 200, `${JSON.stringify(save)}: ${JSON.stringify(r.json)}`);
+    assert.deepEqual(await stored(), row, JSON.stringify(save));
+  }
+  for (const save of [
+    { state: "awaiting_key", progress: { bytesDone: 0, bytesTotal: null } },
+    { state: "awaiting_key", error: "x" },
+    { state: "restoring", snapshotId: HEX },
+    { state: "restoring", error: "x" },
+    { state: "restoring", progress: { bytesDone: 201, bytesTotal: 200 } },
+    { state: "restoring", progress: { bytesDone: -1, bytesTotal: null } },
+    { state: "restoring", progress: { bytesTotal: null } },
+    { state: "RESTORING" },
+    { state: "idle", snapshotId: HEX.slice(1) },
+    { state: "idle", snapshotId: HEX + "0" },
+    { state: "idle", snapshotId: HEX.toUpperCase() },
+    { state: "idle", snapshotId: "g".repeat(64) },
+  ]) {
+    w.clock.t += 1000;
+    assert.equal((await hb(save)).status, 400, JSON.stringify(save));
+  }
+});
+
+test("save-status: a save's snapshot may be the engine's id (64 lowercase hex), recorded on its command; a progress with its total unknown is accepted", async () => {
+  const m = await machine();
+  const id = await command(m.id, "save");
+  const HEX = "fedcba9876543210".repeat(4);
+  assert.equal((await status(m.token, id, { state: "saving", progress: { bytesDone: 7, bytesTotal: null } })).status, 200);
+  assert.equal((await status(m.token, id, { snapshotId: HEX.toUpperCase() })).status, 400, "not lowercase hex");
+  assert.equal((await status(m.token, id, { snapshotId: HEX })).status, 200);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).snapshot_id], ["done", HEX]);
+  // (the CHECK (0044), the same two shapes and nothing else)
+  const set = (v: string) => w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, T0 - 5, v)]);
+  for (const bad of [HEX.toUpperCase(), HEX.slice(1), HEX + "0", "g" + HEX.slice(1), "é" + HEX.slice(2), "snp_" + "x".repeat(19), "snp_" + "x".repeat(21)]) {
+    await assert.rejects(set(bad), /CHECK/, bad);
+  }
+  await set(newId("snapshot"));
+});
+
 test("heartbeat: a measured save rate is optional; one out of range, or not a number, is ignored (never a 400)", async () => {
   const m = await machine();
   for (const x of [0, -1, Number.NaN, "fast", 10_000_000_001, 1, 5_000_000, 10_000_000_000]) {

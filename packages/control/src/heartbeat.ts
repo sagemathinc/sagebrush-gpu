@@ -11,7 +11,7 @@
 // machine leaves running (for stopping) in the same batch. The mode's own watchdog then ends it
 // through the provider (a container's revokes its boot token first).
 
-import { finalSaveReserveSeconds, isId, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
+import { finalSaveReserveSeconds, isId, isSnapshotRef, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
 import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
@@ -31,7 +31,8 @@ const MAX_UPTIME_S = 10_000_000;
 const MAX_SAVE_ERROR_BYTES = 200;
 const SAFE = 9007199254740991;
 /** SaveStatus["state"]. */
-const SAVE_STATES = ["idle", "saving", "failed"] as const;
+// (restoring and awaiting_key: the restore at start (G13r); a failed restore is failed with error "restoring")
+const SAVE_STATES = ["idle", "saving", "failed", "restoring", "awaiting_key"] as const;
 
 const BAD = () => new HttpError("badRequest", "not a heartbeat");
 
@@ -85,13 +86,18 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   let bytesDone: number | null = null;
   let bytesTotal: number | null = null;
   if (s.progress !== null) {
+    // (the total may be unknown (null) while the done bytes move; with one, done <= total, here and in the CHECK)
     const p = s.progress;
-    if (!exactKeys(p, "bytesDone,bytesTotal") || !int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, p.bytesTotal as number)) throw BAD();
-    bytesDone = p.bytesDone;
-    bytesTotal = p.bytesTotal as number;
+    if (!exactKeys(p, "bytesDone,bytesTotal") || !(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)) throw BAD();
+    bytesDone = p.bytesDone as number;
+    bytesTotal = p.bytesTotal as number | null;
   }
   if (s.error !== null && (typeof s.error !== "string" || s.error.length === 0 || s.error.includes("\0") || new TextEncoder().encode(s.error).length > MAX_SAVE_ERROR_BYTES)) throw BAD();
-  if (s.snapshotId !== null && !isId("snapshot", s.snapshotId)) throw BAD();
+  // (control's snapshot id or the backup engine's (64 lowercase hex), exactly)
+  if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();
+  // (the restore's states carry no error and no snapshot; awaiting the key, no progress either)
+  if ((s.state === "restoring" || s.state === "awaiting_key") && (s.error !== null || s.snapshotId !== null)) throw BAD();
+  if (s.state === "awaiting_key" && s.progress !== null) throw BAD();
   return {
     uptimeS: b.uptimeS,
     lastTerminalInputMs: time(a.lastTerminalInputAt),

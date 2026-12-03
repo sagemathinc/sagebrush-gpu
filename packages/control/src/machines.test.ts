@@ -108,7 +108,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   const m = r.json as unknown as Machine;
   assert.deepEqual(m, {
     id, projectId: w.projectId, memberId: a.memberId, allocationId: await allocOf(a.memberId), gpuType: "L4", gpuCount: 1, provider: "runpod", dataCenter: "EU-SE-1",
-    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startFailure: null,
+    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startStage: null, restorePercent: null, startFailure: null,
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,
@@ -945,5 +945,36 @@ test("view: a held first save whose retry completed within its hold is complete,
     await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, until + 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
     const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
     assert.deepEqual([v.state, v.finalSaveIncomplete], ["stopped", incomplete], why);
+  }
+});
+
+test("view: the start stage (G13r): provisioning, then booting, before enroll; after it, awaiting_key and restoring from the agent's report (not ready: no terminal or Jupyter), with the restore's percent; then ready", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const view = async (id: string) => (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+  const id = await machine(a.memberId, "creating");
+  assert.deepEqual([(await view(id)).startStage, (await view(id)).restorePercent], ["provisioning", null]);
+  await w.db.batch([stmt(`UPDATE launches SET provider_machine_id = 'pod-x', first_running_ms = ?, outcome = 'issued' WHERE machine_id = ?`, T0 + 1000, id)]);
+  assert.equal((await view(id)).startStage, "booting");
+  const r = await machine(a.memberId, "enrolled", { first: true });
+  const report = (state: string, done: number | null, total: number | null, at: number) =>
+    w.db.batch([stmt(
+      `INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_bytes_done, save_bytes_total, dirty_bytes) VALUES (?, 1, ?, 0, ?, ?, ?, 0)
+       ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, save_state = excluded.save_state, save_bytes_done = excluded.save_bytes_done, save_bytes_total = excluded.save_bytes_total`,
+      r, at, state, done, total,
+    )]);
+  const cases: Array<[string, number | null, number | null, Machine["startStage"], number | null, boolean]> = [
+    ["awaiting_key", null, null, "awaiting_key", null, false],
+    ["restoring", 5, null, "restoring", null, false],
+    ["restoring", 50, 200, "restoring", 25, false],
+    ["restoring", 199, 200, "restoring", 99, false],
+    ["restoring", 0, 0, "restoring", 100, false],
+    ["idle", null, null, null, null, true],
+  ];
+  let at = T0 + 10_000;
+  for (const [state, done, total, stage, pct, ready] of cases) {
+    await report(state, done, total, at++);
+    const v = await view(r);
+    assert.deepEqual([v.state, v.startStage, v.restorePercent, v.terminalAvailable, v.jupyterAvailable], ["running", stage, pct, ready, ready], `${state} ${done}/${total}`);
+    assert.deepEqual(v.save.progress, done === null ? null : { bytesDone: done, bytesTotal: total }, `the progress, its total unknown or not: ${done}/${total}`);
   }
 });

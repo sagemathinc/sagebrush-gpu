@@ -71,7 +71,7 @@ export interface StopRow {
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
   held_until: number | null;
-  save_state: "idle" | "saving" | "failed" | null;
+  save_state: "idle" | "saving" | "failed" | "restoring" | "awaiting_key" | null;
   save_last_ms: number | null;
   save_bytes_done: number | null;
   save_bytes_total: number | null;
@@ -162,8 +162,30 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
  * shown its pairing code (SEC's C1 on #181: anyone else, staff included, sees paired only); a code past its
  * expiry isn't shown.
  */
+/**
+ * Where a start is (G13r): before enroll, from its launch (the pod not yet running: provisioning; running, the
+ * agent not yet enrolled: booting); after it, from the agent's latest report at this incarnation (the restore at
+ * start: awaiting_key, restoring). Null once ready, or for a machine not starting or running.
+ */
+export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state">): Machine["startStage"] {
+  if (r.state !== "starting" && r.state !== "running") return null;
+  if (r.enrolled === 1 && (r.save_state === "awaiting_key" || r.save_state === "restoring")) return r.save_state;
+  if (r.state !== "starting") return null;
+  return r.first_running_ms === null ? "provisioning" : "booting";
+}
+
+/** The restore's whole percent (0..100) while restoring, from the agent's progress; null when its total isn't known. */
+export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_total">, stage: Machine["startStage"]): number | null {
+  if (stage !== "restoring" || r.save_bytes_done === null || r.save_bytes_total === null) return null;
+  if (r.save_bytes_total === 0) return 100;
+  return Math.max(0, Math.min(100, Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)));
+}
+
 export function machineView(r: Row, own: boolean, nowMs: number): Machine {
   const running = r.state === "running" || r.state === "saving";
+  const startStage = startStageOf(r);
+  // (the home isn't there yet while it's restoring or waiting for its key: not ready)
+  const ready = startStage !== "awaiting_key" && startStage !== "restoring";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
   const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
@@ -187,11 +209,13 @@ export function machineView(r: Row, own: boolean, nowMs: number): Machine {
     finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
     // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
     saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
+    startStage,
+    restorePercent: restorePercentOf(r, startStage),
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",
       lastSavedAt: r.save_last_ms === null ? null : toIso(r.save_last_ms),
-      progress: r.save_bytes_done === null || r.save_bytes_total === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },
+      progress: r.save_bytes_done === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },
       error: r.save_error,
       snapshotId: r.save_snapshot_id,
     },
@@ -200,8 +224,8 @@ export function machineView(r: Row, own: boolean, nowMs: number): Machine {
     startedAt: started === null ? null : toIso(started),
     stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,
     maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,
-    terminalAvailable: r.state === "running" && r.enrolled === 1,
-    jupyterAvailable: r.state === "running" && r.enrolled === 1,
+    terminalAvailable: r.state === "running" && r.enrolled === 1 && ready,
+    jupyterAvailable: r.state === "running" && r.enrolled === 1 && ready,
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:

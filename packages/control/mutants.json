@@ -12412,5 +12412,155 @@
   "old": "paths: storageLayout(r.prefix) })",
   "new": "paths: { prefixPaths: [r.prefix], objectPaths: [] } })",
   "note": "the whole machine prefix, not rustic's layout (G3b)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\", \"awaiting_key\"] as const;",
+  "new": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"awaiting_key\"] as const;",
+  "note": "restoring refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\", \"awaiting_key\"] as const;",
+  "new": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\"] as const;",
+  "note": "awaiting_key refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, SAFE)",
+  "note": "done past the total"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "note": "an unknown total refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();",
+  "new": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "note": "engine ids refused in the heartbeat"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && s.error !== null) throw BAD();",
+  "note": "a restore state with a snapshot"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && s.snapshotId !== null) throw BAD();",
+  "note": "a restore state with an error"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if (s.state === \"awaiting_key\" && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "note": "restoring with an error or snapshot"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (s.state === \"awaiting_key\" && s.progress !== null) throw BAD();",
+  "new": "",
+  "note": "awaiting the key with progress"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();",
+  "new": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "note": "engine ids refused in save-status"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "note": "save-status: an unknown total refused"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;",
+  "new": "if (r.enrolled === 1 && r.save_state === \"restoring\") return r.save_state;",
+  "note": "awaiting_key never shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;",
+  "new": "if (r.enrolled === 1 && r.save_state === \"awaiting_key\") return r.save_state;",
+  "note": "restoring never shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.state !== \"starting\") return null;",
+  "new": "",
+  "note": "a running machine shown booting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "return r.first_running_ms === null ? \"provisioning\" : \"booting\";",
+  "new": "return \"booting\";",
+  "note": "never provisioning"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "return r.first_running_ms === null ? \"provisioning\" : \"booting\";",
+  "new": "return \"provisioning\";",
+  "note": "never booting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.save_bytes_total === 0) return 100;",
+  "new": "",
+  "note": "0/0 restored"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "return Math.max(0, Math.min(100, Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)));",
+  "new": "return Math.max(0, Math.min(100, Math.round((r.save_bytes_done * 100) / r.save_bytes_total)));",
+  "note": "rounded percent"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (stage !== \"restoring\" || r.save_bytes_done === null || r.save_bytes_total === null) return null;",
+  "new": "if (r.save_bytes_done === null || r.save_bytes_total === null) return null;",
+  "note": "a percent outside the restore"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const ready = startStage !== \"awaiting_key\" && startStage !== \"restoring\";",
+  "new": "const ready = startStage !== \"awaiting_key\";",
+  "note": "terminal while restoring"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const ready = startStage !== \"awaiting_key\" && startStage !== \"restoring\";",
+  "new": "const ready = startStage !== \"restoring\";",
+  "note": "terminal while awaiting the key"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "progress: r.save_bytes_done === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },",
+  "new": "progress: r.save_bytes_done === null || r.save_bytes_total === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },",
+  "note": "progress hidden while the total is unknown"
+ },
+ {
+  "file": "migrations/0044_restore_stage.sql",
+  "old": "'failed', 'restoring', 'awaiting_key')",
+  "new": "'failed', 'restoring')",
+  "note": "awaiting_key refused by the CHECK"
+ },
+ {
+  "file": "migrations/0044_restore_stage.sql",
+  "old": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done <= save_bytes_total)",
+  "new": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done IS NOT NULL)",
+  "note": "the CHECK lets done pass the total"
+ },
+ {
+  "file": "migrations/0044_restore_stage.sql",
+  "old": "OR (length(CAST(snapshot_id AS BLOB)) = 64 AND snapshot_id NOT GLOB '*[^0-9a-f]*')",
+  "new": "OR (length(CAST(snapshot_id AS BLOB)) = 64)",
+  "note": "the CHECK takes any 64 bytes"
  }
 ]
