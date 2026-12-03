@@ -2,7 +2,7 @@
 
 Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent and never prints a secret.
 
-**Agents deploying DEV:** when the saved DEV deploy token exists at `/run/secrets/cocalc/cloudflare-gpu-dev` (one line, the token only), `scripts/dev-deploy.sh` uses it, and no one signs in: skip steps 1 and 4 below. The token's permissions: account-scoped Workers Scripts Edit, D1 Edit, Workers R2 Storage Edit and Account Settings Read; zone sagebrush.space Workers Routes Edit and DNS Edit; User Details Read. The script never prints it, keeps it out of the UI install and build, and doesn't delete it.
+**Agents deploying DEV:** when the saved DEV deploy token exists at `/run/secrets/cocalc/cloudflare-gpu-dev` (one line, the token only), `scripts/dev-deploy.sh` uses it, and no one signs in: skip steps 1 and 4 below. The token's permissions: account-scoped Workers Scripts Edit, D1 Edit, Workers R2 Storage Edit and Account Settings Read; zone sagebrush.space Workers Routes Edit and DNS Edit; User Details Read. Create it with an expiry of **30 days or less** (the script refuses a token with no expiry or a later one) and, ideally, Client IP Address Filtering pinned to the deploying host's egress address, so a copied token is useless elsewhere. The script never prints it, keeps it out of the UI install and build, and doesn't delete it.
 
 1. **Sign in to Cloudflare** (a browser window opens; click Allow, signed in to the account that owns `sagebrush.space`):
    ```
