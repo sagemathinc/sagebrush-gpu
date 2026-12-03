@@ -963,7 +963,7 @@ test("an ssh host is a DNS name, a dotted-quad IPv4 or an IPv6 literal, nothing 
   }
   const bads = [":::", ":", "::", "::::", "-oProxyCommand", "a.-b", "a-.b", "a..b", ".a", "a.", "256.1.1.1", "1.2.3", "1.2.3.4.5", "0001.2.3.4", "010.1.1.1", "1.2.3.04", "00.1.1.1",
     // (other IPv4 spellings a resolver accepts: hex parts, or a numeric last part, Codex at 222fa75)
-    "0xcb.0.113.7", "0XCB.0.113.7", "203.0.113.0x7", "0x7f.1", "0xcb000071", "203.7", "a.1", "example.123",
+    "0xcb.0.113.7", "0XCB.0.113.7", "0XCB.0X0.0X71.0X7", "1.2.3.0X4", "203.0.113.0x7", "0x7f.1", "0xcb000071", "203.7", "a.1", "example.123",
     "2001:db8::1::2", "2001:db8:::1", "g::1", "1:2:3:4:5:6:7:8:9", "x".repeat(64), `${"a.".repeat(126)}ab`, "a_b", "[::1]"];
   for (const bad of bads) {
     assert.equal(at(bad).sshEndpoint, null, bad);
