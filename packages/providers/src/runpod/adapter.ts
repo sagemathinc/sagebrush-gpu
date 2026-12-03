@@ -174,6 +174,15 @@ export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
  */
 export const RUNPOD_MIN_CUDA = "12.2";
 
+/**
+ * The host RAM floor, in GB per GPU (ruling, Dec 3): the save engine buffers up to about 768 MiB of packs in flight,
+ * so no pod is placed on a host with less than this. The create body asks RunPod for it (`gpu.minRamPerGpu`, v2's
+ * name for v1's minRAMPerGPU: a placement filter). A pod reporting less (`gpu.memory`, RunPod's v2 OpenAPI: total
+ * system RAM in GB across the GPUs) is only an ADVISORY for staff until G6b's paid smoke confirms that field on a
+ * live pod (gpu4's ruling): a misread would end healthy pods.
+ */
+export const RUNPOD_MIN_RAM_GB = 16;
+
 /** "major.minor" as [major, minor], or null for anything else. */
 function cudaOf(v: string): [number, number] | null {
   const m = /^([0-9]{1,3})\.([0-9]{1,3})$/.exec(v);
@@ -223,6 +232,16 @@ function sshHostOk(host: string): boolean {
  * our agent runs); the `proxy` route, which RunPod reports for every pod, reaches that same sshd,
  * which accepts only the student's keys. Exposed ports are held exactly by drift.
  */
+/** The pod's RAM against the floor, as an advisory (never drift; see RUNPOD_MIN_RAM_GB): absent or null means not placed yet. */
+function advisories(pod: Record<string, unknown>): string[] {
+  const g = isObject(pod["gpu"]) ? pod["gpu"] : {};
+  const mem = g["memory"];
+  if (mem === undefined || mem === null) return [];
+  const n = typeof g["count"] === "number" && Number.isSafeInteger(g["count"]) && g["count"] > 0 ? g["count"] : 1;
+  if (typeof mem !== "number" || !Number.isFinite(mem) || mem < 0) return ["memory:unreadable"];
+  return mem < RUNPOD_MIN_RAM_GB * n ? ["memory:below"] : [];
+}
+
 function unexpectedSettings(pod: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (pod["cloud"] !== "SECURE") out.push(`cloud:${typeof pod["cloud"] === "string" ? pod["cloud"] : UNREADABLE}`);
@@ -299,6 +318,7 @@ export function podStatus(pod: unknown, observedAt: string): ProviderMachineStat
     providerCostPerHour: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? usdToMicros(cost) : null,
     observedAt,
     sshEndpoint: isObject(pod["ssh"]) ? sshEndpointOf(pod["ssh"]["direct"]) : null,
+    advisories: advisories(pod),
   };
 }
 
@@ -509,7 +529,7 @@ export class RunPodAdapter implements ProviderAdapter, BillingSource {
     return {
       name: spec.name,
       cloud: "SECURE",
-      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA },
+      gpu: { id: gpuId, count: spec.gpuCount, minCudaVersion: RUNPOD_MIN_CUDA, minRamPerGpu: RUNPOD_MIN_RAM_GB },
       dataCenterIds: [spec.dataCenter],
       image: spec.image,
       disk: spec.diskGb,

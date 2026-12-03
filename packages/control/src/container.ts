@@ -38,8 +38,8 @@ export interface ContainerProvider {
   status(providerMachineId: string): Promise<ProviderMachineStatus>;
   /** Idempotent; throws when the provider can't confirm the request was taken. */
   terminate(providerMachineId: string): Promise<void>;
-  /** Every pod of ours (by name), in any state; throws rather than return part of the list. */
-  listMachines(): Promise<ProviderMachineStatus[]>;
+  /** Every pod of ours (by name), in any state; throws rather than return part of the list (and, once `shouldStop` says so, before its next page). */
+  listMachines(opts?: { shouldStop?: () => boolean }): Promise<ProviderMachineStatus[]>;
 }
 
 /** What a container must show to be first seen running: the release's image and launcher, and only the token's variable. */
@@ -253,12 +253,20 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * in one guarded batch. The launch moves to issued (or stays issued) with first running and its
  * connect deadline, and the token gets its 120 s window. It only moves earlier: a sample no
  * earlier than the recorded one changes nothing ("kept"), and so does a launch that isn't
- * creating or issued with this id, or a revoked token.
+ * creating or issued with this id, or a revoked token. "first" when none was recorded before (of
+ * two overlapping reads, only the one committed first), "earlier" when it moved an earlier one back.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"recorded" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
   try {
-    await db.batch([
+    const r = await db.batch([
+      // (changes nothing: counts 1 only when no first running was recorded yet, read in the same batch)
+      {
+        sql: `UPDATE launches SET first_running_ms = first_running_ms
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
+                AND first_running_ms IS NULL`,
+        params: [machineId, incarnation, providerMachineId],
+      },
       {
         sql: `UPDATE launches SET first_running_ms = ?, outcome = 'issued', next_ms = ?, watchdog_version = watchdog_version + 1
               WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
@@ -273,7 +281,7 @@ export async function recordFirstRunning(db: Db, machineId: string, incarnation:
       },
       TOOK,
     ]);
-    return "recorded";
+    return r[0]!.changes === 1 ? "first" : "earlier";
   } catch {
     return "kept";
   }
@@ -790,7 +798,10 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.dataCenter === null) return "pending";
-  await recordFirstRunning(env.db, machineId, incarnation, id, at);
+  // (advisories never end a machine; said once, when it's first seen running)
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "first" && s.advisories && s.advisories.length > 0) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
+  }
   return "running";
 }
 
