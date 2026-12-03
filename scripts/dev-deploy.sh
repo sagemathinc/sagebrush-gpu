@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DEV deploy of sagebrush-gpu control at https://gpu-dev.sagebrush.space, from this checkout.
 #
-#   scripts/dev-deploy.sh --dry-run     # prints every step, does nothing (no network, no files)
+#   scripts/dev-deploy.sh --dry-run     # prints every step and deploys nothing; it only fetches main into a throwaway temp repository
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
 #   scripts/dev-deploy.sh --ci          # the GitHub workflow (.github/workflows/dev-deploy.yml): the saved DEV token from
@@ -18,7 +18,7 @@
 # line). A minted one is deleted on exit; the saved one is left as it is. See scripts/DEV-DEPLOY-RUNBOOK.md.
 #
 # Steps, each failing closed:
-#   0. preflight: tools, a clean checkout that contains the pinned migrations commit, the secret files present
+#   0. preflight: tools, a clean checkout at a commit on origin/main (DEV deploys only reviewed code), the secret files present
 #   1. Cloudflare: CLOUDFLARE_API_TOKEN, else the saved DEV token, else one minted from the cf session (else "run: cf auth login")
 #   2. D1: create sbgpu-control if it's missing
 #   3. migrations: the SEC-carried gpu-d1 r9 scripts (verified copy), list mode, then APPLY=1
@@ -71,9 +71,8 @@ DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never cre
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
-# (GPU_D1: the SEC-carried gpu-d1 r9 (r8 re-pinned to main with 0041 and 0042), vendored as scripts/gpu-d1; set below)
-GPU_D1_SUMS_SHA=d95cb7d17ad7c88c0e247134b407f119f73607bdf590a71c73a5a757b42d1efd   # SEC-carried (DEV only; r9)
-GPU_D1_PIN=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0
+# (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
+GPU_D1_SUMS_SHA=6426a0c955fe39c4fa07a5a583b9f5dc28df245f71f61ddce0ebf3d8f54aaabc   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -121,8 +120,43 @@ if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
 HEAD_SHA=$(git rev-parse HEAD)
-git merge-base --is-ancestor "$GPU_D1_PIN" HEAD || die "HEAD $HEAD_SHA doesn't contain the pinned migrations commit ${GPU_D1_PIN:0:9}"
-echo "  deploying commit $HEAD_SHA (contains the migrations pin ${GPU_D1_PIN:0:9})"
+# (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD_SHA must be a commit on main, freshly fetched;
+# the migrations are then checked against SUMS.dev at this commit, with no separate pin to move)
+# (main is fetched from the canonical repository into a fresh, throwaway bare repository with no git config at all
+# (no system, global or GIT_CONFIG_* settings, so no url.insteadOf or remote can redirect it), and HEAD_SHA, saved
+# above and the commit the migrations get, must be an ancestor of it there: a commit not on main isn't even in it)
+# (every git call here runs under env -i with a fresh HOME: no GIT_* variable (config, template, SSL, object or
+# namespace settings), no ~/.gitconfig and no init template reaches it; the fetch is bounded by a timeout)
+on_main() {
+  local g rc; g=$(mktemp -d) || return 2
+  local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)
+  if "${cleangit[@]}" init -q --bare --template= "$g/r" \
+     && timeout 60 "${cleangit[@]}" -C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main; then
+    "${cleangit[@]}" -C "$g/r" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
+      && "${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main; rc=$?
+    [ "$rc" = 2 ] && rc=1   # (2 means "couldn't fetch" below; an ancestry error is just "not on main")
+  else
+    rc=2
+  fi
+  rm -rf "$g"; return $rc
+}
+# (the checkout must still be the approved commit, unchanged, when migrations run and when the Worker is built)
+still_approved() {
+  [ "$DRY" = 1 ] && return 0
+  [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ] \
+    || die "the checkout changed after the main check (HEAD isn't $HEAD_SHA, or it has edits): run again"
+}
+on_main; MAINRC=$?
+if [ "$MAINRC" = 0 ]; then
+  echo "  deploying commit $HEAD_SHA (on main)"
+elif [ "$DRY" = 1 ]; then
+  [ "$MAINRC" = 2 ] && echo "  note: couldn't fetch main from github.com/sagemathinc/sagebrush-gpu (a real run refuses)" \
+    || echo "  note: HEAD $HEAD_SHA isn't on main (a real run refuses it)"
+elif [ "$MAINRC" = 2 ]; then
+  die "fetching main from github.com/sagemathinc/sagebrush-gpu"
+else
+  die "HEAD $HEAD_SHA isn't a commit on main: deploy DEV only from main"
+fi
 # (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
 if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then
   [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)" || die "--prebuilt: no packages/ui/dist/web/index.html"
@@ -318,9 +352,10 @@ fi
 
 # ---------------------------------------------------------------- 3. migrations (gpu-d1 r9, SEC-carried)
 step "3. migrations with gpu-d1 r9 (verified copy; list, then apply)"
+still_approved
 if [ "$DRY" = 1 ]; then
   echo "  would check $GPU_D1/SHA256SUMS is $GPU_D1_SUMS_SHA, copy the folder, sha256sum -c, install cf from its lockfile,"
-  echo "  then run gpu-d1-dev.sh in list mode and with APPLY=1 (DB_ID, CF_DIR, GPU_D1_REPO=this checkout's git dir)"
+  echo "  then run gpu-d1-dev.sh in list mode and with APPLY=1 (DB_ID, CF_DIR, GPU_D1_REPO=this checkout's git dir, GPU_D1_SHA=$HEAD_SHA)"
 else
   [ "$(sha256sum < "$GPU_D1/SHA256SUMS" | cut -c1-64)" = "$GPU_D1_SUMS_SHA" ] || die "gpu-d1 r9 SHA256SUMS isn't the carried one"
   cp -a "$GPU_D1" "$TMP/gpu-d1" && chmod -R u+w "$TMP/gpu-d1" || die "copy gpu-d1"
@@ -330,8 +365,8 @@ else
   mkdir -p "$LOGS"
   GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
   export GPU_D1_REPO="$GITDIR" GPU_D1_LOG_DIR="$LOGS"
-  DB_ID="$DB_ID" CF_DIR="$TMP/cf" bash "$TMP/gpu-d1/gpu-d1-dev.sh" </dev/null || die "migrations list (read-only) refused; see $LOGS"
-  DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1 bash "$TMP/gpu-d1/gpu-d1-dev.sh" </dev/null || die "migrations apply refused; see $LOGS"
+  GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" bash "$TMP/gpu-d1/gpu-d1-dev.sh" </dev/null || die "migrations list (read-only) refused; see $LOGS"
+  GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1 bash "$TMP/gpu-d1/gpu-d1-dev.sh" </dev/null || die "migrations apply refused; see $LOGS"
 fi
 
 # ---------------------------------------------------------------- 4. UI assets
@@ -349,6 +384,7 @@ fi
 
 # ---------------------------------------------------------------- 5. config and deploy
 step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"
+still_approved
 gen_config() {
   if [ "$CI" = 1 ]; then
     WORKOS_CLIENT_ID=$DEV_WORKOS_CLIENT_ID   # (public: it's in every sign-in link; checked in the preflight)
@@ -625,7 +661,7 @@ if [ "$DRY" = 1 ]; then
   [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_SMOKE=$R2_SMOKE, R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
   echo "  would check: the app page (200 HTML), the API (/v1/me answers 401 JSON), D1 (d1_migrations has every pinned file),"
   echo "  WorkOS sign-in (/v1/auth/start redirects to WorkOS with this origin's callback); R2: SKIP (control has no R2 binding yet)"
-  echo; echo "DRY RUN: nothing was done."
+  echo; echo "DRY RUN: nothing was deployed (only main was fetched, into a throwaway temp repository)."
   exit 0
 fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
