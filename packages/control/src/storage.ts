@@ -9,9 +9,11 @@
 //   incarnation, purpose, access key id and expiry, never a secret (P3). With no per-credential
 //   revocation, that record is what bounds a leak's window.
 // - A final save's credential (a machine saving before its stop, design r1 C) lives at most until the
-//   stop's final-save deadline (commands.ts's finalSaveDeadline: the stop request's time plus the reserve,
-//   at most an hour), fixed when the stop was asked, so asking again never stretches it (SEC's R1). A stop
-//   that skips the save never moves a machine to saving, and is refused here besides (R2).
+//   stop's hard ceiling (the stop request's time plus an hour), fixed when the stop was asked, so asking again
+//   never stretches it (SEC's R1, and its (a) on the final-save ruling: the deadline job ends a save at its
+//   effective deadline, which a moving save extends up to that ceiling). Under a first-save hold (save_holds),
+//   until the hold's end. A stop that skips the save never moves a machine to saving, and is refused here
+//   besides (R2).
 
 import {
   STORAGE_CREDENTIAL_TTL_MS,
@@ -31,7 +33,6 @@ import {
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
-import { finalSaveDeadline } from "./commands.ts";
 
 /** One credential: scoped to `prefix`, for exactly `actions`, living `ttlMs`. */
 export interface MintRequest {
@@ -114,15 +115,19 @@ export const STORAGE_HANDLERS: Handlers = {
     let deadlineMs = Number.MAX_SAFE_INTEGER;
     if (purpose === "final") {
       const s = (
-        await deps.db.all<{ at_ms: number; skip_save: number; final_save_reserve_minutes: number; save_estimate_seconds: number }>(
-          `SELECT s.at_ms, s.skip_save, p.final_save_reserve_minutes, m.save_estimate_seconds
-           FROM machine_stops s JOIN machines m ON m.id = s.machine_id JOIN projects p ON p.id = m.project_id
+        await deps.db.all<{ at_ms: number; skip_save: number; held_until: number | null }>(
+          `SELECT s.at_ms, s.skip_save, h.until_ms AS held_until
+           FROM machine_stops s LEFT JOIN save_holds h ON h.machine_id = s.machine_id AND h.incarnation = s.incarnation
            WHERE s.machine_id = ? AND s.incarnation = ?`,
           [c.mch, incarnation],
         )
       )[0];
       if (!s || s.skip_save !== 0) throw refused("this stop skips the final save");
-      deadlineMs = finalSaveDeadline(s.at_ms, s.final_save_reserve_minutes, s.save_estimate_seconds);
+      // (SEC's (a) on the final-save ruling: the stop's hard ceiling, from the stop row only, never the agent's
+      // report: a moving save may run to it, and the deadline job ends the machine at its effective deadline. Under
+      // a first-save hold, the hold's end (at most a day: save_holds); never once the machine has ended, as only a
+      // machine still saving gets a final credential at all)
+      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;
       ttlMs = Math.min(STORAGE_FINAL_TTL_MAX_MS, deadlineMs - now);
       // (a credential lives at least a second: less than that left is the window's end)
       if (ttlMs < 1000) throw refused("the final save's window has passed");
@@ -138,8 +143,9 @@ export const STORAGE_HANDLERS: Handlers = {
     // slack is never answered (nor recorded): the window is the deadline, however slow the minter)
     if (expiresMs > deadlineMs + FINAL_MINT_SLACK_MS) throw refused("the final save's window has passed");
     // (and never one past the deadline by its own expiry, nor one with under a second left by the time it's
-    // answered (a final save's window has ended; its minter bounds it by the deadline however late it ran))
-    const credExpiresMs = Math.min(expiresMs, cred.expiresMs ?? expiresMs);
+    // answered (a final save's window has ended; its minter bounds it by the deadline however late it ran). One
+    // with no signed expiry of its own is answered, and recorded, as ending at the deadline at the latest)
+    const credExpiresMs = Math.min(expiresMs, cred.expiresMs ?? expiresMs, deadlineMs);
     if ((cred.expiresMs ?? 0) > deadlineMs || credExpiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     // (recorded before it's answered, and only while the machine is still as read, its project and member
     // too, so the prefix answered is still its own: a stop marked meanwhile writes nothing and answers invalidState)
@@ -150,7 +156,7 @@ export const STORAGE_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state = ? AND m.project_id = ? AND m.member_id = ?)
            AND NOT EXISTS (${LIVE_MINT})`,
-        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
+        c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, cred.expiresMs === undefined ? Math.min(expiresMs, deadlineMs) : expiresMs, c.mch, incarnation, m.state, m.project_id, m.member_id, c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
     if (recorded[0]?.changes !== 1) {
@@ -163,6 +169,8 @@ export const STORAGE_HANDLERS: Handlers = {
       if (still.length === 1 && (await tooSoon(deps.db, c.mch, incarnation, purpose, mintedMs))) throw TOO_SOON();
       throw refused(`not in a state for ${purpose}`);
     }
+    // (recorded so late that it has under a second left now (a slow write): never answered, as before the record)
+    if (credExpiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     // (exactly the credential's three fields: nothing else a minter returns reaches the agent)
     const out: AgentStorageCredentialsResponse = {
       accessKeyId: cred.accessKeyId,

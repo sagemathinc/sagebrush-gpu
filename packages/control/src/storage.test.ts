@@ -88,11 +88,11 @@ test("restore and save: the machine's own prefix, the purpose's actions, 15 minu
   );
   for (const k of ["accessKeyId", "secretAccessKey", "sessionToken"]) assert.equal(typeof r.json[k], "string", k);
   const s = await ask(m.token, { incarnation: 1, purpose: "save" });
-  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put", "delete"], prefix]);
+  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put"], prefix]);
   // (what the mint was asked for: the member's prefix, exactly the purpose's actions, 15 minutes)
   assert.deepEqual(asked, [
     { prefix, actions: ["get", "head", "list"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
-    { prefix, actions: ["get", "head", "list", "put", "delete"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+    { prefix, actions: ["get", "head", "list", "put"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
   ]);
   const rows = await mints();
   assert.deepEqual(rows, [
@@ -316,51 +316,51 @@ async function savingAfterStop(atMs = T0, skipSave = 0, estimate = 0) {
   return m;
 }
 
-test("final: minted only while saving after a stop, living until the stop's deadline (its time plus the 10-minute reserve) and never past it", async () => {
+test("final: minted only while saving after a stop, living until the stop's hard ceiling (its time plus an hour, SEC's (a): a moving save may run to it) and never past it", async () => {
   const m = await savingAfterStop();
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put", "delete"], new Date(T0 + 600_000).toISOString()]);
-  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put", "delete"], ttlMs: 600_000, notAfterMs: T0 + 600_000 });
+  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put"], new Date(T0 + 3_600_000).toISOString()]);
+  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put"], ttlMs: 3_600_000, notAfterMs: T0 + 3_600_000 });
   // (asked again within the renewal window: the same deadline, never stretched)
-  w.clock.t = T0 + 9 * 60_000;
+  w.clock.t = T0 + 59 * 60_000;
   const again = await ask(m.token, { incarnation: 1, purpose: "final" });
-  assert.deepEqual([again.status, again.json.expiresAt], [200, new Date(T0 + 600_000).toISOString()]);
+  assert.deepEqual([again.status, again.json.expiresAt], [200, new Date(T0 + 3_600_000).toISOString()]);
   assert.equal(asked.at(-1)!.ttlMs, 60_000);
-  // (at or past the deadline: refused, nothing minted)
-  w.clock.t = T0 + 600_000;
+  // (at or past the ceiling: refused, nothing minted; the agent's token, an hour old, may refuse it first)
+  w.clock.t = T0 + 3_600_000;
   const late = await ask(m.token, { incarnation: 1, purpose: "final" });
-  assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
+  assert.ok([401, 409].includes(late.status), JSON.stringify(late.json));
   assert.equal(minted, 2);
-  assert.deepEqual((await mints()).map((x) => [x.purpose, x.expires_ms]), [["final", T0 + 600_000], ["final", T0 + 600_000]]);
+  assert.deepEqual((await mints()).map((x) => [x.purpose, x.expires_ms]), [["final", T0 + 3_600_000], ["final", T0 + 3_600_000]]);
 });
 
-test("final: a mint answering past the deadline by more than the slack is refused and never recorded; within it, answered as it is", async () => {
+test("final: a mint answering past the deadline by more than the slack is refused and never recorded; within it, answered and recorded as ending at the deadline (no signed expiry: Codex 7 on #222)", async () => {
   let delay = FINAL_MINT_SLACK_MS;
   await setup(storage({ during: async () => {
     w.clock.t += delay;
   } }));
   const m = await savingAfterStop();
-  w.clock.t = T0 + 9 * 60_000;
+  w.clock.t = T0 + 59 * 60_000;
   const ok = await ask(m.token, { incarnation: 1, purpose: "final" });
-  assert.deepEqual([ok.status, ok.json.expiresAt], [200, new Date(T0 + 600_000 + FINAL_MINT_SLACK_MS).toISOString()], JSON.stringify(ok.json));
+  assert.deepEqual([ok.status, ok.json.expiresAt], [200, new Date(T0 + 3_600_000).toISOString()], JSON.stringify(ok.json));
   const other = await savingAfterStop();
   delay = FINAL_MINT_SLACK_MS + 1;
-  w.clock.t = T0 + 9 * 60_000;
+  w.clock.t = T0 + 59 * 60_000;
   const late = await ask(other.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([late.status, late.json.error?.code], [409, "invalidState"]);
-  assert.deepEqual((await mints()).map((x) => [x.machine_id, x.expires_ms]), [[m.id, T0 + 600_000 + FINAL_MINT_SLACK_MS]]);
+  assert.deepEqual((await mints()).map((x) => [x.machine_id, x.expires_ms]), [[m.id, T0 + 3_600_000]]);
 });
 
-test("final: the machine's save estimate when longer than the reserve, at most an hour; a stop that skips the save is refused", async () => {
-  const long = await savingAfterStop(T0, 0, 1200);
-  assert.equal((await ask(long.token, { incarnation: 1, purpose: "final" })).json.expiresAt, new Date(T0 + 1_200_000).toISOString());
-  const capped = await savingAfterStop(T0, 0, 86_400);
-  assert.equal((await ask(capped.token, { incarnation: 1, purpose: "final" })).json.expiresAt, new Date(T0 + 3_600_000).toISOString());
+test("final: the stop's hour, whatever the reserve or the agent's estimate (from the stop row only, SEC's (a)); a stop that skips the save is refused", async () => {
+  for (const est of [0, 1200, 86_400]) {
+    const m = await savingAfterStop(T0, 0, est);
+    assert.equal((await ask(m.token, { incarnation: 1, purpose: "final" })).json.expiresAt, new Date(T0 + 3_600_000).toISOString(), String(est));
+  }
   const skipped = await savingAfterStop(T0, 1);
   const r = await ask(skipped.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
-  assert.equal(minted, 2);
+  assert.equal(minted, 3);
 });
 
 test("final: once the saving is cut short (a manager's skip, or the end of saving), no final credential is minted", async () => {
@@ -387,11 +387,11 @@ test("the answer's expiresAt is the earlier of the record's window and the crede
 
 test("final: under a second left of the window is refused (invalidState), never an internal error", async () => {
   const m = await savingAfterStop();
-  w.clock.t = T0 + 600_000 - 999;
+  w.clock.t = T0 + 3_600_000 - 999;
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"]);
   assert.equal(minted, 0);
-  w.clock.t = T0 + 600_000 - 1000;
+  w.clock.t = T0 + 3_600_000 - 1000;
   assert.equal((await ask(m.token, { incarnation: 1, purpose: "final" })).status, 200, "a second left is enough");
 });
 
@@ -412,7 +412,7 @@ test("final, R2's minter: a second left of the window late in a second signs a c
   await setup(r2Slow({ delayMs: 0 }));
   // (the deadline 999 ms into a second: a second before it, the last whole second within the window is 1 ms away)
   const m = await savingAfterStop(T0 - 1);
-  w.clock.t = T0 + 600_000 - 1 - 1000;
+  w.clock.t = T0 + 3_600_000 - 1 - 1000;
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
   assert.equal(minted, 1);
@@ -424,18 +424,27 @@ test("final, R2's minter: a slow read before the mint never stretches the signed
   await setup(r2Slow(delay));
   // (asked with a second left, minted at the deadline: refused, nothing recorded)
   const m = await savingAfterStop();
-  w.clock.t = T0 + 600_000 - 1000;
+  w.clock.t = T0 + 3_600_000 - 1000;
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
   assert.deepEqual(await mints(), []);
   // (asked with five seconds left, minted 1.5 s later: answered, the signed expiry exactly the deadline)
   delay.delayMs = 1500;
   const other = await savingAfterStop();
-  w.clock.t = T0 + 600_000 - 5000;
+  w.clock.t = T0 + 3_600_000 - 5000;
   const ok = await ask(other.token, { incarnation: 1, purpose: "final" });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
-  assert.equal(signedExp(ok.json.sessionToken as string) * 1000, T0 + 600_000, "signed to the deadline, not past it");
-  assert.equal(ok.json.expiresAt, new Date(T0 + 600_000).toISOString());
+  assert.equal(signedExp(ok.json.sessionToken as string) * 1000, T0 + 3_600_000, "signed to the deadline, not past it");
+  assert.equal(ok.json.expiresAt, new Date(T0 + 3_600_000).toISOString());
+});
+
+test("forget (the only purpose that deletes) is never minted, in any state: refused with nothing minted or recorded (the G3b ruling)", async () => {
+  for (const state of ["running", "saving"]) {
+    const m = await machine(state);
+    const r = await ask(m.token, { incarnation: 1, purpose: "forget" });
+    assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], state);
+  }
+  assert.deepEqual([minted, await mints()], [0, []]);
 });
 
 test("restore and save, R2's minter: never bounded by a deadline (no notAfterMs asked)", async () => {
@@ -454,9 +463,62 @@ test("final: a minter that ignores the deadline and reports a signed expiry past
     return { ...(await m0.mint(r)), expiresMs: w.clock.t + r.ttlMs + 1000 };
   } });
   const m = await savingAfterStop();
-  w.clock.t = T0 + 9 * 60_000;
+  w.clock.t = T0 + 59 * 60_000;
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], JSON.stringify(r.json));
   assert.equal(minted, 1);
   assert.deepEqual(await mints(), []);
+});
+
+test("final, under a first-save hold: past the stop's hour, credentials until the hold's end, at most an hour each; none once it has ended", async () => {
+  // (the agent's token is fresh at the time asked; the stop was two hours before, its hold since its 10-minute deadline)
+  w.clock.t = T0 + 2 * 3_600_000;
+  const m = await savingAfterStop(T0);
+  const until = T0 + 600_000 + 86_400_000;
+  await w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, m.id, T0 + 600_000, until)]);
+  const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.expiresAt, new Date(w.clock.t + 3_600_000).toISOString(), "an hour at most, within the hold");
+  assert.equal(asked.at(-1)!.notAfterMs, until);
+  // (without the hold, past the stop's hour: refused)
+  const plain = await savingAfterStop(T0);
+  const p = await ask(plain.token, { incarnation: 1, purpose: "final" });
+  assert.deepEqual([p.status, p.json.error?.code], [409, "invalidState"]);
+  // (the hold's machine ended: none)
+  await w.db.batch(endSavingStmts(m.id, 1, w.clock.t));
+  assert.notEqual((await ask(m.token, { incarnation: 1, purpose: "final" })).status, 200);
+});
+
+test("final: a record written so slowly that the ceiling has passed (stop or hold, 2 s left, a 3 s write) is never answered (Codex 6 on #222 at 653ad5b)", async () => {
+  const real = w.deps.db;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (ss.some((x) => x.sql.includes("INSERT INTO storage_mints"))) w.clock.t += 3000;
+    return real.batch(ss);
+  } };
+  try {
+    // (each machine stopped, and its token issued, at `at`)
+    const at = async (stopMs: number) => {
+      w.clock.t = stopMs;
+      return savingAfterStop(stopMs);
+    };
+    const m = await at(T0);
+    w.clock.t = T0 + 3_600_000 - 2000;
+    const r = await ask(m.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], "the stop's hour");
+    const S = T0 + 4_000_000;
+    const held = await at(S);
+    const until = S + 3_000_000;
+    await real.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, held.id, S + 600_000, until)]);
+    w.clock.t = until - 2000;
+    const h = await ask(held.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([h.status, h.json.error?.code], [409, "invalidState"], "the hold's end");
+    // (the same write with time to spare: answered)
+    const S2 = T0 + 8_000_000;
+    const ok = await at(S2);
+    w.clock.t = S2 + 3_600_000 - 5000;
+    const o = await ask(ok.token, { incarnation: 1, purpose: "final" });
+    assert.deepEqual([o.status, o.json.expiresAt], [200, new Date(S2 + 3_600_000).toISOString()]);
+  } finally {
+    w.deps.db = real;
+  }
 });
