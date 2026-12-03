@@ -11,9 +11,12 @@
 //   purpose (S4, P4), scoped to that member's prefix, and never for another purpose: a final save's
 //   credentials aren't a periodic save's.
 // - A restore reads and lists, and can't write (P1). A save and a final save also write, and never delete (the
-//   G3b ruling, Dec 3: a pod, whose root is its user, can't destroy its own backups, ransomware included).
-//   Forget (delete) is its own purpose, which control refuses to mint until there's a prune design;
-//   storage grows until then. A bucket lock rule keeps every object for 7 days besides.
+//   G3b ruling, Dec 3). Forget (delete) is its own purpose, which control refuses to mint until there's a prune
+//   design; storage grows until then. The bound on what a hostile pod (whose root is its user) can destroy is
+//   the bucket lock, not the missing delete: a put overwrites (R2 keeps no versions), and the lock stops deletes
+//   and overwrites only for its retention (7 days). Past it, a save credential can overwrite the repo's keys/,
+//   config or old packs, which would leave its older snapshots unreadable. So only backups younger than the lock
+//   are safe from the pod itself.
 // - Scoped to the backup engine's (rustic's) layout under the machine's prefix: data/ (packs), index/,
 //   snapshots/, keys/ and the config object, nothing else (storageLayout); rustic takes no locks.
 // - Credentials live 15 minutes and are refreshed before each PUT; a final save's live as long as the
