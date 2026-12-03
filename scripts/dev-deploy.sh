@@ -109,11 +109,14 @@ if [ "$DRY" = 0 ]; then
   TMP=$(mktemp -d) || die "mktemp"
   chmod 700 "$TMP"
 fi
-wrangler() { (cd "$CONTROL" && npx --yes "wrangler@$WRANGLER_VERSION" "$@"); }
+# wrangler holds the token, so it's pinned with its whole tree (scripts/wrangler: package.json and package-lock.json),
+# installed with npm ci --ignore-scripts (no install code runs) in step 0, and run from there: never npx
+WRANGLER_BIN=""
+wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }
 
 # ---------------------------------------------------------------- 0. preflight
 step "0. preflight"
-for t in git node npx pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
+for t in git node npm pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
 if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
@@ -129,6 +132,16 @@ if [ "$CI" = 1 ]; then
 else
   for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
   echo "  secret files present: $SECRETS/workos, $SECRETS/runpod (values not read yet)"
+fi
+
+if [ "$DRY" = 1 ]; then
+  echo "  would install wrangler $WRANGLER_VERSION from scripts/wrangler's lockfile (npm ci --ignore-scripts, in a temp directory)"
+else
+  mkdir -p "$TMP/wrangler" && cp "$ROOT/scripts/wrangler/package.json" "$ROOT/scripts/wrangler/package-lock.json" "$TMP/wrangler/" \
+    && (cd "$TMP/wrangler" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npm ci --ignore-scripts --silent) || die "installing the pinned wrangler"
+  WRANGLER_BIN="$TMP/wrangler/node_modules/.bin/wrangler"
+  [ "$("$WRANGLER_BIN" --version 2>/dev/null | tail -n 1)" = "$WRANGLER_VERSION" ] || die "the pinned wrangler isn't $WRANGLER_VERSION"
+  echo "  wrangler $WRANGLER_VERSION installed from the lockfile (no install scripts)"
 fi
 
 # ---------------------------------------------------------------- 1. Cloudflare session, account, deploy token
@@ -613,7 +626,7 @@ if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
   # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
   # id: WRANGLER_CONFIG points its D1 and R2 calls at the generated config; set here, so an inherited value never counts)
-  R2_BUCKET="$R2_BUCKET" R2_SMOKE="$R2_SMOKE" WORKOS_CLIENT_ID="$WORKOS_CLIENT_ID" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
+  R2_BUCKET="$R2_BUCKET" R2_SMOKE="$R2_SMOKE" WORKOS_CLIENT_ID="$WORKOS_CLIENT_ID" D1_NAME="$DBNAME" WRANGLER="$WRANGLER_BIN" WRANGLER_CONFIG="$(basename "$GEN")" \
     "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0

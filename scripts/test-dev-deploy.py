@@ -13,7 +13,10 @@
    - the UI build's MACHINE_DOMAIN is dev-deploy.sh's.
    Each rule's mutant (the secret at job level, a pull_request trigger, an input in a run: line, ...) is applied to
    the file's text here and must be refused.
-2. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
+2. wrangler, which holds the token, is never run through npx (npx would install it, and run its dependencies' install
+   scripts, at deploy time): dev-deploy.sh installs scripts/wrangler's lockfile with npm ci --ignore-scripts and runs
+   that binary; the lockfile pins exactly WRANGLER_VERSION. Each rule's mutant is applied here and must be refused.
+3. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
    and that a saved token (R2 Read only) gets the read-only R2 smoke (R2_SMOKE=read) while other tokens get the
    write round trip (#229).
 """
@@ -161,6 +164,44 @@ def mutants(text):
     return m
 
 
+def wrangler_problems(src, pkg, lock):
+    import json
+    p = []
+    code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    if re.search(r"\bnpx\b", code):
+        p.append("dev-deploy.sh runs something through npx")
+    m = re.search(r"^WRANGLER_VERSION=(\S+)", src, re.M)
+    v = m.group(1) if m else None
+    if json.loads(pkg).get("dependencies") != {"wrangler": v}:
+        p.append(f"scripts/wrangler/package.json must depend on exactly wrangler {v}")
+    pk = json.loads(lock).get("packages", {})
+    if pk.get("node_modules/wrangler", {}).get("version") != v or pk.get("", {}).get("dependencies") != {"wrangler": v}:
+        p.append(f"scripts/wrangler/package-lock.json must lock wrangler {v}")
+    if not all(e.get("integrity") for k, e in pk.items() if k and not e.get("link")):
+        p.append("every locked package needs an integrity hash")
+    if 'npm ci --ignore-scripts --silent) || die "installing the pinned wrangler"' not in code or 'WRANGLER_BIN="$TMP/wrangler/node_modules/.bin/wrangler"' not in code:
+        p.append("dev-deploy.sh must install the lockfile with npm ci --ignore-scripts and run that wrangler")
+    if 'wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }' not in code or 'WRANGLER="$WRANGLER_BIN"' not in code:
+        p.append("every wrangler call (and the smoke's) must use the pinned binary")
+    return p
+
+
+def wrangler_mutants(src, pkg, lock):
+    m = []
+    def sub(name, which, old, new):
+        t = {"src": src, "pkg": pkg, "lock": lock}
+        assert t[which].count(old) >= 1, f"mutant anchor for {name!r} missing"
+        t[which] = t[which].replace(old, new, 1)
+        m.append((name, t["src"], t["pkg"], t["lock"]))
+    sub("wrangler through npx again", "src", '"$WRANGLER_BIN" "$@"', 'npx --yes "wrangler@$WRANGLER_VERSION" "$@"')
+    sub("the smoke's wrangler through npx", "src", 'WRANGLER="$WRANGLER_BIN"', 'WRANGLER="npx --yes wrangler@$WRANGLER_VERSION"')
+    sub("install scripts on", "src", "npm ci --ignore-scripts --silent) || die \"installing the pinned wrangler\"", "npm ci --silent) || die \"installing the pinned wrangler\"")
+    sub("a version range", "pkg", '"wrangler": "4.170.0"', '"wrangler": "^4.170.0"')
+    sub("another version in the script", "src", "WRANGLER_VERSION=4.170.0", "WRANGLER_VERSION=4.171.0")
+    sub("an integrity hash dropped", "lock", '"integrity": ', '"integrity_": ')
+    return m
+
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -178,6 +219,16 @@ def main():
     for name, mutated in mutants(text):
         if not problems(mutated):
             fails.append(f"workflow mutant not refused: {name}")
+    src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
+    pkg = open(os.path.join(ROOT, "scripts", "wrangler", "package.json")).read()
+    lock = open(os.path.join(ROOT, "scripts", "wrangler", "package-lock.json")).read()
+    got = wrangler_problems(src, pkg, lock)
+    if got:
+        fails.append(f"wrangler pin: {got}")
+    wm = wrangler_mutants(src, pkg, lock)
+    for name, s2, p2, l2 in wm:
+        if not wrangler_problems(s2, p2, l2):
+            fails.append(f"wrangler mutant not refused: {name}")
     with tempfile.TemporaryDirectory() as t:
         fake = "fakeTOKENvalue_9f3c"
         secrets = os.path.join(t, "secrets"); os.mkdir(secrets)
@@ -210,13 +261,12 @@ def main():
                 fails.append(f"dry run {name}: the token's value was printed")
             if "--prebuilt" in args and "pnpm install" in out:
                 fails.append(f"dry run {name}: --prebuilt still installs")
-    src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     # (the env token leaves the environment before any child runs: right after the arguments are read)
     if src.find(f"unset {SECRET}") < 0 or src.find(f"unset {SECRET}") > src.find("ROOT=$(git"):
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(rows)} dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(rows)} dry-run rows)")
     sys.exit(1 if fails else 0)
 
 
