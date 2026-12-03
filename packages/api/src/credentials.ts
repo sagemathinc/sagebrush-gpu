@@ -214,6 +214,11 @@ export const CREDENTIAL_REFUSALS = Object.freeze({
     code: "badRequest",
     message: "This change didn't name the key as it was listed. Reload the page and try again. Nothing was saved.",
   },
+  /** A replacement while machines started on this key are still running: their calls keep the key they were made with (0042). */
+  machinesRunning: {
+    code: "conflict",
+    message: "Machines started with this key are still running. Stop them first, then replace the key. Nothing was saved.",
+  },
 } as const satisfies Record<string, { code: ErrorCode; message: string }>);
 export type CredentialRefusal = keyof typeof CREDENTIAL_REFUSALS;
 

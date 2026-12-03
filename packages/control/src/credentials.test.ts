@@ -483,16 +483,16 @@ test("resolver: the stored status fails closed (a status this code doesn't know 
   for (const status of ["none", "OK", "", null, 1, "paused"]) assert.deepEqual(await credentialForOrg(odd(status), orgId, "runpod"), { use: "none", reason: "credential-paused" }, String(status));
 });
 
-async function launchIn(db: Db, orgId: string, account: "platform" | "org") {
+async function launchIn(db: Db, orgId: string, account: "platform" | "org", key: { id: string; version: number } | null = null) {
   const [p, a, m] = [newId("project"), newId("allocation"), newId("machine")];
   await db.batch([
     project(p, orgId),
     stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', 'mbr_x', 0, ?)`, a, p, T0),
     stmt(`INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms) VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, 'mbr_x', 'runpod', 'L4', 1, 'X', 'starting', 1, ?)`, m, p, a, T0),
     stmt(
-      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
-       VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, 'creating', ?, ?)`,
-      m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? orgId : null, T0, T0,
+      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, credential_id, credential_version, outcome, next_ms, created_ms)
+       VALUES (?, 1, 'container', 'runpod', ?, ?, ?, ?, ?, ?, 'creating', ?, ?)`,
+      m, "a".repeat(64), account === "org" ? "org" : "ours", account, account === "org" ? orgId : null, key?.id ?? null, key?.version ?? null, T0, T0,
     ),
   ]);
   return { projectId: p, machineId: m };
@@ -501,15 +501,16 @@ async function launchIn(db: Db, orgId: string, account: "platform" | "org") {
 test("resolver: a launch uses the account it pinned at its intent, never its machine's current owner", async () => {
   const s = secrets();
   const { db, orgId, userId } = await setup();
-  const mine = await launchIn(db, orgId, "org");
-  const ours = await launchIn(db, orgId, "platform");
-  assert.deepEqual(await credentialForLaunch(db, mine.machineId, 1), { use: "none", reason: "no-credential" });
-  assert.deepEqual(await credentialForLaunch(db, ours.machineId, 1), { use: "ours", provider: "runpod" });
-  // the pinned org's key for another provider isn't this launch's
-  await insert(db, "provider_credentials", await row(s, orgId, userId, { provider: "shadeform" }));
-  assert.deepEqual(await credentialForLaunch(db, mine.machineId, 1), { use: "none", reason: "no-credential" });
+  // (an organization's launch names its checked key for the provider (0042): none without one, nor with another provider's)
+  await assert.rejects(launchIn(db, orgId, "org"), /names that key/);
+  const shadeform = await row(s, orgId, userId, { provider: "shadeform" });
+  await insert(db, "provider_credentials", shadeform);
+  await assert.rejects(launchIn(db, orgId, "org", { id: shadeform.id, version: 1 }), /checked key/);
   const r = await row(s, orgId, userId);
   await insert(db, "provider_credentials", r);
+  const mine = await launchIn(db, orgId, "org", { id: r.id, version: 1 });
+  const ours = await launchIn(db, orgId, "platform");
+  assert.deepEqual(await credentialForLaunch(db, ours.machineId, 1), { use: "ours", provider: "runpod" });
   assert.deepEqual(await credentialForLaunch(db, mine.machineId, 1), { use: "org", provider: "runpod", orgId, credentialId: r.id, version: 1 });
   // a platform launch of a byok org stays ours, whatever the org now holds
   assert.deepEqual(await credentialForLaunch(db, ours.machineId, 1), { use: "ours", provider: "runpod" });
@@ -546,7 +547,10 @@ test("resolver: a launch's stored account or provider it doesn't know fails clos
 test("providerFor: ours for a platform launch; the org's own key, opened per call, for an org launch; never ours instead", async () => {
   const s = secrets();
   const { db, orgId, userId } = await setup();
-  const mine = await launchIn(db, orgId, "org");
+  // (an organization's launch names its key (0042): the key is on file first)
+  const r = await row(s, orgId, userId);
+  await insert(db, "provider_credentials", r);
+  const mine = await launchIn(db, orgId, "org", { id: r.id, version: 1 });
   const plat = await launchIn(db, orgId, "platform");
   const OURS = { name: "ours" } as unknown as ContainerProvider;
   const ORG = { name: "org" } as unknown as ContainerProvider;
@@ -557,10 +561,6 @@ test("providerFor: ours for a platform launch; the org's own key, opened per cal
     orgProvider: (k) => { keys.push(k); return ORG; }, credentialSecrets: s, ...o,
   });
   assert.equal(await providerFor(env(), plat.machineId, 1), OURS);
-  // no key on file: nothing, not ours
-  assert.equal(await providerFor(env(), mine.machineId, 1), null);
-  const r = await row(s, orgId, userId);
-  await insert(db, "provider_credentials", r);
   assert.equal(await providerFor(env(), mine.machineId, 1), ORG);
   assert.deepEqual(keys, [KEY], "the org's key, opened for this call");
   // a platform launch never opens an org key
@@ -606,17 +606,15 @@ test("providerFor: a launch row it doesn't know (another provider, an unknown ac
 test("resolveProvider: a removed key is gone; a key this deployment can't open now is unavailable, and observe retries it instead of refusing the pod (gpu1)", async () => {
   const s = secrets();
   const { db, orgId, userId } = await setup();
-  const mine = await launchIn(db, orgId, "org");
+  const r = await row(s, orgId, userId);
+  await insert(db, "provider_credentials", r);
+  const mine = await launchIn(db, orgId, "org", { id: r.id, version: 1 });
   const plat = await launchIn(db, orgId, "platform");
   const ORG = { name: "org" } as unknown as ContainerProvider;
   const env = (o: Partial<ContainerEnv> = {}): ContainerEnv => ({
     installation: "test", db, clock: () => T0, provider: null, expect: { image: "", launcher: [], bootEnv: "B" },
     randomBytes: (n) => new Uint8Array(n), elapsedMs: () => 0, orgProvider: () => ORG, credentialSecrets: s, ...o,
   });
-  // no key on file: gone (observe: gone)
-  assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { missing: "gone" });
-  assert.equal(await observeContainer(env(), mine.machineId, 1), "gone");
-  await insert(db, "provider_credentials", await row(s, orgId, userId));
   assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { provider: ORG });
   // the deployment can't open it now (no store, no org adapter, a store without its KEK): unavailable, retried
   for (const o of [{ credentialSecrets: undefined }, { orgProvider: undefined }, { credentialSecrets: { env: "test" } }]) {
@@ -626,6 +624,12 @@ test("resolveProvider: a removed key is gone; a key this deployment can't open n
   // a platform launch with no adapter of ours: gone, as before
   assert.deepEqual(await resolveProvider(env(), plat.machineId, 1), { missing: "gone" });
   assert.equal(await observeContainer(env(), plat.machineId, 1), "gone");
+  // the key removed (break-glass): gone (observe: gone); a new key set since (another id) isn't the launch's
+  await db.batch([stmt(`DELETE FROM provider_credentials WHERE id = ?`, r.id)]);
+  assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { missing: "gone" });
+  assert.equal(await observeContainer(env(), mine.machineId, 1), "gone");
+  await insert(db, "provider_credentials", await row(s, orgId, userId));
+  assert.deepEqual(await resolveProvider(env(), mine.machineId, 1), { missing: "gone" }, "another key on file is never this launch's");
 });
 
 test("enroll's container env carries the org adapter and the store's secrets under the app's origin (BYO)", async () => {
@@ -645,15 +649,16 @@ test("providerFor: each incarnation of a machine uses the account its own launch
   const s = secrets();
   const { db, orgId, userId } = await setup();
   const plat = await launchIn(db, orgId, "platform");
-  // (incarnation 2 of the same machine, on the organization's account)
+  const r = await row(s, orgId, userId);
+  await insert(db, "provider_credentials", r);
+  // (incarnation 2 of the same machine, on the organization's account, its key pinned)
   await db.batch([
     stmt(
-      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, outcome, next_ms, created_ms)
-       VALUES (?, 2, 'container', 'runpod', ?, 'org', 'org', ?, 'creating', ?, ?)`,
-      plat.machineId, "a".repeat(64), orgId, T0, T0,
+      `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id, credential_id, credential_version, outcome, next_ms, created_ms)
+       VALUES (?, 2, 'container', 'runpod', ?, 'org', 'org', ?, ?, 1, 'creating', ?, ?)`,
+      plat.machineId, "a".repeat(64), orgId, r.id, T0, T0,
     ),
   ]);
-  await insert(db, "provider_credentials", await row(s, orgId, userId));
   const OURS = { name: "ours" } as unknown as ContainerProvider;
   const ORG = { name: "org" } as unknown as ContainerProvider;
   const env: ContainerEnv = {

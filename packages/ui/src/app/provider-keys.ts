@@ -44,6 +44,7 @@ export const KEY_REFUSAL_WORDS: Readonly<Record<CredentialRefusal | "network" | 
   mfaRequired: "Changing provider keys needs two-step verification with an authenticator app. Set one up for your account, then try again.",
   mfaInvalid: "That code didn't work. Enter the current six-digit code from your authenticator app. Nothing was saved.",
   badExpected: "This change didn't match the key as listed. Reload the page and try again. Nothing was saved.",
+  machinesRunning: "Machines started with this key are still running. Stop them first, then replace the key. Nothing was saved.",
   network: "The server didn't answer. The list below shows what's set now; paste the key again to retry.",
   badResponse: "The server's answer wasn't one this page understands. Reload the page to see what's set.",
 });

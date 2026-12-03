@@ -32,7 +32,8 @@ let allocationId: string;
 let memberId: string;
 beforeEach(async () => {
   vm = new FakeVm();
-  w = await world({ vm });
+  // (a byok organization with a checked RunPod key: a launch on an organization's key names it, 0042)
+  w = await world({ vm, byok: true });
   memberId = await addMember(w, "m@example.com", "member", { allocation: 0 });
   allocationId = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [memberId]))[0]!.id;
 });
@@ -151,20 +152,29 @@ test("launches: the account kind has no default: an intent that omits it is refu
 
 test("launches: the account is pinned at the intent (the machine's organization then), and moves of the machine or its project don't change it", async () => {
   const other = newId("org");
-  await w.db.batch([stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Other', 'resold', 3000, ?, 0)`, other, T0)]);
-  const ORG = { credential_kind: "org", account_kind: "org", account_org_id: w.orgId };
+  const otherKey = newId("credential");
+  const setBy = (await w.db.all<{ set_by: string }>(`SELECT set_by FROM provider_credentials`))[0]!.set_by;
+  await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Other', 'byok', 0, ?, 0)`, other, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms)
+       VALUES (?, ?, 'runpod', 1, ?, ?, 'v1', ?, 'ok', ?, ?, ?)`,
+      otherKey, other, "A".repeat(24), "A".repeat(16), "0".repeat(16), T0, setBy, T0,
+    ),
+  ]);
+  const ORG = { credential_kind: "org", account_kind: "org", account_org_id: w.orgId, credential_id: w.credential!.id, credential_version: 1 };
   // the account's shape
   const c = await machine();
   await assert.rejects(container(c, { account_kind: "other" }), /CHECK/); // (a closed kind)
   await assert.rejects(container(c, { account_kind: null }), /NOT NULL/); // (always written, never inferred)
-  await assert.rejects(container(c, { ...ORG, account_org_id: null }), /CHECK/); // (an org account names its organization)
+  await assert.rejects(container(c, { ...ORG, account_org_id: null }), /CHECK|checked key/); // (an org account names its organization; 0042's key check may refuse it first)
   await assert.rejects(container(c, { account_org_id: w.orgId }), /CHECK/); // (ours names none)
-  await assert.rejects(container(c, { ...ORG, credential_kind: "ours" }), /CHECK/); // (a container's account follows its credential)
-  await assert.rejects(container(c, { credential_kind: "org" }), /CHECK/);
+  await assert.rejects(container(c, { ...ORG, credential_kind: "ours" }), /CHECK|names that key/); // (a container's account follows its credential)
+  await assert.rejects(container(c, { credential_kind: "org" }), /CHECK|names that key/);
   const v = await machine("shadeform");
   await assert.rejects(vmLaunch(v, { account_kind: "org", account_org_id: w.orgId }), /CHECK/); // (a VM is ours under today's contract)
   // the organization must be the machine's at the intent, exactly
-  await assert.rejects(container(c, { ...ORG, account_org_id: other }), /organization at the intent/);
+  await assert.rejects(container(c, { ...ORG, account_org_id: other }), /organization at the intent|checked key/);
   await container(c, ORG);
   // fixed: never changed, never cleared (the same values pass)
   for (const [why, set, ...p] of [
@@ -206,7 +216,7 @@ test("launches: the account is pinned at the intent (the machine's organization 
   assert.deepEqual(await pinned(d), ["org", w.orgId]); // (not the current owner, which is now the other organization)
   // a new intent after a move takes the owner at that time
   await assert.rejects(container(d, { ...ORG, incarnation: 2 }), /organization at the intent/);
-  await container(d, { ...ORG, incarnation: 2, account_org_id: other });
+  await container(d, { ...ORG, incarnation: 2, account_org_id: other, credential_id: otherKey });
   assert.deepEqual((await w.db.all<{ o: string }>(`SELECT account_org_id AS o FROM launches WHERE machine_id = ? AND incarnation = 2`, [d]))[0]!.o, other);
 });
 
@@ -301,7 +311,7 @@ test("launches: each mode carries its own columns, and never the other mode's", 
   }
   await assert.rejects(vmLaunch(v, { nonce_sha256: null }), /CHECK/);
   await assert.rejects(vmLaunch(v, { boot_script_sha256: null }), /CHECK/);
-  await container(m, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId });
+  await container(m, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId, credential_id: w.credential!.id, credential_version: 1 });
   await vmLaunch(v);
 });
 
@@ -359,7 +369,7 @@ test("launches: first running only moves earlier; a lifetime and a credential ki
     await assert.rejects(upd(m, `credential_kind = ?`, to), /credential kind is fixed|CHECK/, String(to));
   }
   const o = await machine();
-  await container(o, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId });
+  await container(o, { credential_kind: "org", account_kind: "org", account_org_id: w.orgId, credential_id: w.credential!.id, credential_version: 1 });
   await assert.rejects(upd(o, `credential_kind = 'ours'`), /credential kind is fixed/);
   // a VM row's credential kind stays NULL
   const v = await machine("shadeform");
@@ -543,4 +553,54 @@ test("the VM paths never touch a container launch: the VM watchdog, the heartbea
   await Promise.all(w.pending.splice(0));
   assert.deepEqual([res.status, await res.json()], [403, { error: { code: "forbidden", message: "refused" } }]); // (as an unknown token)
   assert.deepEqual([await w.db.all(`SELECT * FROM boot_tokens`), await rows(), vm.calls], [tokens, launchesBefore, []]);
+});
+
+test("0042: an organization's launch names its organization's checked key for its provider at that version; fixed once written", async () => {
+  const key = w.credential!;
+  const ORG = { credential_kind: "org", account_kind: "org", account_org_id: w.orgId };
+  const m = await machine();
+  // (both or neither, and only for an organization's launch; either trigger may refuse first)
+  await assert.rejects(container(m, ORG), /names that key/);
+  await assert.rejects(container(m, { ...ORG, credential_id: key.id }), /names that key|checked key/);
+  await assert.rejects(container(m, { ...ORG, credential_version: 1 }), /names that key|checked key/);
+  await assert.rejects(container(m, { credential_id: key.id, credential_version: 1 }), /names that key|checked key/);
+  // (the id's form)
+  await assert.rejects(container(m, { ...ORG, credential_id: "crd_x", credential_version: 1 }), /CHECK|checked key/);
+  await assert.rejects(container(m, { ...ORG, credential_id: `${key.id}${String.fromCharCode(0)}`, credential_version: 1 }), /CHECK|checked key/);
+  // (that version, checked 'ok'; another version or status is refused)
+  await assert.rejects(container(m, { ...ORG, credential_id: key.id, credential_version: 2 }), /checked key/);
+  for (const status of ["unchecked", "rejected", "revoked", "error"]) {
+    await w.db.batch([stmt(`UPDATE provider_credentials SET status = ?, last_checked_ms = ? WHERE id = ?`, status, status === "unchecked" ? null : T0, key.id)]);
+    await assert.rejects(container(m, { ...ORG, credential_id: key.id, credential_version: 1 }), /checked key/, status);
+  }
+  await w.db.batch([stmt(`UPDATE provider_credentials SET status = 'ok', last_checked_ms = ? WHERE id = ?`, T0, key.id)]);
+  // (another organization's key, though checked: refused)
+  const other = newId("org");
+  const otherKey = newId("credential");
+  const setBy = (await w.db.all<{ set_by: string }>(`SELECT set_by FROM provider_credentials`))[0]!.set_by;
+  await w.db.batch([
+    stmt(`INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES (?, 'Other', 'byok', 0, ?, 0)`, other, T0),
+    stmt(
+      `INSERT INTO provider_credentials (id, org_id, provider, version, sealed, nonce, kek_version, fingerprint, status, last_checked_ms, set_by, set_ms)
+       VALUES (?, ?, 'runpod', 1, ?, ?, 'v1', ?, 'ok', ?, ?, ?)`,
+      otherKey, other, "A".repeat(24), "A".repeat(16), "0".repeat(16), T0, setBy, T0,
+    ),
+  ]);
+  await assert.rejects(container(m, { ...ORG, credential_id: otherKey, credential_version: 1 }), /checked key/);
+  // (its own, at its version: taken; then fixed, though the key changes later)
+  await container(m, { ...ORG, credential_id: key.id, credential_version: 1 });
+  for (const [why, set, ...p] of [
+    ["another id", `credential_id = ?`, otherKey],
+    ["another version", `credential_version = 2`],
+    ["cleared", `credential_id = NULL, credential_version = NULL`],
+  ] as Array<[string, string, ...SqlValue[]]>) {
+    await assert.rejects(upd(m, set, ...p), /key is fixed/, why);
+  }
+  await upd(m, `credential_id = ?, credential_version = 1`, key.id); // (the same values pass)
+  await w.db.batch([stmt(`UPDATE provider_credentials SET version = 2, nonce = ?, status = 'rejected' WHERE id = ?`, "B".repeat(16), key.id)]);
+  assert.deepEqual((await w.db.all<{ i: string; v: number }>(`SELECT credential_id AS i, credential_version AS v FROM launches WHERE machine_id = ?`, [m])).map((r) => [r.i, r.v]), [[key.id, 1]]);
+  // (a platform launch names none)
+  const p = await machine();
+  await container(p);
+  assert.deepEqual((await w.db.all<{ i: string | null }>(`SELECT credential_id AS i FROM launches WHERE machine_id = ?`, [p])).map((r) => r.i), [null]);
 });
