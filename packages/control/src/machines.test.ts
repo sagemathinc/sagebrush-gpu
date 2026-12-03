@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { MACHINES_PAGE_SIZE, STOP_ALL_BATCH, hourlySplit, startFailureOf, stopOne, stopReasonOf } from "./machines.ts";
+import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -120,14 +120,18 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   assert.deepEqual([v.pricePerHour, v.terminalAvailable, v.startedAt, v.maxSessionEndsAt], [{ providerCost: 0, margin: 0, total: 0 }, false, null, null]);
 });
 
-test("view: the ssh line (0045) while the machine runs with its agent enrolled; none before enrollment, while ending, or once stopped", async () => {
+test("view: the ssh line (0045): never shown while product pods run no sshd (SSH_ENDPOINT_SHOWN off); with it on, only while the machine runs with its agent enrolled", async () => {
+  assert.equal(SSH_ENDPOINT_SHOWN, false, "off until pods run sshd (K1-K3)");
   const a = await person(w, "a@example.com", "member");
   const ssh = (id: string) => w.db.batch([stmt(`UPDATE launches SET ssh_host = '203.0.113.7', ssh_port = 40022 WHERE machine_id = ?`, id)]);
-  const view = async (id: string) => ((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine).sshEndpoint;
+  const route = async (id: string) => ((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine).sshEndpoint;
+  // (with the line on: the view itself, from the machine read's row)
+  const view = async (id: string) => machineView((await rowOf(w.db, id))!, true, w.clock.t, true).sshEndpoint;
   const running = await machine(a.memberId, "enrolled");
   assert.equal(await view(running), null, "none recorded yet");
   await ssh(running);
   assert.deepEqual(await view(running), { host: "203.0.113.7", port: 40022 });
+  assert.equal(await route(running), null, "the API never shows it while the line is off");
   for (const stage of ["creating", "terminating", "stopped"] as const) {
     const id = await machine(a.memberId, stage);
     await ssh(id);

@@ -12745,13 +12745,13 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
-  "new": "    sshEndpoint: r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "old": "    sshEndpoint: showSsh && r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "new": "    sshEndpoint: showSsh && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
   "note": "the ssh line shown for a machine not running (ended, stopped, or before enrollment)"
  },
  {
   "file": "src/machines.ts",
-  "old": "    sshEndpoint: r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
+  "old": "    sshEndpoint: showSsh && r.state === \"running\" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,",
   "new": "    sshEndpoint: null,",
   "note": "the recorded ssh line never shown"
  },
@@ -12781,8 +12781,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "sshEndpoint: r.state === \"running\" && r.enrolled === 1",
-  "new": "sshEndpoint: r.enrolled === 1",
+  "old": "sshEndpoint: showSsh && r.state === \"running\" && r.enrolled === 1",
+  "new": "sshEndpoint: showSsh && r.enrolled === 1",
   "note": "the ssh line shown while saving (Codex at 222fa75)"
  },
  {
@@ -12790,5 +12790,11 @@
   "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,",
   "new": "           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
   "note": "a same-millisecond later ssh reading is dropped (Codex final)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    sshEndpoint: showSsh && r.state === \"running\"",
+  "new": "    sshEndpoint: r.state === \"running\"",
+  "note": "the ssh line shown while pods run no sshd (gpu4/sec2, Dec 3)"
  }
 ]
