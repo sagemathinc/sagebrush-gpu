@@ -294,9 +294,13 @@ const letters = (s: string) => s.length - s.replace(/C/g, "").length;
 const TAG = randomBytes(6).toString("hex");
 const BEGIN_MARK = `BEGIN-${TAG}`;
 const END_MARK = `END-${TAG}`;
-/** The run: its BEGIN mark, n letters C (from tr's octal, so the echoed command has none), then its END mark. */
+/**
+ * The run: its BEGIN mark, then n letters C (from tr's octal, so the echoed command has none) made by a child sh that
+ * ends their line itself (set -x isn't inherited, so no trace is written inside it, and none can land on the letters'
+ * line), then its END mark.
+ */
 const runCommand = (n: number) =>
-  `printf 'BE%sN-%s\\n' GI ${TAG}; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD-%s\\n' N ${TAG}\n`;
+  `printf 'BE%sN-%s\\n' GI ${TAG}; sh -c 'head -c ${n} /dev/zero | tr "\\0" "\\103"; echo'; printf '\\nE%sD-%s\\n' N ${TAG}\n`;
 /** Whether the run's END mark has arrived. */
 const ended = (s: string) => s.includes("\n" + END_MARK);
 
@@ -306,10 +310,9 @@ const runLetters = (s: string) => {
   assert.ok(endAt >= 0, "no END mark");
   const m = new RegExp(`${BEGIN_MARK}\\r?\\n`).exec(s.slice(0, endAt));
   assert.ok(m, "no BEGIN mark before the END mark");
-  // (each line counts its leading run of C only: the payload line starts with exactly its letters, and anything else
-  // the shell writes between the marks, such as a trace of the commands (set -x), starts with its own prefix, even
-  // when the closing printf's trace lands on the payload's own line; Codex and cx3 on #230, round 3)
-  return s.slice(m.index + m[0].length, endAt).split(/\r?\n/).reduce((t, l) => t + /^C*/.exec(l)![0].length, 0);
+  // (only lines that are all C count: the payload is one such line, ended by its own child shell, and any trace the
+  // shell writes between the marks (set -x) holds its command text, whatever its prefix; Codex and cx3 on #230)
+  return s.slice(m.index + m[0].length, endAt).split(/\r?\n/).filter((l) => /^C+\r?$/.test(l)).reduce((t, l) => t + l.replace("\r", "").length, 0);
 };
 
 test("runLetters and ended see only the run's own marks (Codex on #230: startup BEGIN, END and ENDPOINT lines)", () => {
@@ -325,9 +328,9 @@ test("runLetters and ended see only the run's own marks (Codex on #230: startup 
   const traced = `${BEGIN_MARK}\r\nTRACE C head -c 5 /dev/zero\r\nTRACE C tr '\\0' '\\103'\r\n` + "C".repeat(5) +
     `\r\nTRACE C printf 'E%sD-%s' N ${TAG}\r\n${END_MARK}\r\n`;
   assert.equal(runLetters(traced), 5); // (a shell trace between the marks adds no letters: Codex round 3)
-  const joined = `${BEGIN_MARK}\r\nTRACE C head -c 5 /dev/zero\r\n` + "C".repeat(5) +
-    `TRACE C printf 'E%sD-%s' N ${TAG}\r\n${END_MARK}\r\n`;
-  assert.equal(runLetters(joined), 5); // (the closing printf's trace on the payload's own line: cx3, round 3)
+  const prefixed = `${BEGIN_MARK}\r\nC TRACE sh -c 'head -c 5 ...'\r\n` + "C".repeat(5) +
+    `\r\nC TRACE printf 'E%sD-%s' N ${TAG}\r\n${END_MARK}\r\n`;
+  assert.equal(runLetters(prefixed), 5); // (a trace prefix starting with C adds nothing: Codex round 4)
 });
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
