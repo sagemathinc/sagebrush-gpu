@@ -133,6 +133,11 @@ test("view: the ssh line (0045) while the machine runs with its agent enrolled; 
     await ssh(id);
     assert.equal(await view(id), null, stage);
   }
+  // (a machine saving before its stop, its launch still enrolled: no ssh line either (Codex at 222fa75))
+  const saving = await machine(a.memberId, "enrolled");
+  await ssh(saving);
+  await w.db.batch([stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, saving)]);
+  assert.equal(await view(saving), null, "saving");
 });
 
 test("reads: a member sees their own machines only; staff see any (list with all=1); a deleted machine is gone", async () => {

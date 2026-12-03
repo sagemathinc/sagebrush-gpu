@@ -12766,5 +12766,23 @@
   "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
   "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
   "note": "the ssh endpoint recorded after the launch moved on (sec2 N1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "new": "           AND (ssh_at_ms IS NULL OR ? IS NOT NULL)`,",
+  "note": "an older ssh reading replaces a newer one (Codex at 222fa75)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      .catch(() => undefined);\n  }\n  try {",
+  "new": "  }\n  try {",
+  "note": "a failed ssh endpoint write fails the observation (Codex at 222fa75)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "sshEndpoint: r.state === \"running\" && r.enrolled === 1",
+  "new": "sshEndpoint: r.enrolled === 1",
+  "note": "the ssh line shown while saving (Codex at 222fa75)"
  }
 ]
