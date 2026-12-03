@@ -220,6 +220,12 @@ export function PauseBanner({ store, nav }: { store: Store; nav?: Nav | undefine
 export function StartPanel({ store }: { store: Store }): VNode {
   const items = store.gpuTypes.value;
   const labels = store.labels.value;
+  if (store.unavailable.value.has("gpuTypes") || store.unavailable.value.has("quotes")) {
+    return html`<section class="card">
+      <h2>Start a machine</h2>
+      <p>Machines: coming soon. Starting GPU machines isn't available on this server yet.</p>
+    </section>`;
+  }
   return html`<section class="card">
     <h2>Start a machine</h2>
     ${items.length === 0
@@ -285,8 +291,13 @@ export function MachineList({ store }: { store: Store }): VNode {
   return html`<section>
     <h2>Your machines${cut ? ` (${machines.length}+)` : ""}</h2>
     ${cut ? html`<p class="warn small">${`Showing your first ${machines.length} machines; you have more than one page load reads.`}</p>` : null}
+    ${store.unavailable.value.has("machines")
+      ? html`<p class="muted">Machine list: coming soon. It isn't available on this server yet.</p>`
+      : null}
     ${machines.length === 0
-      ? html`<p class="muted">None yet. Start one above.</p>`
+      ? store.unavailable.value.has("machines")
+        ? null
+        : html`<p class="muted">None yet. Start one above.</p>`
       : html`<ul class="cards">${machines.map((m) => html`<${MachineCard} key=${m.id} store=${store} machine=${m} labels=${labels} now=${now} />`)}</ul>`}
   </section>`;
 }
