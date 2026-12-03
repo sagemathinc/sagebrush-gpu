@@ -33,7 +33,7 @@ import subprocess
 import threading
 import time
 
-from sbgpu_agent import owned
+from sbgpu_agent import hoststop, owned
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -305,6 +305,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         except (OSError, subprocess.SubprocessError, ValueError):
             raise HostError("host_failed")
     proc.last_line = None
+    proc.save_lines = queue.Queue()  # (after the start: the host's save lines, for its stop; None at the end)
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
 
@@ -323,10 +324,13 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
                 if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
                     lines.put((clock(), proc.last_line))
+                elif hoststop.save_line(proc.last_line) is not None:  # (then only its save lines, for the stop)
+                    proc.save_lines.put(proc.last_line)
         except (OSError, ValueError):
             pass
         finally:
             lines.put((clock(), None))
+            proc.save_lines.put(None)
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     end = clock() + ready_s

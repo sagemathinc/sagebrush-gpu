@@ -6,11 +6,13 @@ import os
 import stat
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from sbgpu_agent import hoststop  # noqa: E402
+from sbgpu_agent import host, hoststop, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
 
 CRED = {"accessKeyId": "AKID", "secretAccessKey": "SECRET", "sessionToken": "TOKEN",
@@ -112,6 +114,106 @@ class SaveClockTest(unittest.TestCase):
             c.progress(90, bad)
         self.assertEqual(c.done, 5 * self.MB)
         self.assertFalse(c.may_continue(100))  # (nothing moved in [40, 100]: ends at its reserve)
+
+
+# (a stand-in `host --user run`: up at once; at SIGTERM it saves as its HOME/save-mode file says, its lines on stderr)
+STAND_IN = textwrap.dedent('''\
+    #!%s
+    import json, os, signal, sys, time
+    say = lambda o: print(json.dumps(dict({"v": 1}, **o)), file=sys.stderr, flush=True)
+    mode = open(os.environ["HOME"] + "/save-mode").read()
+    def term(*a):
+        if mode == "saves":
+            say({"saving": {"done_bytes": 1000000, "total_bytes": None}})
+            say({"saving": {"done_bytes": 2000000, "total_bytes": None}})
+            say({"saved": {"snapshot": "s1", "bytes": 2000000, "uploaded_bytes": 2000000, "uploads_peak": 16}})
+            sys.exit(0)
+        if mode == "fails":
+            say({"save_failed": "storage"}); sys.exit(4)
+        if mode == "nothing":
+            say({"saved": None}); sys.exit(0)
+        if mode == "moves":  # (2 MB every 0.2 s for 3 s: past a 1 s reserve, as it moves)
+            for i in range(15):
+                say({"saving": {"done_bytes": (i + 1) * 2000000, "total_bytes": None}}); time.sleep(0.2)
+            say({"saved": {"snapshot": "s2", "bytes": 1, "uploaded_bytes": 1, "uploads_peak": 16}}); sys.exit(0)
+        if mode == "stalls":  # (one figure, then nothing: ends at its reserve)
+            say({"saving": {"done_bytes": 10, "total_bytes": None}}); time.sleep(60); sys.exit(0)
+        if mode == "dies":
+            os._exit(9)
+    signal.signal(signal.SIGTERM, term)
+    say({"state": "PAIRED", "serving": True})
+    while True:
+        time.sleep(1)
+''' % sys.executable)
+
+
+class StopAndSaveTest(unittest.TestCase):
+    """The host's stop against a stand-in that speaks the host-stop protocol (fleet2's, Dec 3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.stop_path = os.path.join(self.tmp, "state", "stop.json")
+        os.makedirs(os.path.dirname(self.stop_path))
+        self.cred_path = os.path.join(self.tmp, "shm", "sagebrush-host", "save.json")
+        self.before = set(owned.OWNED)
+
+    def stop(self, mode, reserve=30, credential=CRED, deadline_ms=None):
+        with open(os.path.join(self.tmp, "save-mode"), "w") as f:
+            f.write(mode)
+        proc = host.run(member(self.tmp), switch=False, agent=self.agent)
+        seen = []
+        now = int(time.time() * 1000)
+        try:
+            result = hoststop.stop_and_save(proc, member(self.tmp), credential,
+                                            deadline_ms if deadline_ms is not None else now + 3600_000, reserve,
+                                            on_progress=seen.append, stop_path=self.stop_path,
+                                            credential_path=self.cred_path, grace=2)
+        finally:
+            prov.stop(proc, grace=2)  # (as the life cycle's stop does next: reaped, its output closed)
+        self.assertFalse(os.path.exists(self.cred_path))  # (the credential never outlives the stop)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+        return result, seen
+
+    def test_a_save(self):
+        result, seen = self.stop("saves")
+        self.assertEqual(result, {"state": "saved", "record": {"snapshot": "s1", "bytes": 2000000,
+                                                               "uploaded_bytes": 2000000, "uploads_peak": 16}})
+        self.assertEqual(seen, [1000000, 2000000])
+        with open(self.stop_path) as f:  # (the stand-in leaves it; the real host deletes it once read)
+            self.assertEqual(json.load(f)["stop"]["uploads"], 16)
+
+    def test_a_failed_save_and_nothing_to_save(self):
+        self.assertEqual(self.stop("fails")[0], {"state": "failed", "word": "storage"})
+        self.assertEqual(self.stop("nothing")[0], {"state": "nothing"})
+
+    def test_a_save_that_moves_goes_past_its_reserve(self):
+        t0 = time.monotonic()
+        result, seen = self.stop("moves", reserve=1)
+        self.assertEqual(result["state"], "saved")
+        self.assertGreater(time.monotonic() - t0, 2.5)
+        self.assertEqual(len(seen), 15)
+
+    def test_a_stalled_save_is_cut_at_its_reserve(self):
+        # (the cut: the host's group killed mid-save; the previous snapshot stays the latest)
+        t0 = time.monotonic()
+        result, _ = self.stop("stalls", reserve=1)
+        self.assertEqual(result, {"state": "cut", "done_bytes": 10})
+        self.assertLess(time.monotonic() - t0, 5)
+
+    def test_the_ceiling_cuts_even_a_moving_save(self):
+        result, _ = self.stop("moves", reserve=30, deadline_ms=int(time.time() * 1000) + 1000)
+        self.assertEqual(result["state"], "cut")
+
+    def test_a_host_that_dies_without_a_result(self):
+        self.assertEqual(self.stop("dies")[0], {"state": "failed", "word": "exited"})
+
+    def test_no_credential_writes_none(self):
+        result, _ = self.stop("nothing", credential=None)
+        self.assertEqual(result, {"state": "nothing"})
 
 
 if __name__ == "__main__":

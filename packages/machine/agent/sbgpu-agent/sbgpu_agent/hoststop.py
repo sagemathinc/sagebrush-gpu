@@ -16,7 +16,10 @@ kills the host's group, and the previous snapshot stays the latest."""
 
 import json
 import os
+import queue
 import secrets
+import signal
+import time
 
 from sbgpu_agent import provision as prov
 
@@ -135,3 +138,67 @@ class SaveClock:
         if self.ceiling is not None and now >= self.ceiling:
             return False
         return prov.final_save_may_continue(now - self.started, self.reserve, self.moved(now))
+
+
+LINE_WAIT_S = 1.0  # (how long the stop waits for a save line before looking at its clock again)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def stop_and_save(proc, member, credential, deadline_at_ms, reserve, now_ms=None, clock=time.monotonic,
+                  grace=prov.STOP_GRACE_S, on_progress=None, stop_path=STOP_FILE, credential_path=SAVE_CREDENTIAL):
+    """The host's stop with its final save.  `credential` is control's purpose-"final" answer (already checked), or
+    None for no save (the host then has nothing to save with and says so).  `deadline_at_ms` is the hard ceiling;
+    `reserve` the save's time (final_save_reserve_seconds).  `on_progress(done_bytes)` hears each saving line.
+
+    The stop file and the credential first, then SIGTERM to the host's leader (the host ends its own tree).  The
+    save's lines are read (proc.save_lines, run's) until its result, while its clock allows; past that the host's
+    whole group is killed while its leader is unreaped (the group id still the host's), and the save is "cut": the
+    previous snapshot stays the latest.  Returns {"state": "saved"|"nothing"|"failed"|"cut", ...}; the credential
+    file never outlives the stop."""
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    try:
+        if credential is not None:
+            write_credential(member, credential, path=credential_path)
+        write_stop_file(member, deadline_at_ms, path=stop_path)
+        started = clock()
+        sc = SaveClock(reserve, started, ceiling=started + max(0, deadline_at_ms - now_ms()) / 1000)
+        if proc.returncode is None:
+            try:
+                os.kill(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        result = None
+        while result is None and sc.may_continue(clock()):
+            try:
+                line = proc.save_lines.get(timeout=LINE_WAIT_S)
+            except queue.Empty:
+                continue
+            if line is None:
+                result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
+                break
+            kind, value = save_line(line)
+            if kind == "saving":
+                sc.progress(clock(), value)
+                if on_progress is not None:
+                    on_progress(value)
+            elif kind == "saved":
+                result = {"state": "saved", "record": value}
+            elif kind == "nothing":
+                result = {"state": "nothing"}
+            elif kind == "failed":
+                result = {"state": "failed", "word": value}
+        if result is None:
+            result = {"state": "cut", "done_bytes": sc.done}
+        else:
+            prov._exited(proc.pid, grace)  # (its own end, briefly; the kill below takes what is left)
+        if proc.returncode is None:
+            prov._killpg(proc.pid, signal.SIGKILL)
+        return result
+    finally:
+        _unlink(credential_path)  # (read once by the host; never left behind, whatever happened)
