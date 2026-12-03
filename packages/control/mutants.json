@@ -5547,14 +5547,14 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) {\n",
-  "new": "    if (false) {\n",
+  "old": "    if (spent()) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
+  "new": "    if (false) {\n      st.problems.push(\"the run's time was spent with orphans left\");\n      st.stop = true;\n      return;\n    }\n    // The attempt is claimed",
   "note": "the time budget ignored"
  },
  {
   "file": "src/sweep.ts",
-  "old": "    if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) {\n",
-  "new": "    if (env.elapsedMs() > WATCHDOG_BUDGET_MS) {\n",
+  "old": "  const spent = () => env.elapsedMs() >= WATCHDOG_BUDGET_MS;",
+  "new": "  const spent = () => env.elapsedMs() > WATCHDOG_BUDGET_MS;",
   "note": "one terminate at the spent budget"
  },
  {
@@ -11419,8 +11419,8 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "              credentialSecrets: credentialSecretsOf(config),\n",
-  "new": "",
+  "old": "              orgProvider: live.orgProvider,\n              credentialSecrets: credentialSecretsOf(config),\n",
+  "new": "              orgProvider: live.orgProvider,\n",
   "note": "T4: watchdog has no credential secrets"
  },
  {
@@ -11815,8 +11815,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      await sweepList(env, op, { kind: \"org\", orgId }, list, st);",
-  "new": "      await sweepList(env, p, { kind: \"org\", orgId }, list, st);",
+  "old": "      await sweepList(env, op, { kind: \"org\", orgId }, list, st, spent);",
+  "new": "      await sweepList(env, p, { kind: \"org\", orgId }, list, st, spent);",
   "note": "BYO sweep: org orphans ended with our key"
  },
  {
@@ -11833,8 +11833,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {\n        st.allListed = false;",
-  "new": "      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {",
+  "old": "      if (st.stop || spent()) {\n        st.allListed = false;",
+  "new": "      if (st.stop || spent()) {",
   "note": "BYO sweep: a cut run forgets attempts"
  },
  {
@@ -11845,8 +11845,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st);",
-  "new": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st);\n  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");",
+  "old": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st, spent);",
+  "new": "  } else await sweepList(env, p, { kind: \"platform\" }, ours, st, spent);\n  if (ours === \"unavailable\") throw new Error(\"the pod list couldn't be read\");",
   "note": "BYO sweep: an unread list of ours blocks the orgs' cleanup"
  },
  {
@@ -11866,5 +11866,47 @@
   "old": "              credentialSecrets: credentialSecretsOf(config),\n            });",
   "new": "            });",
   "note": "BYO sweep: the scheduled sweep has no credential store"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      // (the key's read takes time too: the run's time may be spent now)\n      if (spent()) {",
+  "new": "      // (the key's read takes time too: the run's time may be spent now)\n      if (false) {",
+  "note": "Codex 1: an org listed after its key's read spent the run's time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    // (the claim's writes take time too: past the run's time, the pod is left for the next run, its attempt counted)\n    if (spent()) {",
+  "new": "    // (the claim's writes take time too: past the run's time, the pod is left for the next run, its attempt counted)\n    if (false) {",
+  "note": "Codex 1: a termination after the claim spent the run's time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "() => op.listMachines({ shouldStop: spent }), \"unavailable\");",
+  "new": "() => op.listMachines(), \"unavailable\");",
+  "note": "Codex 2: an org list's next page asked for past the run's time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "() => p.listMachines({ shouldStop: spent }), \"unavailable\");",
+  "new": "() => p.listMachines(), \"unavailable\");",
+  "note": "Codex 2: our list's next page asked for past the run's time"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      if (st.elsewhere.has(s.providerMachineId)) continue;\n",
+  "new": "",
+  "note": "Codex 3: a shared-account pod said once per list"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      st.elsewhere.add(s.providerMachineId);\n",
+  "new": "      st.elsewhere.add(s.providerMachineId);\n      st.kept.add(s.providerMachineId);\n",
+  "note": "tests4: a pod seen elsewhere taken as proved kept"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (r.outcome !== \"terminate\" && r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "new": "  if (r.provider_machine_id !== null && r.provider_machine_id !== podId) return \"not-the-launch-pod\";",
+  "note": "tests4: a launch being ended loses its unnamed pod to the sweep"
  }
 ]

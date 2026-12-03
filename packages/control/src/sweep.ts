@@ -88,6 +88,8 @@ interface RunState {
   allListed: boolean;
   tried: Map<string, { attempts: number; last_ms: number }> | null;
   stop: boolean;
+  /** The pods already said to be listed through another account's key (said once a run, however many lists show them). */
+  elsewhere: Set<string>;
 }
 
 /**
@@ -105,13 +107,15 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   if (!p || env.installation === null) throw new Error("the sweep has no adapter or installation");
   // (before the lists: a claim made after them, by another run, is newer than anything this run saw)
   const listedAt = env.clock();
-  const st: RunState = { problems: [], foreign: 0, attempted: 0, ended: 0, waiting: 0, mostAttempts: 0, kept: new Set(), live: new Set(), allListed: true, tried: null, stop: false };
-  const ours = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => p.listMachines(), "unavailable");
+  const st: RunState = { problems: [], foreign: 0, attempted: 0, ended: 0, waiting: 0, mostAttempts: 0, kept: new Set(), live: new Set(), allListed: true, tried: null, stop: false, elsewhere: new Set() };
+  // (checked before every provider call: no request starts once the run's time is spent, a list's next page included)
+  const spent = () => env.elapsedMs() >= WATCHDOG_BUDGET_MS;
+  const ours = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => p.listMachines({ shouldStop: spent }), "unavailable");
   // (an unreadable list of ours fails the run, but only after the organizations' accounts, which don't depend on it)
   if (ours === "unavailable") {
     st.problems.push("the pod list couldn't be read");
     st.allListed = false;
-  } else await sweepList(env, p, { kind: "platform" }, ours, st);
+  } else await sweepList(env, p, { kind: "platform" }, ours, st, spent);
   if (env.orgProvider && env.credentialSecrets) {
     let orgs: Array<{ org_id: string }> = [];
     try {
@@ -124,7 +128,7 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
     // time budget; one not reached this run means the run didn't list everything (no attempt is forgotten).
     const from = orgs.length === 0 ? 0 : new DataView(env.randomBytes(4).buffer).getUint32(0) % orgs.length;
     for (let i = 0; i < orgs.length; i++) {
-      if (st.stop || env.elapsedMs() >= WATCHDOG_BUDGET_MS) {
+      if (st.stop || spent()) {
         st.allListed = false;
         env.alert(`${orgs.length - i} organization account(s) not swept this run (the run's time was spent); next run`);
         break;
@@ -139,15 +143,21 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
         }
         continue;
       }
+      // (the key's read takes time too: the run's time may be spent now)
+      if (spent()) {
+        st.allListed = false;
+        env.alert(`${orgs.length - i} organization account(s) not swept this run (the run's time was spent); next run`);
+        break;
+      }
       const op = env.orgProvider(opened.key);
-      const list = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => op.listMachines(), "unavailable");
+      const list = await withDeadline<ProviderMachineStatus[] | "unavailable">(() => op.listMachines({ shouldStop: spent }), "unavailable");
       if (list === "unavailable") {
         st.allListed = false;
         env.alert(`organization ${orgId}: the pods on its own RunPod account can't be checked (its pod list couldn't be read)`);
         st.problems.push(`organization ${orgId}: the pod list couldn't be read`);
         continue;
       }
-      await sweepList(env, op, { kind: "org", orgId }, list, st);
+      await sweepList(env, op, { kind: "org", orgId }, list, st, spent);
     }
   }
   if (st.foreign > 0) env.alert(`${st.foreign} pod(s) of another installation; left as they are`);
@@ -167,7 +177,7 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
 }
 
 /** One account's list: every live pod of this installation checked against its launch, orphans ended with this account's provider. */
-async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, list: ProviderMachineStatus[], st: RunState): Promise<void> {
+async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, list: ProviderMachineStatus[], st: RunState, spent: () => boolean): Promise<void> {
   for (const s of list) {
     if (s.parsedName !== null && s.state !== "terminated" && s.parsedName.installation === env.installation) st.live.add(s.providerMachineId);
   }
@@ -201,6 +211,8 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       continue;
     }
     if (typeof why === "object") {
+      if (st.elsewhere.has(s.providerMachineId)) continue;
+      st.elsewhere.add(s.providerMachineId);
       env.alert(`pod ${s.providerMachineId} of a live launch on ${why.elsewhere} also appears on ${account.kind === "org" ? `organization ${account.orgId}'s` : "our"} list: the two keys may share one RunPod account; left running`);
       continue;
     }
@@ -216,7 +228,7 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       st.stop = true;
       return;
     }
-    if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) {
+    if (spent()) {
       st.problems.push("the run's time was spent with orphans left");
       st.stop = true;
       return;
@@ -241,6 +253,12 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       SWEEP_PROVIDER,
       s.providerMachineId,
     ]);
+    // (the claim's writes take time too: past the run's time, the pod is left for the next run, its attempt counted)
+    if (spent()) {
+      st.problems.push("the run's time was spent with orphans left");
+      st.stop = true;
+      return;
+    }
     const took = await withDeadline(() => p.terminate(s.providerMachineId).then(() => true), false);
     if (took) {
       st.ended++;

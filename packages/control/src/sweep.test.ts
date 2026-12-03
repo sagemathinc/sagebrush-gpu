@@ -7,6 +7,7 @@ import { machineName, nameFields } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { recordContainerId, recordContainerIntent, type ContainerProvider } from "./container.ts";
 import { SWEEP_BACKOFF_BASE_MS, SWEEP_BACKOFF_CAP_MS, SWEEP_CLAIM, SWEEP_END_BATCH, backoffMs, runContainerSweep, type SweepEnv } from "./sweep.ts";
+import { WATCHDOG_BUDGET_MS } from "./vm.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
@@ -43,7 +44,10 @@ class FakeRunPod implements ContainerProvider {
     this.terminated.push(id);
     this.pods.delete(id);
   }
-  async listMachines(): Promise<ProviderMachineStatus[]> {
+  /** listMachines calls. */
+  listCalls = 0;
+  async listMachines(_opts?: { shouldStop?: () => boolean }): Promise<ProviderMachineStatus[]> {
+    this.listCalls++;
     if (this.listFails) throw new Error("list malformed");
     return [...this.pods].map(([id, p]) => ({ provider: "runpod", providerMachineId: id, ...nameFields(p.name), state: p.state }) as ProviderMachineStatus);
   }
@@ -461,7 +465,8 @@ test("Y05 r3 (TESTS H1): a run paused between its claim and the restamp still ho
   const first = runContainerSweep({ ...env(), elapsedMs: () => w.clock.t - T }).catch(() => {});
   try {
     await claimed;
-    w.clock.t = T + 60_000;
+    // (paused to just inside the first run's time: past it, the first run wouldn't call the provider either)
+    w.clock.t = T + 59_000;
     await runContainerSweep(env()).catch(() => {});
   } finally {
     release();
@@ -731,4 +736,95 @@ test("BYO sweep: our list unreadable still sweeps the organizations' accounts, t
   await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
   assert.deepEqual(b.org.terminated, ["orgorph"]);
   assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'unseen'`)).length, 1);
+});
+
+/** The world's database, with `after(sql)` run after each statement it answers (to spend the run's time there). */
+const spendingDb = (after: (sql: string) => void) =>
+  new Proxy(w.db, {
+    get(target, prop, recv) {
+      const v = Reflect.get(target, prop, recv);
+      if (prop !== "all" && prop !== "run") return v;
+      return async (sql: string, params?: unknown[]) => {
+        const r = await (v as (s: string, p?: unknown[]) => Promise<unknown>).call(target, sql, params);
+        after(sql);
+        return r;
+      };
+    },
+  });
+
+test("no provider call once the run's time is spent: not an org's list after its key's read, nor a termination after the claim or its restamp (Codex 1)", async () => {
+  // (the key's read spends the last millisecond: the org isn't listed, and is reported not swept)
+  {
+    const b = await byok();
+    b.org.add("orgorph", machineName("test", newId("machine"), 1));
+    let orgsRead = false;
+    const db = spendingDb((sql) => {
+      if (orgsRead) elapsed = WATCHDOG_BUDGET_MS;
+      if (sql.includes("SELECT DISTINCT org_id")) orgsRead = true;
+    });
+    await runContainerSweep(b.orgEnv({ db })).catch(() => {});
+    assert.deepEqual(b.keysSeen, []);
+    assert.equal(b.org.listCalls, 0);
+    assert.ok(alerts.some((a) => /1 organization account\(s\) not swept this run/.test(a)), alerts.join(" | "));
+  }
+  // (the claim, or the restamp after it, spends it: the attempt is counted, the pod not ended, the run fails by name)
+  for (const [late, spender] of [["late1", SWEEP_CLAIM], ["late2", "UPDATE sweep_attempts SET last_ms"]] as const) {
+    rp = new FakeRunPod();
+    elapsed = 0;
+    rp.add(late, machineName("test", newId("machine"), 1));
+    const db = spendingDb((sql) => {
+      if (sql.startsWith(spender)) elapsed = WATCHDOG_BUDGET_MS;
+    });
+    await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent with orphans left/);
+    assert.equal(rp.calls, 0, spender);
+    assert.deepEqual((await w.db.all<{ attempts: number }>(`SELECT attempts FROM sweep_attempts WHERE provider_machine_id = ?`, [late])).map((r) => r.attempts), [1]);
+  }
+});
+
+test("a list's next page isn't asked for once the run's time is spent (Codex 2)", async () => {
+  const b = await byok();
+  const pages: number[] = [];
+  // (two pages; the first spends the last millisecond)
+  b.org.listMachines = async (opts) => {
+    for (const page of [1, 2]) {
+      if (opts?.shouldStop?.() === true) throw new Error("stopped before the request");
+      pages.push(page);
+      elapsed = WATCHDOG_BUDGET_MS;
+    }
+    return [];
+  };
+  await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
+  assert.deepEqual(pages, [1]);
+});
+
+test("a live pod on one account listed through three keys is said once a run, never ended, never tried (Codex 3)", async () => {
+  const shared = new FakeRunPod();
+  await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
+  const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
+  await byok("ok", "rpa_KEYCCCC0123456789abcdefghijklmnop");
+  const bm = await b.orgLaunch("bpod");
+  shared.add("bpod", machineName("test", bm, 1));
+  rp.add("bpod", machineName("test", bm, 1));
+  await runContainerSweep(b.orgEnv({ orgProvider: () => shared }));
+  assert.deepEqual([shared.calls, rp.calls], [0, 0]);
+  assert.equal(alerts.filter((a) => /pod bpod of a live launch .* left running/.test(a)).length, 1, alerts.join(" | "));
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'bpod'`), []);
+});
+
+test("a launch the watchdog is ending keeps a pod it doesn't name too: the watchdog ends it, by name (tests4 survivor)", async () => {
+  const m = await launch("pod-a");
+  await mark(m);
+  rp.add("pod-b", name(m));
+  await runContainerSweep(env());
+  assert.deepEqual(rp.terminated, []);
+});
+
+test("a pod seen only through another account's key isn't proved kept: its back-off row stays while its own account goes unlisted (tests4 survivor)", async () => {
+  const b = await byok();
+  const bm = await b.orgLaunch("bpod");
+  rp.add("bpod", machineName("test", bm, 1));
+  b.org.listFails = true;
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'bpod', 1, ?)`, [w.clock.t - 1]);
+  await assert.rejects(runContainerSweep(b.orgEnv()), /pod list couldn't be read/);
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'bpod'`)).length, 1);
 });
