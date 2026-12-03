@@ -11,14 +11,19 @@ At the start, after the member's user and the restore, as the life cycle's membe
    relayed to control (POST /v1/agent/pairing, its expiry held to at most an hour) and the host's fingerprint
    written to /etc/motd; the paired line is reported as paired.  At the deadline the command's whole process group
    is killed and the pairing fails.  With no fleet the host runs unpaired, serving nothing;
-4. `sagebrush-agent host --user run` as the member, in its own session, its output drained.
+4. `sagebrush-agent host --user run` as the member, in its own session.  Its status lines (stderr, joined with
+   stdout) are read until it says its state (up: paired and serving, or unpaired and idle); a refusal, a failure,
+   its exit, or no state within RUN_READY_S fails the start.  After that its output is drained, and main.serve
+   watches it: the host ending on its own ends the machine (exit 3), as a failed start does.
 
 The stop (the host's save and its deadline) is the next part; until then the life cycle's stop ends the host as it
 ends any member service."""
 
 import hashlib
+import ipaddress
 import json
 import os
+import queue
 import re
 import secrets
 import select
@@ -43,7 +48,11 @@ LINE_MAX = 4096  # (bytes in one line of the command's stdout; a longer one ends
 PAIRING_TTL_MAX_MS = 60 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS)
 CODE_RE = re.compile(r"[A-Z0-9]{4}-[A-Z0-9]{4}")  # (@sbgpu/api PAIRING_CODE_PATTERN)
 FINGERPRINT_RE = re.compile(r"[\x21-\x7e]{1,128}")  # (@sbgpu/api isFingerprint)
-ORIGIN_RE = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+# (an https origin as URL serializes it, @sbgpu/api isServiceOrigin: a lowercase domain of the characters URL keeps
+#  in one, or a bracketed IPv6 address; a port only when it isn't 443, with no leading zero)
+ORIGIN_RE = re.compile(r"https://(?:([a-z0-9!\"$&'()*+,;=_`{}~.-]+)|\[([0-9a-f:]+)\])(?::(0|[1-9][0-9]{0,4}))?")
+ORIGIN_MAX = 256
+RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -174,6 +183,9 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
+                if len(raw) > LINE_MAX:  # (a whole line past the limit is refused as a partial one is)
+                    _kill_group(proc)
+                    return False
                 line = raw.decode("utf-8", "replace")
                 code = pairing_line(line, now_ms())
                 if code is not None:
@@ -200,31 +212,81 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
     return False
 
 
-def run(member, popen=owned.Popen, switch=True, agent=AGENT):
-    """`sagebrush-agent host --user run` as the member, its own session; its stdout drained by a thread that keeps
-    the last line (the stop reads the host's lines from there)."""
-    proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                 **as_host(member, switch))
+def run_status(line):
+    """A status line of the host's: "up" (it says its state), "failed" (a refusal or a failure), else None."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(o, dict) or o.get("v") != 1:
+        return None
+    if "refused" in o or "failed" in o:
+        return "failed"
+    return "up" if isinstance(o.get("state"), str) else None
+
+
+def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic):
+    """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
+    with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
+    Returns once the host says its state; its refusal or failure, its exit, or no state within `ready_s` first is
+    HostError("host_failed"), its group killed."""
+    try:
+        proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     **as_host(member, switch))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HostError("host_failed")
     proc.last_line = None
+    lines, starting = queue.Queue(), threading.Event()
+    starting.set()
 
     def drain():
-        for raw in iter(lambda: proc.stdout.readline(LINE_MAX + 1), b""):
-            proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
-    threading.Thread(target=drain, daemon=True).start()
-    return proc
+        try:
+            for raw in iter(lambda: proc.stdout.readline(LINE_MAX + 1), b""):
+                proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
+                if starting.is_set():  # (only the start's lines are queued: nothing piles up after it)
+                    lines.put(proc.last_line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            lines.put(None)
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    end = clock() + ready_s
+    try:
+        while True:
+            try:
+                line = lines.get(timeout=max(0.0, end - clock()))
+            except queue.Empty:
+                break  # (no state in time)
+            if line is None:
+                break  # (its output ended: it exited, or closed it)
+            status = run_status(line)
+            if status == "up":
+                return proc
+            if status == "failed":
+                break
+    finally:
+        starting.clear()
+    _kill_group(proc)
+    reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
+    if not reader.is_alive():
+        proc.stdout.close()
+    raise HostError("host_failed")
 
 
-def launcher(control, incarnation, machine, fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
+def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
              do_run=run):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
-    (HostError pairing_failed): the pod would serve no one."""
+    (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
+    silent start unpaired."""
 
     def report(code=None, fp=None, expires=None, paired=False):
         control.pairing(incarnation, code, fp, expires, paired=paired)
 
     def start(member, fetch_token, report_remote, gate=None, processes=None):
         with (gate or prov.MemberGate()).handoff():
+            fleet = fleet_of(enrolled_fleet)
             machine_id(machine)
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
@@ -233,14 +295,47 @@ def launcher(control, incarnation, machine, fleet, machine_id=write_machine_id, 
     return start
 
 
-def fleet_of(enrolled):
-    """The enroll answer's fleet, checked (@sbgpu/api isFleet), or None."""
-    f = enrolled.get("fleet")
+def is_origin(x):
+    """@sbgpu/api isServiceOrigin's shape: a string equal to its own https origin."""
+    m = ORIGIN_RE.fullmatch(x) if isinstance(x, str) and len(x) <= ORIGIN_MAX else None
+    if m is None or (m.group(3) is not None and (int(m.group(3)) > 65535 or m.group(3) == "443")):
+        return False
+    if m.group(2) is not None:
+        try:
+            return url_ipv6(ipaddress.IPv6Address(m.group(2))) == m.group(2)
+        except ValueError:
+            return False
+    return True
+
+
+def url_ipv6(addr):
+    """An IPv6 address as URL writes it: eight hex pieces, the first longest run of two or more zero pieces as "::"
+    (an IPv4-mapped one in hex too, unlike Python's own)."""
+    h = [int.from_bytes(addr.packed[i:i + 2], "big") for i in range(0, 16, 2)]
+    best, start = (0, -1), None
+    for i, v in enumerate(h + [1]):
+        if v == 0 and start is None:
+            start = i
+        elif v != 0 and start is not None:
+            if i - start > best[0]:
+                best = (i - start, start)
+            start = None
+    if best[0] < 2:
+        return ":".join("%x" % v for v in h)
+    n, i = best
+    return ":".join("%x" % v for v in h[:i]) + "::" + ":".join("%x" % v for v in h[i + n:])
+
+
+def fleet_of(f):
+    """The enroll answer's fleet, checked (@sbgpu/api isFleet): None for none (null or absent); one that isn't a
+    fleet is HostError("fleet")."""
+    if f is None:
+        return None
     if (isinstance(f, dict) and sorted(f) == ["fingerprint", "serviceOrigin"]
             and isinstance(f["fingerprint"], str) and FINGERPRINT_RE.fullmatch(f["fingerprint"])
-            and isinstance(f["serviceOrigin"], str) and ORIGIN_RE.fullmatch(f["serviceOrigin"])):
+            and is_origin(f["serviceOrigin"])):
         return {"fingerprint": f["fingerprint"], "serviceOrigin": f["serviceOrigin"]}
-    return None
+    raise HostError("fleet")
 
 
 def host_lifecycle(control, enrolled, lifecycle=None):
@@ -249,4 +344,4 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     from sbgpu_agent.lifecycle import Lifecycle
     return (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
-                                                                       fleet_of(enrolled)))
+                                                                       enrolled.get("fleet")))

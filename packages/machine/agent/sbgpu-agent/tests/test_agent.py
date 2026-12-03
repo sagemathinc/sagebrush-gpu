@@ -6,10 +6,11 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
-from sbgpu_agent import eradication, main
+from sbgpu_agent import eradication, main, owned
 from sbgpu_agent.control import Control, ControlError
 
 TOKEN = "A" * 20 + "b-_" + "9" * 20
@@ -330,6 +331,51 @@ class StartTest(unittest.TestCase):
         self.assertEqual(made[0], (ENROLLED["agentToken"], ENROLLED["incarnation"], ENROLLED.get("fleet")))
         self.assertEqual(made[-1], "stop")
         self.assertIn("start", made)
+
+    def service_life(self, script, made):
+        class Life:
+            def __init__(self, control, enrolled):
+                self.daemon = None
+
+            def start(self):
+                self.daemon = owned.Popen(["sh", "-c", script], start_new_session=True)
+
+            def stop(self, drained=True):
+                if self.daemon.poll() is None:
+                    os.killpg(self.daemon.pid, 9)  # (this test's own child's group)
+                made.append(self.daemon.wait(5))
+        return Life
+
+    def serve_with(self, script, beats):
+        self.fs.boot()
+        made = []
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})] * 2})
+        code = main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                          sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep,
+                          max_beats=beats, stop_everything=lambda: [], lifecycle=self.service_life(script, made))
+        return code, made
+
+    async def no_sleep(self, s):
+        await asyncio.sleep(0.01)
+
+    def test_the_member_service_ending_on_its_own_ends_the_machine(self):
+        # (Codex on #221 at 7abc99f, F1: the agent host exiting after its start went unnoticed and the machine served on)
+        t0 = time.monotonic()
+        code, made = self.serve_with("sleep 0.3; exit 17", beats=1000)
+        self.assertEqual(code, main.EXIT_REFUSED)
+        self.assertLess(time.monotonic() - t0, 10)  # (long before the heartbeats would have ended)
+        self.assertEqual(made, [17])  # (the watcher never reaped it: its stop still read its own exit code)
+
+    def test_a_member_service_still_running_is_ended_by_the_stop(self):
+        code, made = self.serve_with("sleep 30", beats=3)
+        self.assertEqual(code, 0)
+        self.assertEqual(made, [-9])
+
+    def test_the_watch_never_reaps_the_service(self):
+        p = owned.Popen(["sh", "-c", "exit 5"])
+        asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))
+        self.assertEqual(p.wait(5), 5)
+        asyncio.run(asyncio.wait_for(main.service_ended(p.pid, every=0.01), 5))  # (reaped already: it has ended)
 
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
         # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)

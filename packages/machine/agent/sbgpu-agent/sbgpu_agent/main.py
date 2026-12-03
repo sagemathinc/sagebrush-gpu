@@ -293,7 +293,8 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
     the terminals, and in container mode every other process.  Returns the exit code.
 
     With a `lifecycle` (container mode: the member, the restore, provisioning), its start runs in a thread beside the
-    heartbeats, so a slow handoff never starves them; if it fails the machine stops (exit 3).  At the stop, after the
+    heartbeats, so a slow handoff never starves them; if it fails the machine stops (exit 3), and so it does when the
+    member service it started (the agent host) ends on its own while the machine serves.  At the stop, after the
     terminals and groups are drained, lifecycle.stop() ends the member's processes and makes the one final save,
     before anything container-wide."""
     loop = asyncio.get_running_loop()
@@ -315,6 +316,7 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
     beats = asyncio.ensure_future(asyncio.to_thread(agent.run))
     relay = asyncio.ensure_future(client.run(stop))
     setup = asyncio.ensure_future(asyncio.to_thread(lifecycle.start)) if lifecycle is not None else None
+    service = None
     try:
         waiting = [t for t in (beats, relay, setup) if t is not None]
         while True:
@@ -322,9 +324,16 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
             if setup is not None and setup.done() and setup.exception() is None and not (beats.done() or relay.done()):
                 waiting = [beats, relay]  # (the member is up: carry on until the heartbeats or the relay end)
                 setup = None
+                daemon = getattr(lifecycle, "daemon", None)
+                if daemon is not None:  # (and its service watched: one that ends on its own ends the machine)
+                    service = asyncio.ensure_future(service_ended(daemon.pid))
+                    waiting.append(service)
                 continue
             break
-        if setup is not None and setup.done() and setup.exception() is not None:
+        if service is not None and service.done() and not (beats.done() or relay.done()):
+            code = EXIT_REFUSED  # (the member service ended while the machine served: it serves no one now)
+            err("Member service ended\n")
+        elif setup is not None and setup.done() and setup.exception() is not None:
             code = EXIT_REFUSED  # (the member couldn't be set up: a failed restore or provisioning stops the machine)
             err("Setup: %s\n" % type(setup.exception()).__name__)
         elif relay.done() and isinstance(relay.exception(), Fatal):
@@ -334,6 +343,8 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
         elif beats.done():
             code = beats.result() if beats.exception() is None else EXIT_REFUSED
     finally:
+        if service is not None:
+            service.cancel()
         # (whichever ended first, the other ends now)
         agent.stop_requested = True
         wake.set()
@@ -370,6 +381,21 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 except Exception as e:
                     err("stop_everything: %s\n" % e)
     return code
+
+
+SERVICE_POLL_S = 1.0
+
+
+async def service_ended(pid, every=SERVICE_POLL_S, waitid=os.waitid):
+    """Returns once the child `pid` has exited, without reaping it: the member's stop still signals its process group
+    by that id, which stays the service's only while it is unreaped (provision.stop)."""
+    while True:
+        try:
+            if waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return
+        except ChildProcessError:
+            return  # (already reaped: it has exited)
+        await asyncio.sleep(every)
 
 
 def vm_failed(word, err=None):

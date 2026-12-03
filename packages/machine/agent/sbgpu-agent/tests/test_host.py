@@ -21,15 +21,24 @@ from sbgpu_agent.control import Control  # noqa: E402
 NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
 
 # (the stand-in: `host --user pair --no-tty --fleet <fp> --service <origin>` behaves by the fleet fingerprint;
-#  `host --user run` prints one line and waits)
+#  `host --user run` by the file run-mode in its HOME, its status lines on stderr as the pinned host's)
 STAND_IN = textwrap.dedent('''\
     #!%s
     import os, sys, time
     a = sys.argv[1:]
     if a[:3] == ["host", "--user", "run"]:
-        print('{"v":1,"ready":true}', flush=True)
-        time.sleep(30)
-        sys.exit(0)
+        mode = open(os.environ["HOME"] + "/run-mode").read()
+        say = lambda s: print(s, file=sys.stderr, flush=True)
+        if mode == "up":
+            say('{"v":1,"warning":"audit_unanchored"}'); say("not json"); say('{"v":2,"state":"PAIRED"}')
+            say('{"v":1,"state":"PAIRED","serving":true}'); time.sleep(30); sys.exit(0)
+        if mode == "failed":
+            say('{"v":1,"failed":"error"}'); time.sleep(30); sys.exit(17)
+        if mode == "refused":
+            say('{"v":1,"refused":"identity_broken"}'); sys.exit(3)
+        if mode == "exits":
+            sys.exit(17)
+        time.sleep(30); sys.exit(0)  # (silent: never says its state)
     fp = a[a.index("--fleet") + 1]
     code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
     if fp == "paired":
@@ -51,12 +60,16 @@ STAND_IN = textwrap.dedent('''\
         time.sleep(60); sys.exit(0)
     if fp == "long-line":
         sys.stdout.write("x" * 10000); sys.stdout.flush(); time.sleep(60)
+    if fp == "long-complete":  # (a whole line, newline and all, past the limit)
+        print('{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq","expires_ms":%%d},"pad":"%%s"}'
+              %% (%d, "x" * 5000), flush=True)
+        print('{"v":1,"paired":true}', flush=True); sys.exit(0)
     if fp == "bad-lines":
         print("not json"); print('{"v":2,"pairing":{"code":"ABCD-EF12","host_fingerprint":"x","expires_ms":%d}}')
         print('{"v":1,"pairing":{"code":"abcd-ef12","host_fingerprint":"x","expires_ms":%d}}')
         print('{"v":2,"paired":true}'); sys.exit(0)
     sys.exit(9)
-''' % (sys.executable, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000))
+''' % (sys.executable, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000, NOW_MS + 10 * 60_000))
 
 
 def member(home):
@@ -123,6 +136,11 @@ class PairTest(unittest.TestCase):
         t0 = time.monotonic()
         self.assertFalse(self.pair("long-line"))
         self.assertLess(time.monotonic() - t0, 10)
+
+    def test_a_whole_line_past_the_limit_ends_the_read(self):
+        # (Codex on #221 at 7abc99f, F3: a newline-terminated 5000-byte line was parsed, relayed and paired)
+        self.assertFalse(self.pair("long-complete"))
+        self.assertEqual(self.reports, [])
 
     def test_malformed_lines_are_neither_relayed_nor_paired(self):
         self.assertFalse(self.pair("bad-lines"))
@@ -278,11 +296,35 @@ class LauncherTest(unittest.TestCase):
 
     def test_the_fleet_from_the_enroll_answer_is_checked(self):
         good = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
-        self.assertEqual(host.fleet_of({"fleet": good}), good)
-        for bad in (None, {}, dict(good, extra=1), dict(good, fingerprint="a b"), dict(good, serviceOrigin="http://x.com"),
-                    dict(good, serviceOrigin="https://x.com/path"), dict(good, fingerprint=1), "fleet"):
-            self.assertIsNone(host.fleet_of({"fleet": bad}), bad)
-        self.assertIsNone(host.fleet_of({}))
+        self.assertEqual(host.fleet_of(good), good)
+        self.assertIsNone(host.fleet_of(None))  # (none set: the host runs unpaired)
+        # (Codex on #221 at 7abc99f, F2: every origin @sbgpu/api isServiceOrigin takes, as new URL(x).origin === x)
+        for origin in ("https://[2001:db8::1]:8443", "https://[::ffff:c000:201]", "https://[::]", "https://[1:0:0:1::1]",
+                       "https://[1:0:1:1:1:1:1:1]", "https://[1::1:0:0:1:1]",
+                       "https://x:0", "https://x:65535", "https://a_b~!$&'()*+,;=`{}\".c", "https://xn--zz.com",
+                       "https://1.2.3.4", "https://" + "a" * 248):
+            self.assertEqual(host.fleet_of(dict(good, serviceOrigin=origin)), dict(good, serviceOrigin=origin), origin)
+        # (and none it refuses, each a HostError, never a silent start unpaired)
+        for bad in ({}, dict(good, extra=1), dict(good, fingerprint="a b"), dict(good, fingerprint=""),
+                    dict(good, fingerprint="x" * 129), dict(good, fingerprint=1), dict(good, serviceOrigin="http://x.com"),
+                    dict(good, serviceOrigin="https://x.com/"), dict(good, serviceOrigin="https://x.com/path"),
+                    dict(good, serviceOrigin="https://X.com"), dict(good, serviceOrigin="https://x.com:443"),
+                    dict(good, serviceOrigin="https://x.com:08"), dict(good, serviceOrigin="https://x.com:65536"),
+                    dict(good, serviceOrigin="https://[2001:db8:0:0:1:0:0:1]"), dict(good, serviceOrigin="https://[::FFFF]"),
+                    dict(good, serviceOrigin="https://[::ffff:192.0.2.1]"), dict(good, serviceOrigin="https://[1::2::3]"),
+                    dict(good, serviceOrigin="https://[1::1:1:1:1:1:1]"), dict(good, serviceOrigin="https://[1:0:0:1::1:1]"),
+                    dict(good, serviceOrigin="https://a@x.com"), dict(good, serviceOrigin="https://x.com?q"),
+                    dict(good, serviceOrigin="https://" + "a" * 249), dict(good, serviceOrigin="https://"), "fleet", []):
+            with self.assertRaises(host.HostError, msg=bad):
+                host.fleet_of(bad)
+
+    def test_a_fleet_that_isnt_one_fails_the_start(self):
+        self.setup_control()
+        with self.assertRaises(host.HostError):
+            self.launch({"fingerprint": "f", "serviceOrigin": "http://fleet.example.com"})
+        self.assertEqual(self.calls, [])  # (checked first: nothing written, nothing run)
+        with self.assertRaises(prov.ProvisionError):
+            self.gate.admit()
 
     def test_host_lifecycle_runs_the_image_user_with_the_host_as_its_service(self):
         made = {}
@@ -302,3 +344,48 @@ class LauncherTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunTest(unittest.TestCase):
+    """The host's own start (Codex on #221 at 7abc99f, F1: a host that failed or exited at once went unnoticed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.before = set(owned.OWNED)
+
+    def run_host(self, mode, ready_s=20):
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write(mode)
+        return host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=ready_s)
+
+    def test_up_once_it_says_its_state(self):
+        proc = self.run_host("up")
+        try:
+            self.assertIsNone(proc.poll())
+            self.assertEqual(proc.last_line, '{"v":1,"state":"PAIRED","serving":true}')  # (stderr is read)
+        finally:
+            prov.stop(proc, grace=2)
+
+    def test_a_failure_a_refusal_an_exit_or_silence_fails_the_start(self):
+        for mode, ready_s in (("failed", 20), ("refused", 20), ("exits", 20), ("silent", 1.0)):
+            t0 = time.monotonic()
+            with self.assertRaises(host.HostError, msg=mode):
+                self.run_host(mode, ready_s)
+            self.assertLess(time.monotonic() - t0, 10, mode)
+            self.assertEqual(set(owned.OWNED) - self.before, set(), mode)  # (its group killed and reaped)
+
+    def test_a_missing_command_fails_the_start(self):
+        with self.assertRaises(host.HostError):
+            host.run(member(self.tmp), switch=False, agent=os.path.join(self.tmp, "nonexistent"))
+
+    def test_the_status_lines(self):
+        self.assertEqual(host.run_status('{"v":1,"state":"FRESH"}'), "up")
+        self.assertEqual(host.run_status('{"v":1,"state":"PAIRED","serving":true}'), "up")
+        for failed in ('{"v":1,"refused":"busy"}', '{"v":1,"failed":"error"}', '{"v":1,"state":"X","refused":"y"}'):
+            self.assertEqual(host.run_status(failed), "failed")
+        for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
+            self.assertIsNone(host.run_status(other))

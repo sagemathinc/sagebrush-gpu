@@ -5425,14 +5425,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "and isinstance(f[\"serviceOrigin\"], str) and ORIGIN_RE.fullmatch(f[\"serviceOrigin\"])",
-  "new": "and isinstance(f[\"serviceOrigin\"], str)",
+  "old": "            and is_origin(f[\"serviceOrigin\"])):",
+  "new": "            and isinstance(f[\"serviceOrigin\"], str)):",
   "note": "host: an unchecked service origin goes into argv"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "ORIGIN_RE = re.compile(r\"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?\")",
-  "new": "ORIGIN_RE = re.compile(r\"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?\")",
+  "old": "ORIGIN_RE = re.compile(r\"https://(?:",
+  "new": "ORIGIN_RE = re.compile(r\"https?://(?:",
   "note": "host: an http service origin is accepted"
  },
  {
@@ -5464,5 +5464,149 @@
   "old": "    os.chown(state_dir, member.uid, member.gid)\n",
   "new": "",
   "note": "host: the state dir stays root's; the host can't write it"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if len(raw) > LINE_MAX:  # (a whole line past the limit is refused as a partial one is)",
+  "new": "                if len(raw) > LINE_MAX * 100:",
+  "note": "host: a whole line past the limit is parsed (Codex F3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    raise HostError(\"fleet\")",
+  "new": "    return None",
+  "note": "host: a fleet that isn't one starts the host unpaired (Codex F2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(int(m.group(3)) > 65535 or m.group(3) == \"443\")",
+  "new": "int(m.group(3)) > 65535",
+  "note": "host: an origin with the default port spelled out"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(int(m.group(3)) > 65535 or m.group(3) == \"443\")",
+  "new": "m.group(3) == \"443\"",
+  "note": "host: a port past 65535"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            return url_ipv6(ipaddress.IPv6Address(m.group(2))) == m.group(2)",
+  "new": "            return ipaddress.IPv6Address(m.group(2)).compressed == m.group(2)",
+  "note": "host: Python's IPv6 form, not URL's (IPv4-mapped refused)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            return url_ipv6(ipaddress.IPv6Address(m.group(2))) == m.group(2)",
+  "new": "            return bool(ipaddress.IPv6Address(m.group(2)))",
+  "note": "host: an uncompressed IPv6 origin is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if best[0] < 2:",
+  "new": "    if best[0] < 1:",
+  "note": "host: a single zero piece compressed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if i - start > best[0]:",
+  "new": "            if i - start >= best[0]:",
+  "note": "host: the last longest zero run compressed, not the first"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "x) <= ORIGIN_MAX else None",
+  "new": "x) <= ORIGIN_MAX * 2 else None",
+  "note": "host: an origin past 256 characters"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            fleet = fleet_of(enrolled_fleet)\n            machine_id(machine)",
+  "new": "            machine_id(machine)\n            fleet = fleet_of(enrolled_fleet)",
+  "note": "host: the machine id written before the fleet is checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if \"refused\" in o or \"failed\" in o:\n        return \"failed\"",
+  "new": "    if \"refused\" in o:\n        return \"failed\"",
+  "note": "host: the host's failure line is not a failed start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if not isinstance(o, dict) or o.get(\"v\") != 1:\n        return None",
+  "new": "    if not isinstance(o, dict):\n        return None",
+  "note": "host: any version's state counts"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return \"up\" if isinstance(o.get(\"state\"), str) else None",
+  "new": "    return \"up\" if \"state\" in o else None",
+  "note": "host: a non-string state counts"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if status == \"up\":\n                return proc",
+  "new": "            if status in (\"up\", None):\n                return proc",
+  "note": "host: any line is a start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if line is None:\n                break  # (its output ended: it exited, or closed it)",
+  "new": "            if line is None:\n                return proc",
+  "note": "host: a host that exited counts as started (Codex F1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if status == \"failed\":\n                break",
+  "new": "            if status == \"failed\":\n                continue",
+  "note": "host: a refusal is waited past"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            except queue.Empty:\n                break  # (no state in time)",
+  "new": "            except queue.Empty:\n                return proc",
+  "note": "host: a silent host counts as started"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "stdout=subprocess.PIPE, stderr=subprocess.STDOUT,",
+  "new": "stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,",
+  "note": "host: the host's status (stderr) is discarded (Codex F1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    _kill_group(proc)\n    reader.join(owned.DRAIN_S)",
+  "new": "    reader.join(owned.DRAIN_S)",
+  "note": "host: a failed start leaves the host running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    except (OSError, subprocess.SubprocessError, ValueError):\n        raise HostError(\"host_failed\")",
+  "new": "    except (subprocess.SubprocessError, ValueError):\n        raise HostError(\"host_failed\")",
+  "note": "host: a missing host command isn't a HostError"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                if daemon is not None:  # (and its service watched: one that ends on its own ends the machine)",
+  "new": "                if False:",
+  "note": "serve: the member service isn't watched (Codex F1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            code = EXIT_REFUSED  # (the member service ended while the machine served: it serves no one now)",
+  "new": "            pass",
+  "note": "serve: a service that ended still exits 0"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "os.WEXITED | os.WNOHANG | os.WNOWAIT",
+  "new": "os.WEXITED | os.WNOHANG",
+  "note": "serve: the watch reaps the service (its stop then signals a reusable id)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            return  # (already reaped: it has exited)",
+  "new": "            await asyncio.sleep(every)\n            continue",
+  "note": "serve: a reaped service is watched forever"
  }
 ]
