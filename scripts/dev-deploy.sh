@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DEV deploy of sagebrush-gpu control at https://gpu-dev.sagebrush.space, from this checkout.
 #
-#   scripts/dev-deploy.sh --dry-run     # prints every step, does nothing (no network, no files)
+#   scripts/dev-deploy.sh --dry-run     # prints every step and deploys nothing; it only fetches main into a private ref (refs/sbgpu/deploy-main)
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
 #   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
 #   scripts/dev-deploy.sh --ci          # the GitHub workflow (.github/workflows/dev-deploy.yml): the saved DEV token from
@@ -634,7 +634,7 @@ if [ "$DRY" = 1 ]; then
   [ -x "$ROOT/scripts/dev-smoke.sh" ] && echo "  would run scripts/dev-smoke.sh $ORIGIN (R2_SMOKE=$R2_SMOKE, R2_BUCKET, D1_NAME=$DBNAME, the pinned wrangler); without it, the built-in checks:"
   echo "  would check: the app page (200 HTML), the API (/v1/me answers 401 JSON), D1 (d1_migrations has every pinned file),"
   echo "  WorkOS sign-in (/v1/auth/start redirects to WorkOS with this origin's callback); R2: SKIP (control has no R2 binding yet)"
-  echo; echo "DRY RUN: nothing was done."
+  echo; echo "DRY RUN: nothing was deployed (only main was fetched into refs/sbgpu/deploy-main)."
   exit 0
 fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
