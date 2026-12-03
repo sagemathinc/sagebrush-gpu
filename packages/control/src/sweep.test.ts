@@ -945,3 +945,21 @@ test("Codex at f4e9f08 (5): a sweep stalled after its claim, resuming after a ne
   assert.equal(rp.calls - callsBefore, 1, "only the newer sweep's request");
   assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'rc5'`)).map((r) => [r.attempts, r.last_ms]), [[2, newerAt]]);
 });
+
+test("a claim another sweep cleared, or cleared and re-claimed, between this sweep's restamp and its request: nothing sent", async () => {
+  for (const [id, reclaim] of [["gap-cleared", false], ["gap-reclaimed", true]] as const) {
+    rp = new FakeRunPod();
+    rp.add(id, machineName("test", newId("machine"), 1));
+    let done = false;
+    const db = spendingDb(async (sql) => {
+      if (!done && sql.startsWith("UPDATE sweep_attempts SET last_ms")) {
+        done = true;
+        await w.db.run(`DELETE FROM sweep_attempts WHERE provider_machine_id = ?`, [id]);
+        if (reclaim) await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', ?, 1, ?)`, [id, w.clock.t + 500]);
+      }
+    });
+    await runContainerSweep({ ...env(), db });
+    assert.equal(rp.calls, 0, id);
+    assert.deepEqual((await w.db.all<{ last_ms: number }>(`SELECT last_ms FROM sweep_attempts WHERE provider_machine_id = ?`, [id])).map((r) => r.last_ms), reclaim ? [w.clock.t + 500] : [], id);
+  }
+});
