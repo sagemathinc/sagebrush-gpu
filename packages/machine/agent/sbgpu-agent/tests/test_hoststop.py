@@ -267,6 +267,7 @@ class StopAndSaveTest(unittest.TestCase):
                                             deadline_ms if deadline_ms is not None else now + 3600_000,
                                             on_progress=lambda done, stalled: seen.append(done),
                                             stop_path=self.stop_path, credential_path=self.cred_path, grace=1)
+            self.ended = prov._exited(proc.pid, 1.0)  # (the host ended by the stop itself, before the life cycle's)
         finally:
             prov.stop(proc, grace=2)  # (as the life cycle's stop does next: reaped, its output closed)
         self.assertFalse(os.path.exists(self.cred_path))  # (the credential never outlives the stop)
@@ -298,6 +299,7 @@ class StopAndSaveTest(unittest.TestCase):
         t0 = time.monotonic()
         result, _ = self.stop("stalls", deadline_ms=int(time.time() * 1000) + 1500)
         self.assertEqual(result, {"state": "cut", "done_bytes": 10})
+        self.assertTrue(self.ended)  # (tests4 on #253: a host still alive at the ceiling has its group killed)
         self.assertGreater(time.monotonic() - t0, 2.4)  # (1.5 s to the ceiling, 1 s grace)
         self.assertLess(time.monotonic() - t0, 6)
 
