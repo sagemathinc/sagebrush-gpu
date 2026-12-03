@@ -599,7 +599,7 @@ test("a terminated launch's pod on a shared account is ended once, not by both s
   const a = await byok("ok", "rpa_KEYAAAA0123456789abcdefghijklmnop");
   const b = await byok("ok", "rpa_KEYBBBB0123456789abcdefghijklmnop");
   const bm = await b.orgLaunch("deadpod");
-  await w.db.run(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, [w.clock.t, bm]).catch(() => {});
+  await finish(bm);
   shared.add("deadpod", machineName("test", bm, 1));
   // (both orgs' keys list the same account in this one run)
   await runContainerSweep(a.orgEnv({ orgProvider: () => shared })).catch(() => {});
