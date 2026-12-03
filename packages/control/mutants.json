@@ -12757,14 +12757,14 @@
  },
  {
   "file": "src/container.ts",
-  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
-  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND ? IS NOT NULL AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
   "note": "another pod's ssh endpoint recorded (sec2 N1)"
  },
  {
   "file": "src/container.ts",
-  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
-  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?`,\n        [ssh.host, ssh.port, machineId, incarnation, providerMachineId],",
+  "old": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
+  "new": "         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ?\n           AND (ssh_at_ms IS NULL OR ssh_at_ms < ?)`,",
   "note": "the ssh endpoint recorded after the launch moved on (sec2 N1)"
  },
  {
