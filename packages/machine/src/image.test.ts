@@ -240,9 +240,26 @@ test("the smoke test runs sagebrush-agent from the path the Dockerfile installs 
   // (Codex on #215: a clean PATH without the link's directory would never find the command)
   const link = /ln -s \/opt\/sagebrush-agent\/bin\/sagebrush-agent\.mjs (\S+)/.exec(instructions.join("\n"));
   assert.ok(link, "the Dockerfile links sagebrush-agent");
-  const run = /^agent_usage="\$\(env -i PATH=(\S+) HOME=\/tmp (\S+) host --help 2>&1 \|\| true\)"$/m.exec(read("smoke.sh"));
+  const run = /^agent_usage="\$\(env -i PATH=(\S+) HOME=\/tmp (\S+) host --help 2>&1\)" \|\| agent_rc=\$\?$/m.exec(read("smoke.sh"));
   assert.ok(run, "smoke.sh runs sagebrush-agent host --help in a clean environment");
   assert.equal(run[2], link[1]);
   assert.ok(run[1]!.split(":").includes("/opt/node/bin")); // (its shebang is #!/usr/bin/env node)
   assert.match(DOCKERFILE, /tar -xJf node\.tar\.xz -C \/opt\/node /);
+});
+
+test("the smoke test requires every agent-host version and the host's usage, exit status included", () => {
+  // (Codex auto-review on #215 at 533ee08: an exit other than 2, or a dropped check, must fail the smoke)
+  const smoke = read("smoke.sh");
+  for (const check of [
+    /^\[ "\$node_version" = v22\.23\.5 \]/m,
+    /^\[ "\$bun_version" = 1\.4\.5 \]/m,
+    /^\[ "\$engine_version" = 0\.10\.4 \]/m,
+    /^\[ "\$agent_version" = 0\.8\.19-dev\.a0279a8 \]/m,
+    /^agent_rc=0$/m,
+    /^\[ "\$agent_rc" = 2 \] \|\| \{ echo /m,
+    /^case "\$agent_usage" in \*"host run"\*"pair"\*\) ;; \*\) echo "sagebrush-agent doesn't load" >&2; exit 1 ;; esac$/m,
+  ]) assert.match(smoke, check);
+  // (the status is read by an assignment of its own, so set -e can't end the smoke before the check)
+  assert.ok(smoke.indexOf("agent_rc=0") < smoke.indexOf('[ "$agent_rc" = 2 ]'));
+  assert.doesNotMatch(smoke, /host --help[^\n]*\|\| true/);
 });

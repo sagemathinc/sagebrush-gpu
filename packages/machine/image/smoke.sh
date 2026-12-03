@@ -45,10 +45,13 @@ engine_version="$(/opt/node/bin/node -p 'require("/opt/node/lib/node_modules/sag
 [ "$engine_version" = 0.10.4 ] || { echo "sagebrush (npm) version" >&2; exit 1; }
 agent_version="$(/opt/node/bin/node -p 'require("/opt/sagebrush-agent/package.json").version')"
 [ "$agent_version" = 0.8.19-dev.a0279a8 ] || { echo "sagebrush-agent version" >&2; exit 1; }
-# (the agent has no command that exits 0 without acting: host --help prints its usage and exits 2, which still shows
+# (the agent has no command that exits 0 without acting: host --help prints its usage and exits 2; both the status and
+# the usage are required, which shows
 # the whole binary and its dependencies load; called by the path the Dockerfile links, with node on PATH for its
 # shebang)
-agent_usage="$(env -i PATH=/opt/node/bin:/usr/bin:/bin HOME=/tmp /usr/local/bin/sagebrush-agent host --help 2>&1 || true)"
+agent_rc=0
+agent_usage="$(env -i PATH=/opt/node/bin:/usr/bin:/bin HOME=/tmp /usr/local/bin/sagebrush-agent host --help 2>&1)" || agent_rc=$?
+[ "$agent_rc" = 2 ] || { echo "sagebrush-agent host --help exited $agent_rc, not 2 (its usage)" >&2; exit 1; }
 case "$agent_usage" in *"host run"*"pair"*) ;; *) echo "sagebrush-agent doesn't load" >&2; exit 1 ;; esac
 [ "$(id -u sagebrush):$(id -g sagebrush)" = 1000:1000 ] || { echo "user sagebrush" >&2; exit 1; }
 [ "$(getent passwd sagebrush | cut -d: -f6)" = /home/sagebrush ] || { echo "sagebrush's home" >&2; exit 1; }
