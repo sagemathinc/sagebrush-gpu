@@ -1293,6 +1293,9 @@ test("Codex at 2c60b1a (1): a stop asked while a refused create's own end is in 
   assert.equal(await memberStop(m), false);
   const m2 = await machine();
   assert.equal(await launchContainer(env(), req(m2)), "next-offer", "with no stop, the refusal's own end is next-offer");
+  // (a stop after that start's machine failed is too late for it, though none was recorded: nothing written)
+  assert.equal(await memberStop(m2), false);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ?`, [m2])).length, 0);
 });
 
 test("Codex at f590d0a (1): a stop that read the launch as creating, written after the refusal's claim, is still recorded and ends the start: abandoned", async () => {
