@@ -13,9 +13,10 @@
 
 import { STORAGE_FINAL_TTL_MAX_MS, isId, isIsoTime, newId, reserveSeconds, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { stmt, type Db, type Stmt } from "./db.ts";
+import { stmt, type Db, type SqlValue, type Stmt } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { stopMachineStmt } from "./container.ts";
+import { allocationCoverMs } from "./ledger.ts";
 
 /** The fixed words a failed save reports, and nothing else (0037's CHECK holds the same list). */
 export const SAVE_FAILURES = ["quota", "credentials", "network", "conflict", "too-large", "deadline", "unreadable", "restoring"] as const;
@@ -64,6 +65,11 @@ export const SAVE_MOVED_MIN_BYTES = 1_000_000;
 export const SAVE_MOVED_WINDOW_MS = 60_000;
 /** A first final save that didn't finish keeps its pod this long at most (save_holds, 0043). */
 export const SAVE_HOLD_MS = 86_400_000;
+/**
+ * ...and no longer than what its allocation has left covers, plus this overdraft (the same hour SEC's condition 2
+ * allows the extension): a member who blocks their own upload past a spent allocation gets this much, no more.
+ */
+export const SAVE_HOLD_OVERDRAFT_MS = 3_600_000;
 
 /**
  * When a machine saving before its stop must end, with the progress extension (the ruling, Dec 3): its base
@@ -95,17 +101,31 @@ export const FIRST_SAVE_SQL = `NOT EXISTS (SELECT 1 FROM machine_commands c WHER
  * marked to end (member-stop, as the stop asked) and the machine moved to stopping, only while it is still
  * saving at that incarnation. The container watchdog ends the pod as for any stop.
  */
-export function endSavingStmts(machineId: string, incarnation: number, nowMs: number): Stmt[] {
+export function endSavingStmts(machineId: string, incarnation: number, nowMs: number, guard?: { sql: string; params: SqlValue[] }): Stmt[] {
   return [
     stmt(
       `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
        WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'
-         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,
-      nowMs, machineId, incarnation, machineId, incarnation,
+         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')${guard ? ` AND ${guard.sql}` : ""}`,
+      nowMs, machineId, incarnation, machineId, incarnation, ...(guard?.params ?? []),
     ),
     stopMachineStmt(machineId, incarnation),
   ];
 }
+
+/**
+ * The machine at that incarnation still due at `now` (saving, at or past its effective deadline, any hold ended),
+ * read inside each write the deadline job makes: progress or a hold committed after its read never loses to it.
+ * Params: id, incarnation, now, now.
+ */
+const STILL_DUE_SQL = `EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS} LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
+  WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?))`;
+
+/** Micro-dollars as dollars and cents for an alert, rounded up to the cent (integers only: money stays exact). */
+const dollars = (micro: number) => {
+  const cents = Math.ceil(micro / 10_000);
+  return `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+};
 
 /** Machines a run of the deadline job ends, at most. */
 export const SAVE_DEADLINE_BATCH = 100;
@@ -113,14 +133,17 @@ export const SAVE_DEADLINE_BATCH = 100;
 /**
  * The scheduled job: each machine still saving past its final-save deadline (with the progress extension) is
  * ended as above, and its open stop-after-save closed as failed (deadline), so the view says the final save is
- * incomplete. Except a FIRST save (FIRST_SAVE_SQL): its pod is held, running, for SAVE_HOLD_MS (a save_holds
- * row, and an alert), so a retried save can still keep the student's files; at the hold's end it is ended the
- * same way. A skip, or a retried save that completes, ends it before then as any stop ends.
+ * incomplete. Except a FIRST save (FIRST_SAVE_SQL): its pod is held, running, so a retried save can still keep
+ * the student's files (a save_holds row, and an alert), for SAVE_HOLD_MS at most and no longer than what its
+ * allocation has left covers at its rate plus SAVE_HOLD_OVERDRAFT_MS (SEC's H1; staff are alerted at once when
+ * that's under the day, with the cost an hour; reckoned unreadable, only the overdraft). At the hold's end it is
+ * ended the same way, with a "home may be lost" alert. A skip, or a retried save that completes, ends it before
+ * then as any stop ends. Every write re-reads that the machine is still due (STILL_DUE_SQL), in the same statement.
  */
 export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: string) => void = () => {}): Promise<number> {
   // (the deadline computed in SQL as effectiveFinalSaveDeadline does, so a batch is always machines already due, soonest first)
-  const due = await db.all<{ id: string; incarnation: number; first: number; held_until: number | null }>(
-    `SELECT m.id, m.incarnation, (${FIRST_SAVE_SQL}) AS first, h.until_ms AS held_until
+  const due = await db.all<{ id: string; incarnation: number; member_id: string; allocation_id: string; first: number; held_until: number | null }>(
+    `SELECT m.id, m.incarnation, m.member_id, m.allocation_id, (${FIRST_SAVE_SQL}) AS first, h.until_ms AS held_until
      FROM machines m ${DEADLINE_JOINS} LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
      WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)
      ORDER BY ${EFFECTIVE_DEADLINE_SQL}, m.id LIMIT ?`,
@@ -128,18 +151,33 @@ export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: stri
   );
   let ended = 0;
   for (const r of due) {
+    const due4 = [r.id, r.incarnation, nowMs, nowMs];
     if (r.held_until === null && r.first === 1) {
-      // (a first save past its deadline: held, not ended; once, as the row is kept)
+      // (a first save past its deadline: held, not ended, as long as its money lasts (plus the hour), a day at most;
+      // once, as the row is kept)
+      let cover: { coverMs: number; perHour: number } | null = null;
+      try {
+        cover = await allocationCoverMs(db, r.allocation_id, nowMs);
+      } catch {
+        // (unreckoned: held only the overdraft)
+      }
+      const untilMs = nowMs + Math.min(SAVE_HOLD_MS, (cover?.coverMs ?? 0) + SAVE_HOLD_OVERDRAFT_MS);
       const held = await db.batch([
         stmt(
           `INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms)
-           SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')
+           SELECT ?, ?, ?, ? WHERE ${STILL_DUE_SQL} AND EXISTS (SELECT 1 FROM machines m WHERE m.id = ? AND ${FIRST_SAVE_SQL})
              AND NOT EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ?)`,
-          r.id, r.incarnation, nowMs, nowMs + SAVE_HOLD_MS, r.id, r.incarnation, r.id, r.incarnation,
+          r.id, r.incarnation, nowMs, untilMs, ...due4, r.id, r.id, r.incarnation,
         ),
       ]);
       if (held[0]?.changes === 1) {
-        alert(`control: alert: machine ${r.id}/${r.incarnation}: its first save didn't finish by its deadline; the pod is kept running (billed at its rate) until ${new Date(nowMs + SAVE_HOLD_MS).toISOString()} for a retry or a skip`);
+        const until = new Date(untilMs).toISOString();
+        if (untilMs < nowMs + SAVE_HOLD_MS) {
+          const why = cover === null ? "its allocation's balance couldn't be reckoned" : `its allocation covers it at ${dollars(cover.perHour)} an hour`;
+          alert(`control: alert: machine ${r.id}/${r.incarnation} (member ${r.member_id}): its first save didn't finish by its deadline; the pod is kept running only until ${until} (${why}, plus an hour), not a day: staff may extend it, else the home may be lost then`);
+        } else {
+          alert(`control: alert: machine ${r.id}/${r.incarnation} (member ${r.member_id}): its first save didn't finish by its deadline; the pod is kept running (billed at its rate) until ${until} for a retry or a skip`);
+        }
         ended++;
       }
       continue;
@@ -149,12 +187,15 @@ export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: stri
       stmt(
         `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'
          WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL
-           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,
-        nowMs, r.id, r.incarnation, r.id, r.incarnation,
+           AND ${STILL_DUE_SQL}`,
+        nowMs, r.id, r.incarnation, ...due4,
       ),
-      ...endSavingStmts(r.id, r.incarnation, nowMs),
+      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due4 }),
     ]);
     if (out[0]?.changes === 1) ended++;
+    if (r.held_until !== null && out[1]?.changes === 1) {
+      alert(`control: alert: machine ${r.id}/${r.incarnation} (member ${r.member_id}): its hold ended with its first save never completed; the pod is being stopped and the home may be lost`);
+    }
   }
   return ended;
 }

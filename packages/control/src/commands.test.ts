@@ -7,10 +7,11 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
-import { stmt } from "./db.ts";
-import { SAVE_FAILURES, SAVE_HOLD_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
+import { stmt, type Db } from "./db.ts";
+import { SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
+import { saveProgressStmt } from "./heartbeat.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
-import { accrueAll, openAccrual } from "./ledger.ts";
+import { accrueAll, fullMinuteCharge, openAccrual } from "./ledger.ts";
 import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -414,6 +415,16 @@ const beat = (token: string, bytesDone: number, o: { measured?: unknown; state?:
 const progress = async (id: string) => (await w.db.all<{ b: number; m: number; i: number }>(`SELECT bytes_done AS b, moved_ms AS m, incarnation AS i FROM save_progress WHERE machine_id = ?`, [id])).map((r) => [r.i, r.b, r.m]);
 /** The machine's base deadline here: its stop at T0 plus the project's 10-minute reserve (its estimate 0). */
 const BASE = T0 + 600_000;
+/** What a machine at the fixtures' rate ($1/h at 30%) is charged a minute. */
+const PER_MIN = fullMinuteCharge({ providerCostPerHour: 1_000_000, marginBps: 3000 });
+/** The machine accruing from its launch (T0), its allocation holding `amount` more than its first 10 minutes (to BASE) cost. */
+async function fund(m: { id: string }, amount: number) {
+  await w.db.batch([
+    stmt(`UPDATE allocations SET amount = ? WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, amount + 10 * PER_MIN, m.id),
+    ...openAccrual(m.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }),
+  ]);
+}
+const holdOf = async (id: string) => (await w.db.all<{ u: number }>(`SELECT until_ms AS u FROM save_holds WHERE machine_id = ?`, [id])).map((r) => r.u);
 
 test("the effective deadline: the base with no movement; a minute past the last movement while it's later; never past the stop's hour", () => {
   assert.equal(effectiveFinalSaveDeadline(T0, 10, 0, null), BASE);
@@ -491,6 +502,7 @@ test("a 3 GiB first save at 14 MB/s completes: heartbeats every 30 s move it, th
 
 test("a FIRST save past its deadline is held, not ended: the pod kept for a day, an alert, its retry allowed; at the day's end it's ended; a later save isn't held", async () => {
   const m = await machine({ first: true });
+  await fund(m, 100_000_000);
   const id = await saving(m);
   const alerts: string[] = [];
   assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 1);
@@ -503,8 +515,9 @@ test("a FIRST save past its deadline is held, not ended: the pod kept for a day,
   assert.equal(alerts.length, 1);
   await queueSave(w.db, m.id, 1, BASE + 1000, null);
   assert.equal((await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id])).length, 1, "the retry queued");
-  // (its day ends: ended as any deadline ends)
-  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS), 1);
+  // (its day ends: ended as any deadline ends, with the "home may be lost" alert)
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_MS, (l) => alerts.push(l)), 1);
+  assert.ok(alerts.length === 2 && alerts[1]!.includes(m.id) && alerts[1]!.includes("home may be lost"), JSON.stringify(alerts));
   assert.deepEqual([(await row(id)).outcome, (await row(id)).error], ["failed", "deadline"]);
   assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
   // (a machine with a completed save on record: ended at its deadline, never held)
@@ -517,6 +530,7 @@ test("a FIRST save past its deadline is held, not ended: the pod kept for a day,
 
 test("a held save that completes its retry ends normally; a hold is written once and never changed", async () => {
   const m = await machine({ first: true });
+  await fund(m, 100_000_000);
   const id = await saving(m);
   assert.equal(await runSaveDeadlines(w.db, BASE), 1);
   const r = await status(m.token, id, { snapshotId: newId("snapshot") });
@@ -525,6 +539,80 @@ test("a held save that completes its retry ends normally; a hold is written once
   await assert.rejects(w.db.batch([stmt(`UPDATE save_holds SET until_ms = until_ms + 1 WHERE machine_id = ?`, m.id)]), /never changed/);
   await assert.rejects(w.db.batch([stmt(`DELETE FROM save_holds WHERE machine_id = ?`, m.id)]), /never removed/);
   await assert.rejects(w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 2, ?, ?)`, m.id, T0, T0 + SAVE_HOLD_MS + 1)]), /CHECK/, "at most a day");
+});
+
+const memberOf = async (id: string) => (await w.db.all<{ m: string }>(`SELECT member_id AS m FROM machines WHERE id = ?`, [id]))[0]!.m;
+
+test("the hold's money bound (SEC's H1): $X left holds X/rate plus the hour, staff alerted at once with the cost an hour; a spent allocation gets the hour, then the home-may-be-lost alert", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 120 * PER_MIN);
+  await saving(m);
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 1);
+  assert.deepEqual(await holdOf(m.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "two hours' money, plus the hour");
+  assert.ok(alerts.length === 1 && alerts[0]!.includes("only until") && alerts[0]!.includes("$1.31 an hour") /* (1,300,020 micro-dollars, rounded up to the cent) */ && alerts[0]!.includes(await memberOf(m.id)), JSON.stringify(alerts));
+  // a member who blocks their own upload past a spent allocation: the hour, no more
+  assert.equal(SAVE_HOLD_OVERDRAFT_MS, 3_600_000, "the same hour as the extension's");
+  // (overdrawn by five minutes: still the hour, never less)
+  const spent = await machine({ first: true });
+  await fund(spent, -5 * PER_MIN);
+  await saving(spent);
+  const more: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, BASE, (l) => more.push(l)), 1);
+  assert.deepEqual(await holdOf(spent.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_OVERDRAFT_MS - 1, (l) => more.push(l)), 0);
+  assert.equal(await runSaveDeadlines(w.db, BASE + SAVE_HOLD_OVERDRAFT_MS, (l) => more.push(l)), 1);
+  assert.deepEqual(await launch(spent.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  assert.ok(more.length === 2 && more[1]!.includes("home may be lost") && more[1]!.includes(await memberOf(spent.id)), JSON.stringify(more));
+});
+
+test("the hold's money bound: holds at once (an outage) each respect their own allocation; one whose balance can't be reckoned gets only the hour", async () => {
+  const a = await machine({ first: true });
+  const b = await machine({ first: true });
+  const c = await machine({ first: true });
+  await fund(a, 180 * PER_MIN);
+  await fund(b, 30 * PER_MIN);
+  await fund(c, 100_000_000);
+  for (const x of [a, b, c]) await saving(x);
+  // (their minutes to BASE billed: what's spent counts as what's pending did)
+  await accrueAll(w.db, BASE);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 3);
+  assert.deepEqual([await holdOf(a.id), await holdOf(b.id), await holdOf(c.id)], [[BASE + 180 * MIN + SAVE_HOLD_OVERDRAFT_MS], [BASE + 30 * MIN + SAVE_HOLD_OVERDRAFT_MS], [BASE + SAVE_HOLD_MS]]);
+  // (the balance unreadable: fail closed to the overdraft)
+  const d = await machine({ first: true });
+  await fund(d, 100_000_000);
+  await saving(d);
+  const broken: Db = { ...w.db, all: (sql: string, p?: unknown[]) => (sql.includes("FROM ledger_entries") ? Promise.reject(new Error("down")) : w.db.all(sql, p as never)) } as Db;
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(broken, BASE, (l) => alerts.push(l)), 1);
+  assert.deepEqual(await holdOf(d.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
+  assert.ok(alerts[0]!.includes("couldn't be reckoned"), JSON.stringify(alerts));
+});
+
+test("the deadline job's writes re-read that the machine is still due: progress committed after its read keeps the save (no end, no hold) (TESTS' race on #222)", async () => {
+  for (const first of [false, true]) {
+    const m = await machine({ first });
+    await fund(m, 100_000_000);
+    const id = await saving(m);
+    let raced = false;
+    // (the job's due read, then a heartbeat's progress commits before its writes)
+    const racing: Db = {
+      ...w.db,
+      all: async (sql: string, p?: unknown[]) => {
+        const r = await w.db.all(sql, p as never);
+        if (!raced && sql.includes("ORDER BY")) {
+          raced = true;
+          await w.db.batch([saveProgressStmt(m.id, 1, 2_000_000, BASE - 1)]);
+        }
+        return r;
+      },
+    } as Db;
+    assert.equal(await runSaveDeadlines(racing, BASE), 0, `first: ${first}`);
+    assert.ok(raced);
+    assert.deepEqual([(await row(id)).outcome, (await launch(m.id)).state, await holdOf(m.id)], [null, "saving", []], `first: ${first}`);
+    // (and once it stops moving, the job ends or holds it as before)
+    assert.equal(await runSaveDeadlines(w.db, BASE - 1 + 60_000), 1);
+  }
 });
 
 test("heartbeat: a measured save rate is optional; one out of range, or not a number, is ignored (never a 400)", async () => {

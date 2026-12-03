@@ -131,8 +131,8 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);",
-  "new": "const running = list;"
+  "old": "const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);\n    if (running.length === 0) continue;",
+  "new": "const running = list;\n    if (running.length === 0) continue;"
  },
  {
   "file": "src/ledger.ts",
@@ -141,13 +141,13 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));",
-  "new": "const w0 = Math.max(...running.map((x) => x.m.billedThroughMs));"
+  "old": "      const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));",
+  "new": "      const w0 = Math.max(...running.map((x) => x.m.billedThroughMs));"
  },
  {
   "file": "src/ledger.ts",
-  "old": "const unbilled = Math.ceil((nowMs - w0) / 1000);",
-  "new": "const unbilled = Math.floor((nowMs - w0) / 1000);"
+  "old": "      const unbilled = Math.ceil((nowMs - w0) / 1000);",
+  "new": "      const unbilled = Math.floor((nowMs - w0) / 1000);"
  },
  {
   "file": "src/ledger.ts",
@@ -10663,8 +10663,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,",
-  "new": "       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND (? IS NOT NULL OR ? IS NOT NULL)`,",
+  "old": "         AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')${guard ? ` AND ${guard.sql}` : \"\"}`,",
+  "new": "         AND (? IS NOT NULL OR ? IS NOT NULL)${guard ? ` AND ${guard.sql}` : \"\"}`,",
   "note": "saving ended for a machine not saving"
  },
  {
@@ -10792,12 +10792,6 @@
   "old": "         WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL`,\n        now, r.state === \"idle\"",
   "new": "         WHERE id = ? AND machine_id = ? AND incarnation = ? AND done_ms IS NULL AND 0`,\n        now, r.state === \"idle\"",
   "note": "a report ends the saving but leaves its command open"
- },
- {
-  "file": "src/commands.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation,",
-  "new": "`,\n        nowMs, r.id, r.incarnation,",
-  "note": "the deadline job closes a save a manager's skip ended meanwhile"
  },
  {
   "file": "src/commands.ts",
@@ -11839,8 +11833,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "      if (held[0]?.changes === 1) {\n        alert(",
-  "new": "      if (held[0]?.changes === 1) {\n        void (",
+  "old": "          alert(`control: alert: machine ${r.id}/${r.incarnation} (member ${r.member_id}): its first save didn't finish by its deadline; the pod is kept running (billed",
+  "new": "          void (`control: alert: machine ${r.id}/${r.incarnation} (member ${r.member_id}): its first save didn't finish by its deadline; the pod is kept running (billed",
   "note": "a hold raises no alert"
  },
  {
@@ -11884,5 +11878,89 @@
   "old": "finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined)",
   "new": "finalSaveReserveSeconds(r.dirtyBytes)",
   "note": "the measured rate never reaches the estimate"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?))`;",
+  "new": "  WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? > 0 AND (? > 0))`;",
+  "note": "the writes don't re-read the deadline (TESTS' race on #222)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due4 }),",
+  "new": "      ...endSavingStmts(r.id, r.incarnation, nowMs),",
+  "note": "the launch's end not re-guarded: a raced save's pod stopped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "           AND ${STILL_DUE_SQL}`,\n        nowMs, r.id, r.incarnation, ...due4,",
+  "new": "           AND EXISTS (SELECT ?, ?, ?, ?)`,\n        nowMs, r.id, r.incarnation, ...due4,",
+  "note": "the command's failure not re-guarded: a raced save closed as failed"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "           SELECT ?, ?, ?, ? WHERE ${STILL_DUE_SQL} AND EXISTS",
+  "new": "           SELECT ?, ?, ?, ? WHERE EXISTS (SELECT ?, ?, ?, ?) AND EXISTS",
+  "note": "the hold not re-guarded: a raced save held"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const untilMs = nowMs + Math.min(SAVE_HOLD_MS, (cover?.coverMs ?? 0) + SAVE_HOLD_OVERDRAFT_MS);",
+  "new": "const untilMs = nowMs + SAVE_HOLD_MS;",
+  "note": "the hold unbounded by money (SEC's H1)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "(cover?.coverMs ?? 0) + SAVE_HOLD_OVERDRAFT_MS",
+  "new": "(cover?.coverMs ?? SAVE_HOLD_MS) + SAVE_HOLD_OVERDRAFT_MS",
+  "note": "an unreckoned balance holds the day"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "export const SAVE_HOLD_OVERDRAFT_MS = 3_600_000;",
+  "new": "export const SAVE_HOLD_OVERDRAFT_MS = 7_200_000;",
+  "note": "two hours' overdraft"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "        if (untilMs < nowMs + SAVE_HOLD_MS) {",
+  "new": "        if (false) {",
+  "note": "no staff alert when money cuts the hold short"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (r.held_until !== null && out[1]?.changes === 1) {",
+  "new": "    if (false) {",
+  "note": "no home-may-be-lost alert"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "  let owed = spent;",
+  "new": "  let owed = 0;",
+  "note": "what's billed not counted against the hold"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      owed = checkedAdd(owed, runningBound(x.m, w0, unbilled));",
+  "new": "",
+  "note": "unbilled time not counted against the hold"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "  if (unspent <= 0) return { coverMs: 0, perHour };",
+  "new": "",
+  "note": "an overdrawn allocation shortens the overdraft"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      perMinute = checkedAdd(perMinute, fullMinuteCharge(x.m.intervals.at(-1)!));",
+  "new": "",
+  "note": "no rate: every hold a day"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "${allocationId === undefined ? \"\" : \" AND m.allocation_id = ?\"}",
+  "new": "${allocationId === undefined ? \"\" : \" AND ? IS NOT NULL\"}",
+  "note": "every allocation's machines counted against one hold"
  }
 ]

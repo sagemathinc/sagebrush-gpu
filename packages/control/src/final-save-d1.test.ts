@@ -7,6 +7,7 @@ import { newId } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, stmt, type D1Like, type Db } from "./db.ts";
 import { SAVE_HOLD_MS, runSaveDeadlines } from "./commands.ts";
+import { openAccrual } from "./ledger.ts";
 import { saveProgressStmt } from "./heartbeat.ts";
 import { T0, addMember, world, type World } from "./testing/world.ts";
 
@@ -58,12 +59,20 @@ test("on D1: the progress upsert moves only on a megabyte more, on control's clo
   assert.equal(await runSaveDeadlines(db, T0 + 650_000), 1, "a first save: held");
 });
 
-test("on D1: a first save past its deadline is held once, then ended at the day's end", async () => {
+test("on D1: a first save past its deadline is held once, then ended at the day's end (its allocation covering the day)", async () => {
   const id = await saving();
+  await db.batch([
+    stmt(`UPDATE projects SET budget = 100000000 WHERE id = ?`, w.projectId),
+    stmt(`UPDATE allocations SET amount = 100000000 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, id),
+    ...openAccrual(id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }),
+  ]);
   assert.equal(await runSaveDeadlines(db, T0 + 600_000), 1);
   assert.deepEqual((await db.all<{ u: number }>(`SELECT until_ms AS u FROM save_holds WHERE machine_id = ?`, [id])).map((r) => r.u), [T0 + 600_000 + SAVE_HOLD_MS]);
-  assert.equal(await runSaveDeadlines(db, T0 + 600_000 + SAVE_HOLD_MS - 1), 0);
-  assert.equal(await runSaveDeadlines(db, T0 + 600_000 + SAVE_HOLD_MS), 1);
+  // (counted by its own command: the other test's machine, on a spent allocation, is held only the hour)
+  const cmd = async () => (await db.all<{ o: string | null }>(`SELECT outcome AS o FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [id]))[0]!.o;
+  await runSaveDeadlines(db, T0 + 600_000 + SAVE_HOLD_MS - 1);
+  assert.equal(await cmd(), null, "held through its day");
+  await runSaveDeadlines(db, T0 + 600_000 + SAVE_HOLD_MS);
   // (its stop-after-save closed as failed by the deadline: the end, as any deadline ends; this fixture has no launch to mark)
   assert.deepEqual((await db.all<{ o: string; e: string }>(`SELECT outcome AS o, error AS e FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [id])).map((r) => [r.o, r.e]), [["failed", "deadline"]]);
 });
