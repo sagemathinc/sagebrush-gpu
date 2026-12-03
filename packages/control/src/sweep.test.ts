@@ -946,24 +946,6 @@ test("Codex at f4e9f08 (5): a sweep stalled after its claim, resuming after a ne
   assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'rc5'`)).map((r) => [r.attempts, r.last_ms]), [[2, newerAt]]);
 });
 
-test("a claim another sweep cleared, or cleared and re-claimed, between this sweep's restamp and its request: nothing sent", async () => {
-  for (const [id, reclaim] of [["gap-cleared", false], ["gap-reclaimed", true]] as const) {
-    rp = new FakeRunPod();
-    rp.add(id, machineName("test", newId("machine"), 1));
-    let done = false;
-    const db = spendingDb(async (sql) => {
-      if (!done && sql.startsWith("UPDATE sweep_attempts SET last_ms")) {
-        done = true;
-        await w.db.run(`DELETE FROM sweep_attempts WHERE provider_machine_id = ?`, [id]);
-        if (reclaim) await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', ?, 1, ?)`, [id, w.clock.t + 500]);
-      }
-    });
-    await runContainerSweep({ ...env(), db });
-    assert.equal(rp.calls, 0, id);
-    assert.deepEqual((await w.db.all<{ last_ms: number }>(`SELECT last_ms FROM sweep_attempts WHERE provider_machine_id = ?`, [id])).map((r) => r.last_ms), reclaim ? [w.clock.t + 500] : [], id);
-  }
-});
-
 test("pins (tests4, sec2 N1): the restamp only on this run's own claim; a give-back neither backdates nor removes another run's attempt", async () => {
   // (1) the row replaced by an OLDER-stamped claim between the read-back and the restamp: no restamp, nothing sent
   rp = new FakeRunPod();
@@ -1011,4 +993,26 @@ test("pins (tests4, sec2 N1): the restamp only on this run's own claim; a give-b
   });
   await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
   assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'pin3'`)).map((r) => [r.attempts, r.last_ms]), [[1, theirs]]);
+});
+
+test("Codex at 5731282 (3): a slow read-back of the claim: the back-off runs from the restamp just before the request", async () => {
+  rp.add("slow", machineName("test", newId("machine"), 1));
+  rp.terminateFails.add("slow");
+  const t0 = w.clock.t;
+  let once = false;
+  const db = spendingDb(async (sql) => {
+    if (!once && sql.startsWith("SELECT attempts FROM sweep_attempts")) {
+      once = true;
+      w.clock.t += 2000;
+    }
+  });
+  await assert.rejects(runContainerSweep({ ...env(), db }), /termination wasn't taken/);
+  assert.deepEqual((await w.db.all<{ last_ms: number }>(`SELECT last_ms FROM sweep_attempts WHERE provider_machine_id = 'slow'`)).map((r) => r.last_ms), [t0 + 2000]);
+  // (a sweep at 60 s is inside that back-off; one at 62 s isn't)
+  w.clock.t = t0 + 60_000;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("slow"), 1);
+  w.clock.t = t0 + 62_000;
+  await runContainerSweep(env()).catch(() => {});
+  assert.equal(rp.callsById.get("slow"), 2);
 });

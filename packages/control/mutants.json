@@ -12055,21 +12055,9 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      if ((await claimOf(env, s.providerMachineId, stamp)) !== mine) {",
-  "new": "      if (false) {",
-  "note": "the request sent though the claim was replaced after the restamp"
- },
- {
-  "file": "src/sweep.ts",
   "old": "  if (attempts === 1) {",
   "new": "  if (before === undefined) {",
   "note": "Codex at f4e9f08 (4): give-back keyed to the stale read, not the claim"
- },
- {
-  "file": "src/sweep.ts",
-  "old": "  return r[0]?.attempts ?? null;",
-  "new": "  return r[0]?.attempts ?? 1;",
-  "note": "a missing claim read as ours"
  },
  {
   "file": "src/sweep.ts",

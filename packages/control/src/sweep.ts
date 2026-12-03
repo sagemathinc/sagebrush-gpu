@@ -271,19 +271,16 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       st.mostAttempts = Math.max(st.mostAttempts, mine ?? (before?.attempts ?? 0) + 1);
       continue;
     }
-    // The run's time is checked as the request is made (the claim's writes take time too), and the claim once more.
-    // Past the time, nothing is sent: the pod is left for the next run, and the attempt this run claimed is given
-    // back, again only while the row is still exactly its claim.
+    // The run's time is checked as the request is made (the claim's writes take time too). The conditional restamp
+    // just before is the claim's last proof of ownership: nothing is awaited between it and the request, so no read
+    // can go stale in between, none can straddle the deadline, and the back-off starts as the request goes out
+    // (Codex at 5731282). Past the time, nothing is sent: the pod is left for the next run, and the attempt this run
+    // claimed is given back, only while the row is still exactly its claim.
     let late = false;
-    let lost = false;
-    const took = await withDeadline(async () => {
+    const took = await withDeadline(() => {
       if (spent()) {
         late = true;
-        return false;
-      }
-      if ((await claimOf(env, s.providerMachineId, stamp)) !== mine) {
-        lost = true;
-        return false;
+        return Promise.resolve(false);
       }
       return p.terminate(s.providerMachineId).then(() => true);
     }, false);
@@ -292,11 +289,6 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       st.problems.push("the run's time was spent with orphans left");
       st.stop = true;
       return;
-    }
-    if (lost) {
-      st.waiting++;
-      st.mostAttempts = Math.max(st.mostAttempts, mine! + 1);
-      continue;
     }
     if (took) {
       st.ended++;
