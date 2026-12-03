@@ -7,6 +7,7 @@ import { runHeartbeatWatchdog } from "./heartbeat.ts";
 import { runContainerLifetime } from "./container.ts";
 import { runContainerHardStop } from "./hard-stop.ts";
 import { failStaleStarts } from "./start.ts";
+import { runCredentialRecheck } from "./credential-recheck.ts";
 import { runSaveDeadlines } from "./commands.ts";
 
 export type { JobEnv };
@@ -62,4 +63,14 @@ export const staleStarts: ScheduledJob = { name: "stale starts", run: ({ db, now
 /** Machines saving before their stop past the final-save deadline (commands.ts): their launch marked to end, the save failed (deadline). */
 export const saveDeadlines: ScheduledJob = { name: "final-save deadlines", run: ({ db, now }) => runSaveDeadlines(db, now) };
 
+/** The organizations' own provider keys, checked again with their providers (credential-recheck.ts): run after the cleanup (AFTER_CLEANUP_JOBS). */
+export const credentialRecheck: ScheduledJob = {
+  name: "credential re-check",
+  run: ({ db, now, alert, credentialCheck, credentialSecrets }) =>
+    credentialCheck && credentialSecrets ? runCredentialRecheck({ db, now, credentialCheck, credentialSecrets, alert }) : Promise.resolve(0),
+};
+
 export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
+
+/** Jobs the Worker runs last, after the container watchdog, the sweep and the top-ups: their provider calls never take the cleanup's time. */
+export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([credentialRecheck]);

@@ -348,6 +348,24 @@ test("sign-out ends only our session; WorkOS isn't asked", async () => {
   assert.equal(API_KEY.length > 0, true);
 });
 
+test("sign-out works while WorkOS is down (no revalidation first), and its logout URL names this cookie's session only", async () => {
+  await addMember(w, "ada@example.com");
+  const a = sessionOf(await finish(await begin(), { sid: "session_01AAA" }))!;
+  const b = sessionOf(await finish(await begin(), { sid: "session_01BBB" }))!;
+  // past the hour and the outage grace, with WorkOS answering 500: /v1/me is refused, sign-out isn't
+  fake.refreshStatus = { status: 500 };
+  w.clock.t += VALIDATE_EVERY_MS + OUTAGE_GRACE_MS;
+  assert.equal((await call(w, "GET", "/v1/me", { cookie: a })).res.status, 503);
+  const calls = fake.refreshCalls;
+  const out = await call(w, "POST", "/v1/auth/sign-out", { cookie: b });
+  assert.equal(out.res.status, 200);
+  assert.equal(fake.refreshCalls, calls, "sign-out doesn't ask WorkOS");
+  assert.match(out.res.headers.get("set-cookie")!, /Max-Age=0$/);
+  assert.equal(new URL((out.json as { logoutUrl: string }).logoutUrl).searchParams.get("session_id"), "session_01BBB");
+  const rows = await w.db.all<{ sid: string; r: number | null }>(`SELECT workos_sid AS sid, revoked_ms AS r FROM sessions ORDER BY workos_sid`);
+  assert.deepEqual(rows.map((x) => [x.sid, x.r !== null]), [["session_01AAA", false], ["session_01BBB", true]]);
+});
+
 test("revalidation ends the session when it can't be trusted: another issuer, an unopenable token, another client's or person's token", async () => {
   await addMember(w, "ada@example.com");
   const fresh = async () => sessionOf(await finish(await begin()))!;

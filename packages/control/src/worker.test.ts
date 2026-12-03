@@ -12,7 +12,7 @@ import { CONTAINER_WATCHDOG_SELECT } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
 import { CONTAINER_PENDING_SELECT, backgroundFailureLine, cleanupDepsFrom, containerDeps, createWorker, guardedWaitUntil, runpodOrgProvider } from "./worker.ts";
 import type { ContainerProvider } from "./container.ts";
-import { PRUNE_BATCH } from "./jobs.ts";
+import { AFTER_CLEANUP_JOBS, PRUNE_BATCH, credentialRecheck } from "./jobs.ts";
 import { d1Db, type D1Like } from "./db.ts";
 import { credentialKeys, sealCredential } from "./credential-seal.ts";
 
@@ -369,7 +369,7 @@ test("scheduled: the container watchdog runs only when container launch is on an
     assert.equal(r.sqls.includes(CONTAINER_WATCHDOG_SELECT), ran, JSON.stringify(vars));
     assert.deepEqual([logs, other], [lines, ["ran"]], JSON.stringify(vars));
   }
-  // a failing container watchdog fails the run by name, after the other jobs; a bad deploy config only skips it
+  // a failing container watchdog (and sweep) fails the run by name, after the other jobs; a bad deploy config only skips it
   const logs: string[] = [];
   const failing = recordingD1(true);
   await withRunPod(() =>
@@ -379,13 +379,37 @@ test("scheduled: the container watchdog runs only when container launch is on an
         { DB: failing.d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k" } as never,
         { waitUntil() {} },
       ),
-      /scheduled jobs failed: container watchdog$/,
+      // (with the database down, the sweep fails too: it reads which organizations hold keys, #204)
+      /scheduled jobs failed: container watchdog, container sweep$/,
     ),
   );
-  assert.deepEqual(logs, ["control: scheduled job container watchdog failed (Error)"]);
+  assert.deepEqual(logs, ["control: scheduled job container watchdog failed (Error)", "control: scheduled job container sweep failed (Error)"]);
   const bad: string[] = [];
   await createWorker({ now: () => 123, log: (l) => bad.push(l), jobs: [] }).scheduled({ scheduledTime: 0, cron: "" }, { DB: recordingD1().d1, MACHINE_DOMAIN: "m.example.com", SBGPU_CONTAINER_LAUNCH: "on" } as never, { waitUntil() {} });
   assert.deepEqual(bad, ["control: the deploy config is invalid; no container watchdog"]);
+});
+
+test("scheduled: the late jobs (the key re-check) run after the container watchdog, so slow provider checks never take its time; a late job failing fails the run by name (Codex HOLD 1 on the re-check)", async () => {
+  assert.deepEqual(AFTER_CLEANUP_JOBS, [credentialRecheck]);
+  const r = recordingD1();
+  const seen: boolean[] = [];
+  const logs: string[] = [];
+  await withRunPod(() =>
+    assert.rejects(
+      createWorker({
+        now: () => 123,
+        log: (l) => logs.push(l),
+        jobs: [],
+        lateJobs: [
+          { name: "late", run: async () => (seen.push(r.sqls.includes(CONTAINER_WATCHDOG_SELECT)), 0) },
+          { name: "late failing", run: async () => { throw new Error("secret detail"); } },
+        ],
+      }).scheduled({ scheduledTime: 0, cron: "" }, { DB: r.d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k" } as never, { waitUntil() {} }),
+      /scheduled jobs failed: late failing$/,
+    ),
+  );
+  assert.deepEqual(seen, [true], "the watchdog had already read its due launches");
+  assert.deepEqual(logs, ["control: scheduled job late failing failed (Error)"]);
 });
 
 test("scheduled: switched off, the container watchdog still runs while a container launch is due; if it can't, one alert line a run", async () => {
@@ -588,4 +612,39 @@ test("BYO: the deployed org adapter is RunPod with exactly the organization's ke
   const a = runpodOrgProvider(f)("rpa_ORGKEY0123456789abcdefghijklmnop");
   await a.status("podxyz");
   assert.deepEqual(seen, ["Bearer rpa_ORGKEY0123456789abcdefghijklmnop"]);
+});
+
+test("BYO: the scheduled orphan sweep lists each organization's own account with its key (Codex 1)", async () => {
+  const kek = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 9)).toString("base64");
+  const fpk = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => 240 - i)).toString("base64");
+  const SECRETS = { CREDENTIAL_KEKS: `k1:${kek}`, CREDENTIAL_FINGERPRINT_KEY: fpk };
+  const keys = (await credentialKeys(SECRETS.CREDENTIAL_KEKS, SECRETS.CREDENTIAL_FINGERPRINT_KEY))!;
+  const ORG = "org_0a7km2x6veews5590ctk";
+  const CRED = "crd_0a7km2x6veews5590ctk";
+  const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
+  const sealed = await sealCredential(keys, { env: BASE_VARS.APP_ORIGIN, orgId: ORG, provider: "runpod", credentialId: CRED, version: 1 }, KEY);
+  // (no container launch is due: only the sweep runs)
+  const answer = (sql: string): unknown[] => {
+    if (/SELECT DISTINCT org_id FROM provider_credentials/.test(sql)) return [{ org_id: ORG }];
+    if (/FROM provider_credentials WHERE org_id = \? AND provider = \?/.test(sql)) return [{ id: CRED, version: 1, sealed: sealed.sealed, nonce: sealed.nonce, kek_version: sealed.kekVersion, status: "ok" }];
+    return [];
+  };
+  const d1 = {
+    prepare: (sql: string) => ({ bind: () => ({ all: async () => ({ results: answer(sql) }), run: async () => ({ meta: { changes: 0 } }) }) }),
+    batch: async () => [],
+  };
+  for (const launch of ["on", "off"]) {
+    const keysSeen: string[] = [];
+    const listed: string[] = [];
+    const orgProvider = (k: string) => {
+      keysSeen.push(k);
+      return new Proxy({}, { get: (_t, name) => (name === "then" ? undefined : async () => { listed.push(String(name)); return []; }) }) as unknown as ContainerProvider;
+    };
+    const env: Record<string, unknown> = { DB: d1, ...BASE_VARS, ...RELEASE, SBGPU_CONTAINER_LAUNCH: launch, SBGPU_INSTALLATION: "prod", RUNPOD_API_KEY: "k", ...SECRETS };
+    await withRunPod(async () => {
+      await createWorker({ now: () => 10 ** 12, log: () => {}, jobs: [], orgProvider }).scheduled({ scheduledTime: 0, cron: "" }, env as never, { waitUntil() {} }).catch(() => {});
+    });
+    assert.deepEqual(keysSeen, [KEY], `${launch}: the org's key opened for the sweep`);
+    assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
+  }
 });
