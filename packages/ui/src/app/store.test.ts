@@ -753,6 +753,45 @@ test("a feature marked unavailable becomes available again once its route answer
   assert.ok(store.gpuTypes.value.length > 0);
 });
 
+test("the GPU list recovering mid-session is published, and quoted, by the next poll (no reopen needed)", async () => {
+  const demo = seedDemo();
+  let missing = true;
+  const inner = mockFetch(demo.backend);
+  const fetchFn = async (input: string, init: RequestInit) =>
+    missing && /\/gpu-types\b/.test(input)
+      ? new Response(JSON.stringify({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }), { status: 404, headers: { "content-type": "application/json" } })
+      : inner(input, init);
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.gpuTypes.value.length, 0);
+  missing = false;
+  assert.equal(await store.poll(), true);
+  assert.equal(store.unavailable.value.has("gpuTypes"), false);
+  assert.deepEqual(store.gpuTypes.value.map((t) => t.gpuType), ["L4", "A6000", "A100-80GB", "A10"]);
+  assert.deepEqual(Object.keys(store.quotes.value).sort(), ["A10", "A100-80GB", "A6000", "L4"]);
+  assert.equal(store.error.value, null);
+});
+
+test("the DEV hang, as on main: only the GPU list missing; the project, meters and polls all still work (from #219)", async () => {
+  const demo = seedDemo();
+  const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/gpu-types$/) }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.equal(store.error.value, null, "no error banner");
+  assert.equal(store.project.value?.id, demo.projectId, "the project loaded");
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  assert.deepEqual(store.gpuTypes.value, []);
+  assert.ok(store.meters.value.length > 0, "the meters loaded");
+  await store.refresh();
+  assert.equal(store.error.value, null, "a refresh doesn't fail on it either");
+  assert.ok(store.unavailable.value.has("gpuTypes"));
+  const ok = await signedIn();
+  await ok.store.openProject(ok.demo.projectId);
+  assert.equal(ok.store.unavailable.value.size, 0);
+  assert.ok(ok.store.gpuTypes.value.length > 0);
+});
+
 test("polling never flickers a missing feature back to available (the empty quote batch must not clear 'gpuTypes')", async () => {
   const demo = seedDemo();
   const store = new Store(createClient({ fetch: withMissingRoutes(demo, /\/(gpu-types|quote|machines)\b/) }), () => demo.backend.now());

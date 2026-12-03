@@ -481,12 +481,26 @@ export class Store {
         : null,
     ]);
     if (generation !== this.#generation) return; // navigated meanwhile
+    // The GPU list came back after being unavailable (or empty) at open: publish it and quote it now,
+    // rather than leaving the panel on "no GPU types" until the page is reopened.
+    let recovered: PriceListItem[] | null = null;
+    let recoveredQuotes = quotes;
+    if (gpuTypes.length === 0 && prices.items.length > 0) {
+      recovered = prices.items;
+      recoveredQuotes = await this.#optional(
+        "quotes",
+        () => Promise.all(prices.items.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
+        [],
+      );
+      if (generation !== this.#generation) return; // navigated meanwhile
+    }
     batch(() => {
+      if (recovered) this.gpuTypes.value = recovered;
       this.meters.value = spend.meters;
       this.machines.value = machines.items;
       const cut = new Set<string>();
       if (machines.truncated) cut.add("machines");
-      this.quotes.value = Object.fromEntries(quotes.map((q) => [q.gpuType, q]));
+      this.quotes.value = Object.fromEntries(recoveredQuotes.map((q) => [q.gpuType, q]));
       this.paused.value = prices.paused;
       this.#publishSaves(memberSaves);
       this.#publishSaves(teamSaves);
