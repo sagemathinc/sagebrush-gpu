@@ -151,13 +151,13 @@ if [ "$DRY" = 1 ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
   echo "  would use CLOUDFLARE_API_TOKEN from the environment (value not shown); nothing minted or deleted"
 elif [ "$DRY" = 1 ] && [ "$FROM_FILE" = 1 ]; then
   echo "  would use the saved DEV deploy token at $CF_TOKEN_FILE (value not read in a dry run): verify it's active,"
-  echo "  require an expiry within 365 days (refuse one with none or later), find its one account, and keep it in this"
+  echo "  require an expiry within 400 days (refuse one with none or later), find its one account, and keep it in this"
   echo "  process's environment only; no cf sign-in, nothing minted or deleted"
 elif [ "$FROM_FILE" = 1 ]; then
   CLOUDFLARE_API_TOKEN=$(tr -d '\r\n' < "$CF_TOKEN_FILE") || die "reading the saved DEV deploy token"
   [ -n "$CLOUDFLARE_API_TOKEN" ] || die "the saved DEV deploy token at $CF_TOKEN_FILE is empty"
   export CLOUDFLARE_API_TOKEN
-  # (a saved token must be active AND expire within 365 days (SEC, #224; 30 again when DEV and PROD accounts split, #225): a standing token that leaks has an end)
+  # (a saved token must be active AND expire within 400 days (SEC, #224; about a year, as a date picker sets it; 30 again when DEV and PROD accounts split, #225): a standing token that leaks has an end)
   VERIFY=$(cf_api /user/tokens/verify) || die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify (Cloudflare refused it, or the request failed)"
   case "$(printf '%s' "$VERIFY" | python3 -I -c '
 import datetime as d, json, sys
@@ -166,10 +166,10 @@ if not (r.get("success") is True and r["result"].get("status") == "active"): pri
 e = r["result"].get("expires_on")
 if not e: print("no-expiry"); raise SystemExit
 left = d.datetime.fromisoformat(e.replace("Z", "+00:00")) - d.datetime.now(d.timezone.utc)
-print("expired" if left <= d.timedelta(0) else "ok" if left <= d.timedelta(days=365) else "too-long")' 2>/dev/null)" in
+print("expired" if left <= d.timedelta(0) else "ok" if left <= d.timedelta(days=400) else "too-long")' 2>/dev/null)" in
     ok) ;;
-    no-expiry) die "the saved DEV deploy token has no expiry: recreate it with an expiry of 365 days or less" ;;
-    too-long) die "the saved DEV deploy token expires more than 365 days from now: recreate it with an expiry of 365 days or less" ;;
+    no-expiry) die "the saved DEV deploy token has no expiry: recreate it with an expiry of 400 days or less" ;;
+    too-long) die "the saved DEV deploy token expires more than 400 days from now: recreate it with an expiry of 400 days or less" ;;
     *) die "the saved DEV deploy token at $CF_TOKEN_FILE doesn't verify as active (expired or revoked?)" ;;
   esac
   if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
