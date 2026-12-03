@@ -38,8 +38,8 @@ export interface ContainerProvider {
   status(providerMachineId: string): Promise<ProviderMachineStatus>;
   /** Idempotent; throws when the provider can't confirm the request was taken. */
   terminate(providerMachineId: string): Promise<void>;
-  /** Every pod of ours (by name), in any state; throws rather than return part of the list. */
-  listMachines(): Promise<ProviderMachineStatus[]>;
+  /** Every pod of ours (by name), in any state; throws rather than return part of the list (and, once `shouldStop` says so, before its next page). */
+  listMachines(opts?: { shouldStop?: () => boolean }): Promise<ProviderMachineStatus[]>;
 }
 
 /** What a container must show to be first seen running: the release's image and launcher, and only the token's variable. */
