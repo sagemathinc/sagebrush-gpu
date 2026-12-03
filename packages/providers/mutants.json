@@ -341,31 +341,6 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (p * bps) / 10_000n;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "return p + (2n * p * bps + 10_000n) / 20_000n;",
-  "new": "return p + (2n * p * bps + 9_999n) / 20_000n;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "if (exactTotal(mid, bps) <= max) lo = mid;",
-  "new": "if (exactTotal(mid, bps) < max) lo = mid;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "let hi = max + 1n;",
-  "new": "let hi = max;"
- },
- {
-  "file": "src/placement.ts",
-  "old": "while (hi - lo > 1n) {",
-  "new": "while (hi - lo > 2n) {"
- },
- {
-  "file": "src/placement.ts",
   "old": "if (!isBasisPoints(marginBps)) throw",
   "new": "if (false) throw"
  },
@@ -5983,6 +5958,48 @@
   "old": "  const out: string[] = [];\n  if (pod[\"cloud\"] !== \"SECURE\")",
   "new": "  const out: string[] = advisories(pod).filter((x) => x === \"memory:unreadable\");\n  if (pod[\"cloud\"] !== \"SECURE\")",
   "note": "unreadable RAM made drift (Codex at 16b02ff)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    return h !== null && h <= maxTotal;",
+  "new": "    return h === null || h <= maxTotal;",
+  "note": "an unpriceable cost taken as fitting"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    if (fits(mid)) lo = mid;",
+  "new": "    if (fits(mid + 1)) lo = mid;",
+  "note": "the search off by one"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  let hi = top; // fits(hi) never holds",
+  "new": "  let hi = top - 1; // fits(hi) never holds",
+  "note": "the search's upper end one short"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  while (hi - lo > 1) {",
+  "new": "  while (hi - lo > 2) {",
+  "note": "the search stops one early"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  const top = Math.min(maxTotal + 30, Number.MAX_SAFE_INTEGER);",
+  "new": "  const top = Math.min(maxTotal, Number.MAX_SAFE_INTEGER);",
+  "note": "HOLD 3: the search stops at max (a price below its cost is missed)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "    return checkedMul(entrySplit(p, 60, bps).total, 60);",
+  "new": "    return checkedMul(entrySplit(p, 3600, bps).total, 1);",
+  "note": "HOLD 3: priced as one hour's entry, not 60 minutes'"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "  if (fits(top)) return top;",
+  "new": "  if (fits(top - 1)) return top;",
+  "note": "the top cost returned without fitting"
  },
  {
   "file": "src/runpod/adapter.ts",
