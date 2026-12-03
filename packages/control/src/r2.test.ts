@@ -46,8 +46,8 @@ test("a credential: the parent's key id, the JWT's SHA-256 as the secret, base64
   assert.deepEqual(protectedHeader, { alg: "HS256", typ: "JWT" });
   assert.deepEqual(payload, {
     bucket: C.bucket,
-    actions: ["GetObject", "HeadObject", "ListObjectsV2", "PutObject", "DeleteObject"],
-    paths: { prefixPaths: [PREFIX], objectPaths: [] },
+    actions: ["GetObject", "HeadObject", "ListObjectsV2", "PutObject"],
+    paths: { prefixPaths: [`${PREFIX}data/`, `${PREFIX}index/`, `${PREFIX}snapshots/`, `${PREFIX}keys/`], objectPaths: [`${PREFIX}config`] },
     sub: C.accountId,
     iss: C.parentAccessKeyId,
     aud: `${C.accountId}.r2.cloudflarestorage.com`,
@@ -57,13 +57,13 @@ test("a credential: the parent's key id, the JWT's SHA-256 as the secret, base64
   await assert.rejects(open(cred.sessionToken, "another secret"), "not signed with another key");
 });
 
-test("each purpose's actions exactly: a restore reads and lists; a save and a final save also put and delete", async () => {
+test("each purpose's actions exactly: a restore reads and lists; a save and a final save also put, never delete (the G3b ruling)", async () => {
   const s = r2Storage(C, () => T);
   const actions = async (purpose: keyof typeof STORAGE_PURPOSE_ACTIONS) =>
     (await open((await s.mint({ prefix: PREFIX, actions: STORAGE_PURPOSE_ACTIONS[purpose], ttlMs: 60_000 })).sessionToken)).payload.actions;
   assert.deepEqual(await actions("restore"), ["GetObject", "HeadObject", "ListObjectsV2"]);
-  assert.deepEqual(await actions("save"), ["GetObject", "HeadObject", "ListObjectsV2", "PutObject", "DeleteObject"]);
-  assert.deepEqual(await actions("final"), ["GetObject", "HeadObject", "ListObjectsV2", "PutObject", "DeleteObject"]);
+  assert.deepEqual(await actions("save"), ["GetObject", "HeadObject", "ListObjectsV2", "PutObject"]);
+  assert.deepEqual(await actions("final"), ["GetObject", "HeadObject", "ListObjectsV2", "PutObject"]);
 });
 
 test("the expiry is the last whole second at or before now + ttl (the record's window always covers it)", async () => {
@@ -80,15 +80,15 @@ test("the expiry is the last whole second at or before now + ttl (the record's w
   }
 });
 
-test("refused, never a whole-bucket or empty credential: no prefix, the root, a leading slash, no trailing slash; no action; under a second", async () => {
+test("refused, never a whole-bucket or empty credential: no prefix, the root, a leading slash, no trailing slash, anything but a machine's prefix; no action; under a second", async () => {
   const s = r2Storage(C, () => T);
-  for (const prefix of ["", "/", "/p/x/", "p/x", "a"]) {
+  for (const prefix of ["", "/", "/p/x/", "p/x", "a", "a/", `${PREFIX}data/`]) {
     await assert.rejects(s.mint({ prefix, actions: ["get"], ttlMs: 60_000 }), RangeError, JSON.stringify(prefix));
   }
   await assert.rejects(s.mint({ prefix: PREFIX, actions: [], ttlMs: 60_000 }), RangeError);
   await assert.rejects(s.mint({ prefix: PREFIX, actions: ["get"], ttlMs: 999 }), RangeError);
   await assert.rejects(s.mint({ prefix: PREFIX, actions: ["get"], ttlMs: Number.NaN }), RangeError);
-  assert.ok(await s.mint({ prefix: "a/", actions: ["get"], ttlMs: 1_000 }), "the shortest prefix and ttl");
+  assert.ok(await s.mint({ prefix: PREFIX, actions: ["get"], ttlMs: 1_000 }), "the shortest ttl");
 });
 
 test("bounded by notAfterMs (a final save's deadline): the last whole second within both, whenever the mint runs; at or past it, already expired", async () => {

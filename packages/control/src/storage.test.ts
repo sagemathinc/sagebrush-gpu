@@ -88,11 +88,11 @@ test("restore and save: the machine's own prefix, the purpose's actions, 15 minu
   );
   for (const k of ["accessKeyId", "secretAccessKey", "sessionToken"]) assert.equal(typeof r.json[k], "string", k);
   const s = await ask(m.token, { incarnation: 1, purpose: "save" });
-  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put", "delete"], prefix]);
+  assert.deepEqual([s.status, s.json.purpose, s.json.actions, s.json.prefix], [200, "save", ["get", "head", "list", "put"], prefix]);
   // (what the mint was asked for: the member's prefix, exactly the purpose's actions, 15 minutes)
   assert.deepEqual(asked, [
     { prefix, actions: ["get", "head", "list"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
-    { prefix, actions: ["get", "head", "list", "put", "delete"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
+    { prefix, actions: ["get", "head", "list", "put"], ttlMs: STORAGE_CREDENTIAL_TTL_MS },
   ]);
   const rows = await mints();
   assert.deepEqual(rows, [
@@ -320,8 +320,8 @@ test("final: minted only while saving after a stop, living until the stop's hard
   const m = await savingAfterStop();
   const r = await ask(m.token, { incarnation: 1, purpose: "final" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put", "delete"], new Date(T0 + 3_600_000).toISOString()]);
-  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put", "delete"], ttlMs: 3_600_000, notAfterMs: T0 + 3_600_000 });
+  assert.deepEqual([r.json.purpose, r.json.actions, r.json.expiresAt], ["final", ["get", "head", "list", "put"], new Date(T0 + 3_600_000).toISOString()]);
+  assert.deepEqual(asked.at(-1), { prefix: storagePrefix(w.projectId, m.memberId, m.id), actions: ["get", "head", "list", "put"], ttlMs: 3_600_000, notAfterMs: T0 + 3_600_000 });
   // (asked again within the renewal window: the same deadline, never stretched)
   w.clock.t = T0 + 59 * 60_000;
   const again = await ask(m.token, { incarnation: 1, purpose: "final" });
@@ -436,6 +436,15 @@ test("final, R2's minter: a slow read before the mint never stretches the signed
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   assert.equal(signedExp(ok.json.sessionToken as string) * 1000, T0 + 3_600_000, "signed to the deadline, not past it");
   assert.equal(ok.json.expiresAt, new Date(T0 + 3_600_000).toISOString());
+});
+
+test("forget (the only purpose that deletes) is never minted, in any state: refused with nothing minted or recorded (the G3b ruling)", async () => {
+  for (const state of ["running", "saving"]) {
+    const m = await machine(state);
+    const r = await ask(m.token, { incarnation: 1, purpose: "forget" });
+    assert.deepEqual([r.status, r.json.error?.code], [409, "invalidState"], state);
+  }
+  assert.deepEqual([minted, await mints()], [0, []]);
 });
 
 test("restore and save, R2's minter: never bounded by a deadline (no notAfterMs asked)", async () => {
