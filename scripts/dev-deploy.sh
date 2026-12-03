@@ -3,6 +3,7 @@
 #
 #   scripts/dev-deploy.sh --dry-run     # prints every step, does nothing (no network, no files)
 #   scripts/dev-deploy.sh               # does it; safe to run again (each step skips what's already done)
+#   scripts/dev-deploy.sh --owner EMAIL # also bootstraps the DEV test org with EMAIL as its owner (step 6c)
 #
 # Before it: `cf auth login` (Cloudflare OAuth, in a browser). After it: `cf auth logout`. There is no other manual
 # input: step 1 mints a short-lived, minimally scoped deploy token from that session, holds it in this process's
@@ -17,6 +18,7 @@
 #   5. deploy the Worker with a generated config (the real database id, the DEV vars, the custom domain route)
 #   6. Worker secrets: read from /run/secrets/cocalc or generated here; only the ones not set yet (never rotated)
 #   6b. WorkOS: the DEV callback is an allowed redirect (added with the API if it isn't)
+#   6c. with --owner EMAIL only: the DEV test org, its owner, a class project and its budget (operator SQL, idempotent)
 #   7. smoke checks, PASS/FAIL each
 #
 # The Cloudflare token is in the environment only of the steps that need it (wrangler, the pinned cf, curl through
@@ -27,11 +29,23 @@
 set -uo pipefail
 
 DRY=0
-case "${1:-}" in
-  --dry-run) DRY=1 ;;
-  "") ;;
-  *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
-esac
+OWNER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    # (a value is required, never another option; one --owner only; a newline is refused, not stripped)
+    --owner) [[ $# -ge 2 && -n "$2" && "$2" != -* && "$2" != *$'\n'* && -z "$OWNER" ]] \
+               || { echo "usage: $0 [--dry-run] [--owner EMAIL] (--owner once, with an address)" >&2; exit 2; }
+             OWNER="$2"; shift ;;
+    *) echo "usage: $0 [--dry-run] [--owner EMAIL]" >&2; exit 2 ;;
+  esac
+  shift
+done
+# (the owner's sign-in email: stored lower-cased, as users.email requires; a strict shape, so it can't carry SQL)
+if [ -n "$OWNER" ]; then
+  OWNER=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+  [[ "$OWNER" =~ ^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$ && ${#OWNER} -le 254 ]] || { echo "--owner: not an email address: $OWNER" >&2; exit 2; }
+fi
 
 DOMAIN=gpu-dev.sagebrush.space
 ORIGIN="https://$DOMAIN"
@@ -45,6 +59,12 @@ GPU_D1_SUMS_SHA=0a2834b039d16154d39799edb6b6b0d3a18555eb34a23d73e42186efbd1a61d2
 GPU_D1_PIN=fb8c5676b371fb302ddf3b5a5af9f94c3c84cb32
 SECRETS=/run/secrets/cocalc
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
+# the DEV test org's fixed ids (step 6c; Crockford base 32, as ids.ts requires)
+DEV_ORG_ID=org_dev00000000000000001
+DEV_PROJECT_ID=prj_dev00000000000000001
+DEV_USER_ID=usr_dev00000000000000001
+DEV_MEMBER_ID=mbr_dev00000000000000001
+DEV_ALLOC_ID=alc_dev00000000000000001
 
 die() { echo "FAILED: $*" >&2; exit 1; }
 step() { echo; echo "== $*"; }
@@ -57,7 +77,7 @@ CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
 TOKEN_ID=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"; }   # (step 1 extends it to delete the deploy token)
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
 trap cleanup EXIT
 # (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
@@ -110,7 +130,7 @@ revoke() {
   TOKEN_ID=""
 }
 cleanup() {
-  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$GEN"
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"
   # (a pasted token has no id here and no expiry from the link: its owner deletes it)
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
@@ -395,6 +415,70 @@ for l in open(sys.argv[1]):
   fi
 fi
 
+# ---------------------------------------------------------------- 6c. DEV test org (--owner only)
+# Admission (control/src/auth.ts) lets in a user an operator created for a verified email. Creating orgs is an
+# operator's job, outside the API (dev/seed.ts writes the same rows for the local demo). So this writes, in one
+# idempotent D1 batch: the DEV test org (resold, on our provider), the owner's user and org ownership, a class
+# project with a budget from the org's credit, the owner as the project's owner, and the owner's allocation.
+# Fixed ids; every row is INSERT ... WHERE NOT EXISTS, so a rerun changes nothing. The org's balances are set in
+# the org's own INSERT (credit, less the project's budget), one statement, so no rerun can credit twice even if
+# the file isn't applied atomically; the credit_events rows are the record of it. The email is the only input and is never stored in the repo. Money is integer micro-USD (DEV ledger only:
+# this is not RunPod spend).
+if [ -n "$OWNER" ]; then
+  step "6c. DEV test org: $OWNER as its owner"
+  if [ "$DRY" = 1 ]; then
+    echo "  would write, once: org $DEV_ORG_ID (DEV test org), user + org owner $OWNER, project $DEV_PROJECT_ID (DEV class),"
+    echo "  \$40 org credit, a \$40 project budget, the owner as project owner with a \$20 allocation (wrangler d1 execute --file)"
+  else
+    # The fixed ids belong to one owner. Before writing anything, refuse an owner other than the one already there
+    # (a typo'd first run, say): a rerun would otherwise fail part-way on a fixed id, after some rows were written.
+    HELD=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command \
+      "SELECT email FROM users WHERE id = '$DEV_USER_ID' UNION SELECT email FROM members WHERE id = '$DEV_MEMBER_ID' UNION SELECT u.email FROM org_members om JOIN users u ON u.id = om.user_id WHERE om.org_id = '$DEV_ORG_ID'" \
+      | python3 -I -c 'import json,sys; print(" ".join(sorted({r["email"] for x in json.load(sys.stdin) for r in x["results"]})))') \
+      || die "reading the DEV test org's current owner"
+    if [ -n "$HELD" ] && [ "$HELD" != "$OWNER" ]; then
+      die "the DEV test org is already set up for: $HELD. Run again with that --owner; changing the owner is an operator job (scripts/DEV-DEPLOY-RUNBOOK.md)"
+    fi
+    python3 -I - "$TMP/bootstrap.sql" "$OWNER" "$DEV_ORG_ID" "$DEV_PROJECT_ID" "$DEV_USER_ID" "$DEV_MEMBER_ID" "$DEV_ALLOC_ID" \
+      "$(date -u +%s)000" <<'EOF' || die "writing the bootstrap SQL"
+import re, sys
+out, email, org, prj, usr, mbr, alc, now = sys.argv[1:9]
+assert re.fullmatch(r"[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", email) and len(email) <= 254
+now = int(now); credit = 40_000_000; budget = 40_000_000; alloc = 20_000_000; ends = now + 60 * 86_400_000
+q = lambda v: "'" + str(v).replace("'", "''") + "'"
+e = q(email)
+sql = f"""
+INSERT INTO orgs (id, name, billing_mode, margin_bps, total_credit, unassigned_credit, created_ms)
+  SELECT {q(org)}, 'DEV test org', 'resold', 0, {credit}, {credit - budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)});
+INSERT INTO users (id, email, name, created_ms)
+  SELECT {q(usr)}, {e}, 'DEV owner', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {e});
+INSERT INTO org_members (org_id, user_id, role)
+  SELECT {q(org)}, id, 'owner' FROM users WHERE email = {e}
+    AND NOT EXISTS (SELECT 1 FROM org_members WHERE org_id = {q(org)} AND user_id = users.id);
+INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms)
+  SELECT 'cre_' || lower(hex(randomblob(10))), {q(org)}, 'credit', {credit}, 'DEV BOOTSTRAP', {now}
+  WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP');
+INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms)
+  SELECT {q(prj)}, {q(org)}, 'DEV class', {now}, {ends}, {budget}, {now} WHERE NOT EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)});
+INSERT INTO credit_events (id, org_id, kind, amount, project_id, created_ms)
+  SELECT 'cre_' || lower(hex(randomblob(10))), {q(org)}, 'to_project', {budget}, {q(prj)}, {now}
+  WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'to_project' AND project_id = {q(prj)});
+INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms)
+  SELECT {q(mbr)}, {q(prj)}, id, {e}, 'DEV owner', 'owner', 'active', NULL, {now} FROM users WHERE email = {e}
+    AND NOT EXISTS (SELECT 1 FROM members WHERE project_id = {q(prj)} AND email = {e});
+INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms)
+  SELECT {q(alc)}, {q(prj)}, 'member', m.id, {alloc}, {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {e}
+    AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
+"""
+open(out, "w").write(sql)
+EOF
+    wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/bootstrap.sql" >/dev/null \
+      || die "the DEV test org bootstrap failed (every row is idempotent and the balances are set once: run again)"
+    rm -f "$TMP/bootstrap.sql"
+    echo "  bootstrap: org $DEV_ORG_ID, project $DEV_PROJECT_ID, owner $OWNER (sign in again on $ORIGIN)"
+  fi
+fi
+
 # ---------------------------------------------------------------- 7. smoke
 step "7. smoke checks"
 if [ "$DRY" = 1 ]; then
@@ -407,10 +491,9 @@ fi
 if [ -x "$ROOT/scripts/dev-smoke.sh" ]; then
   # (a child, not exec: the EXIT trap must still remove the temp directory and the generated config)
   # (the smoke runs wrangler in packages/control, whose wrangler.json is the template with an all-zero database
-  # id: this wrapper, in the 0700 temp dir and holding no secret, gives it the generated config)
-  printf '#!/bin/sh\nexec npx --yes "wrangler@%s" "$@" --config wrangler.dev-deploy.json\n' "$WRANGLER_VERSION" > "$TMP/wrangler" && chmod 700 "$TMP/wrangler" \
-    || die "writing the smoke's wrangler wrapper"
-  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="$TMP/wrangler" "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
+  # id: WRANGLER_CONFIG points its D1 and R2 calls at the generated config; set here, so an inherited value never counts)
+  R2_BUCKET="$R2_BUCKET" D1_NAME="$DBNAME" WRANGLER="npx --yes wrangler@$WRANGLER_VERSION" WRANGLER_CONFIG="$(basename "$GEN")" \
+    "$ROOT/scripts/dev-smoke.sh" "$ORIGIN"; exit $?
 fi
 FAILS=0
 check() { if "$2"; then echo "  PASS  $1"; else echo "  FAIL  $1"; FAILS=$((FAILS + 1)); fi; }

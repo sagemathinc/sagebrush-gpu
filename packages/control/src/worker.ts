@@ -13,7 +13,7 @@ import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
 import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
-import { runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
+import { credentialSecretsOf, runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { r2Config, r2Storage } from "./r2.ts";
 import { runContainerSweep } from "./sweep.ts";
 import { providerCredentialCheck } from "./provider-check.ts";
@@ -64,14 +64,14 @@ export function cleanupDeps(config: AppConfig, apiKey: unknown, f: typeof fetch)
 }
 
 /** cleanupDeps over any provider source (the deployed Worker's is RunPod with our key; see WorkerOptions.provider). */
-export function cleanupDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect): { deps: ContainerDeps } | { unusable: string } {
+export function cleanupDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { unusable: string } {
   if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
   // (the source is asked once: the launch deps, when usable, are built on this same provider)
   const p = provider();
   if ("unusable" in p) return p;
-  const on = launchDeps(config, p.provider, expect);
+  const on = launchDeps(config, p.provider, expect, orgProvider);
   if (on !== null && "deps" in on) return on;
-  return { deps: { provider: p.provider, expect: { image: "", launcher: [], bootEnv: BOOT_TOKEN_ENV } } };
+  return { deps: { provider: p.provider, expect: { image: "", launcher: [], bootEnv: BOOT_TOKEN_ENV }, ...(orgProvider ? { orgProvider } : {}) } };
 }
 
 /** A container launch the container watchdog still has to act on: due, so not final (the due index). */
@@ -102,21 +102,29 @@ export const releaseExpect: ExpectSource = (config, c) => {
 };
 
 /** containerDeps over any provider and expectation source. */
-export function containerDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect): { deps: ContainerDeps } | { off: true } | { unusable: string } {
+export function containerDepsFrom(config: AppConfig, provider: ProviderSource, expect: ExpectSource = releaseExpect, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { off: true } | { unusable: string } {
   if (config.containerLaunch === null) return { off: true };
   if (config.installation === null) return { unusable: "SBGPU_INSTALLATION is unset" };
   const p = provider();
   if ("unusable" in p) return p;
-  return launchDeps(config, p.provider, expect) ?? { off: true };
+  return launchDeps(config, p.provider, expect, orgProvider) ?? { off: true };
+}
+
+/** The provider over an organization's own key (BYO), built per call from the opened key. */
+export type OrgProviderSource = (key: string) => ContainerProvider;
+
+/** The deployed Worker's: RunPod with the organization's key (the key goes into the adapter and nowhere else). */
+export function runpodOrgProvider(f: typeof fetch): OrgProviderSource {
+  return (key) => new RunPodAdapter({ apiKey: key, fetch: (input, init) => f(input, init) });
 }
 
 /** The launch deps on a provider already resolved: null when container launch is off. */
-function launchDeps(config: AppConfig, provider: ContainerProvider, expect: ExpectSource): { deps: ContainerDeps } | { unusable: string } | null {
+function launchDeps(config: AppConfig, provider: ContainerProvider, expect: ExpectSource, orgProvider?: OrgProviderSource): { deps: ContainerDeps } | { unusable: string } | null {
   const c = config.containerLaunch;
   if (c === null) return null;
   const e = expect(config, c);
   if ("unusable" in e) return e;
-  return { deps: { provider, expect: e } };
+  return { deps: { provider, expect: e, ...(orgProvider ? { orgProvider } : {}) } };
 }
 
 export interface WorkerContext {
@@ -146,6 +154,8 @@ export interface WorkerOptions {
   configure?: (env: Record<string, unknown>) => AppConfig;
   provider?: (env: WorkerEnv) => ProviderSource;
   expect?: ExpectSource;
+  /** The provider over an organization's own key (default: RunPod with that key). */
+  orgProvider?: OrgProviderSource;
 }
 
 const fail = (status: number, code: ErrorCode, message: string) => json(status, errorBody(code, message));
@@ -157,6 +167,7 @@ export function createWorker(o: WorkerOptions = {}) {
   const configure = o.configure ?? configFromEnv;
   const providerOf = o.provider ?? ((env: WorkerEnv) => runpodProvider(env.RUNPOD_API_KEY, fetch));
   const expect = o.expect ?? releaseExpect;
+  const orgProviderOf = o.orgProvider ?? runpodOrgProvider(fetch);
   // (one per isolate: the Stripe route's repeated alerts go out once an hour per kind)
   const stripeThrottle = new AlertThrottle();
 
@@ -186,7 +197,7 @@ export function createWorker(o: WorkerOptions = {}) {
         fetch: (input, init) => fetch(input, init),
         vm: null,
         container: (() => {
-          const d = containerDepsFrom(config, providerOf(env), expect);
+          const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
           return "deps" in d ? d.deps : null;
         })(),
         // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
@@ -260,7 +271,7 @@ export function createWorker(o: WorkerOptions = {}) {
         if (env.SBGPU_CONTAINER_LAUNCH === "on") log("control: the deploy config is invalid; no container watchdog");
       }
       if (config !== null) {
-        const d = containerDepsFrom(config, providerOf(env), expect);
+        const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
         if ("unusable" in d) log(`control: alert: container launch is on but ${d.unusable}: launches not started`);
         let deps: ContainerDeps | null = "deps" in d ? d.deps : null;
         if (deps === null) {
@@ -271,7 +282,7 @@ export function createWorker(o: WorkerOptions = {}) {
             // (unread: as if there were some, so the watchdog runs or the alert says why it can't)
           }
           if (pending) {
-            const c = cleanupDepsFrom(config, providerOf(env), expect);
+            const c = cleanupDepsFrom(config, providerOf(env), expect, orgProviderOf);
             if ("deps" in c) deps = c.deps;
             else log(`control: alert: container launches are due but ${c.unusable}: they can't be ended`);
           }
@@ -287,6 +298,8 @@ export function createWorker(o: WorkerOptions = {}) {
               expect: live.expect,
               randomBytes: (k) => crypto.getRandomValues(new Uint8Array(k)),
               elapsedMs: () => Date.now() - began,
+              orgProvider: live.orgProvider,
+              credentialSecrets: credentialSecretsOf(config),
             });
             if (n > 0) log(`control: container watchdog: ${n}`);
           } catch (e) {
@@ -298,7 +311,7 @@ export function createWorker(o: WorkerOptions = {}) {
         // the cleanup adapter if this deployment has an installation and a key (pods it once
         // launched may outlive the flag). With neither, there is nothing it could end.
         const sweepDeps = deps ?? (() => {
-          const c = cleanupDepsFrom(config, providerOf(env), expect);
+          const c = cleanupDepsFrom(config, providerOf(env), expect, orgProviderOf);
           return "deps" in c ? c.deps : null;
         })();
         if (sweepDeps !== null) {
