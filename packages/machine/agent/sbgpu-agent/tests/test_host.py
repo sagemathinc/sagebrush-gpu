@@ -40,6 +40,16 @@ STAND_IN = textwrap.dedent('''\
             say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
         if mode == "exits":
             sys.exit(17)
+        if mode == "restores":  # (waits for its key, then restores, each line within the 1 s limit; 2 s in all)
+            say('{"v":1,"restoring":"waiting_for_key"}')
+            for i in range(5):
+                time.sleep(0.4); say('{"v":1,"restoring":{"done_bytes":%%d,"total_bytes":null}}' %% i)
+            say('{"v":1,"restored":{"snapshot":"s1","bytes":9}}'); say('{"v":1,"state":"PAIRED","serving":true}')
+            time.sleep(30); sys.exit(0)
+        if mode == "restore-fails":
+            say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode == "restoring-then-silent":
+            say('{"v":1,"restoring":"waiting_for_key"}'); time.sleep(30); sys.exit(0)
         if mode == "long-then-state":  # (one line: 4,097 x's, then a state record as its tail)
             say("x" * 4097 + '{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
         if mode == "at-limit-then-state":  # (a line of exactly 4,096 bytes, then a state record on its own line)
@@ -855,6 +865,28 @@ class RunTest(unittest.TestCase):
         finally:
             prov.stop(proc, grace=2)
 
+    def test_a_restore_keeps_the_start_alive_until_the_host_is_up(self):
+        # (fleet2, Dec 3: no state line until the restore has finished; its lines count as alive, every 5 to 60 s)
+        seen = []
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restores")
+        t0 = time.monotonic()
+        proc = host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=1.0, on_restoring=seen.append)
+        try:
+            self.assertGreater(time.monotonic() - t0, 1.5)  # (past one ready_s, kept alive by the restore)
+            self.assertEqual(len(seen), 6)
+            self.assertEqual(json.loads(seen[0]), {"v": 1, "restoring": "waiting_for_key"})
+        finally:
+            prov.stop(proc, grace=2)
+
+    def test_a_failed_restore_or_a_silent_one_fails_the_start(self):
+        for mode in ("restore-fails", "restoring-then-silent"):
+            t0 = time.monotonic()
+            with self.assertRaises(host.HostError, msg=mode):
+                self.run_host(mode, ready_s=1.0)
+            self.assertLess(time.monotonic() - t0, 5, mode)
+            self.assertEqual(set(owned.OWNED) - self.before, set(), mode)
+
     def test_a_missing_command_fails_the_start(self):
         with self.assertRaises(host.HostError):
             host.run(member(self.tmp), switch=False, agent=os.path.join(self.tmp, "nonexistent"))
@@ -864,5 +896,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(host.run_status('{"v":1,"state":"PAIRED","serving":true}'), "up")
         for failed in ('{"v":1,"refused":"busy"}', '{"v":1,"failed":"error"}', '{"v":1,"state":"X","refused":"y"}'):
             self.assertEqual(host.run_status(failed), "failed")
+        self.assertEqual(host.run_status('{"v":1,"restore_failed":"storage"}'), "failed")
+        self.assertEqual(host.run_status('{"v":1,"restoring":"waiting_for_key"}'), "restoring")
+        self.assertEqual(host.run_status('{"v":1,"restoring":{"done_bytes":1,"total_bytes":null}}'), "restoring")
         for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
             self.assertIsNone(host.run_status(other))

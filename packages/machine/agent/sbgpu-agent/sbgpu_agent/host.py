@@ -279,25 +279,30 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
 
 
 def run_status(line):
-    """A status line of the host's: "up" (it says its state), "failed" (a refusal or a failure), else None."""
+    """A status line of the host's: "up" (it says its state: the restore, if any, has finished), "failed" (a refusal,
+    a failure, a failed restore), "restoring" (the restore is alive: waiting for the key, or its progress), else
+    None."""
     try:
         o = json.loads(line)
     except ValueError:
         return None
     if not _v1(o):
         return None
-    if "refused" in o or "failed" in o:
+    if "refused" in o or "failed" in o or "restore_failed" in o:
         return "failed"
+    if "restoring" in o:
+        return "restoring"
     return "up" if isinstance(o.get("state"), str) else None
 
 
 def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic,
-        guard=contextlib.nullcontext):
+        guard=contextlib.nullcontext, on_restoring=None):
     """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
     with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
-    Returns once the host says its state; its refusal or failure, its exit, or no state within `ready_s` first is
-    HostError("host_failed"), its group killed.  `guard()` is held while it is started (the launcher's: no start once
-    a stop has begun)."""
+    Returns once the host says its state, which it says only once its restore has finished; its refusal or failure
+    (a failed restore included), its exit, or `ready_s` with no line at all first is HostError("host_failed"), its
+    group killed.  A restore's lines keep it alive (waiting for the student's key has no limit of its own) and go to
+    `on_restoring(line)`.  `guard()` is held while it is started (the launcher's: no start once a stop has begun)."""
     with guard():
         try:
             proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -351,6 +356,10 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 return proc
             if status == "failed":
                 break
+            if status == "restoring":  # (alive: a restore has no time limit while it says so, every 5 to 60 s)
+                end = read_at + ready_s
+                if on_restoring is not None:
+                    on_restoring(line)
     finally:
         starting.clear()
     _kill_group(proc)
