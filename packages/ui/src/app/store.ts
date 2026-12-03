@@ -404,15 +404,32 @@ export class Store {
     }
   }
 
-  /** One quote per GPU type. A real error from any of them throws (it isn't hidden by another's "not implemented yet"). */
-  async #quotes(params: { projectId: string }, types: readonly PriceListItem[]): Promise<Quote[]> {
-    const settled = await Promise.allSettled(types.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } })));
-    const failed = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-    const real = failed.find((r) => !isNotImplemented(r.reason));
-    if (real) throw real.reason;
-    if (failed.length > 0) throw failed[0]!.reason;
-    return settled.map((r) => (r as PromiseFulfilledResult<Quote>).value);
+  /**
+   * One quote per GPU type. A real error from any of them throws at once (it isn't hidden by another's
+   * "not implemented yet", nor held back by a quote still pending); otherwise the first "not implemented yet" throws.
+   */
+  #quotes(params: { projectId: string }, types: readonly PriceListItem[]): Promise<Quote[]> {
+    return new Promise((resolve, reject) => {
+      const out: Quote[] = new Array(types.length);
+      let left = types.length;
+      let notImplemented: unknown = null;
+      if (left === 0) return resolve(out);
+      types.forEach((t, i) => {
+        this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }).then(
+          (q) => {
+            out[i] = q;
+            if (--left === 0) (notImplemented === null ? resolve(out) : reject(notImplemented));
+          },
+          (err) => {
+            if (!isNotImplemented(err)) return reject(err);
+            notImplemented ??= err;
+            if (--left === 0) reject(notImplemented);
+          },
+        );
+      });
+    });
   }
+
 
   /** Reload what changes over time: meters, machines and quotes. */
   refresh(): Promise<void> {

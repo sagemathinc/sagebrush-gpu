@@ -870,3 +870,25 @@ test("a real quote error isn't masked by another quote's 'not implemented yet': 
   assert.match(store.error.value ?? "", /quote failed/);
   assert.equal(store.unavailable.value.has("quotes"), false);
 });
+
+test("a quote that never answers doesn't hold back another quote's real error: the poll fails at once", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  let failQuotes = false;
+  let seen = 0;
+  const fetchFn = async (input: string, init: RequestInit) => {
+    if (failQuotes && /\/quote$/.test(new URL(input, "https://mock.invalid").pathname)) {
+      seen++;
+      if (seen === 1) return Response.json({ error: { code: "internal", message: "quote failed" } }, { status: 500 });
+      return new Promise<Response>(() => {}); // never answers
+    }
+    return inner(input, init);
+  };
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  failQuotes = true;
+  const outcome = await Promise.race([store.poll(), new Promise((r) => setTimeout(() => r("stuck"), 500))]);
+  assert.equal(outcome, false, "the poll ends (failed) without waiting for the hung quote");
+  assert.match(store.error.value ?? "", /quote failed/);
+});
