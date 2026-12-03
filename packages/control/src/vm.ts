@@ -114,6 +114,8 @@ export interface JobEnv {
   vm: VmProvider | null;
   /** Milliseconds since the run began (its budget). */
   elapsedMs(): number;
+  /** An operator alert line (the Worker's log); absent, none. */
+  alert?: ((line: string) => void) | undefined;
 }
 
 /**

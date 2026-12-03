@@ -70,6 +70,7 @@ export interface StopRow {
   skip_save: number | null;
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
+  held_until: number | null;
   save_state: "idle" | "saving" | "failed" | null;
   save_last_ms: number | null;
   save_bytes_done: number | null;
@@ -106,6 +107,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
        (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') AS final_save,
+       (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,
        h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
@@ -177,6 +179,8 @@ export function machineView(r: Row, own: boolean, nowMs: number): Machine {
     stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
     finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
+    // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
+    saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",

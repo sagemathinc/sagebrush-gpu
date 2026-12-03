@@ -10461,20 +10461,20 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('running', 'saving') AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state IN ('running', 'saving') OR (m.state = 'saving' AND EXISTS",
   "note": "save now while saving before a stop"
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container'`;",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
   "note": "save now on a launch not enrolled (or marked to end)"
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
-  "new": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.outcome = 'enrolled'`;",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND m.incarnation = ? AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
   "note": "save now on a VM"
  },
  {
@@ -10527,14 +10527,14 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
-  "new": "WHERE ? IS NOT NULL AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE ? IS NOT NULL AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
   "note": "save now's guard ignores the machine"
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
-  "new": "WHERE m.id = ? AND ? IS NOT NULL AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;",
+  "old": "WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "WHERE m.id = ? AND ? IS NOT NULL AND l.mode = 'container' AND l.outcome = 'enrolled'\n      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
   "note": "save now's guard ignores the incarnation"
  },
  {
@@ -10747,8 +10747,8 @@
  },
  {
   "file": "src/storage.ts",
-  "old": "      deadlineMs = finalSaveDeadline(",
-  "new": "      deadlineMs = FINAL_MINT_SLACK_MS + finalSaveDeadline(",
+  "old": "      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
+  "new": "      deadlineMs = FINAL_MINT_SLACK_MS + (s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS);",
   "note": "the slack counted twice"
  },
  {
@@ -10759,20 +10759,20 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
-  "new": "WHERE m.state = 'saving' AND ${deadline} < ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} < ? AND",
   "note": "the deadline one millisecond late"
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
-  "new": "WHERE m.state IN ('saving', 'running') AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state IN ('saving', 'running') AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
   "note": "the deadline job ends a running machine"
  },
  {
   "file": "src/commands.ts",
-  "old": "WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,",
-  "new": "WHERE m.state = 'saving' AND ? IS NOT NULL ORDER BY s.at_ms, m.id LIMIT ?`,",
+  "old": "WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND",
+  "new": "WHERE m.state = 'saving' AND ? IS NOT NULL AND",
   "note": "the deadline job ends a save before its deadline"
  },
  {
@@ -10807,7 +10807,7 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "ORDER BY ${deadline}, m.id LIMIT ?",
+  "old": "ORDER BY ${EFFECTIVE_DEADLINE_SQL}, m.id LIMIT ?",
   "new": "ORDER BY s.at_ms, m.id LIMIT ?",
   "note": "a full batch due taken by stop time, not by deadline"
  },
@@ -11770,5 +11770,119 @@
   "old": "    await endUncreated(env, l.machineId, l.incarnation);\n",
   "new": "",
   "note": "a launch with no provider at its create left due forever"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "            WHERE excluded.bytes_done >= save_progress.bytes_done + ${SAVE_MOVED_MIN_BYTES}`,",
+  "new": "            WHERE excluded.bytes_done >= save_progress.bytes_done`,",
+  "note": "unchanged bytes move the save"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "          WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? < ${EFFECTIVE_DEADLINE_SQL}",
+  "new": "          WHERE m.id = ? AND m.incarnation = ? AND m.state = 'saving' AND ? IS NOT NULL",
+  "note": "a report after the deadline revives the save"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "SET bytes_done = excluded.bytes_done, moved_ms = MAX(save_progress.moved_ms, ?)",
+  "new": "SET bytes_done = excluded.bytes_done, moved_ms = save_progress.moved_ms + 0 * ?",
+  "note": "movement never recorded after the first report"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "CASE WHEN ? >= ${SAVE_MOVED_MIN_BYTES} THEN ? ELSE s.at_ms END",
+  "new": "CASE WHEN ? >= 0 THEN ? ELSE s.at_ms END",
+  "note": "a first report of no bytes moves the save"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "export const EFFECTIVE_DEADLINE_SQL = `MIN(s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS}, MAX(",
+  "new": "export const EFFECTIVE_DEADLINE_SQL = `MAX(s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS}, MAX(",
+  "note": "a save runs past the stop's hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "COALESCE(sp.moved_ms + ${SAVE_MOVED_WINDOW_MS}, 0)))`;",
+  "new": "COALESCE(sp.moved_ms + 0, 0)))`;",
+  "note": "movement doesn't extend the deadline"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  return Math.min(stopAtMs + STORAGE_FINAL_TTL_MAX_MS, Math.max(base, movedMs === null ? 0 : movedMs + SAVE_MOVED_WINDOW_MS));",
+  "new": "  return Math.max(base, movedMs === null ? 0 : movedMs + SAVE_MOVED_WINDOW_MS);",
+  "note": "the TS deadline past the hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "export const FIRST_SAVE_SQL = `NOT EXISTS (SELECT 1 FROM machine_commands c WHERE c.machine_id = m.id AND c.outcome = 'done')\n  AND NOT EXISTS",
+  "new": "export const FIRST_SAVE_SQL = `1\n  AND NOT EXISTS",
+  "note": "a machine whose save completed held as a first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  AND NOT EXISTS (SELECT 1 FROM machine_heartbeats h WHERE h.machine_id = m.id AND h.save_last_ms IS NOT NULL)`;",
+  "new": "  AND 1`;",
+  "note": "a machine that reported a save held as a first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (r.held_until === null && r.first === 1) {",
+  "new": "    if (false && r.held_until === null && r.first === 1) {",
+  "note": "a first save ended at its deadline"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "     WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)",
+  "new": "     WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ? OR 1)",
+  "note": "a held save ended before its day"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (held[0]?.changes === 1) {\n        alert(",
+  "new": "      if (held[0]?.changes === 1) {\n        void (",
+  "note": "a hold raises no alert"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS",
+  "new": "      AND (m.state = 'running' OR (m.state = 'saving' AND 0 AND EXISTS",
+  "note": "a held save can't be retried"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
+  "new": "      deadlineMs = s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
+  "note": "a held save gets no credential past the hour"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "      deadlineMs = s.held_until ?? s.at_ms + STORAGE_FINAL_TTL_MAX_MS;",
+  "new": "      deadlineMs = s.held_until ?? s.at_ms + 2 * STORAGE_FINAL_TTL_MAX_MS;",
+  "note": "a final credential past the stop's hour"
+ },
+ {
+  "file": "migrations/0043_final_save_progress.sql",
+  "old": "  until_ms INTEGER NOT NULL CHECK (until_ms > since_ms AND until_ms - since_ms <= 86400000),",
+  "new": "  until_ms INTEGER NOT NULL CHECK (until_ms > since_ms),",
+  "note": "a hold longer than a day"
+ },
+ {
+  "file": "migrations/0043_final_save_progress.sql",
+  "old": "WHEN NEW.bytes_done < OLD.bytes_done OR NEW.moved_ms < OLD.moved_ms",
+  "new": "WHEN NEW.moved_ms < OLD.moved_ms",
+  "note": "progress bytes going backwards stored"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const measured = (x: unknown): number | null => (typeof x === \"number\" && Number.isFinite(x) && x >= 1 && x <= MEASURED_RATE_MAX ? x : null);",
+  "new": "const measured = (x: unknown): number | null => (typeof x === \"number\" && Number.isFinite(x) && x <= MEASURED_RATE_MAX ? x : null);",
+  "note": "a measured rate under 1 B/s taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined)",
+  "new": "finalSaveReserveSeconds(r.dirtyBytes)",
+  "note": "the measured rate never reaches the estimate"
  }
 ]

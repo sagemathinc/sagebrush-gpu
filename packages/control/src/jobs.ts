@@ -60,6 +60,6 @@ export const containerHardStop: ScheduledJob = { name: "accrual and container ha
 export const staleStarts: ScheduledJob = { name: "stale starts", run: ({ db, now }) => failStaleStarts(db, now) };
 
 /** Machines saving before their stop past the final-save deadline (commands.ts): their launch marked to end, the save failed (deadline). */
-export const saveDeadlines: ScheduledJob = { name: "final-save deadlines", run: ({ db, now }) => runSaveDeadlines(db, now) };
+export const saveDeadlines: ScheduledJob = { name: "final-save deadlines", run: ({ db, now, alert }) => runSaveDeadlines(db, now, alert) };
 
 export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);

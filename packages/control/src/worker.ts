@@ -248,7 +248,7 @@ export function createWorker(o: WorkerOptions = {}) {
       const t = now();
       const began = Date.now();
       // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land)
-      const jobEnv = { db, now: t, vm: null, elapsedMs: () => Date.now() - began };
+      const jobEnv = { db, now: t, vm: null, elapsedMs: () => Date.now() - began, alert: log };
       const failed: string[] = [];
       for (const job of jobs) {
         try {

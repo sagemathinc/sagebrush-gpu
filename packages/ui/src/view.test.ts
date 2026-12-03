@@ -22,6 +22,7 @@ export function machine(over: Partial<Machine> = {}): Machine {
     incarnation: 1,
     stopReason: null,
     finalSaveIncomplete: false,
+    saveHeldUntil: null,
     startFailure: null,
     save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null },
     spent: { providerCost: 0, margin: 0, total: 0 },

@@ -58,6 +58,38 @@ export function finalSaveDeadline(stopAtMs: number, reserveMinutes: number, save
   return stopAtMs + Math.min(reserveSeconds(reserveMinutes, saveEstimateSeconds) * 1000, STORAGE_FINAL_TTL_MAX_MS);
 }
 
+/** A save whose uploaded bytes grew by at least this much... */
+export const SAVE_MOVED_MIN_BYTES = 1_000_000;
+/** ...within this long, on control's clock, is still moving: its deadline extends to this long after (the ruling, Dec 3). */
+export const SAVE_MOVED_WINDOW_MS = 60_000;
+/** A first final save that didn't finish keeps its pod this long at most (save_holds, 0043). */
+export const SAVE_HOLD_MS = 86_400_000;
+
+/**
+ * When a machine saving before its stop must end, with the progress extension (the ruling, Dec 3): its base
+ * deadline (finalSaveDeadline), or later while the save keeps moving (a megabyte within the last minute, on
+ * control's clock: `movedMs`, null when none was seen), never past the stop plus an hour.
+ */
+export function effectiveFinalSaveDeadline(stopAtMs: number, reserveMinutes: number, saveEstimateSeconds: number, movedMs: number | null): number {
+  const base = finalSaveDeadline(stopAtMs, reserveMinutes, saveEstimateSeconds);
+  return Math.min(stopAtMs + STORAGE_FINAL_TTL_MAX_MS, Math.max(base, movedMs === null ? 0 : movedMs + SAVE_MOVED_WINDOW_MS));
+}
+
+/** effectiveFinalSaveDeadline in SQL, over m (machines), s (machine_stops), p (projects) and sp (save_progress, LEFT JOINed). */
+export const EFFECTIVE_DEADLINE_SQL = `MIN(s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS}, MAX(s.at_ms + MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS}), COALESCE(sp.moved_ms + ${SAVE_MOVED_WINDOW_MS}, 0)))`;
+
+/** The joins EFFECTIVE_DEADLINE_SQL reads, from machines m at its current incarnation. */
+export const DEADLINE_JOINS = `JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation JOIN projects p ON p.id = m.project_id
+  LEFT JOIN save_progress sp ON sp.machine_id = m.id AND sp.incarnation = m.incarnation`;
+
+/**
+ * A machine with no completed save on record (none closed done with its snapshot, and no heartbeat of any of its
+ * incarnations ever reporting a last save): its final save is its FIRST, so failing it would lose everything.
+ * (Over machines m.)
+ */
+export const FIRST_SAVE_SQL = `NOT EXISTS (SELECT 1 FROM machine_commands c WHERE c.machine_id = m.id AND c.outcome = 'done')
+  AND NOT EXISTS (SELECT 1 FROM machine_heartbeats h WHERE h.machine_id = m.id AND h.save_last_ms IS NOT NULL)`;
+
 /**
  * The end of a machine saving before its stop, in one batch with whatever closes it: its enrolled launch
  * marked to end (member-stop, as the stop asked) and the machine moved to stopping, only while it is still
@@ -79,20 +111,39 @@ export function endSavingStmts(machineId: string, incarnation: number, nowMs: nu
 export const SAVE_DEADLINE_BATCH = 100;
 
 /**
- * The scheduled job: each machine still saving past its final-save deadline is ended as above, and its
- * open stop-after-save closed as failed (deadline), so the view says the final save is incomplete.
+ * The scheduled job: each machine still saving past its final-save deadline (with the progress extension) is
+ * ended as above, and its open stop-after-save closed as failed (deadline), so the view says the final save is
+ * incomplete. Except a FIRST save (FIRST_SAVE_SQL): its pod is held, running, for SAVE_HOLD_MS (a save_holds
+ * row, and an alert), so a retried save can still keep the student's files; at the hold's end it is ended the
+ * same way. A skip, or a retried save that completes, ends it before then as any stop ends.
  */
-export async function runSaveDeadlines(db: Db, nowMs: number): Promise<number> {
-  // (the deadline computed in SQL as finalSaveDeadline does, so a batch is always machines already due, soonest first)
-  const deadline = `s.at_ms + MIN(MAX(p.final_save_reserve_minutes * 60, m.save_estimate_seconds) * 1000, ${STORAGE_FINAL_TTL_MAX_MS})`;
-  const due = await db.all<{ id: string; incarnation: number }>(
-    `SELECT m.id, m.incarnation
-     FROM machines m JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation JOIN projects p ON p.id = m.project_id
-     WHERE m.state = 'saving' AND ${deadline} <= ? ORDER BY ${deadline}, m.id LIMIT ?`,
-    [nowMs, SAVE_DEADLINE_BATCH],
+export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: string) => void = () => {}): Promise<number> {
+  // (the deadline computed in SQL as effectiveFinalSaveDeadline does, so a batch is always machines already due, soonest first)
+  const due = await db.all<{ id: string; incarnation: number; first: number; held_until: number | null }>(
+    `SELECT m.id, m.incarnation, (${FIRST_SAVE_SQL}) AS first, h.until_ms AS held_until
+     FROM machines m ${DEADLINE_JOINS} LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
+     WHERE m.state = 'saving' AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)
+     ORDER BY ${EFFECTIVE_DEADLINE_SQL}, m.id LIMIT ?`,
+    [nowMs, nowMs, SAVE_DEADLINE_BATCH],
   );
   let ended = 0;
   for (const r of due) {
+    if (r.held_until === null && r.first === 1) {
+      // (a first save past its deadline: held, not ended; once, as the row is kept)
+      const held = await db.batch([
+        stmt(
+          `INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms)
+           SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')
+             AND NOT EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ?)`,
+          r.id, r.incarnation, nowMs, nowMs + SAVE_HOLD_MS, r.id, r.incarnation, r.id, r.incarnation,
+        ),
+      ]);
+      if (held[0]?.changes === 1) {
+        alert(`control: alert: machine ${r.id}/${r.incarnation}: its first save didn't finish by its deadline; the pod is kept running (billed at its rate) until ${new Date(nowMs + SAVE_HOLD_MS).toISOString()} for a retry or a skip`);
+        ended++;
+      }
+      continue;
+    }
     // (only while it's still saving: one a manager's skip ended meanwhile keeps its save open, as the skip left it)
     const out = await db.batch([
       stmt(
@@ -119,9 +170,11 @@ export const RECENT_CLOSE_MS = 60_000;
  * whatever save is open.
  */
 export async function queueSave(db: Db, machineId: string, incarnation: number, nowMs: number, name: string | null): Promise<void> {
-  // (the machine at that incarnation, running on an enrolled container launch)
+  // (the machine at that incarnation, running on an enrolled container launch; or saving under a first-save hold,
+  // whose retry this is (save_holds, within its day))
   const eligible = `SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
-    WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running' AND l.mode = 'container' AND l.outcome = 'enrolled'`;
+    WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'
+      AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation AND h.until_ms > ${nowMs})))`;
   const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;
   const r = await db.batch([
     stmt(
