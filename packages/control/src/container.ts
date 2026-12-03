@@ -21,7 +21,7 @@
 //   batch and retried by id until each reads terminated. Only the provider confirming the pods
 //   gone marks the launch terminated and closes the accrual.
 
-import type { LaunchSpec, ProviderMachineStatus } from "@sbgpu/providers";
+import type { LaunchSpec, ProviderErrorKind, ProviderMachineStatus, SshEndpoint } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
 import { base64url, sha256Hex } from "./http.ts";
@@ -256,8 +256,22 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * creating or issued with this id, or a revoked token. "first" when none was recorded before (of
  * two overlapping reads, only the one committed first), "earlier" when it moved an earlier one back.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"first" | "earlier" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number, ssh: SshEndpoint | null = null): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
+  // where the pod's sshd is published, when the provider reports it: both parts in one statement, the latest
+  // reading kept (by its own control time: an older one committing later changes nothing; of two in one
+  // millisecond, the later commit) (a mapping can be assigned after the first running read, when the window below is already
+  // open and its batch changes nothing), never cleared by a read without one; a failed write only loses the line
+  if (ssh !== null) {
+    await db
+      .run(
+        `UPDATE launches SET ssh_host = ?, ssh_port = ?, ssh_at_ms = ?
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
+           AND (ssh_at_ms IS NULL OR ssh_at_ms <= ?)`,
+        [ssh.host, ssh.port, atMs, machineId, incarnation, providerMachineId, atMs],
+      )
+      .catch(() => undefined);
+  }
   try {
     const r = await db.batch([
       // (changes nothing: counts 1 only when no first running was recorded yet, read in the same batch)
@@ -459,6 +473,8 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   }
   if (gone && cleaned) {
     const at = env.clock();
+    // (a write that fails leaves the launch terminate and due at the claim's now: the next attempt
+    // confirms again and marks it; the claim, and the token's revocation, are already durable)
     await env.db.batch([
       {
         sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate'`,
@@ -468,7 +484,7 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
       // (a launch that ended before it enrolled: its machine, still starting, fails, releasing its liability)
       ...failStartStmts(r.machine_id, r.incarnation),
       ...closeAccrual(r.machine_id, r.incarnation, at),
-    ]);
+    ]).catch(() => undefined);
   }
   return true;
 }
@@ -527,9 +543,11 @@ const ABANDON_CLAIM_TRIES = 2;
  * later (the watchdog, at the latest at the create deadline) ends them by id. Only if nothing can
  * be written are they ended here, each dropped only once its exact status reads terminated
  * (nothing else could ever find a pod that no list shows by the name). Throws HeldPodsUnknown
- * with the ids it could neither record nor confirm gone.
+ * with the ids it could neither record nor confirm gone. Returns whether it won the claim, so the
+ * launch's termination (and its token's revocation) is durable; false if another caller holds it,
+ * every claim failed, or there was no row.
  */
-export async function abandonContainer(env: ContainerEnv, machineId: string, incarnation: number, reason: ContainerReason, heldIds: readonly string[] = []): Promise<void> {
+export async function abandonContainer(env: ContainerEnv, machineId: string, incarnation: number, reason: ContainerReason, heldIds: readonly string[] = []): Promise<boolean> {
   for (let i = 0; i < ABANDON_CLAIM_TRIES; i++) {
     let r: ContainerRow | null;
     try {
@@ -537,21 +555,37 @@ export async function abandonContainer(env: ContainerEnv, machineId: string, inc
     } catch {
       continue;
     }
-    if (!r) return;
-    if (await terminateContainerAttempt(env, r, reason, heldIds)) return;
+    if (!r) return false;
+    if (await terminateContainerAttempt(env, r, reason, heldIds)) return true;
   }
+  await handOver(env, machineId, incarnation, heldIds);
+  return false;
+}
+
+/**
+ * Hands pod ids the caller holds over to launch_cleanup, so whoever claims the launch later (the
+ * watchdog, at the latest at the create deadline) ends them by id. Only if nothing can be written
+ * are they ended here, each dropped only once its exact status reads terminated. Throws
+ * HeldPodsUnknown with the ids it could neither record nor confirm gone.
+ */
+async function handOver(env: ContainerEnv, machineId: string, incarnation: number, heldIds: readonly string[]): Promise<void> {
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x)))];
   if (held.length === 0) return;
-  try {
-    await env.db.batch(
-      held.map((id) => ({
-        sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-        params: [machineId, incarnation, id],
-      })),
-    );
-    return;
-  } catch {
-    // (nothing durable: the last chance to end them, each kept until its own status proves it gone)
+  // (tried as many times as abandonContainer writes held ids in all: once with each claim, then
+  // once by themselves, so no path gives up on them sooner)
+  for (let i = 0; i < ABANDON_CLAIM_TRIES + 1; i++) {
+    try {
+      await env.db.batch(
+        held.map((id) => ({
+          sql: `INSERT INTO launch_cleanup (machine_id, incarnation, provider_machine_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+          params: [machineId, incarnation, id],
+        })),
+      );
+      return;
+    } catch {
+      // (nothing durable yet: tried again, then the last chance to end them, each kept until its
+      // own status proves it gone)
+    }
   }
   const p = await providerFor(env, machineId, incarnation);
   const left: string[] = [];
@@ -576,15 +610,34 @@ export interface ContainerLaunch {
 }
 
 /**
+ * A create the provider refused for this offer only (it said so, and named no pod): another offer
+ * may work. A rate limit isn't one (its Retry-After isn't for another offer to skip), nor is a 5xx.
+ */
+export const NEXT_OFFER_KINDS: ReadonlySet<ProviderErrorKind> = new Set(["no_capacity", "unplaceable", "forbidden"]);
+
+/**
+ * The provider's definitive refusals of a create (an answer it gave, naming no pod): the launch is
+ * ended. Every other kind leaves its outcome unknown.
+ */
+const DEFINITIVE_REFUSALS: ReadonlySet<ProviderErrorKind> = new Set([...NEXT_OFFER_KINDS, "rate_limited", "invalid_request", "auth", "insufficient_funds", "not_found"]);
+
+/**
  * The launch up to the provider id: the intent, then the create with the token in the pod's env,
  * then the id batch. "not-started": the intent wasn't written (nothing was created). "created":
  * the id and the accrual are recorded. "unknown": the create's outcome is unknown (the row stays
- * creating; at its create deadline the watchdog finds any pod by its name). "abandoned": the
- * create failed, or its pod was refused; the launch is ended (token revoked first), its pod once
- * its accrual is open (the watchdog retries). Throws HeldPodsUnknown (from abandonContainer) when
- * a pod it holds could be neither recorded nor confirmed gone.
+ * creating; at its create deadline the watchdog finds any pod by its name). "next-offer": the
+ * provider definitively refused this offer (NEXT_OFFER_KINDS) and named no pod; the launch is
+ * ended as for "abandoned", and the caller may try another offer as a new admitted machine, but
+ * only once the launch reads terminated (its pods confirmed gone, its machine failed, the
+ * allocation free); until then it is "unknown". Every "abandoned" means the termination claim
+ * (with the token's revocation) is written; when it couldn't be, the result is "unknown".
+ * "abandoned": the create failed definitively otherwise, or its pod was refused; the launch is
+ * ended (token revoked first), its pod once its accrual is open (the watchdog retries). Anything
+ * the provider didn't answer definitively (a timeout, a lost or malformed reply, a 5xx, an error
+ * that isn't the adapter's) is "unknown". Throws HeldPodsUnknown (from abandonContainer) when a
+ * pod it holds could be neither recorded nor confirmed gone.
  */
-export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "abandoned"> {
+export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "next-offer" | "abandoned"> {
   // the pod's name first: one that can't be built (no installation, or an incarnation past the
   // name's bound) is a launch not started, with nothing written
   let name: string;
@@ -630,17 +683,66 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     // a pod the adapter refused (it didn't match the spec), or several a lost create's recovery found:
     // ours, and billed, so each is ended by its id (Codex audit G03-1)
     if (e instanceof ProviderError && e.providerMachineId !== null) {
-      await abandonContainer(env, l.machineId, l.incarnation, "create-failed", e.machinesLeft);
-      return "abandoned";
+      // (an id that isn't a provider id ends nothing, and may stand for a pod only its name finds: the
+      // launch stays creating, its allocation held, and the watchdog ends every pod by its name at the
+      // create deadline, with the valid ids kept as cleanup ids so a renamed pod is ended by its id too)
+      const valid = e.machinesLeft.filter((id) => PROVIDER_ID.test(id));
+      if (valid.length < e.machinesLeft.length) {
+        await handOver(env, l.machineId, l.incarnation, valid);
+        return "unknown";
+      }
+      return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", valid)) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
     }
-    if (e instanceof ProviderError && e.kind === "outcome_unknown") return "unknown";
+    // only the provider's own definitive refusal ends the launch; anything else may have made a pod
+    if (!(e instanceof ProviderError) || !DEFINITIVE_REFUSALS.has(e.kind)) return "unknown";
     // a definitive failure: no pod; the watchdog confirms that by name before it marks the launch terminated
-    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
-    return "abandoned";
+    const won = await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    // (with whether a stop was recorded for it: a stop the member asked for while this refusal was ending
+    // the launch is written only while its machine is still starting, so it is seen here, after the
+    // terminated read that failed the machine, or it came too late to be this start's)
+    const r = (
+      await env.db
+        .all<{ outcome: string; terminate_reason: string | null; stopped: number }>(
+          `SELECT outcome, terminate_reason,
+             EXISTS (SELECT 1 FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation) AS stopped
+           FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`,
+          [l.machineId, l.incarnation],
+        )
+        .catch(() => [])
+    )[0];
+    // "abandoned" only when the end is recorded: this call's claim won (the token revoked), or the
+    // launch already reads terminated (another caller ended it, a stop's cleanup complete); otherwise
+    // it is still creating, its token pending until the create deadline: "unknown"
+    if (!won && r?.outcome !== "terminated") return "unknown";
+    if (!NEXT_OFFER_KINDS.has(e.kind)) return "abandoned";
+    // another offer only once this launch is confirmed terminated: its pods confirmed gone and its
+    // machine failed in that batch, so the allocation it held is free for the next admission; and
+    // only when this refusal ended it: a stop committed while the create was pending (its reason
+    // kept) ends the start, with no fallback
+    if (r?.outcome !== "terminated") return "unknown";
+    return r.terminate_reason === "create-failed" && r.stopped === 0 ? "next-offer" : "abandoned";
   }
+  // a reply whose id isn't a provider id is malformed: what was created is unknown (the watchdog
+  // finds any pod by its name at the create deadline), never a refusal that ends the launch
+  if (typeof created.id !== "string" || !PROVIDER_ID.test(created.id)) return "unknown";
   if ((await recordContainerId(env.db, l.machineId, l.incarnation, created.id)) === "recorded") return "created";
-  await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id]);
-  return "abandoned";
+  return (await abandonContainer(env, l.machineId, l.incarnation, "create-failed", [created.id])) || (await goneAfterEnd(env, l)) ? "abandoned" : "unknown";
+}
+
+/**
+ * A late create's pods, for a launch already ended by someone else (a member's stop the watchdog completed
+ * while the create was pending): no claim is left to win. The launch is abandoned when it reads terminated:
+ * its pods are then proved gone, the held ones too. A terminated launch takes no cleanup ids (the schema
+ * refuses them), so abandonContainer's hand-over ended each by its id and confirmed it by its own status, or
+ * threw; and one recorded before the end is ended by the watchdog before it may mark the launch terminated.
+ */
+async function goneAfterEnd(env: ContainerEnv, l: Pick<ContainerLaunch, "machineId" | "incarnation">): Promise<boolean> {
+  const r = (
+    await env.db
+      .all<{ outcome: string }>(`SELECT outcome FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container'`, [l.machineId, l.incarnation])
+      .catch(() => [])
+  )[0];
+  return r?.outcome === "terminated";
 }
 
 /** Same strings in the same order. */
@@ -711,7 +813,7 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
   }
   if (s.dataCenter === null) return "pending";
   // (advisories never end a machine; said once, when it's first seen running)
-  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "first" && s.advisories && s.advisories.length > 0) {
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at, s.sshEndpoint ?? null)) === "first" && s.advisories && s.advisories.length > 0) {
     env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
   }
   return "running";
