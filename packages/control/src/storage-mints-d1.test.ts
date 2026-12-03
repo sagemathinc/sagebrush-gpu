@@ -122,7 +122,7 @@ test("through the deployed Worker with R2 configured: an R2 temporary credential
   const { payload } = await jwtVerify(jwt, new TextEncoder().encode(R2.parentSecretAccessKey), { algorithms: ["HS256"] });
   assert.deepEqual(
     [payload.bucket, payload.actions, payload.paths, payload.sub, payload.iss, payload.aud, payload.exp! - payload.iat!],
-    [R2.bucket, ["GetObject", "HeadObject", "ListObjectsV2", "PutObject", "DeleteObject"], { prefixPaths: [prefix], objectPaths: [] }, R2.accountId, R2.parentAccessKeyId, `${R2.accountId}.r2.cloudflarestorage.com`, 900],
+    [R2.bucket, ["GetObject", "HeadObject", "ListObjectsV2", "PutObject"], { prefixPaths: ["data/", "index/", "snapshots/", "keys/"].map((d) => prefix + d), objectPaths: [`${prefix}config`] }, R2.accountId, R2.parentAccessKeyId, `${R2.accountId}.r2.cloudflarestorage.com`, 900],
   );
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jwt))), (x) => x.toString(16).padStart(2, "0")).join("");
   assert.equal(body.secretAccessKey, digest);

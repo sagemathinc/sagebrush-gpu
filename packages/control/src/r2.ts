@@ -1,8 +1,8 @@
 // R2's temporary credentials for the storage data plane (storage.ts's StorageDeps), signed locally
 // (Cloudflare's local signing of R2 temporary credentials): an HS256 JWT over the parent token's secret
-// names the bucket, the exact actions and the member's prefix, and expires with the credential. No
-// network call per mint. Delete is only ever in a save's or final save's actions, within that machine's
-// own prefix (storage.ts).
+// names the bucket, the exact actions and the paths of the backup engine's layout under the machine's prefix
+// (storageLayout: data/, index/, snapshots/, keys/ and config), and expires with the credential. No network
+// call per mint. Delete is only ever a forget's, which control doesn't mint yet (the G3b ruling).
 //
 // - The access key id is the parent's, reused; the secret is the JWT's SHA-256 (lowercase hex); the
 //   session token is base64("jwt/" + JWT). R2 checks the signature, the bucket, the actions, the prefix
@@ -12,7 +12,7 @@
 // - The parent is a bucket-scoped R2 token held as Worker secrets; a credential can't exceed it.
 
 import { SignJWT } from "jose";
-import type { StorageAction } from "@sbgpu/api";
+import { storageLayout, type StorageAction } from "@sbgpu/api";
 import type { MintRequest, MintedCredential, StorageDeps } from "./storage.ts";
 
 /** R2's action name for each of the contract's actions (S3 operation names). */
@@ -70,7 +70,7 @@ export function r2Storage(c: R2Config, now: () => number): StorageDeps {
       // (the last whole second within now + ttl, and within notAfterMs if given (a final save's deadline, however
       // late this runs): never past the record, and never a second short of it)
       const exp = Math.floor(Math.min(at + r.ttlMs, r.notAfterMs ?? Infinity) / 1000);
-      const jwt = await new SignJWT({ bucket: c.bucket, actions: r.actions.map((a) => R2_ACTIONS[a]), paths: { prefixPaths: [r.prefix], objectPaths: [] } })
+      const jwt = await new SignJWT({ bucket: c.bucket, actions: r.actions.map((a) => R2_ACTIONS[a]), paths: storageLayout(r.prefix) })
         .setProtectedHeader({ alg: "HS256", typ: "JWT" })
         .setSubject(c.accountId)
         .setIssuer(c.parentAccessKeyId)
