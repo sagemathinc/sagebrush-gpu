@@ -886,3 +886,62 @@ test("an unsent attempt is given back though the clock moved between the claim a
   assert.equal(rp.calls, 0);
   assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'drift'`), []);
 });
+
+test("Codex at f4e9f08 (1): a sweep paused after its claim, whose row another sweep then cleared and a newer one re-claimed, sends nothing and leaves the newer attempt as it is", async () => {
+  rp.add("rc", machineName("test", newId("machine"), 1));
+  let newer = 0;
+  const db = spendingDb(async (sql) => {
+    if (sql.startsWith(SWEEP_CLAIM) && newer === 0) {
+      // (another sweep clears the row (the pod read as gone), then a newer one claims it afresh and its request fails)
+      newer = w.clock.t + 1000;
+      await w.db.run(`DELETE FROM sweep_attempts WHERE provider_machine_id = 'rc'`);
+      await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'rc', 1, ?)`, [newer]);
+    }
+  });
+  await runContainerSweep({ ...env(), db });
+  assert.equal(rp.calls, 0, "the paused sweep sent nothing");
+  assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'rc'`)).map((r) => [r.attempts, r.last_ms]), [[1, newer]]);
+  // (a sweep two seconds later is inside the newer attempt's back-off: nothing sent)
+  w.clock.t = newer + 2000;
+  await runContainerSweep(env());
+  assert.equal(rp.calls, 0);
+});
+
+test("Codex at f4e9f08 (4): an unsent first attempt is given back though the row it read before was cleared meanwhile", async () => {
+  rp.add("rc4", machineName("test", newId("machine"), 1));
+  await w.db.run(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'rc4', 2, ?)`, [w.clock.t - 7_200_000]);
+  let cleared = false;
+  const db = spendingDb(async (sql) => {
+    if (!cleared && sql.startsWith("SELECT provider_machine_id, attempts, last_ms FROM sweep_attempts")) {
+      cleared = true;
+      await w.db.run(`DELETE FROM sweep_attempts WHERE provider_machine_id = 'rc4'`);
+    }
+    if (sql.startsWith("UPDATE sweep_attempts SET last_ms")) elapsed = WATCHDOG_BUDGET_MS;
+  });
+  await assert.rejects(runContainerSweep({ ...env(), db }), /the run's time was spent/);
+  assert.equal(rp.calls, 0);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts WHERE provider_machine_id = 'rc4'`), []);
+  elapsed = 0;
+  w.clock.t += 1000;
+  await runContainerSweep(env());
+  assert.deepEqual(rp.terminated, ["rc4"]);
+});
+
+test("Codex at f4e9f08 (5): a sweep stalled after its claim, resuming after a newer sweep's failed request, doesn't move the newer attempt's time", async () => {
+  rp.add("rc5", machineName("test", newId("machine"), 1));
+  rp.terminateFails.add("rc5");
+  let newerAt = 0;
+  const db = spendingDb(async (sql) => {
+    if (sql.startsWith(SWEEP_CLAIM) && newerAt === 0) {
+      // (the stall: past the back-off, a newer sweep claims it and its request fails)
+      w.clock.t += SWEEP_BACKOFF_BASE_MS + 1;
+      newerAt = w.clock.t;
+      await runContainerSweep(env()).catch(() => {});
+      w.clock.t += 1000;
+    }
+  });
+  const callsBefore = rp.calls;
+  await runContainerSweep({ ...env(), db }).catch(() => {});
+  assert.equal(rp.calls - callsBefore, 1, "only the newer sweep's request");
+  assert.deepEqual((await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'rc5'`)).map((r) => [r.attempts, r.last_ms]), [[2, newerAt]]);
+});

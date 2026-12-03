@@ -248,29 +248,55 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
       continue;
     }
     st.attempted++;
+    // This run's claim, as written: its attempt count, read back by its own stamp. From here on every write and the
+    // request itself go ahead only while the row is still exactly that claim: a row another run has written since
+    // (cleared it as gone, or claimed it again after it reappeared) is theirs, and this run sends nothing and gives
+    // nothing back, so no request goes out before the back-off of the newest attempt (Codex at f4e9f08).
+    const mine = await claimOf(env, s.providerMachineId, claimedAt);
     // (the back-off runs from the request itself: the claim's write may have taken time; Codex Y05 r3 F2)
     const restampedAt = env.clock();
-    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [
-      restampedAt,
-      SWEEP_PROVIDER,
-      s.providerMachineId,
-    ]);
-    // The run's time is checked as the request is made (the claim's writes take time too). Past it, nothing
-    // is sent: the pod is left for the next run, and the attempt this run claimed is given back, unless
-    // another run has written the row since (then it stays, and the pod waits: never a second request early).
+    const stamp = Math.max(claimedAt, restampedAt);
+    const restamp =
+      mine === null
+        ? { changes: 0 }
+        : await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [
+            restampedAt,
+            SWEEP_PROVIDER,
+            s.providerMachineId,
+            mine,
+            claimedAt,
+          ]);
+    if (restamp.changes !== 1) {
+      st.waiting++;
+      st.mostAttempts = Math.max(st.mostAttempts, mine ?? (before?.attempts ?? 0) + 1);
+      continue;
+    }
+    // The run's time is checked as the request is made (the claim's writes take time too), and the claim once more.
+    // Past the time, nothing is sent: the pod is left for the next run, and the attempt this run claimed is given
+    // back, again only while the row is still exactly its claim.
     let late = false;
-    const took = await withDeadline(() => {
+    let lost = false;
+    const took = await withDeadline(async () => {
       if (spent()) {
         late = true;
-        return Promise.resolve(false);
+        return false;
+      }
+      if ((await claimOf(env, s.providerMachineId, stamp)) !== mine) {
+        lost = true;
+        return false;
       }
       return p.terminate(s.providerMachineId).then(() => true);
     }, false);
     if (late) {
-      await unclaim(env, s.providerMachineId, before, Math.max(claimedAt, restampedAt)).catch(() => {});
+      await unclaim(env, s.providerMachineId, before, mine!, stamp).catch(() => {});
       st.problems.push("the run's time was spent with orphans left");
       st.stop = true;
       return;
+    }
+    if (lost) {
+      st.waiting++;
+      st.mostAttempts = Math.max(st.mostAttempts, mine! + 1);
+      continue;
     }
     if (took) {
       st.ended++;
@@ -281,14 +307,24 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
   }
 }
 
-/** Gives back an attempt claimed but never sent: the row as it was before the claim, only if it is still exactly this run's claim. */
-async function unclaim(env: ContainerEnv, id: string, before: { attempts: number; last_ms: number } | undefined, stampedAt: number): Promise<void> {
-  if (before === undefined) {
-    await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND attempts = 1 AND last_ms = ?`, [SWEEP_PROVIDER, id, stampedAt]);
-  } else {
+/** The attempt count of the row if its time is exactly `stamp` (this run's claim, as last written by it), else null. */
+async function claimOf(env: ContainerEnv, id: string, stamp: number): Promise<number | null> {
+  const r = await env.db.all<{ attempts: number }>(`SELECT attempts FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND last_ms = ?`, [SWEEP_PROVIDER, id, stamp]);
+  return r[0]?.attempts ?? null;
+}
+
+/**
+ * Gives back an attempt claimed but never sent, only while the row is still exactly this run's claim (`attempts`, at
+ * `stamp`): a first attempt's row is removed; a later one goes back to the attempt this run read before it, if that
+ * read is the one the claim counted from. Otherwise the row stays (an attempt counted, never a request early).
+ */
+async function unclaim(env: ContainerEnv, id: string, before: { attempts: number; last_ms: number } | undefined, attempts: number, stamp: number): Promise<void> {
+  if (attempts === 1) {
+    await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND attempts = 1 AND last_ms = ?`, [SWEEP_PROVIDER, id, stamp]);
+  } else if (before !== undefined && Math.min(before.attempts + 1, 1_000_000) === attempts) {
     await env.db.run(
       `UPDATE sweep_attempts SET attempts = ?, last_ms = ? WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`,
-      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, Math.min(before.attempts + 1, 1_000_000), stampedAt],
+      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, attempts, stamp],
     );
   }
 }

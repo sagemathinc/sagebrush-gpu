@@ -9117,8 +9117,8 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "    await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ?`, [",
-  "new": "    void ([",
+  "old": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = max(last_ms, ?) WHERE provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
+  "new": "        : await env.db.run(`UPDATE sweep_attempts SET last_ms = last_ms WHERE ? IS NOT NULL AND provider = ? AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`, [",
   "note": "the back-off runs from the claim, not the request"
  },
  {
@@ -12025,7 +12025,7 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "      await unclaim(env, s.providerMachineId, before, Math.max(claimedAt, restampedAt)).catch(() => {});\n",
+  "old": "      await unclaim(env, s.providerMachineId, before, mine!, stamp).catch(() => {});\n",
   "new": "",
   "note": "an unsent attempt kept (Codex at bb2e4df)"
  },
@@ -12037,14 +12037,38 @@
  },
  {
   "file": "src/sweep.ts",
-  "old": "AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, Math.min(before.attempts + 1, 1_000_000), stampedAt],",
-  "new": "AND provider_machine_id = ? AND (attempts = ? OR 1) AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, Math.min(before.attempts + 1, 1_000_000), stampedAt],",
+  "old": "AND provider_machine_id = ? AND attempts = ? AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, attempts, stamp],",
+  "new": "AND provider_machine_id = ? AND (attempts = ? OR 1) AND last_ms = ?`,\n      [before.attempts, before.last_ms, SWEEP_PROVIDER, id, attempts, stamp],",
   "note": "a row given back though another run wrote it since"
  },
  {
   "file": "src/sweep.ts",
-  "old": "      await unclaim(env, s.providerMachineId, before, Math.max(claimedAt, restampedAt))",
-  "new": "      await unclaim(env, s.providerMachineId, before, claimedAt)",
+  "old": "      await unclaim(env, s.providerMachineId, before, mine!, stamp)",
+  "new": "      await unclaim(env, s.providerMachineId, before, mine!, claimedAt)",
   "note": "give-back misses the restamped row"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "    if (restamp.changes !== 1) {",
+  "new": "    if (false) {",
+  "note": "Codex at f4e9f08 (1,5): a sweep whose claim another sweep replaced restamps and sends anyway"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "      if ((await claimOf(env, s.providerMachineId, stamp)) !== mine) {",
+  "new": "      if (false) {",
+  "note": "the request sent though the claim was replaced after the restamp"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  if (attempts === 1) {",
+  "new": "  if (before === undefined) {",
+  "note": "Codex at f4e9f08 (4): give-back keyed to the stale read, not the claim"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  return r[0]?.attempts ?? null;",
+  "new": "  return r[0]?.attempts ?? 1;",
+  "note": "a missing claim read as ours"
  }
 ]
