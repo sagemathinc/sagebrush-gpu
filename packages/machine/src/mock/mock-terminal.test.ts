@@ -210,8 +210,9 @@ test("output credit: a page that doesn't ack stalls the writer at the high-water
   const bytes = () => Buffer.byteLength(a.out, "latin1");
   const start = bytes();
   const n = 2_000_000;
-  // (the counted letter, C, comes from tr's octal, so the echoed command has none)
-  a.type(`head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
+  // (the counted letter, C, comes from tr's octal, so the echoed command has none; BEGIN and END bracket the run's
+  // own output, as the prompt and the escape sequences before it vary from host to host)
+  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
   // No terminal acks: output stops near 256 KiB, and stays there; the writer is blocked, not skipped.
   let last = -1;
   await a.until(() => {
@@ -231,8 +232,7 @@ test("output credit: a page that doesn't ack stalls the writer at the high-water
   } finally {
     clearInterval(acker);
   }
-  const out = a.out.slice(0, a.out.indexOf("\nEND"));
-  assert.equal(out.length - out.replace(/C/g, "").length, n);
+  assert.equal(runLetters(a.out), n);
   assert.equal(a.closed, null);
   a.type("exit 0\n");
   await a.until(() => a.msgs.some((m) => m.t === "exit"));
@@ -247,7 +247,9 @@ async function stalledPage(n: number): Promise<{ a: Client; session: string }> {
   a.send({ t: "open", rows: 24, cols: 80 });
   await a.until(() => a.msgs.some((m) => m.t === "live"));
   const session = a.msgs.find((m) => m.t === "opened")!.session as string;
-  a.type(`head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
+  // (BEGIN and END bracket the run's own output: what the shell writes before it, its prompt and the escape
+  // sequences the host's shell setup adds, varies from host to host and may hold the letter counted)
+  a.type(`printf 'BE%sN\\n' GI; head -c ${n} /dev/zero | tr '\\0' '\\103'; printf '\\nE%sD\\n' ND\n`);
   let last = -1;
   await a.until(() => {
     const now = Buffer.byteLength(a.out, "latin1");
@@ -285,6 +287,8 @@ async function attachAnother(session: string): Promise<{ b: Client; replay: stri
 }
 
 const letters = (s: string) => s.length - s.replace(/C/g, "").length;
+/** The letters of the run's own output: from its BEGIN line to its END. */
+const runLetters = (s: string) => letters(s.slice(s.indexOf("BEGIN"), s.indexOf("\nEND")));
 
 test("the ring holds at least the high-water mark, so a page taking over a paused session pauses too, and its acks resume the helper", () => {
   assert.ok(MOCK_LIMITS.ring >= MOCK_LIMITS.creditHigh, `ring ${MOCK_LIMITS.ring} < creditHigh ${MOCK_LIMITS.creditHigh}`);
@@ -303,7 +307,7 @@ test("output credit: while the page is paused the PTY isn't read, so a page atta
   } finally {
     stop();
   }
-  assert.equal(letters(b.out.slice(0, b.out.indexOf("\nEND"))), n);
+  assert.equal(runLetters(b.out), n);
   b.type("exit 0\n");
   await b.until(() => b.msgs.some((m) => m.t === "exit"));
   b.ws.close();
@@ -319,7 +323,8 @@ test("output credit: with no page attached the output is read into the ring, so 
   const { b, replay, stop } = await attachAnother(session);
   stop();
   assert.ok(replay.includes("\nEND"), "the run didn't finish while no page was attached");
-  assert.equal(letters(replay.slice(0, replay.indexOf("\nEND"))), n);
+  assert.ok(replay.includes("BEGIN"), "the run's start isn't in the replay");
+  assert.equal(runLetters(replay), n);
   b.type("exit 0\n");
   await b.until(() => b.msgs.some((m) => m.t === "exit"));
   b.ws.close();
