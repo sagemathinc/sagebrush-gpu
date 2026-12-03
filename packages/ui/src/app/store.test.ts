@@ -815,3 +815,58 @@ test("GPU types present but the quote route missing: quotes are marked unavailab
   assert.equal(store.unavailable.value.has("gpuTypes"), false);
   assert.equal(store.error.value, null);
 });
+
+const notImplemented = () => Response.json({ error: { code: "notFound", message: NOT_IMPLEMENTED_MESSAGE } }, { status: 404 });
+
+test("a superseded project's late 'not implemented yet' never marks the current project's features unavailable", async () => {
+  const t = await controllable();
+  const a = t.demo.projectId;
+  const typesA = new RegExp(`^GET /v1/projects/${a}/gpu-types$`);
+  t.hold(typesA, true);
+  t.respondOnce(typesA, notImplemented);
+  const openA = t.store.openProject(a);
+  await new Promise((r) => setTimeout(r, 0));
+  await t.store.openProject(t.otherId);
+  assert.ok(t.store.gpuTypes.value.length > 0, "the second project's GPU types loaded");
+  t.release();
+  await openA;
+  assert.equal(t.store.unavailable.value.has("gpuTypes"), false, "the late 404 for the first project changed nothing");
+  assert.ok(t.store.gpuTypes.value.length > 0);
+});
+
+test("an unavailable machine list keeps the machines already shown, and says so (it isn't 'none')", async () => {
+  const t = await controllable();
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  await t.store.refresh();
+  assert.equal(t.store.machines.value.length, 1);
+  t.respondOnce(new RegExp(`^GET /v1/projects/${t.demo.projectId}/machines$`), notImplemented);
+  await t.store.refresh();
+  assert.ok(t.store.unavailable.value.has("machines"));
+  assert.equal(t.store.machines.value.length, 1, "the running machine (and its Stop) is still shown");
+  assert.equal(t.store.error.value, null);
+});
+
+test("a real quote error isn't masked by another quote's 'not implemented yet': the poll fails and the banner shows it", async () => {
+  const demo = seedDemo();
+  const inner = mockFetch(demo.backend);
+  let failQuotes = false;
+  let seen = 0;
+  const fetchFn = async (input: string, init: RequestInit) => {
+    if (failQuotes && /\/quote$/.test(new URL(input, "https://mock.invalid").pathname)) {
+      seen++;
+      if (seen === 1) return notImplemented(); // answers first
+      await new Promise((r) => setTimeout(r, 5)); // the real failure answers later
+      return Response.json({ error: { code: "internal", message: "quote failed" } }, { status: 500 });
+    }
+    return inner(input, init);
+  };
+  const store = new Store(createClient({ fetch: fetchFn }), () => demo.backend.now());
+  await signInAs(store, demo.backend, demo.emails.member);
+  await store.openProject(demo.projectId);
+  assert.ok(store.gpuTypes.value.length > 1);
+  failQuotes = true;
+  assert.equal(await store.poll(), false);
+  assert.match(store.error.value ?? "", /quote failed/);
+  assert.equal(store.unavailable.value.has("quotes"), false);
+});

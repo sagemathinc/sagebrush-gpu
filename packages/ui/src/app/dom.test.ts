@@ -170,7 +170,11 @@ for (const [label, path] of [
     assert.doesNotMatch(page.text(), /Loading…/);
     assert.equal(page.root.querySelector('[role="alert"]'), null, "no error banner");
     assert.doesNotMatch(page.text(), /not implemented yet/);
-    if (label === "the project page") assert.match(page.text(), /Machines: coming soon/);
+    if (label === "the project page") {
+      assert.match(page.text(), /Machines: coming soon/);
+      assert.match(page.text(), /Machine list: coming soon/);
+      assert.doesNotMatch(page.text(), /None yet\. Start one above\./, "an unavailable list isn't shown as empty");
+    }
     page.unmount();
   });
 }

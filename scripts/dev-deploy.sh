@@ -479,15 +479,18 @@ INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id
 INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms)
   SELECT {q(alc)}, {q(prj)}, 'member', m.id, {alloc}, {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {e}
     AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
--- $20 more credit left unassigned, so the org page's "Add to budget" can be tried. One statement guarded by the
--- org's own total (40 -> 60, never again), then its record, so a fresh run and an earlier run end the same way and
--- no rerun or partial apply credits twice.
-UPDATE orgs SET total_credit = total_credit + {extra}, unassigned_credit = unassigned_credit + {extra}
-  WHERE id = {q(org)} AND total_credit = {credit};
+-- $20 more credit left unassigned, so the org page's "Add to budget" can be tried. Both statements are guarded by the
+-- ledger itself (the org's total credit = the sum of its 'credit' events), so a fresh run, an earlier run, a rerun, a
+-- partial apply, or an operator credit in between all end with the balance and the events agreeing:
+-- first the event, only while the ledger agrees and no top-up exists; then the balance, only while it lags that event.
 INSERT INTO credit_events (id, org_id, kind, amount, reference, created_ms)
   SELECT 'cre_' || lower(hex(randomblob(10))), {q(org)}, 'credit', {extra}, 'DEV BOOTSTRAP 2', {now}
-  WHERE EXISTS (SELECT 1 FROM orgs WHERE id = {q(org)} AND total_credit = {credit + extra})
-    AND NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP 2');
+  WHERE NOT EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP 2')
+    AND (SELECT total_credit FROM orgs WHERE id = {q(org)}) = (SELECT coalesce(sum(amount), 0) FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit');
+UPDATE orgs SET total_credit = total_credit + {extra}, unassigned_credit = unassigned_credit + {extra}
+  WHERE id = {q(org)}
+    AND EXISTS (SELECT 1 FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit' AND reference = 'DEV BOOTSTRAP 2')
+    AND total_credit + {extra} = (SELECT sum(amount) FROM credit_events WHERE org_id = {q(org)} AND kind = 'credit');
 """
 # (the resold org, then the byok one: a byok org runs at margin 0 and holds no key until its owner sets one)
 sql = users + org_sql(org, "DEV test org", "resold", prj, mbr, alc) + org_sql(byo[0], "DEV BYO org", "byok", byo[1], byo[2], byo[3])

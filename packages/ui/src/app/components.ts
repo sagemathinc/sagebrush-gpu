@@ -291,8 +291,13 @@ export function MachineList({ store }: { store: Store }): VNode {
   return html`<section>
     <h2>Your machines${cut ? ` (${machines.length}+)` : ""}</h2>
     ${cut ? html`<p class="warn small">${`Showing your first ${machines.length} machines; you have more than one page load reads.`}</p>` : null}
+    ${store.unavailable.value.has("machines")
+      ? html`<p class="muted">Machine list: coming soon. It isn't available on this server yet.</p>`
+      : null}
     ${machines.length === 0
-      ? html`<p class="muted">None yet. Start one above.</p>`
+      ? store.unavailable.value.has("machines")
+        ? null
+        : html`<p class="muted">None yet. Start one above.</p>`
       : html`<ul class="cards">${machines.map((m) => html`<${MachineCard} key=${m.id} store=${store} machine=${m} labels=${labels} now=${now} />`)}</ul>`}
   </section>`;
 }

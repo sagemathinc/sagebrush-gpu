@@ -64,7 +64,6 @@ export function isNotImplemented(err: unknown): boolean {
 }
 
 const NO_GPU_TYPES: { items: PriceListItem[]; asOf: string; paused: ProviderPause[] } = { items: [], asOf: "", paused: [] };
-const NO_PAGES: { items: Machine[]; truncated: boolean } = { items: [], truncated: false };
 
 /** Poll fast while something is changing, slowly otherwise. */
 export const FAST_POLL_MS = 2_000;
@@ -347,6 +346,7 @@ export class Store {
     if (this.projectId.value !== projectId) {
       batch(() => {
         this.projectId.value = projectId;
+        this.unavailable.value = new Set(); // (each project's marks are its own)
         this.project.value = null;
         this.meters.value = [];
         this.machines.value = [];
@@ -370,7 +370,7 @@ export class Store {
         const params = { projectId };
         const [project, gpuTypes] = await Promise.all([
           this.client.call("getProject", { params }),
-          this.#optional("gpuTypes", () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
+          this.#optional("gpuTypes", generation, () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
         ]);
         if (generation !== this.#generation) return;
         batch(() => {
@@ -384,11 +384,14 @@ export class Store {
     });
   }
 
-  /** A call for `feature`: on "not implemented yet" it answers `fallback` and marks the feature unavailable; any other error still throws. */
-  async #optional<T>(feature: string, call: () => Promise<T>, fallback: T): Promise<T> {
+  /**
+   * A call for `feature`: on "not implemented yet" it answers `fallback` and marks the feature unavailable; any other
+   * error still throws. Only an answer for the current navigation (`generation`) may change the marks.
+   */
+  async #optional<T>(feature: string, generation: number, call: () => Promise<T>, fallback: T): Promise<T> {
     try {
       const result = await call();
-      if (this.unavailable.value.has(feature)) {
+      if (generation === this.#generation && this.unavailable.value.has(feature)) {
         const next = new Set(this.unavailable.value);
         next.delete(feature);
         this.unavailable.value = next;
@@ -396,9 +399,19 @@ export class Store {
       return result;
     } catch (err) {
       if (!isNotImplemented(err)) throw err;
-      if (!this.unavailable.value.has(feature)) this.unavailable.value = new Set([...this.unavailable.value, feature]);
+      if (generation === this.#generation && !this.unavailable.value.has(feature)) this.unavailable.value = new Set([...this.unavailable.value, feature]);
       return fallback;
     }
+  }
+
+  /** One quote per GPU type. A real error from any of them throws (it isn't hidden by another's "not implemented yet"). */
+  async #quotes(params: { projectId: string }, types: readonly PriceListItem[]): Promise<Quote[]> {
+    const settled = await Promise.allSettled(types.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } })));
+    const failed = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    const real = failed.find((r) => !isNotImplemented(r.reason));
+    if (real) throw real.reason;
+    if (failed.length > 0) throw failed[0]!.reason;
+    return settled.map((r) => (r as PromiseFulfilledResult<Quote>).value);
   }
 
   /** Reload what changes over time: meters, machines and quotes. */
@@ -465,10 +478,10 @@ export class Store {
     const staff = this.isStaff.value;
     const [spend, machines, quotes, prices, memberSaves, teamSaves, managed] = await Promise.all([
       this.client.call("getSpend", { params }),
-      this.#optional("machines", () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), NO_PAGES),
-      this.#optional("quotes", () => Promise.all(gpuTypes.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))), []),
+      this.#optional("machines", generation, () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? {} : { cursor } })), { items: this.machines.value, truncated: this.truncated.value.has("machines") }),
+      this.#optional("quotes", generation, () => this.#quotes(params, gpuTypes), []),
       // (for the paused providers: a pause can begin or end while the page is open)
-      this.#optional("gpuTypes", () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
+      this.#optional("gpuTypes", generation, () => this.client.call("listGpuTypes", { params }), NO_GPU_TYPES),
       this.#readSaves(projectId, "member"),
       this.#readSaves(projectId, "team"),
       staff
@@ -476,7 +489,7 @@ export class Store {
             this.client.call("getProject", { params }),
             this.#allPages((cursor) => this.client.call("listMembers", { params, query: cursor === undefined ? {} : { cursor } })),
             this.client.call("listTeams", { params }),
-            this.#optional("machines", () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })), NO_PAGES),
+            this.#optional("machines", generation, () => this.#allPages((cursor) => this.client.call("listMachines", { params, query: cursor === undefined ? { all: "1" } : { all: "1", cursor } })), { items: this.allMachines.value, truncated: this.truncated.value.has("allMachines") }),
           ])
         : null,
     ]);
@@ -487,11 +500,7 @@ export class Store {
     let recoveredQuotes = quotes;
     if (gpuTypes.length === 0 && prices.items.length > 0) {
       recovered = prices.items;
-      recoveredQuotes = await this.#optional(
-        "quotes",
-        () => Promise.all(prices.items.map((t) => this.client.call("quote", { params, body: { gpuType: t.gpuType, gpuCount: t.gpuCount } }))),
-        [],
-      );
+      recoveredQuotes = await this.#optional("quotes", generation, () => this.#quotes(params, prices.items), []);
       if (generation !== this.#generation) return; // navigated meanwhile
     }
     batch(() => {
