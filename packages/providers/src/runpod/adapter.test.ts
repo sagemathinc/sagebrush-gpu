@@ -6,7 +6,7 @@ import { ProviderError } from "../errors.ts";
 import { failureName, type Fetch, type HttpRequest } from "../http.ts";
 import type { LaunchSpec } from "../types.ts";
 import { expectedSpec, specDrift } from "../drift.ts";
-import { ERROR_PREFIX_BYTES, KEY_CHECK_POD_ID, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, RUNPOD_MIN_CUDA, UNREADABLE } from "./adapter.ts";
+import { ERROR_PREFIX_BYTES, KEY_CHECK_POD_ID, MAX_REPLY_BYTES, POD_PAGE_LIMIT, podStatus, runpodError, RunPodAdapter, RUNPOD_MIN_CUDA, RUNPOD_MIN_RAM_GB, UNREADABLE } from "./adapter.ts";
 import { gpuFromRunPod, gpuToRunPod, RUNPOD_GPUS, runpodCountry } from "./catalog.ts";
 import { MAX_REPLY_BYTES as VAST_MAX_REPLY_BYTES } from "../vast/adapter.ts";
 import { MAX_REPLY_BYTES as HYPERSTACK_MAX_REPLY_BYTES } from "../hyperstack/adapter.ts";
@@ -210,7 +210,7 @@ test("the create body is exactly our launch shape", () => {
   assert.deepEqual(a.createBody(spec), {
     name: NAME,
     cloud: "SECURE",
-    gpu: { id: "NVIDIA L4", count: 1, minCudaVersion: "12.2" },
+    gpu: { id: "NVIDIA L4", count: 1, minCudaVersion: "12.2", minRamPerGpu: 16 },
     dataCenterIds: ["EU-SE-1"],
     image: spec.image,
     disk: 40,
@@ -723,6 +723,7 @@ test("podStatus reads the fixture pod", () => {
     providerCostPerHour: 690_000,
     observedAt: "t",
     sshEndpoint: { host: "203.0.113.7", port: 40022 },
+    advisories: [],
   });
 });
 
@@ -999,4 +1000,26 @@ test("checkKey: RunPod refusing the key, on either call, is rejected; any other 
     assert.equal(await a.checkKey(), r.status === 401 ? "rejected" : "error", JSON.stringify(r));
     assert.equal(calls.length, 1, JSON.stringify(r));
   }
+});
+
+test("the host RAM floor (ruling Dec 3): asked for at create per GPU; a pod reporting less is an ADVISORY, never drift (gpu4, until G6b)", async () => {
+  assert.equal(RUNPOD_MIN_RAM_GB, 16);
+  const { a } = adapter([]);
+  assert.equal((a.createBody({ ...spec, gpuCount: 4 }).gpu as Record<string, unknown>)["minRamPerGpu"], 16, "per GPU: RunPod scales it by the count");
+  const st = (memory: unknown, count: unknown = 1) => podStatus({ ...POD, gpu: { ...(POD["gpu"] as object), count, memory } }, "t");
+  for (const [ok, n] of [[16, 1], [50, 1], [64, 4], [503, 8], [undefined, 1], [null, 1]] as const) assert.deepEqual(st(ok, n).advisories, [], `${String(ok)} x ${n}`);
+  for (const [low, n] of [[15, 1], [0, 1], [63, 4], [127.9, 8]] as const) assert.deepEqual(st(low, n).advisories, ["memory:below"], `${low} x ${n}`);
+  for (const bad of ["50", -1, Number.NaN, {}, [50]]) assert.deepEqual(st(bad).advisories, ["memory:unreadable"], JSON.stringify(bad));
+  // (an unreadable count holds the pod to one GPU's floor, never to none)
+  assert.deepEqual(st(15, "4").advisories, ["memory:below"]);
+  // never drift: the settings stay clean, and a create reply at 8 GB is a launch, not a spec mismatch
+  assert.deepEqual(st(8).unexpectedSettings, []);
+  const b = adapter([{ status: 201, body: { ...POD, gpu: { ...(POD["gpu"] as object), memory: 8 } } }]);
+  assert.equal((await b.a.launch(spec)).providerMachineId, POD["id"]);
+  // (nor is an unreadable reading drift, at any count; a create reply carrying one is a launch too: Codex at 16b02ff)
+  for (const bad of ["50", -1, Number.NaN, {}, [50], { gb: 64 }]) {
+    for (const n of [1, 4]) assert.deepEqual(st(bad, n).unexpectedSettings, [], `${JSON.stringify(bad)} x ${n}`);
+  }
+  const c = adapter([{ status: 201, body: { ...POD, gpu: { ...(POD["gpu"] as object), memory: { gb: 64 } } } }]);
+  assert.equal((await c.a.launch(spec)).providerMachineId, POD["id"]);
 });

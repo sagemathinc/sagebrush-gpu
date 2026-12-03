@@ -23,7 +23,10 @@ die() { echo "FAILED: $*"; exit 1; }
 ENVNAME=DEV
 DBNAME=sbgpu-control
 REPO=${GPU_D1_REPO:-$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)}   # (default: this checkout's .git, which has the full history; CI sets it too)
-SHA=9fc418809d7fbdbfae3a7f2ddffd07077c219aa0   # sagebrush-gpu main after the sign-out fix (r9: 0001-0042, 36 files; 0041 and 0042 are new)
+# (r10: no fixed pin for DEV: the commit being deployed, which dev-deploy.sh requires to be on origin/main, so only
+# reviewed migrations reach DEV; its migrations must still match SUMS.dev exactly. PROD keeps its explicit pin.)
+SHA=${GPU_D1_SHA:-}
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "GPU_D1_SHA (the main commit being deployed) is required"
 REQUIRE="0027_org_payments.sql 0031_vast_providers.sql 0032_d1_patterns.sql 0033_rowid_kept.sql *_credit_reference_once.sql 0041_agent_host.sql 0042_launch_credential.sql"   # by name (0039 is #131's)
 HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/gpu-d1-lib.sh"

@@ -5,6 +5,9 @@
 # "No bookmark is available").   bash tests/planted.sh [outdir]
 set -uo pipefail
 PK=$(cd "$(dirname "$0")/.." && pwd)
+# (the copies run outside any checkout: the repository and the commit default to this one; r10: DEV has no fixed pin)
+export GPU_D1_REPO=${GPU_D1_REPO:-$(git -C "$PK" rev-parse --path-format=absolute --git-common-dir)}
+export GPU_D1_SHA=${GPU_D1_SHA:-$(git -C "$PK" rev-parse HEAD)}
 OUT=${1:-$(mktemp -d "${TMPDIR:-/tmp}/gpu-d1-planted-XXXX")}
 ID=11111111-2222-3333-4444-555555555555
 ALL=$(cut -c67- "$PK/SUMS.dev" | sort | tr '\n' ' ' | sed 's/ $//')

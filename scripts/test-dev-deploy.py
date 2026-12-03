@@ -17,9 +17,9 @@
    scripts, at deploy time): dev-deploy.sh installs scripts/wrangler's lockfile with npm ci --ignore-scripts and runs
    that binary; the lockfile pins exactly WRANGLER_VERSION. Each rule's mutant is applied here and must be refused.
 3. The migration bundle (scripts/gpu-d1, DEV) covers every migration in this checkout: SUMS.dev lists exactly the
-   .sql files in packages/control/migrations, with their sha256, and the bundle's pin, SHA256SUMS and dev-deploy.sh's
-   GPU_D1_PIN / GPU_D1_SUMS_SHA agree. A new or edited migration without a re-pinned bundle fails here, not on DEV
-   (where code would meet a database without its columns). Each rule's mutant is applied here and must be refused.
+   .sql files in packages/control/migrations, with their sha256, and SHA256SUMS and dev-deploy.sh's GPU_D1_SUMS_SHA
+   agree. A new or edited migration without its SUMS.dev line fails here, not on DEV (where code would meet a database
+   without its columns). DEV has no fixed pin: dev-deploy.sh passes the deployed commit, and refuses one not on main. Each rule's mutant is applied here and must be refused.
 4. scripts/dev-smoke.sh --public against a stub curl (canned answers, no network): the live answers pass, and a 503
    HTML page, a 401 with a JSON content type but another body, and a sign-in redirect to a look-alike host each fail.
 5. scripts/dev-deploy.sh --dry-run rows: which token path is taken, that the saved token's value is never printed,
@@ -246,10 +246,26 @@ def bundle_problems(b):
         missing = sorted(set(b["files"]) - set(pinned)); extra = sorted(set(pinned) - set(b["files"]))
         changed = sorted(f for f in set(pinned) & set(b["files"]) if pinned[f] != b["files"][f])
         p.append(f"SUMS.dev doesn't match packages/control/migrations (re-pin the bundle): missing {missing}, extra {extra}, changed {changed}")
-    m = re.search(r"^SHA=([0-9a-f]{40})", b["dev_sh"], re.M)
-    d = re.search(r"^GPU_D1_PIN=([0-9a-f]{40})", b["deploy"], re.M)
-    if not m or not d or m.group(1) != d.group(1):
-        p.append("gpu-d1-dev.sh's SHA and dev-deploy.sh's GPU_D1_PIN must be the same commit")
+    # (DEV has no fixed pin: the commit is the one being deployed, passed in GPU_D1_SHA, and dev-deploy.sh refuses any
+    # commit that isn't on a freshly fetched origin/main, so only reviewed migrations reach DEV; SEC's condition 1)
+    if re.search(r"^SHA=[0-9a-f]{40}", b["dev_sh"], re.M) or 'SHA=${GPU_D1_SHA:-}' not in b["dev_sh"]:
+        p.append("gpu-d1-dev.sh must take SHA from GPU_D1_SHA (no fixed DEV pin)")
+    code = "\n".join(l for l in b["deploy"].splitlines() if not l.lstrip().startswith("#"))
+    for need in ('local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)',
+                 '"${cleangit[@]}" init -q --bare --template= "$g/r"',
+                 'timeout 60 "${cleangit[@]}" -C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git +refs/heads/main:refs/heads/main',
+                 '"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main',
+                 '[ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ]',
+                 '|| die "the checkout changed after the main check',
+                 'die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"'):
+        if need not in code:
+            p.append(f"dev-deploy.sh must deploy DEV only from origin/main (missing: {need[:50]})")
+    for st in ('step "3. migrations', 'step "5. deploy the Worker'):
+        i = code.find(st); j = code.find("\n", code.find("\n", i) + 1)
+        if i < 0 or code[code.find("\n", i) + 1:j].strip() != "still_approved":
+            p.append(f"the approved commit must be re-checked first thing in {st[6:]}")
+    if code.count('GPU_D1_SHA="$HEAD_SHA" ') != 2:
+        p.append("both gpu-d1-dev.sh runs (list and apply) must get GPU_D1_SHA=\"$HEAD_SHA\"")
     want = re.search(r"^GPU_D1_SUMS_SHA=([0-9a-f]{64})", b["deploy"], re.M)
     if not want or hashlib.sha256(b["sha256sums"]).hexdigest() != want.group(1):
         p.append("dev-deploy.sh's GPU_D1_SUMS_SHA must be the sha256 of scripts/gpu-d1/SHA256SUMS")
@@ -267,7 +283,17 @@ def bundle_mutants(b):
     m.append(("a migration missing from SUMS.dev (not re-pinned)", {**b, "sums_dev": "\n".join(lines[:-1]) + "\n"}))
     m.append(("a migration edited after the pin", {**b, "files": {**b["files"], sorted(b["files"])[0]: "0" * 64}}))
     m.append(("a new migration on main", {**b, "files": {**b["files"], "0099_new.sql": "1" * 64}}))
-    m.append(("the deploy pinned to another commit", {**b, "deploy": re.sub(r"^GPU_D1_PIN=[0-9a-f]{40}", "GPU_D1_PIN=" + "a" * 40, b["deploy"], flags=re.M)}))
+    m.append(("a fixed DEV pin again", {**b, "dev_sh": b["dev_sh"].replace("SHA=${GPU_D1_SHA:-}", "SHA=" + "a" * 40, 1)}))
+    m.append(("no main-only check", {**b, "deploy": b["deploy"].replace('"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'true', 1)}))
+    m.append(("the check uses the moving HEAD", {**b, "deploy": b["deploy"].replace('"${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main', 'git merge-base --is-ancestor HEAD origin/main', 1)}))
+    m.append(("git not isolated (no env -i)", {**b, "deploy": b["deploy"].replace('local cleangit=(env -i PATH="$PATH" HOME="$g" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)', 'local cleangit=(git)', 1)}))
+    m.append(("the init template applies", {**b, "deploy": b["deploy"].replace('init -q --bare --template= "$g/r"', 'init -q --bare "$g/r"', 1)}))
+    m.append(("an unbounded fetch", {**b, "deploy": b["deploy"].replace('timeout 60 "${cleangit[@]}" -C "$g/r" fetch', '"${cleangit[@]}" -C "$g/r" fetch', 1)}))
+    m.append(("no re-check before the Worker deploy", {**b, "deploy": b["deploy"].replace('step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"\nstill_approved\n', 'step "5. deploy the Worker (generated config: database id, DEV vars, custom domain $DOMAIN)"\n', 1)}))
+    m.append(("a changed checkout only warns", {**b, "deploy": b["deploy"].replace('|| die "the checkout changed after the main check', '|| echo "the checkout changed after the main check', 1)}))
+    m.append(("a real run off main only warns", {**b, "deploy": b["deploy"].replace('die "HEAD $HEAD_SHA isn\'t a commit on main: deploy DEV only from main"', 'echo "warning: not on main"', 1)}))
+    m.append(("main fetched from the checkout's origin", {**b, "deploy": b["deploy"].replace('-C "$g/r" fetch -q https://github.com/sagemathinc/sagebrush-gpu.git', '-C "$g/r" fetch -q "$(git remote get-url origin)"', 1)}))
+    m.append(("the apply run without the deployed commit", {**b, "deploy": b["deploy"].replace('GPU_D1_SHA="$HEAD_SHA" DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 'DB_ID="$DB_ID" CF_DIR="$TMP/cf" APPLY=1', 1)}))
     m.append(("SHA256SUMS changed without the carried hash", {**b, "sha256sums": b["sha256sums"] + b"\n"}))
     m.append(("a bundle file edited", {**b, "listed": {**b["listed"], "gpu-d1-lib.sh": "f" * 64}}))
     return m
@@ -344,6 +370,28 @@ def callback_rows():
     return [(n, loc, want, subprocess.run([sys.executable, "-I", "-c", code, loc]).returncode) for n, loc, want in rows]
 
 
+def offmain_real_run():
+    """A real run (not --dry-run) from a throwaway commit that isn't on main must die at the main-only gate, before
+    anything else. Needs the network (the canonical fetch); without it the row is reported as skipped, not passed."""
+    with tempfile.TemporaryDirectory() as t:
+        wt = os.path.join(t, "wt")
+        subprocess.run(["git", "-C", ROOT, "worktree", "add", "-q", "--detach", wt, "HEAD"], check=True, capture_output=True)
+        try:
+            subprocess.run(["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                            "--allow-empty", "-m", "off-main fixture"], check=True, capture_output=True)
+            env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET)}
+            env.update({"DEV_SECRETS_DIR": os.path.join(t, "absent"), "DEV_CF_TOKEN_FILE": os.path.join(t, "absent")})
+            r = subprocess.run(["bash", os.path.join(wt, "scripts", "dev-deploy.sh")], cwd=wt, env=env, capture_output=True,
+                               text=True, timeout=300)
+            out = r.stdout + r.stderr
+        finally:
+            subprocess.run(["git", "-C", ROOT, "worktree", "remove", "--force", wt], capture_output=True)
+    if "fetching main from github.com/sagemathinc/sagebrush-gpu" in out:
+        return "skip", out
+    ok = r.returncode == 1 and "isn't a commit on main: deploy DEV only from main" in out and "missing secret file" not in out
+    return ("ok" if ok else "fail"), out
+
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -385,6 +433,9 @@ def main():
         name, loc, want, got = row
         if got != want:
             fails.append(f"callback check {name}: exit {got}, wanted {want}")
+    om, omout = offmain_real_run()
+    if om == "fail":
+        fails.append(f"a real run off main didn't die at the main-only gate:\n{omout[-500:]}")
     sr = smoke_rows()
     for name, answers, want in sr:
         rc, out = smoke(answers)
@@ -427,7 +478,7 @@ def main():
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
     for f in fails:
         print("FAIL", f)
-    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(sr)} smoke rows, {len(rows)} dry-run rows)")
+    print(f"test-dev-deploy: {'FAIL' if fails else 'ok'} ({len(mutants(text))} workflow mutants, {len(wm)} wrangler-pin mutants, {len(bm)} bundle mutants, {len(sr)} smoke rows, {len(rows)} dry-run rows, off-main real run: {om})")
     sys.exit(1 if fails else 0)
 
 

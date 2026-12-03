@@ -38,8 +38,8 @@ export interface ContainerProvider {
   status(providerMachineId: string): Promise<ProviderMachineStatus>;
   /** Idempotent; throws when the provider can't confirm the request was taken. */
   terminate(providerMachineId: string): Promise<void>;
-  /** Every pod of ours (by name), in any state; throws rather than return part of the list. */
-  listMachines(): Promise<ProviderMachineStatus[]>;
+  /** Every pod of ours (by name), in any state; throws rather than return part of the list (and, once `shouldStop` says so, before its next page). */
+  listMachines(opts?: { shouldStop?: () => boolean }): Promise<ProviderMachineStatus[]>;
 }
 
 /** What a container must show to be first seen running: the release's image and launcher, and only the token's variable. */
@@ -253,12 +253,20 @@ export async function recordContainerId(db: Db, machineId: string, incarnation: 
  * in one guarded batch. The launch moves to issued (or stays issued) with first running and its
  * connect deadline, and the token gets its 120 s window. It only moves earlier: a sample no
  * earlier than the recorded one changes nothing ("kept"), and so does a launch that isn't
- * creating or issued with this id, or a revoked token.
+ * creating or issued with this id, or a revoked token. "first" when none was recorded before (of
+ * two overlapping reads, only the one committed first), "earlier" when it moved an earlier one back.
  */
-export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"recorded" | "kept"> {
+export async function recordFirstRunning(db: Db, machineId: string, incarnation: number, providerMachineId: string, atMs: number): Promise<"first" | "earlier" | "kept"> {
   if (!Number.isSafeInteger(atMs) || atMs < 0) return "kept";
   try {
-    await db.batch([
+    const r = await db.batch([
+      // (changes nothing: counts 1 only when no first running was recorded yet, read in the same batch)
+      {
+        sql: `UPDATE launches SET first_running_ms = first_running_ms
+              WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
+                AND first_running_ms IS NULL`,
+        params: [machineId, incarnation, providerMachineId],
+      },
       {
         sql: `UPDATE launches SET first_running_ms = ?, outcome = 'issued', next_ms = ?, watchdog_version = watchdog_version + 1
               WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND provider_machine_id = ? AND outcome IN ('creating', 'issued')
@@ -273,7 +281,7 @@ export async function recordFirstRunning(db: Db, machineId: string, incarnation:
       },
       TOOK,
     ]);
-    return "recorded";
+    return r[0]!.changes === 1 ? "first" : "earlier";
   } catch {
     return "kept";
   }
@@ -702,7 +710,10 @@ export async function observeContainer(env: ContainerEnv, machineId: string, inc
     return "ended";
   }
   if (s.dataCenter === null) return "pending";
-  await recordFirstRunning(env.db, machineId, incarnation, id, at);
+  // (advisories never end a machine; said once, when it's first seen running)
+  if ((await recordFirstRunning(env.db, machineId, incarnation, id, at)) === "first" && s.advisories && s.advisories.length > 0) {
+    env.alert?.(`control: alert: launch ${machineId}/${incarnation} (pod ${id}) is running with advisories: ${s.advisories.join(", ")}`);
+  }
   return "running";
 }
 
@@ -725,14 +736,32 @@ export const CONTAINER_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
  * first running), which is exactly `next_ms <= now`. A creating launch whose id was never
  * recorded (a lost reply, a crash) first gets it from the provider's list by its name, with the
  * same id batch and its pinned rate, so its accrual opens as it would have; two pods with the
- * name are both ended. At most WATCHDOG_BATCH a run, none claimed past the budget. Returns how
- * many it attempted.
+ * name are both ended. WATCHDOG_BATCH new ones at a time, a batch after another while one comes back
+ * full, until none are due or the budget is spent (none claimed past it), each launch at most once a run:
+ * a burst of ends due at once (a full batch of saves at their stop's hour) all go in the run that
+ * marked them, never the next minute's. Returns how many it attempted.
  */
 export async function runContainerWatchdog(env: ContainerEnv): Promise<number> {
-  const rows = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), WATCHDOG_BATCH]);
+  let attempted = 0;
+  const seen = new Set<string>();
+  for (;;) {
+    // (past those already taken this run that are still due: a batch more; each claim checks the budget)
+    const limit = seen.size + WATCHDOG_BATCH;
+    const batch = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), limit]);
+    const rows = batch.filter((r) => !seen.has(`${r.machine_id}/${r.incarnation}`));
+    if (rows.length === 0) break;
+    attempted += await watchdogRows(env, rows, seen);
+    if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+  }
+  return attempted;
+}
+
+/** One batch of the container watchdog's rows, each marked seen: how many it attempted. */
+async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow & { reason: string }>, seen: Set<string>): Promise<number> {
   let attempted = 0;
   for (const row of rows) {
     if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+    seen.add(`${row.machine_id}/${row.incarnation}`);
     let r: ContainerRow = row;
     let reason = row.reason;
     if (r.outcome === "creating" && r.provider_machine_id === null) {

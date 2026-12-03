@@ -476,6 +476,12 @@ export interface Machine {
   stopReason: StopReason | null;
   /** True when it stopped before the final save was confirmed. */
   finalSaveIncomplete: boolean;
+  /**
+   * While its FIRST final save didn't finish by its deadline: until when its pod is kept running (billed at its
+   * rate) so a retried save ("save now") can still keep its files; a skip, a completed retry or this time ends it.
+   * Null otherwise.
+   */
+  saveHeldUntil: IsoTime | null;
   /** Set when it never started (state failed); null otherwise. */
   startFailure: StartFailure | null;
   save: SaveStatus;
@@ -650,8 +656,8 @@ export interface AgentEnrollResponse {
   setupScript: string | null;
   workspace: { restore: boolean };
   /**
-   * Always null (host.ts): the agent makes a fresh machine-id for each pod. The stable key for the
-   * machine's host binding and repo is machineId above, the same across its incarnations.
+   * Always null (host.ts): the agent derives the host's machine-id from machineId above, the same across
+   * the machine's incarnations; machineId is also the stable key for its host binding and repo.
    */
   hostMachineId: null;
   /** The member's own fleet the host pairs with (host.ts); null when they have none set. */
@@ -678,7 +684,12 @@ export interface AgentHeartbeatRequest {
     gpuMemUsedMiB: number | null;
   };
   idleSince: IsoTime | null;
-  save: SaveStatus & { dirtyBytes: number };
+  /**
+   * measuredBytesPerSecond: the agent's own rate over its last completed save, optional. Control takes a finite
+   * value from 1 B/s to 10 GB/s and ignores anything else; it only ever lowers the assumed rate below the floor, so
+   * it can only lengthen this member's own final-save reserve, within the hour (as dirtyBytes can).
+   */
+  save: SaveStatus & { dirtyBytes: number; measuredBytesPerSecond?: number };
 }
 
 export interface AgentHeartbeatResponse {
