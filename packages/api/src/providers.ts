@@ -97,6 +97,11 @@ export interface ProviderMachineStatus {
    * doesn't report one. Never a provider's proxy route.
    */
   sshEndpoint?: SshEndpoint | null;
+  /**
+   * Facts outside the launch shape that never drift: for staff alerts only, never a reason to end the machine
+   * (e.g. "memory:below" while the provider's field is unconfirmed live). Absent or empty: none.
+   */
+  advisories?: string[];
 }
 
 /** A host and TCP port, as published by a provider for a machine's sshd. */
