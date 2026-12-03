@@ -36,4 +36,23 @@ if grep -rqE '(archive|security|ports)\.ubuntu\.com' /etc/apt; then echo "a live
     'URIs: https://snapshot.ubuntu.com/ubuntu/20261126T000000Z' 'Suites: noble noble-updates noble-security' \
     'Components: main universe' 'Check-Valid-Until: no' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg')" ] ||
   { echo "the snapshot source" >&2; exit 1; }
+# the agent host (launch contract v1): each pinned piece at its pinned version, the user, sudo, and no baked host keys
+node_version="$(/opt/node/bin/node --version)"
+[ "$node_version" = v22.23.5 ] || { echo "node version" >&2; exit 1; }
+bun_version="$(/opt/bun/bin/bun --version)"
+[ "$bun_version" = 1.4.5 ] || { echo "bun version" >&2; exit 1; }
+engine_version="$(/opt/node/bin/node -p 'require("/opt/node/lib/node_modules/sagebrush/package.json").version')"
+[ "$engine_version" = 0.10.4 ] || { echo "sagebrush (npm) version" >&2; exit 1; }
+agent_version="$(/opt/node/bin/node -p 'require("/opt/sagebrush-agent/package.json").version')"
+[ "$agent_version" = 0.8.19-dev.a0279a8 ] || { echo "sagebrush-agent version" >&2; exit 1; }
+# (the agent has no command that exits 0 without acting: host --help prints its usage and exits 2, which still shows
+# the whole binary and its dependencies load)
+agent_usage="$(env -i PATH=/opt/node/bin:/usr/bin:/bin HOME=/tmp sagebrush-agent host --help 2>&1 || true)"
+case "$agent_usage" in *"host run"*"pair"*) ;; *) echo "sagebrush-agent doesn't load" >&2; exit 1 ;; esac
+[ "$(id -u sagebrush):$(id -g sagebrush)" = 1000:1000 ] || { echo "user sagebrush" >&2; exit 1; }
+[ "$(getent passwd sagebrush | cut -d: -f6)" = /home/sagebrush ] || { echo "sagebrush's home" >&2; exit 1; }
+sudo -n -u sagebrush sudo -n true || { echo "sagebrush's sudo" >&2; exit 1; }
+[ "$(stat -c '%u:%g %a' /var/lib/sagebrush/host)" = "1000:1000 700" ] || { echo "the host's state directory" >&2; exit 1; }
+[ -x /usr/sbin/sshd ] || { echo "sshd" >&2; exit 1; }
+if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then echo "a host key is baked into the image" >&2; exit 1; fi
 echo "SMOKE OK"
