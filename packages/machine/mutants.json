@@ -6844,5 +6844,53 @@
   "old": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517\"",
   "new": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce518\"",
   "note": "pins.json: the agent's pin drifts from the image fixture's (B8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "json.loads(raw.decode(\"utf-8\"), object_pairs_hook=_no_duplicates)",
+  "new": "json.loads(raw.decode(\"utf-8\"))",
+  "note": "pins: a duplicate key is last-key-wins (Codex auto-review at 9ff82f0, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?\\Z",
+  "new": "(?:-[0-9A-Za-z.-]+)?\\Z",
+  "note": "pins: a version no release tag can name is accepted (Codex auto-review at 9ff82f0, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "except (UnicodeDecodeError, ValueError) as e:",
+  "new": "except json.JSONDecodeError as e:",
+  "note": "pins: a file not UTF-8 escapes as something other than PinError (Codex auto-review at 9ff82f0, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}\\Z\")",
+  "new": "SHA256 = re.compile(r\"^[0-9a-f]{64}$\")",
+  "note": "pins: a sha256 with a trailing newline is accepted (Codex auto-review at 9ff82f0, 6)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "new": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "note": "image: node.tar.xz downloaded again after its check (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "new": " && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n",
+  "note": "image: node.tar.xz used before its check (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
+  "new": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz # https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
+  "note": "image: Node's pinned URL only in a comment (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "agent_version=\"$(/opt/node/bin/node -p 'require(\"/opt/sagebrush-agent/package.json\").version')\"",
+  "new": "agent_version=0.8.19-dev.b12156e",
+  "note": "smoke: the agent version a literal, not the installed one (Codex auto-review at 9ff82f0, 3)"
  }
 ]

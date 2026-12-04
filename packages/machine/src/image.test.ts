@@ -15,6 +15,9 @@ const read = (f: string) => readFileSync(new URL(`../image/${f}`, import.meta.ur
 const DOCKERFILE = read("Dockerfile");
 /** The Dockerfile's instructions, continuation lines joined, comments dropped. */
 const instructions = DOCKERFILE.replace(/\\\n/g, " ").split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
+/** The host's pins: the one source (sbgpu_agent/pins.json) this fixture's literals must equal (sec2's B8). */
+const PINS = JSON.parse(readFileSync(new URL("../agent/sbgpu-agent/sbgpu_agent/pins.json", import.meta.url), "utf8"));
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 /** name -> {version, hashes} of a `uv pip compile --generate-hashes` lock file. */
 function lock(text: string): Map<string, { version: string; hashes: number }> {
@@ -230,21 +233,33 @@ test("the smoke test's Python fails on any version other than the pinned one", (
 
 test("the image fixture's pins are pins.json's, the one source the pod installs from (sec2 B1, B8)", () => {
   // (the pod installs Node, the agent and its engine at boot from sbgpu_agent/pins.json; this CI-only image must pin
-  //  the very same bytes, or the two drift: every URL and sha256 there appears here, by the same file it names)
-  const pins = JSON.parse(readFileSync(new URL("../agent/sbgpu-agent/sbgpu_agent/pins.json", import.meta.url), "utf8"));
-  const text = DOCKERFILE.replace(/\\\n/g, " ");
+  //  the very same bytes, or the two drift.  Read from the instructions (comments dropped: Codex at 9ff82f0, 2), each
+  //  file is downloaded exactly once, from its pin's URL, checked against its pin, and nothing uses it before that)
   const want: Array<[string, string]> = [["node", "node.tar.xz"], ["agent", "agent.tgz"], ["engine", "backup"]];
   for (const [name, file] of want) {
-    const p = pins[name];
-    assert.ok(text.includes(`curl -fsSLo ${file} ${p.url} `), `${name}: the Dockerfile fetches ${p.url} as ${file}`);
-    assert.ok(text.includes(`echo "${p.sha256}  ${file}" | sha256sum -c -`), `${name}: the Dockerfile checks ${file} against ${p.sha256}`);
+    const p = PINS[name];
+    const writes = instructions.join("\n").match(new RegExp(`(\\s-[A-Za-z]*[oO]\\s+|>\\s*)${esc(file)}(\\s|$)`, "gm")) ?? [];
+    assert.equal(writes.length, 1, `${name}: ${file} is written exactly once`);
+    const run = instructions.find((l) => l.includes(`curl -fsSLo ${file} `))!;
+    assert.ok(run, `${name}: a RUN downloads ${file}`);
+    const steps = run.slice(4).split("&&").map((c) => c.trim());
+    const get = steps.findIndex((c) => c === `curl -fsSLo ${file} ${p.url}`);
+    assert.ok(get >= 0, `${name}: ${file} is fetched from ${p.url}`);
+    const check = steps.findIndex((c) => c === `echo "${p.sha256}  ${file}" | sha256sum -c -`);
+    assert.ok(check > get, `${name}: ${file} is checked against ${p.sha256} after its download`);
+    steps.forEach((c, i) => {
+      if (i !== get && i !== check && new RegExp(`(^|[\\s/])${esc(file)}(\\s|$)`).test(c)) assert.ok(i > check, `${name}: "${c}" uses ${file} before its check`);
+    });
   }
-  assert.match(read("smoke.sh"), new RegExp(`\\[ "\\$agent_version" = ${pins.agent.version.replace(/\./g, "\\.")} \\]`));
+  const smoke = read("smoke.sh");
+  assert.match(smoke, new RegExp(`\\[ "\\$agent_version" = ${esc(PINS.agent.version)} \\]`));
+  // (the guard compares the INSTALLED version, read from the package itself, never a literal: Codex at 9ff82f0, 3)
+  assert.match(smoke, /^agent_version="\$\(\/opt\/node\/bin\/node -p 'require\("\/opt\/sagebrush-agent\/package\.json"\)\.version'\)"$/m);
 });
 
 test("the agent's release is fetched from exactly the pinned release's URLs, each hash check fatal (#296)", () => {
   // (Codex auto-review at 3aa67cd: a reverted or missing URL, or a checksum made to tolerate failure, passed the pins)
-  const AGENT = "0.8.19-dev.b12156e";
+  const AGENT = PINS.agent.version;
   const BASE = `https://github.com/sagemathinc/sagebrush-agent/releases/download/v${AGENT}/`;
   const text = DOCKERFILE.replace(/\\\n/g, " ");
   const urls = [...text.matchAll(/curl -fsSLo (\S+) (https:\/\/github\.com\/sagemathinc\/sagebrush-agent\/\S+)/g)].map((m) => [m[1], m[2]]);
@@ -261,10 +276,10 @@ test("the smoke's agent version guard fails the smoke on a mismatch (#296)", () 
   const smoke = read("smoke.sh");
   const guard = /^\[ "\$agent_version" = [^\n]+$/m.exec(smoke)![0];
   const sh = (v: string) => spawnSync("sh", ["-c", `agent_version=${v}; ${guard}; echo reached`], { encoding: "utf8" });
-  const ok = sh("0.8.19-dev.b12156e");
+  const ok = sh(PINS.agent.version);
   assert.equal(ok.status, 0);
   assert.match(ok.stdout, /reached/);
-  const bad = sh("0.8.19-dev.81185d7");
+  const bad = sh("0.0.1-not.the.pin");
   assert.notEqual(bad.status, 0);
   assert.doesNotMatch(bad.stdout, /reached/);
 });
@@ -277,14 +292,14 @@ test("the agent host's pieces are each checked against a pin written in the Dock
   assert.match(DOCKERFILE, /^COPY node-release-key\.asc \/opt\/sbgpu\/keys\/node-release-key\.asc$/m);
   assert.match(text, /gpgv --status-fd 1 --keyring \.\/node\.gpg SHASUMS256\.txt\.sig SHASUMS256\.txt > status/);
   assert.match(text, /grep -q "\^\\\[GNUPG:\\\] VALIDSIG 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356 " status/);
-  assert.match(text, /grep -qx "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node-v22\.23\.5-linux-x64\.tar\.xz" SHASUMS256\.txt/);
-  assert.match(text, /echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node\.tar\.xz" \| sha256sum -c -/);
+  assert.match(text, new RegExp(`grep -qx "${PINS.node.sha256}  node-v${esc(PINS.node.version)}-linux-x64\\.tar\\.xz" SHASUMS256\\.txt`));
+  assert.match(text, new RegExp(`echo "${PINS.node.sha256}  node\\.tar\\.xz" \\| sha256sum -c -`));
   assert.match(text, /echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun\.zip" \| sha256sum -c -/);
   assert.ok(text.includes(`= "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ]`));
-  assert.match(text, /echo "aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517  agent\.tgz" \| sha256sum -c -/);
+  assert.match(text, new RegExp(`echo "${PINS.agent.sha256}  agent\\.tgz" \\| sha256sum -c -`));
   // (the host's backup engine: its own sha256, which must also be the agent's pin, before it is installed root's 0755)
-  assert.match(text, /echo "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae  backup" \| sha256sum -c -/);
-  assert.match(text, /\[ "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \]/);
+  assert.match(text, new RegExp(`echo "${PINS.engine.sha256}  backup" \\| sha256sum -c -`));
+  assert.ok(text.includes(`[ "$(cut -d' ' -f1 /opt/sagebrush-agent/lib/fleet/host/backup.sha256)" = ${PINS.engine.sha256} ]`));
   assert.match(text, /install -o root -g root -m 0755 backup \/opt\/sagebrush-agent\/bin\/sagebrush-agent-backup/);
   assert.ok(text.indexOf('backup" | sha256sum -c -') < text.indexOf("install -o root -g root -m 0755 backup"));
   assert.ok(text.indexOf("backup.sha256)\" = ") < text.indexOf("install -o root -g root -m 0755 backup"));
@@ -312,8 +327,8 @@ test("the image has the user sagebrush (1000) with sudo, the host's state direct
   assert.ok(apt.indexOf("rm -f /etc/ssh/ssh_host_*") > apt.indexOf(" install -y "));
   const smoke = read("smoke.sh");
   assert.match(smoke, /ls \/etc\/ssh\/ssh_host_\* >\/dev\/null 2>&1; then echo "a host key is baked into the image"/);
-  assert.match(smoke, /\[ "\$node_version" = v22\.23\.5 \]/);
-  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.b12156e \]/);
+  assert.match(smoke, new RegExp(`\\[ "\\$node_version" = v${esc(PINS.node.version)} \\]`));
+  assert.match(smoke, new RegExp(`\\[ "\\$agent_version" = ${esc(PINS.agent.version)} \\]`));
 });
 
 test("the smoke test runs sagebrush-agent from the path the Dockerfile installs it at, with node on its PATH", () => {
@@ -331,13 +346,13 @@ test("the smoke test requires every agent-host version and the host's usage, exi
   // (Codex auto-review on #215 at 533ee08: an exit other than 2, or a dropped check, must fail the smoke)
   const smoke = read("smoke.sh");
   for (const check of [
-    /^\[ "\$node_version" = v22\.23\.5 \]/m,
+    new RegExp(`^\\[ "\\$node_version" = v${esc(PINS.node.version)} \\]`, "m"),
     /^\[ "\$bun_version" = 1\.4\.5 \]/m,
     /^\[ "\$engine_version" = 0\.10\.4 \]/m,
-    /^\[ "\$agent_version" = 0\.8\.19-dev\.b12156e \]/m,
+    new RegExp(`^\\[ "\\$agent_version" = ${esc(PINS.agent.version)} \\]`, "m"),
     /^backup=\/opt\/sagebrush-agent\/bin\/sagebrush-agent-backup$/m,
     /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" \] \|\|$/m,
-    /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \] \|\|$/m,
+    new RegExp(`^\\[ "\\$\\(sha256sum "\\$backup" \\| cut -d' ' -f1\\)" = ${PINS.engine.sha256} \\] \\|\\|$`, "m"),
     /^\[ "\$\(stat -c '%u:%g %a' "\$backup"\)" = "0:0 755" \] \|\| \{ echo /m,
     /^agent_rc=0$/m,
     /^\[ "\$agent_rc" = 2 \] \|\| \{ echo /m,

@@ -41,6 +41,37 @@ class PinsTest(unittest.TestCase):
         bad(lambda o: (o["engine"].update(version="0.8.18"), o["engine"].update(
             url=pins.URLS["engine"].format(v="0.8.18"))))  # (an engine from another release than the agent's)
 
+    def test_load_refuses_duplicate_keys_and_anything_not_json(self):
+        # (Codex auto-review at 9ff82f0 on #298, 1: duplicate keys (last-wins) and decode errors are PinError)
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        good = open(pins.PATH, "rb").read()
+        node = json.dumps(json.load(open(pins.PATH))["node"])
+        for name, body in (("dup-v", b'{"v": 2, ' + good.lstrip()[1:].replace(b'"v": 1', b'"v": 1', 1)),
+                           ("dup-nested", good.replace(b'"node": {', b'"node": {"url": "https://x.invalid/", ', 1)),
+                           ("dup-top", good.rstrip()[:-1] + b', "node": ' + node.encode() + b"}"),
+                           ("truncated", good[: len(good) // 2]),
+                           ("not-utf8", b"\xff\xfe" + good)):
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(body)
+            with self.assertRaises(pins.PinError, msg=name):
+                pins.load(p)
+
+    def test_a_version_must_name_a_release_tag(self):
+        # (Codex auto-review at 9ff82f0 on #298, 5 and 6: an empty identifier, and trailing newlines on either anchor)
+        good = json.load(open(pins.PATH))
+        for v in ("0.8.19-dev..b12156e", "0.8.19-", "0.8.19-dev.", "0.8.19\n", "0.8.19-dev.b12156e\n"):
+            o = copy.deepcopy(good)
+            o["agent"].update(version=v, url=pins.URLS["agent"].format(v=v))
+            o["engine"].update(version=v, url=pins.URLS["engine"].format(v=v))
+            with self.assertRaises(pins.PinError, msg=repr(v)):
+                pins.check(o)
+        o = copy.deepcopy(good)
+        o["engine"]["sha256"] = o["engine"]["sha256"] + "\n"
+        with self.assertRaises(pins.PinError):
+            pins.check(o)
+
     def test_load_reads_a_file(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "pins.json")
