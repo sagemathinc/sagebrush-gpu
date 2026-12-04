@@ -319,7 +319,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   startMachine: { method: "POST", path: "/v1/projects/:projectId/machines", access: member, note: "startDuringRestore while a restore claims the caller's member area or current team's area" },
   stopAllMachines: { method: "POST", path: "/v1/projects/:projectId/stop-all", access: assistant, note: "save=false needs manager" },
   getMachine: { method: "GET", path: "/v1/machines/:machineId", access: machineMember, note: OWN },
-  stopMachine: { method: "POST", path: "/v1/machines/:machineId/stop", access: machineMember, note: `${OWN}; save=false needs manager` },
+  stopMachine: { method: "POST", path: "/v1/machines/:machineId/stop", access: machineMember, note: `${OWN}; save=false needs manager; conflict (try again) when its files finish restoring while the stop is being written` },
   restartMachine: { method: "POST", path: "/v1/machines/:machineId/start", access: machineMember, note: `${OWN}; startDuringRestore while a restore claims one of the areas it would pin` },
   saveMachine: { method: "POST", path: "/v1/machines/:machineId/save", access: machineMember, note: `${OWN}; an optional name (isSnapshotName) names the snapshot this save produces, and a failed save names nothing` },
   deleteMachine: { method: "DELETE", path: "/v1/machines/:machineId", access: machineMember, note: OWN },

@@ -12,6 +12,7 @@
 import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
 import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
+import type { PlacementDeps } from "./placement.ts";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
 import { credentialSecretsOf, runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { r2Config, r2Storage } from "./r2.ts";
@@ -110,6 +111,17 @@ export function containerDepsFrom(config: AppConfig, provider: ProviderSource, e
   return launchDeps(config, p.provider, expect, orgProvider) ?? { off: true };
 }
 
+/** Placement lists the providers with a launch path: RunPod, in container mode, only when that's on and usable (its lister is the launch's own provider). */
+export function placementOf(container: ContainerDeps | null, clock: () => number): PlacementDeps | null {
+  return container !== null && container.provider instanceof RunPodAdapter ? { listers: { runpod: container.provider }, clock } : null;
+}
+
+/** placementOf for a config and our RunPod key. */
+export function placementDeps(config: AppConfig, apiKey: unknown, f: typeof fetch, clock: () => number): PlacementDeps | null {
+  const d = containerDeps(config, apiKey, f);
+  return placementOf("deps" in d ? d.deps : null, clock);
+}
+
 /** The provider over an organization's own key (BYO), built per call from the opened key. */
 export type OrgProviderSource = (key: string) => ContainerProvider;
 
@@ -125,6 +137,51 @@ function launchDeps(config: AppConfig, provider: ContainerProvider, expect: Expe
   const e = expect(config, c);
   if ("unusable" in e) return e;
   return { deps: { provider, expect: e, ...(orgProvider ? { orgProvider } : {}) } };
+}
+
+/** Where the API's container mode comes from: its provider, what its pods must show, and the organizations' own keys' provider. */
+export interface ContainerSources {
+  provider: ProviderSource;
+  expect: ExpectSource;
+  orgProvider: OrgProviderSource;
+}
+
+/** The API's dependencies in this Worker, from its environment and config (by default RunPod with our key, the release's pods). */
+export function apiDeps(
+  env: WorkerEnv,
+  config: AppConfig,
+  now: () => number,
+  waitUntil: (work: Promise<unknown>) => void,
+  log: (line: string) => void,
+  sources: ContainerSources = { provider: runpodProvider(env.RUNPOD_API_KEY, fetch), expect: releaseExpect, orgProvider: runpodOrgProvider(fetch) },
+): Parameters<typeof createApp>[0] {
+  const container = (() => {
+    const d = containerDepsFrom(config, sources.provider, sources.expect, sources.orgProvider);
+    return "deps" in d ? d.deps : null;
+  })();
+  return {
+    db: d1Db(env.DB),
+    now,
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    config,
+    fetch: (input, init) => fetch(input, init),
+    vm: null,
+    container,
+    // (placement lists the providers with a launch path: RunPod, in container mode, when it's on)
+    placement: placementOf(container, now),
+    // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
+    credentialCheck: providerCredentialCheck(fetch),
+    // (the storage data plane's mint: R2's temporary credentials, only with the whole R2 config, set
+    // after its proof rows against real R2; else none, and the route answers unavailable)
+    storage: (() => {
+      const r2 = r2Config(env);
+      return r2 ? r2Storage(r2, now) : null;
+    })(),
+    waitUntil,
+    agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
+    agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
+    alert: (line) => log(`control: alert: ${line}`),
+  };
 }
 
 export interface WorkerContext {
@@ -191,32 +248,7 @@ export function createWorker(o: WorkerOptions = {}) {
       });
     }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
-      const db = d1Db(env.DB);
-      const app = createApp({
-        db,
-        now,
-        randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
-        config,
-        fetch: (input, init) => fetch(input, init),
-        vm: null,
-        container: (() => {
-          const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
-          return "deps" in d ? d.deps : null;
-        })(),
-        // (keys are checked with RunPod at set time; admission still refuses byok until the per-launch provider lands)
-        credentialCheck: providerCredentialCheck(fetch),
-        // (the storage data plane's mint: R2's temporary credentials, only with the whole R2 config, set
-        // after its proof rows against real R2; else none, and the route answers unavailable)
-        storage: (() => {
-          const r2 = r2Config(env);
-          return r2 ? r2Storage(r2, now) : null;
-        })(),
-        waitUntil: guardedWaitUntil(ctx, log),
-        agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
-        agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
-        alert: (line) => log(`control: alert: ${line}`),
-      });
-      return app.fetch(req);
+      return createApp(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log, { provider: providerOf(env), expect, orgProvider: orgProviderOf })).fetch(req);
     }
     const relay = await relayRoute(req, env);
     if (relay) return relay.status === 101 ? relay : withSecurityHeaders(relay);
