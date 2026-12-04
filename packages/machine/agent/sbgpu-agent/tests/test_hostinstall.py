@@ -289,6 +289,7 @@ class InstallTest(unittest.TestCase):
         hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
         import gc
         import warnings
+        fds = len(os.listdir("/proc/self/fd"))
         try:
             with warnings.catch_warnings(record=True) as seen:
                 warnings.simplefilter("always")
@@ -299,6 +300,8 @@ class InstallTest(unittest.TestCase):
             hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
         # (CI at a1f600f: the cut-off run's pipes were left to the GC; they are closed, no ResourceWarning)
         self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [])
+        # (tests4 at d1af61c: the GC timing varies; the descriptors themselves are closed, while the caught error lives)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), fds)
         self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
         self.assertTrue(os.path.exists(self.record + ".termed"))
         with open(self.record + ".child") as f:
@@ -329,6 +332,22 @@ class InstallTest(unittest.TestCase):
                 self.install()
         self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
         self.assertEqual(self.gets, [])
+
+    def test_an_extraction_directory_that_cant_be_made_is_install_failed(self):
+        # (Codex at a1f600f, 3: ENOSPC/EDQUOT/EACCES making the extraction directory is install_failed, cleaned up)
+        from unittest import mock
+        import errno
+        real = os.mkdir
+
+        def mkdir(path, *a, **kw):
+            if os.path.basename(path) == "x":
+                raise OSError(errno.ENOSPC, "no space")
+            return real(path, *a, **kw)
+        with mock.patch.object(hostinstall.os, "mkdir", mkdir):
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
+        self.assertEqual(self.left(), [])
 
     def test_a_bundle_without_the_installer_is_not_a_bundle(self):
         buf = io.BytesIO()
@@ -384,6 +403,11 @@ class InstallTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 hostinstall.fetch("https://e.invalid/short", os.path.join(d, "short"), 10000)
             self.assertFalse(os.path.exists(os.path.join(d, "short")))
+            # (Codex at a1f600f, 2: a length with trailing whitespace is still the promised length)
+            Opener.promised = "5000 \t"
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/short2", os.path.join(d, "short2"), 10000)
+            self.assertFalse(os.path.exists(os.path.join(d, "short2")))
             Opener.promised = 100
             self.assertEqual(hostinstall.fetch("https://e.invalid/full", os.path.join(d, "full"), 100), sha(b"x" * 100))
         # (sec2's note on #299: no proxy from the environment steers a fetch)

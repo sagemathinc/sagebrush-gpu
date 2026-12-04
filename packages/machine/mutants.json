@@ -7096,5 +7096,17 @@
   "old": "    ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN",
   "new": "    pass",
   "note": "hostinstall: no strict X.509 (sec2's N1 at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            length = length.strip() if length is not None else None",
+  "new": "            pass",
+  "note": "hostinstall: a Content-Length with trailing whitespace skips the short-body check (Codex at a1f600f, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        except OSError:  # (ENOSPC, EDQUOT, EACCES",
+  "new": "        except FileExistsError:  # (ENOSPC, EDQUOT, EACCES",
+  "note": "hostinstall: a failed extraction mkdir escapes raw (Codex at a1f600f, 3)"
  }
 ]

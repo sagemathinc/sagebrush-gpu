@@ -80,6 +80,7 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     try:
         with f, opener.open(url, timeout=timeout) as r:
             length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
+            length = length.strip() if length is not None else None  # (http.client takes "500000 \t" too)
             while True:
                 b = r.read(CHUNK)
                 if not b:
@@ -191,7 +192,10 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
             paths[name] = dest
         begin("install")
         x = os.path.join(work, "x")
-        os.mkdir(x, 0o700)
+        try:
+            os.mkdir(x, 0o700)
+        except OSError:  # (ENOSPC, EDQUOT, EACCES: the install's word, never a raw error)
+            raise InstallError("install", "install_failed")
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         try:
             r = run(["tar", "-xzf", paths["bundle"], "-C", x, "package/scripts/user-install.sh"], env=env,
