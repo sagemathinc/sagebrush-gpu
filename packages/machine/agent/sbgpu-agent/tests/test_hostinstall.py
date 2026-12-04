@@ -20,6 +20,7 @@ from sbgpu_agent import hostinstall  # noqa: E402
 STAND_IN = """#!/bin/sh
 # (a stand-in user-install.sh: records its argv; exits as $HOME/mode says)
 printf '%s\\n' "$@" > "$RECORD"
+env > "$RECORD.env"
 mode=$(cat "$MODEFILE" 2>/dev/null || echo ok)
 case "$mode" in
   ok) mkdir -p "$PREFIX_OUT/bin" && : > "$PREFIX_OUT/bin/sagebrush-agent"; echo "user-install: installed"; exit 0 ;;
@@ -151,6 +152,66 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(len(tries), hostinstall.FETCH_TRIES)
         self.assertEqual(self.left(), [])
 
+    def test_a_cut_off_download_is_retried_and_reported_as_a_fetch_failure(self):
+        # (tests4 on #299: a truncated body (OSError, or http.client's IncompleteRead) is retried under the same pin,
+        # and if it never completes it is fetch_failed, never hash_mismatch)
+        import http.client
+        tries = []
+
+        def cut(url, dest, max_bytes):
+            tries.append(url)
+            if len(tries) == 1:
+                raise http.client.IncompleteRead(b"partial", 100)
+            if len(tries) == 2:
+                raise OSError("a body of 100 bytes where 5000 were promised")
+            return self.get(url, dest, max_bytes)
+        self.install(get=cut)
+        self.assertEqual(tries[:3], ["https://example.invalid/node"] * 3)
+        os.unlink(self.link)
+
+        def always(url, dest, max_bytes):
+            raise http.client.IncompleteRead(b"partial", 100)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(get=always)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("fetch_node", "fetch_failed"))
+
+    def test_the_installer_runs_with_a_clean_environment(self):
+        # (tests4's gap on #299: nothing of the agent's environment reaches user-install.sh)
+        os.environ["SBGPU_REHEARSAL_LEAK"] = "leaked"
+        try:
+            self.install()
+        finally:
+            del os.environ["SBGPU_REHEARSAL_LEAK"]
+        with open(self.record + ".env") as f:
+            env = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+        self.assertNotIn("SBGPU_REHEARSAL_LEAK", env)
+        self.assertEqual(env["PATH"], "/usr/bin:/bin")
+        self.assertLessEqual(set(env) - {"PWD", "SHLVL", "_", "OLDPWD"}, {"PATH", "LANG"})
+
+    def test_the_install_parent_needs_room_too_and_an_old_link_is_replaced(self):
+        # (tests4's gaps on #299: the free-space check on PREFIX's parent; the link replaced through a temp name)
+        parent = os.path.dirname(self.prefix)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(free=lambda p: (1 << 20) if p == parent else (1 << 40))
+        self.assertEqual(caught.exception.error, "no_space")
+        with open(self.link, "w") as f:
+            f.write("an old file where the link goes")
+        self.install()
+        self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+
+    def test_an_installer_that_is_a_link_is_not_a_bundle(self):
+        # (tests4's gap on #299: the bundle's user-install.sh must be a regular file, never a link)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/scripts/user-install.sh")
+            info.type, info.linkname = tarfile.SYMTYPE, "/bin/true"
+            t.addfile(info)
+        self.blobs["bundle"] = buf.getvalue()
+        self.pins["bundle"]["sha256"] = sha(self.blobs["bundle"])
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.setup()["detail"], "not_a_bundle")
+
     def test_the_preflight_refuses_before_any_fetch(self):
         for kw, error in ((dict(free=lambda p: 1 << 20), "no_space"),
                           (dict(which=lambda x: None if x == "xz" else "/usr/bin/" + x), "preflight")):
@@ -208,6 +269,8 @@ class InstallTest(unittest.TestCase):
         os.mkdir(d)
 
         class Resp(io.BytesIO):
+            headers = {}
+
             def __enter__(self):
                 return self
 
@@ -219,7 +282,10 @@ class InstallTest(unittest.TestCase):
                 self.body = body
 
             def open(self, url, timeout=None):
-                return Resp(self.body)
+                r = Resp(self.body)
+                r.headers = {"Content-Length": str(self.promised)} if self.promised is not None else {}
+                return r
+        Opener.promised = None
         with self.assertRaises(ValueError):
             hostinstall.fetch("http://example.invalid/x", os.path.join(d, "a"), 10)
         self.assertFalse(os.path.exists(os.path.join(d, "a")))
@@ -232,6 +298,14 @@ class InstallTest(unittest.TestCase):
             open(os.path.join(d, "old"), "w").close()
             with self.assertRaises(OSError):  # (O_EXCL: a file already there is never reused)
                 hostinstall.fetch("https://e.invalid/old", os.path.join(d, "old"), 100)
+            # (tests4 on #299: a body cut short of its Content-Length is a transient OSError, its file removed, never
+            #  a "complete" file with the wrong hash; a full one with its length is fine)
+            Opener.promised = 5000
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/short", os.path.join(d, "short"), 10000)
+            self.assertFalse(os.path.exists(os.path.join(d, "short")))
+            Opener.promised = 100
+            self.assertEqual(hostinstall.fetch("https://e.invalid/full", os.path.join(d, "full"), 100), sha(b"x" * 100))
         # (sec2's note on #299: no proxy from the environment steers a fetch)
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)

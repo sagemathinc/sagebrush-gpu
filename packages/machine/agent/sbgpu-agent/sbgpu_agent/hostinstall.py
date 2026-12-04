@@ -11,6 +11,7 @@ from the environment steers what is fetched or run.
 Each step is reported as it starts (the heartbeat's `setup`), and a failure is one fixed word: the start then fails
 closed, and no host serves.  The steps' timings are returned for the boot log (versions, hashes, timings only: B7)."""
 import hashlib
+import http.client
 import os
 import shutil
 import stat
@@ -59,7 +60,8 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     """`url` (https only) into a new file `dest` (0600, never one already there), at most `max_bytes`; returns its
-    sha256.  Raises OSError or ValueError on any failure."""
+    sha256.  A body cut short of its Content-Length is OSError (a transient failure, retried), never a complete
+    file with the wrong hash.  Raises OSError, ValueError or http.client.HTTPException on any failure."""
     if not url.startswith("https://"):
         raise ValueError("not https")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())  # (no *_proxy from the env)
@@ -67,6 +69,7 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     h, n = hashlib.sha256(), 0
     try:
         with opener.open(url, timeout=timeout) as r, os.fdopen(fd, "wb") as f:
+            length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
             while True:
                 b = r.read(CHUNK)
                 if not b:
@@ -76,6 +79,8 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
                     raise ValueError("over the size cap")
                 h.update(b)
                 f.write(b)
+            if length is not None and length.isdigit() and n != int(length):
+                raise OSError("a body of %d bytes where %s were promised" % (n, length))
     except BaseException:
         try:
             os.unlink(dest)
@@ -132,7 +137,7 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
                 try:
                     got = get(pins[name]["url"], dest, MAX_BYTES[name])
                     break
-                except (OSError, ValueError):
+                except (OSError, ValueError, http.client.HTTPException):
                     got = None
             if got is None:
                 raise InstallError(step, "fetch_failed")

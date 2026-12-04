@@ -6910,5 +6910,41 @@
   "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())",
   "new": "urllib.request.build_opener(_HttpsOnly())",
   "note": "hostinstall: a proxy from the environment steers a fetch (sec2's note on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if length is not None and length.isdigit() and n != int(length):\n",
+  "new": "            if False:\n",
+  "note": "hostinstall: a body cut short of its Content-Length counts as complete (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                except (OSError, ValueError, http.client.HTTPException):\n",
+  "new": "                except (OSError, ValueError):\n",
+  "note": "hostinstall: http.client's IncompleteRead isn't retried (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            r = run(argv, env=env, stdin=subprocess.DEVNULL",
+  "new": "            r = run(argv, env=None, stdin=subprocess.DEVNULL",
+  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": " or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:",
+  "new": ":",
+  "note": "hostinstall: no free-space check under the install prefix's parent (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            os.symlink(launcher, tmp)\n            os.replace(tmp, link)\n",
+  "new": "            os.symlink(launcher, link)\n",
+  "note": "hostinstall: the link made in place, not by an atomic rename (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": " or not os.path.isfile(script) or os.path.islink(script):",
+  "new": " or not os.path.isfile(script):",
+  "note": "hostinstall: a linked user-install.sh in the bundle is run (tests4 on #299)"
  }
 ]
