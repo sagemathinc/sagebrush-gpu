@@ -1166,7 +1166,6 @@ test("the hard stop's final-save reserve is the running machines': a fully bille
   assert.equal((await launch(peer.id)).state, "running");
 });
 
-<<<<<<< HEAD
 test("under a hold a save is retried by itself every 10 minutes (Dec 3): not before the hold is 10 minutes old, never while a save is open, never within 10 minutes of the last one asked (by anyone)", async () => {
   const m = await machine({ first: true });
   await fund(m, 100_000_000);
@@ -1215,7 +1214,8 @@ test("the hard stop counts a capped pod's remaining charge: an allocation coveri
   await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = ?`, ref.threshold!, pAlloc)]);
   await runContainerHardStop({ db: w.db, now: at, vm: null, elapsedMs: () => 0 });
   assert.deepEqual([(await launch(p.peer.id)).state, (await w.db.all<{ r: string }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [p.peer.id])).map((x) => x.r)], ["saving", ["hard-stop"]], "the peer stopped, its final save first");
-=======
+});
+
 test("the hard stop counts a capped save's minutes not yet billed (its accrual lagging, a write that failed): 20 owed beside a running peer's window, with 28 left, stops (Codex on #248 at 3f23149; SEC's N5)", async () => {
   const saver = await machine();
   await fund(saver, 0);
@@ -1231,5 +1231,4 @@ test("the hard stop counts a capped save's minutes not yet billed (its accrual l
   const stop = (await findHardStops(w.db, at, HARD_STOP_PERIODS)).find((x) => x.allocationId === alloc);
   assert.ok(stop !== undefined, "the 20 minutes the saver owes count: the allocation is stopped");
   assert.ok(stop.threshold! > 28 * PER_MIN, `threshold ${stop.threshold}`);
->>>>>>> b17a1349701d09f562d6c2f49e2c1d6df880f331
 });

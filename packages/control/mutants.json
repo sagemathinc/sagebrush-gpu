@@ -3058,18 +3058,6 @@
   "note": "due time not rechecked"
  },
  {
-  "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
-  "note": "version not rechecked"
- },
- {
-  "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND 0 * ? * ? = 0`",
-  "note": "mark doesn't recheck the machine"
- },
- {
   "file": "src/enroll.ts",
   "old": "params: [at + HEARTBEAT_LOST_MS, r.machine_id,",
   "new": "params: [at, r.machine_id,",
@@ -5286,21 +5274,9 @@
  },
  {
   "file": "src/container.ts",
-  "old": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms, machine_id, incarnation",
-  "new": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms DESC, machine_id, incarnation",
-  "note": "the latest lifetime first"
- },
- {
-  "file": "src/container.ts",
   "old": "     WHERE outcome = 'enrolled' AND mode = 'container' AND max_end_ms <= ?\n",
   "new": "     WHERE outcome = 'enrolled' AND max_end_ms <= ?\n",
   "note": "the search without the index's mode term"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "stopOne(env.db, row, env.now, false, false, \"max-session\")",
-  "new": "stopOne(env.db, row, env.now, false, false, \"hard-stop\")",
-  "note": "another reason"
  },
  {
   "file": "src/jobs.ts",
@@ -5397,12 +5373,6 @@
   "old": "AND l.outcome IN ('creating', 'issued', 'enrolled')`",
   "new": "AND l.outcome IN ('issued', 'enrolled')`",
   "note": "a creating pod with its accrual open never stopped"
- },
- {
-  "file": "src/hard-stop.ts",
-  "old": "        if (!(await movedOn(env, machineId, live))) notMarked.push(e instanceof Error ? e.message : String(e));\n      }\n    }\n  }",
-  "new": "        void e;\n      }\n    }\n  }",
-  "note": "a mark that throws is suppressed without the re-read"
  },
  {
   "file": "src/hard-stop.ts",
@@ -9798,12 +9768,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave, reason) : false;",
-  "new": "    return false;",
-  "note": "an intent landed mid-stop left running"
- },
- {
-  "file": "src/machines.ts",
   "old": "hourlySplit(r.rate, r.margin_bps),",
   "new": "hourlySplit(Math.round((r.rate * 3600) / 3600) + (Number.isSafeInteger(r.rate * 3600) ? 0 : Number.NaN), r.margin_bps),",
   "note": "the hourly price through seconds"
@@ -10372,12 +10336,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'member-stop')",
-  "new": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'hard-stop')",
-  "note": "the end of saving read as another reason"
- },
- {
-  "file": "src/commands.ts",
   "old": "    stopMachineStmt(machineId, incarnation),\n  ];",
   "new": "  ];",
   "note": "the machine left saving after its launch is marked"
@@ -10399,12 +10357,6 @@
   "old": "        stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, ?, 'stop-after-save', ?)`, newId(\"command\"), r.id, r.incarnation, nowMs),\n",
   "new": "",
   "note": "no stop-after-save for the agent"
- },
- {
-  "file": "src/machines.ts",
-  "old": "        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason) VALUES (?, ?, ?, 0, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs, reason),\n",
-  "new": "",
-  "note": "the saving stop unrecorded"
  },
  {
   "file": "src/machines.ts",
@@ -10468,21 +10420,9 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
-  "new": "`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation,",
-  "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
- },
- {
-  "file": "src/machines.ts",
   "old": "now.incarnation === r.incarnation && now.state !== r.state",
   "new": "now.incarnation === r.incarnation && now.state === r.state",
   "note": "a stop that lost the race to a state change isn't re-read"
- },
- {
-  "file": "src/machines.ts",
-  "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave, reason)\n      : false;",
-  "new": "      ? false\n      : false;",
-  "note": "a skip that lost the race to a member's stop leaves the save running"
  },
  {
   "file": "src/machines.ts",
@@ -12240,12 +12180,6 @@
   "note": "the mark's guard dropped"
  },
  {
-  "file": "src/machines.ts",
-  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, reason, r.id,",
-  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, reason, r.id,",
-  "note": "skip_save not recorded"
- },
- {
   "file": "src/container.ts",
   "old": "  if (held.length === 0) return;\n  // (tried",
   "new": "  return;\n  // (tried",
@@ -12574,12 +12508,6 @@
   "old": "           AND NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)`,",
   "new": "           AND (? IS NOT NULL OR ? IS NOT NULL)`,",
   "note": "Codex at f590d0a (3): a retried stop writes a second record (500)"
- },
- {
-  "file": "src/machines.ts",
-  "old": "                         AND (l.terminate_reason = ? OR m.state = 'starting'))`,",
-  "new": "                         AND (l.terminate_reason = ? OR 0))`,",
-  "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
  },
  {
   "file": "src/container.ts",
@@ -13026,7 +12954,90 @@
   "note": "a capped pod's estimate widens the reserve"
  },
  {
-<<<<<<< HEAD
+  "file": "src/ledger.ts",
+  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
+  "new": "        t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
+  "note": "a capped save's lagging minutes uncounted"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
+  "new": "        t = checkedAdd(t, pendingCharge(asOfCap(x.m)));",
+  "note": "a capped save counted to its cap, not the window"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "note": "version not rechecked"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND 0 * ? * ? = 0`",
+  "note": "mark doesn't recheck the machine"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms, machine_id, incarnation",
+  "new": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms DESC, machine_id, incarnation",
+  "note": "the latest lifetime first"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "stopOne(env.db, row, env.now, false, false, \"max-session\")",
+  "new": "stopOne(env.db, row, env.now, false, false, \"hard-stop\")",
+  "note": "another reason"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "        if (!(await movedOn(env, machineId, live))) notMarked.push(e instanceof Error ? e.message : String(e));\n      }\n    }\n  }",
+  "new": "        void e;\n      }\n    }\n  }",
+  "note": "a mark that throws is suppressed without the re-read"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave, reason) : false;",
+  "new": "    return false;",
+  "note": "an intent landed mid-stop left running"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'member-stop')",
+  "new": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'hard-stop')",
+  "note": "the end of saving read as another reason"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason) VALUES (?, ?, ?, 0, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs, reason),\n",
+  "new": "",
+  "note": "the saving stop unrecorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "new": "`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation,",
+  "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave, reason)\n      : false;",
+  "new": "      ? false\n      : false;",
+  "note": "a skip that lost the race to a member's stop leaves the save running"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, reason, r.id,",
+  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, reason, r.id,",
+  "note": "skip_save not recorded"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "                         AND (l.terminate_reason = ? OR m.state = 'starting'))`,",
+  "new": "                         AND (l.terminate_reason = ? OR 0))`,",
+  "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
+ },
+ {
   "file": "src/commands.ts",
   "old": "    if (r.held_until === null) {\n      // (a final save past its deadline: held",
   "new": "    if (false && r.held_until === null) {\n      // (a final save past its deadline: held",
@@ -13103,17 +13114,5 @@
   "old": "      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
   "new": "",
   "note": "a capped open interval counts nothing (SEC's N4)"
-=======
-  "file": "src/ledger.ts",
-  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
-  "new": "        t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
-  "note": "a capped save's lagging minutes uncounted"
- },
- {
-  "file": "src/ledger.ts",
-  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
-  "new": "        t = checkedAdd(t, pendingCharge(asOfCap(x.m)));",
-  "note": "a capped save counted to its cap, not the window"
->>>>>>> b17a1349701d09f562d6c2f49e2c1d6df880f331
  }
 ]
