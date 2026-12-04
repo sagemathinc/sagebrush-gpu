@@ -13246,5 +13246,41 @@
   "old": "        if (!(e instanceof HttpError && e.code === \"conflict\")) throw e;",
   "new": "        throw e;",
   "note": "stop-all aborted by one machine's conflict"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "       ORDER BY done_ms DESC, rowid DESC LIMIT 1`,",
+  "new": "       ORDER BY done_ms, rowid LIMIT 1`,",
+  "note": "the oldest recorded save restored"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "       WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running'`,",
+  "new": "       WHERE m.id = ? AND m.incarnation = ?`,",
+  "note": "a restore point while not running"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "    if (ctx.body.incarnation !== c.inc) throw refused(\"not this machine's current incarnation\");\n    // (only for the machine at its current, enrolled incarnation, running",
+  "new": "    // (only for the machine at its current, enrolled incarnation, running",
+  "note": "a restore point for another incarnation"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "FROM machine_commands WHERE machine_id = ? AND outcome = 'done' AND snapshot_id IS NOT NULL",
+  "new": "FROM machine_commands WHERE ? IS NOT NULL AND outcome = 'done' AND snapshot_id IS NOT NULL",
+  "note": "another machine's snapshot as the restore point"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "       ORDER BY done_ms DESC, rowid DESC LIMIT 1`,",
+  "new": "       ORDER BY done_ms DESC, rowid LIMIT 1`,",
+  "note": "a tie in done time picks the row written first"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "       ORDER BY done_ms DESC, rowid DESC LIMIT 1`,",
+  "new": "       ORDER BY rowid DESC LIMIT 1`,",
+  "note": "the restore point by row order, not close time"
  }
 ]
