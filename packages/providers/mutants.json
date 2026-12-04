@@ -5775,12 +5775,6 @@
  },
  {
   "file": "src/runpod/adapter.ts",
-  "old": "    return labels.length === 4 && labels.every((l) => l.length <= 3 && Number(l) <= 255);",
-  "new": "    return true;",
-  "note": "any all-numeric SSH host accepted"
- },
- {
-  "file": "src/runpod/adapter.ts",
   "old": "  return labels.every((l) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));",
   "new": "  return labels.every((l) => /^[A-Za-z0-9-]{0,63}$/.test(l));",
   "note": "an SSH host label with a leading hyphen or empty accepted"
@@ -6006,5 +6000,35 @@
   "old": "  if (fits(top)) return top;",
   "new": "  if (fits(top - 1)) return top;",
   "note": "the top cost returned without fitting"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "    return labels.length === 4 && labels.every((l) => /^(0|[1-9][0-9]{0,2})$/.test(l) && Number(l) <= 255);",
+  "new": "    return true;",
+  "note": "any all-numeric SSH host accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0|[1-9][0-9]{0,2})$/.test(l)",
+  "new": "/^[0-9]{1,3}$/.test(l)",
+  "note": "a dotted quad with leading zeros accepted"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "  if (ipLike || labels.every((l) => /^[0-9]+$/.test(l))) {",
+  "new": "  if (labels.every((l) => /^[0-9]+$/.test(l))) {",
+  "note": "hex or short-numeric IPv4 spellings pass as names (Codex at 222fa75)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "|| labels.every((l) => /^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "|| labels.some((l) => /^0x[0-9a-f]*$/i.test(l));",
+  "note": "a DNS name with a hex-looking label refused (Codex final)"
+ },
+ {
+  "file": "src/runpod/adapter.ts",
+  "old": "/^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
+  "new": "/^(0x[0-9a-f]*|[0-9]+)$/.test(l));",
+  "note": "upper-case hex IPv4 parts pass (tests4)"
  }
 ]

@@ -81,6 +81,9 @@ export interface StopRow {
 
 /** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
 export interface Row extends StopRow {
+  /** Where the current incarnation's pod publishes its sshd (0043), as recorded at first running; null until then. */
+  ssh_host: string | null;
+  ssh_port: number | null;
   spent_provider: number;
   spent_margin: number;
   spent_total: number;
@@ -102,7 +105,8 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,
        (SELECT p.code FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_code,
        (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
-       (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,` : ""}
+       (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,
+       l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save,
@@ -162,7 +166,15 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
  * shown its pairing code (SEC's C1 on #181: anyone else, staff included, sees paired only); a code past its
  * expiry isn't shown.
  */
-export function machineView(r: Row, own: boolean, nowMs: number): Machine {
+/**
+ * Whether the machine read shows the pod's ssh line (Machine.sshEndpoint). Off until product pods actually run sshd
+ * (keys only, the student's own keys, per-pod host keys: the K1-K3 conditions, and the agent's eradication rule changed
+ * with SEC): today the provider maps 22/tcp but nothing listens there, so a shown line would be a dead endpoint (gpu4,
+ * Dec 3). The endpoint is still recorded (0045); the PR that turns sshd on turns this on.
+ */
+export const SSH_ENDPOINT_SHOWN = false;
+
+export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
@@ -209,11 +221,13 @@ export function machineView(r: Row, own: boolean, nowMs: number): Machine {
         ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms) }
         : null,
     paired: r.paired_ms !== null,
-    // (recorded at first running from the provider's report: the ports row; until then none)
-    sshEndpoint: null,
+    // (recorded at first running from the provider's report; shown only while the machine runs with its agent
+    // enrolled, as the terminal is: a stopped pod's published port may be another pod's by then)
+    sshEndpoint: showSsh && r.state === "running" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,
   };
 }
 
+/** The machine read's row (exported for the view's tests). */
 export async function rowOf(db: Db, machineId: string): Promise<Row | null> {
   return (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
 }
