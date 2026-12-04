@@ -385,7 +385,9 @@ test("the Worker sends the path to the route, before the app's origin and sessio
   const env = { DB: { prepare() { throw new Error("unused"); }, batch() { throw new Error("unused"); } }, APP_ORIGIN: "https://gpu.example.com", MACHINE_DOMAIN: "m.example.com" } as never;
   const r = await worker.fetch(signed(eventBody("checkout.session.completed")), env, { waitUntil() {} });
   assert.equal(r.status, 503, "no Origin, no session, and not the app's 403: the route's own answer");
-  assert.deepEqual(logs, ["control: alert: stripe webhook: not configured (STRIPE_WEBHOOK_SECRETS is unset); events are retried"]);
+  // (the alert lines only: its recording for staff (staff-alerts.ts) fails on this stub database and says so on a line of its own)
+  const alerts = () => logs.filter((l) => l.startsWith("control: alert: "));
+  assert.deepEqual(alerts(), ["control: alert: stripe webhook: not configured (STRIPE_WEBHOOK_SECRETS is unset); events are retried"]);
   await worker.fetch(signed(eventBody("checkout.session.completed")), env, { waitUntil() {} });
-  assert.equal(logs.length, 1, "the Worker's throttle holds across requests");
+  assert.equal(alerts().length, 1, "the Worker's throttle holds across requests");
 });

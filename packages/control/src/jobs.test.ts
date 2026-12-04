@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { pruneStaffAlerts } from "./staff-alerts.ts";
 import assert from "node:assert/strict";
 import { PRUNE_BATCH, AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, pruneAuthStates, pruneSessions, heartbeatWatchdog, staleStarts, saveDeadlines, containerLifetime, containerHardStop, vmWatchdog, credentialRecheck } from "./jobs.ts";
 import { stmt } from "./db.ts";
@@ -7,7 +8,7 @@ import { sqliteDb } from "./testing/sqlite.ts";
 const T = 1_800_000_000_000;
 
 test("the job list, in order", () => {
-  assert.deepEqual(SCHEDULED_JOBS.map((j) => j.name), [pruneSessions.name, pruneAuthStates.name, staleStarts.name, saveDeadlines.name, heartbeatWatchdog.name, containerLifetime.name, containerHardStop.name, vmWatchdog.name]);
+  assert.deepEqual(SCHEDULED_JOBS.map((j) => j.name), [pruneSessions.name, pruneAuthStates.name, pruneStaffAlerts.name, staleStarts.name, saveDeadlines.name, heartbeatWatchdog.name, containerLifetime.name, containerHardStop.name, vmWatchdog.name]);
   // (after the container watchdog, the sweep and the top-ups: worker.ts)
   assert.deepEqual(AFTER_CLEANUP_JOBS.map((j) => j.name), [credentialRecheck.name]);
 });
