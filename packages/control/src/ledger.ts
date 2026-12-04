@@ -414,6 +414,21 @@ export function asOfCap(m: LedgerMachine): LedgerMachine {
   if (!last || last.endMs !== null || last.capMs == null) return m;
   return { ...m, intervals: [...m.intervals.slice(0, -1), { ...last, endMs: last.capMs, capMs: null }] };
 }
+
+/**
+ * Whether a machine is reckoned as ended at its stop's billing cap for money at `nowMs`: its open interval has a cap
+ * and the cap has passed. Before the cap it still accrues, so it is running (as on main). The ONE rule the reads
+ * (admission's money, the hold's cover) and admission's guarded write share (Codex on #248 at ba57201).
+ */
+export function pastCap(m: LedgerMachine, nowMs: number): boolean {
+  const last = m.intervals.at(-1);
+  return last !== undefined && last.endMs === null && last.capMs != null && last.capMs <= nowMs;
+}
+
+/** pastCap in SQL, over an open interval's columns (one param: now): 1 when its cap has passed, else 0. */
+export function pastCapSql(machineCol: string, incCol: string, startCol: string): string {
+  return `COALESCE(${stopCapSql(machineCol, incCol, startCol)} <= ?, 0)`;
+}
 const isRunning = (m: LedgerMachine) => m.intervals.at(-1)?.endMs === null;
 
 /**
@@ -427,10 +442,7 @@ export async function allocationCoverMs(db: Db, allocationId: string, nowMs: num
   // (the machine about to be held is reckoned running: its hold, written next, lifts its cap. Another stopped one is
   // reckoned as ended at its cap only once the cap has passed; before it, it still accrues, so it is running, as on
   // main, never its whole remaining hour reserved up front (Codex on #248 at 7542ab7; as admission, TESTS at 822b681))
-  const list = (await loadUnbilled(db, allocationId)).map((x) => {
-    const cap = x.m.intervals.at(-1)?.capMs;
-    return { ...x, m: x.m.id !== runningId && cap != null && cap <= nowMs ? asOfCap(x.m) : x.m };
-  });
+  const list = (await loadUnbilled(db, allocationId)).map((x) => ({ ...x, m: x.m.id !== runningId && pastCap(x.m, nowMs) ? asOfCap(x.m) : x.m }));
   const amount = list[0]?.row.amount ?? (await db.all<{ amount: number }>(`SELECT amount FROM allocations WHERE id = ?`, [allocationId]))[0]?.amount;
   if (amount === undefined) throw new RangeError("no such allocation");
   const spent = (await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]))[0]?.spent ?? 0;

@@ -6,7 +6,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
+import { STORAGE_FINAL_TTL_MAX_MS, finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt, type Db } from "./db.ts";
 import { SAVE_DEADLINE_TICK_MS, endSavingStmts, SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
 import { HARD_STOP_PERIODS, runContainerHardStop } from "./hard-stop.ts";
@@ -1186,14 +1186,27 @@ test("progress: a megabyte exactly a minute after the baseline counts (2 MB at 5
   assert.deepEqual(await progress(late.id), [[1, 3_000_000, T0 + 530_000]]);
 });
 
-test("a final save is never first delivered at or past its deadline (nothing starts past the hour); one already delivered still is; under a live hold it is (Codex 1 on #248 at 3de7f6f)", async () => {
-  const ops = async (token: string) => ((await heartbeat(token)).json as { commands: Array<{ op: string }> }).commands.map((c) => c.op);
-  // (never delivered, the deadline passed: held back, and never marked delivered)
+test("a final save is never first delivered at or past its stop's hour (nothing starts past the hour); before it, even past its reserve, it is, and completes as on main; one already delivered still is; under a live hold it is (Codex 1 on #248 at 3de7f6f; Codex on #248 at ba57201)", async () => {
+  const ops = async (token: string) => { const r = await heartbeat(token); assert.equal(r.status, 200, JSON.stringify(r.json)); return (r.json as { commands: Array<{ op: string }> }).commands.map((c) => c.op); };
+  // (Codex's case: a stop 15 s after a tick, its 10-minute reserve over at 615 s; the agent's first poll at 620 s
+  // gets the final save, which completes at 625 s, before the deadline job's tick at 660 s)
+  const polled = await machine();
+  const s0 = await saving(polled, T0 + 15_000);
+  w.clock.t = T0 + 620_000;
+  assert.deepEqual(await ops(polled.token), ["stop-after-save"], "past its reserve, before its hour: delivered");
+  w.clock.t = T0 + 625_000;
+  const snap = newId("snapshot");
+  assert.equal((await status(polled.token, s0, { snapshotId: snap })).status, 200);
+  assert.deepEqual([(await row(s0)).outcome, (await row(s0)).snapshot_id, (await launch(polled.id)).state], ["done", snap, "stopping"]);
+  // (never delivered, its hour come: held back, and never marked delivered; its token minted late enough to be live then)
+  w.clock.t = T0 + 600_000;
   const late = await machine();
   const stop = await saving(late);
-  w.clock.t = BASE + 5000;
+  w.clock.t = T0 + STORAGE_FINAL_TTL_MAX_MS;
   assert.deepEqual(await ops(late.token), []);
   assert.equal((await row(stop)).delivered_ms, null);
+  w.clock.t = T0 + STORAGE_FINAL_TTL_MAX_MS - 1;
+  assert.deepEqual(await ops(late.token), ["stop-after-save"], "a millisecond before its hour: delivered");
   // (delivered before the deadline: still answered after it, as it may be in flight)
   w.clock.t = T0;
   const early = await machine();

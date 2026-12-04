@@ -38,8 +38,9 @@ export async function deliverCommands(db: Db, machineId: string, incarnation: nu
   // (read and marked delivered in one statement, against the stored report as it is then, so a delayed request never
   // answers with what a newer report held back or closed. A save, and a final save even under a hold, is held back
   // while the home isn't restored (G13r): it would commit a partial home (Codex 3 on #252; Codex on #252 at ce048e1).
-  // And a final save is never first delivered at or past its deadline, unless held: nothing STARTS past the hour (the
-  // amended condition 2; Codex 1 on #248); one already delivered keeps being answered, as it may be in flight.)
+  // And a final save is never first delivered at or past its stop's hour, unless held: nothing STARTS past the hour (the
+  // amended condition 2; Codex 1 on #248). Before the hour it is, even past its reserve: the save may still finish
+  // before the deadline job's next tick (Codex on #248 at ba57201). One already delivered keeps being answered.)
   let open: { id: string; op: AgentCommandOp; created_ms: number }[];
   try {
     open = await db.all(
@@ -50,7 +51,7 @@ export async function deliverCommands(db: Db, machineId: string, incarnation: nu
          AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}
            LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
            WHERE m.id = machine_commands.machine_id AND m.incarnation = machine_commands.incarnation
-             AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))
+             AND s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))
        RETURNING id, op, created_ms`,
       [nowMs, machineId, incarnation, nowMs, nowMs],
     );
@@ -201,6 +202,14 @@ function holdStmts(machineId: string, incarnation: number, nowMs: number, untilM
        WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL AND created_ms <= ?
          AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)`,
       nowMs, machineId, incarnation, nowMs, machineId, incarnation, nowMs, untilMs,
+    ),
+    // (the hold lifts the stop's billing cap, so the allocation may now owe more than a start reading it just before
+    // reckoned: its start version steps, so that start's guarded write fails and it reads again (Codex on #248 at
+    // ba57201). Only when this hold was written here.)
+    stmt(
+      `UPDATE allocations SET start_version = start_version + 1 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)
+         AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)`,
+      machineId, machineId, incarnation, nowMs, untilMs,
     ),
   ];
 }
