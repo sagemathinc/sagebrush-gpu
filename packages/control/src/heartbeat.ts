@@ -25,6 +25,11 @@ export const REFRESH_WITHIN_S = 900;
 const AGENT_TOKEN_TTL_S = 3600;
 /** A machine silent for more than this is lost (3 missed 30 s heartbeats, plus slack). */
 export const HEARTBEAT_LOST_MS = 120_000;
+/**
+ * A running machine whose agent fell silent is kept this long (billed) before it's ended, in case it comes back
+ * (William's ruling, Dec 3: a pod is never deleted at once; its unsaved work would go with it).
+ */
+export const HEARTBEAT_GRACE_MS = 30 * 60_000;
 export const HEARTBEAT_WATCHDOG_BATCH = 20;
 const SKEW_MS = 30_000;
 const MAX_UPTIME_S = 10_000_000;
@@ -192,6 +197,11 @@ export const HEARTBEAT_HANDLERS: Handlers = {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,
         params: [now + HEARTBEAT_LOST_MS, c.mch, c.inc, now + HEARTBEAT_LOST_MS],
       },
+      // (back within its grace: no longer lost)
+      {
+        sql: `UPDATE launches SET heartbeat_lost_ms = NULL WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_lost_ms IS NOT NULL`,
+        params: [c.mch, c.inc],
+      },
     ];
     await deps.db.batch(stmts);
     // (the incarnation's open commands, oldest first, until the agent closes them: commands.ts)
@@ -220,6 +230,7 @@ interface Candidate {
   watchdog_version: number;
   due_ms: number;
   running: number;
+  lost_ms: number | null;
 }
 
 /**
@@ -228,7 +239,7 @@ interface Candidate {
  * a range scan of the due index, each row's machine looked up by its key, so the work examined
  * is the bound, never the fleet. (Exported for its query-plan test.)
  */
-export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.watchdog_version, v.heartbeat_due_ms AS due_ms,
+export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.watchdog_version, v.heartbeat_due_ms AS due_ms, v.heartbeat_lost_ms AS lost_ms,
        EXISTS (SELECT 1 FROM machines m WHERE m.id = v.machine_id AND m.incarnation = v.incarnation AND m.state = 'running') AS running
      FROM launches v
      WHERE v.outcome = 'enrolled' AND v.heartbeat_due_ms < ?
@@ -238,7 +249,10 @@ export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
 const TOOK = { sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`, params: [] };
 
 /**
- * The heartbeat watchdog job: marks each lost machine's launch to terminate (heartbeat-lost);
+ * The heartbeat watchdog job. A running machine found silent is first kept: its launch records when
+ * (heartbeat_lost_ms) and its due time moves HEARTBEAT_GRACE_MS on, with an alert, as its agent may
+ * come back (a heartbeat clears it). Still silent at the grace's end, its launch is marked to terminate
+ * (heartbeat-lost), with an alert that the changes since its last save are lost (it can't save);
  * its mode's watchdog then ends it through the provider. Each mark is one batch whose update rechecks
  * what was read (the launch enrolled at its version and due time, the machine running at its
  * incarnation) and fails whole unless it changed exactly that row. A launch whose machine
@@ -261,17 +275,32 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
       ]);
       continue;
     }
+    if (r.lost_ms === null) {
+      // (the grace: kept, billed, its due time moved on; once, as the mark rechecks it unset)
+      const kept = await env.db.batch([
+        {
+          sql: `UPDATE launches SET heartbeat_lost_ms = ?, heartbeat_due_ms = ?
+                WHERE ${same} AND watchdog_version = ? AND heartbeat_lost_ms IS NULL AND ${running}`,
+          params: [env.now, env.now + HEARTBEAT_GRACE_MS, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
+        },
+      ]);
+      if (kept[0]?.changes === 1) {
+        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent is silent; the pod is kept running (billed) until ${new Date(env.now + HEARTBEAT_GRACE_MS).toISOString()} in case it comes back, then ended`);
+      }
+      continue;
+    }
     try {
       await env.db.batch([
         {
           sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ?, watchdog_version = watchdog_version + 1
-                WHERE ${same} AND watchdog_version = ? AND ${running}`,
+                WHERE ${same} AND watchdog_version = ? AND heartbeat_lost_ms IS NOT NULL AND ${running}`,
           params: [env.now, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
         },
         TOOK,
         stopMachineStmt(r.machine_id, r.incarnation), // (a container's machine leaves running; a VM's is left)
       ]);
       marked++;
+      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace; the pod is being stopped and the changes since its last save are lost`);
     } catch {
       // (it changed meanwhile: a heartbeat, a stop or another mark came first; nothing written)
     }

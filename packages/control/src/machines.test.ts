@@ -777,7 +777,7 @@ test("stop: a skipped save's mark that loses a race to the watchdog's writes not
   const id = await machine(a.memberId);
   const real = w.deps.db;
   w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
-    if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+    if (ss.some((s) => s.sql.includes("SET outcome = 'terminate', terminate_reason = ?, next_ms"))) {
       w.deps.db = real;
       await real.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ? WHERE machine_id = ?`, T0, id)]);
     }
@@ -818,7 +818,7 @@ test("stop: a manager's skip that read the machine running, when the member's st
   const id = await machine(a.memberId);
   const real = w.deps.db;
   w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
-    if (ss.some((s) => s.sql.includes("'member-stop'"))) {
+    if (ss.some((s) => s.sql.includes("SET outcome = 'terminate', terminate_reason = ?, next_ms"))) {
       w.deps.db = real;
       assert.equal((await stop(a.cookie, id)).res.status, 200);
       assert.equal(await stateOf(id), "saving");
@@ -841,7 +841,7 @@ test("stop: a start that enrolls between the stop's read and its write is stoppe
     const real = w.deps.db;
     let raced = false;
     w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
-      if (!raced && ss.some((s) => s.sql.includes("'member-stop'"))) {
+      if (!raced && ss.some((s) => s.sql.includes("SET outcome = 'terminate', terminate_reason = ?, next_ms"))) {
         raced = true;
         // (it enrolls, as the fixture's enrolled stage does)
         await real.batch([

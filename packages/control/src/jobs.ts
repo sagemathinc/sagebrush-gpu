@@ -4,8 +4,7 @@
 
 import { runVmWatchdog, type JobEnv } from "./vm.ts";
 import { runHeartbeatWatchdog } from "./heartbeat.ts";
-import { runContainerLifetime } from "./container.ts";
-import { runContainerHardStop } from "./hard-stop.ts";
+import { runContainerHardStop, runContainerLifetime } from "./hard-stop.ts";
 import { failStaleStarts } from "./start.ts";
 import { runCredentialRecheck } from "./credential-recheck.ts";
 import { runSaveDeadlines } from "./commands.ts";
@@ -51,7 +50,7 @@ export const vmWatchdog: ScheduledJob = { name: "vm watchdog", run: runVmWatchdo
 /** Enrolled VMs whose heartbeats stopped (heartbeat.ts): marked heartbeat-lost, for the VM watchdog to end. */
 export const heartbeatWatchdog: ScheduledJob = { name: "heartbeat watchdog", run: runHeartbeatWatchdog };
 
-/** Enrolled containers past their hard lifetime (container.ts): marked max-session, for the container watchdog to end. */
+/** Running containers past their time limit (hard-stop.ts): stopped with their final save first, as max-session. */
 export const containerLifetime: ScheduledJob = { name: "container lifetime", run: runContainerLifetime };
 
 /** The ledger's accrual, then the budget hard stop for container machines (hard-stop.ts): marked hard-stop, for the container watchdog to end. */
