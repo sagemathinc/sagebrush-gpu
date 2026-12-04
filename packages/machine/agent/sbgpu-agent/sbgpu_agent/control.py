@@ -303,6 +303,11 @@ class Control:
         return self.post("/v1/agent/pairing", {"incarnation": incarnation, "code": code,
                                                 "hostFingerprint": host_fingerprint, "expiresAt": expires_at})
 
+    def restore_point(self, incarnation):
+        """POST /v1/agent/restore-point (@sbgpu/api AgentRestorePointRequest): the snapshot this machine restores,
+        the one control recorded as its last final save ({"snapshotId": id or null}).  The caller checks it."""
+        return self.post("/v1/agent/restore-point", {"incarnation": incarnation})
+
     def storage_credentials(self, incarnation, purpose):
         """POST /v1/agent/storage-credentials (@sbgpu/api AgentStorageCredentialsRequest): one purpose's credential
         for the machine's prefix.  The caller checks the answer (s3.credentials) before any use.  Never logged."""

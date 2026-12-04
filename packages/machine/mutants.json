@@ -6460,5 +6460,47 @@
   "old": "result.get(\"state\") == \"nothing\" and \\\n                    result.get(\"attempted\") is True:\n",
   "new": "result.get(\"state\") == \"nothing\":\n",
   "note": "lifecycle: an unread state line with no credential is answered never-served (cx3 at c349885)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if not isinstance(answer, dict) or set(answer) != {\"snapshotId\"}:\n",
+  "new": "    if not isinstance(answer, dict):\n",
+  "note": "host: a restore point with other keys is taken (G3c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if snap is None or (isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap)):\n        return snap\n    raise ValueError(\"restore point\")",
+  "new": "    return snap",
+  "note": "host: any restore point is passed to the host (G3c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if not point:\n",
+  "new": "        if True:\n",
+  "note": "host: the restore point asked again at each credential write (G3c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "path=path or hoststop.RESTORE_CREDENTIAL, snapshot=point[0])",
+  "new": "path=path or hoststop.RESTORE_CREDENTIAL)",
+  "note": "host: restore.json names no snapshot (G3c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "        if not (snapshot is None or (isinstance(snapshot, str) and ENGINE_SNAPSHOT.fullmatch(snapshot))):\n            raise ValueError(\"snapshot\")\n",
+  "new": "",
+  "note": "hoststop: any snapshot value is written (G3c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "    if snapshot is not NO_SNAPSHOT:\n",
+  "new": "    if snapshot is not NO_SNAPSHOT and snapshot is not None:\n",
+  "note": "hoststop: a null snapshot is left out (fleet2: required)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        return self.post(\"/v1/agent/restore-point\", {\"incarnation\": incarnation})",
+  "new": "        return self.post(\"/v1/agent/restore-point\", {})",
+  "note": "control: the restore point asked without the incarnation"
  }
 ]

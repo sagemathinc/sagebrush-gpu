@@ -74,6 +74,13 @@ class FilesTest(unittest.TestCase):
         os.chmod(wide, 0o755)
         hoststop.write_credential(member(self.tmp), CRED, path=os.path.join(wide, "save.json"))
         self.assertEqual(stat.S_IMODE(os.stat(wide).st_mode), 0o700)
+        # (a save's credential names no snapshot; a restore's always does: the engine's id, or null)
+        self.assertNotIn("snapshot", json.loads(hoststop.credential_file(CRED)))
+        self.assertEqual(json.loads(hoststop.credential_file(CRED, None))["snapshot"], None)
+        self.assertEqual(json.loads(hoststop.credential_file(CRED, "ab" * 32))["snapshot"], "ab" * 32)
+        for bad in ("snp_0123456789abcdefghjk", "AB" * 32, "ab" * 31, "", 7):
+            with self.assertRaises(ValueError, msg=bad):
+                hoststop.credential_file(CRED, bad)
         for k in hoststop.CREDENTIAL_KEYS:  # (every field is needed: a temporary credential without its token fails)
             for bad in (None, "", 1):
                 with self.assertRaises(ValueError, msg=(k, bad)):

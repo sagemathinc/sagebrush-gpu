@@ -441,11 +441,25 @@ class LauncherTest(unittest.TestCase):
         asked = []
 
         class C:
+            point = {"snapshotId": "cd" * 32}
+
+            def restore_point(self, incarnation):
+                asked.append((incarnation, "restore-point"))
+                return self.point
+
             def storage_credentials(self, incarnation, purpose):
                 asked.append((incarnation, purpose))
                 return cred
-        self.assertIsNone(host.restore_credential_writer(C(), 7, path=path, check=lambda a, p: None)(member(d)))
+        write = host.restore_credential_writer(C(), 7, path=path, check=lambda a, p: None)
+        self.assertIsNone(write(member(d)))
+        self.assertEqual(asked, [(7, "restore-point"), (7, "restore")])
+        with open(path) as f:
+            self.assertEqual(json.load(f)["snapshot"], "cd" * 32)  # (control's restore point, exactly)
+        del asked[:]
+        write(member(d))  # (written again while the key is awaited: the same snapshot, the point not asked again)
         self.assertEqual(asked, [(7, "restore")])
+        with open(path) as f:
+            self.assertEqual(json.load(f)["snapshot"], "cd" * 32)
 
         class Checked:
             expires_at = 1_800_000_900
@@ -461,10 +475,47 @@ class LauncherTest(unittest.TestCase):
 
         def bad_check(a, p):
             raise ValueError("malformed")
-        for control, check in ((Refused(), lambda a, p: None), (C(), bad_check)):
+        class RefusedCredential(C):
+            def storage_credentials(self, incarnation, purpose):
+                raise ControlError(409, "invalidState")
+        for control, check in ((Refused(), lambda a, p: None), (RefusedCredential(), lambda a, p: None),
+                               (C(), bad_check)):
             with self.assertRaises(host.HostError):
                 host.restore_credential_writer(control, 7, path=path, check=check)(member(d))
             self.assertFalse(os.path.exists(path))
+
+    def test_the_restore_point(self):
+        # (gpu1's #272, fleet2's protocol (2): the host restores exactly control's recorded snapshot, the engine's
+        # 64-hex id, or a never-saved home's null; anything else fails the start, never the newest snapshot)
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "shm", "restore.json")
+        cred = {"accessKeyId": "A", "secretAccessKey": "S", "sessionToken": "T", "endpoint": "https://r2.example.com",
+                "bucket": "b", "prefix": "p/", "purpose": "restore", "actions": ["get", "head", "list"],
+                "expiresAt": "2026-12-03T10:00:00.000Z"}
+
+        def control(point):
+            class C:
+                def restore_point(self, incarnation):
+                    if isinstance(point, Exception):
+                        raise point
+                    return point
+
+                def storage_credentials(self, incarnation, purpose):
+                    return cred
+            return C()
+        host.restore_credential_writer(control({"snapshotId": None}), 7, path=path, check=lambda a, p: None)(member(d))
+        with open(path) as f:
+            body = json.load(f)
+        self.assertIn("snapshot", body)  # (required, always present: null for a home never saved)
+        self.assertIsNone(body["snapshot"])
+        os.unlink(path)
+        for bad in ({"snapshotId": "snp_0123456789abcdefghjk"}, {"snapshotId": "CD" * 32}, {"snapshotId": "cd" * 31},
+                    {"snapshotId": "cd" * 33}, {"snapshotId": 7}, {"snapshotId": "cd" * 32, "x": 1}, {}, None, [],
+                    ControlError(409, "invalidState")):
+            with self.assertRaises(host.HostError, msg=bad) as caught:
+                host.restore_credential_writer(control(bad), 7, path=path, check=lambda a, p: None)(member(d))
+            self.assertEqual(str(caught.exception), "restore_point", bad)
+            self.assertFalse(os.path.exists(path), bad)
 
     def test_paired_is_reported_as_its_own_shape(self):
         sent = self.setup_control()
