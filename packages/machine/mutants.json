@@ -5569,8 +5569,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "stdout=subprocess.PIPE, stderr=subprocess.STDOUT,",
-  "new": "stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,",
+  "old": "proc = popen([agent, \"host\", \"--user\", \"run\"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,",
+  "new": "proc = popen([agent, \"host\", \"--user\", \"run\"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,",
   "note": "host: the host's status (stderr) is discarded (Codex F1)"
  },
  {
@@ -5647,8 +5647,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                if len(raw) > LINE_MAX and not raw.endswith(b\"\\n\"):",
-  "new": "                if False:",
+  "old": "                if len(raw) > LINE_MAX and not raw.endswith(b\"\\n\"):\n                    long = True\n                    if starting.is_set():",
+  "new": "                if False:\n                    long = True\n                    if starting.is_set():",
   "note": "host: a line past the limit read in pieces during the start (Codex round 2 on #221, item 2)"
  },
  {
@@ -5863,14 +5863,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "        while result is None and sc.may_continue(clock()):",
-  "new": "        while result is None:",
+  "old": "    while result is None and sc.may_continue(clock()):",
+  "new": "    while result is None:",
   "note": "hoststop: the save's clock is ignored"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "                sc.progress(now, value)",
-  "new": "                pass",
+  "old": "            sc.progress(now, value)",
+  "new": "            pass",
   "note": "hoststop: progress isn't recorded"
  },
  {
@@ -6085,13 +6085,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,\n                                                       max(0.0, sc.ceiling - clock())))",
+  "old": "get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,\n                                                   max(0.0, sc.ceiling - clock())))",
   "new": "get(timeout=LINE_WAIT_S)",
   "note": "hoststop: the line wait passes the ceiling (Codex 6)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "            if not sc.may_continue(clock()):\n                break\n",
+  "old": "        if not sc.may_continue(clock()):\n            break\n",
   "new": "",
   "note": "hoststop: a result read after the ceiling is taken (Codex 6)"
  },
@@ -6355,8 +6355,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            for attempt in range(FINISH_TRIES):",
-  "new": "            for attempt in range(1):",
+  "old": "        for command_id in pending:\n            for attempt in range(FINISH_TRIES):",
+  "new": "        for command_id in pending:\n            for attempt in range(1):",
   "note": "main: a final answer is tried once (auto-review 6)"
  },
  {
@@ -6433,9 +6433,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if run_status(line) == \"up\":\n            state = True\n",
-  "new": "        if run_status(line) == \"up\":\n            pass\n",
-  "note": "host: a state line read before the stop doesn't count as served (Codex at 7338d16)"
+  "old": "        if on_restoring is not None and hoststop.restore_save(line) is not None:\n            on_restoring(line)\n",
+  "new": "        if on_restoring is not None and hoststop.restore_save(line) is not None:\n            pass\n",
+  "note": "host: a restore line read before the stop never reaches on_restoring (re-anchored: the queued-state check it replaced is equivalent, the sticky flag is set before queueing)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
@@ -6535,14 +6535,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "\"repo_key_unproven\": \"unreadable\", \"repo_open_failed\": \"unreadable\"}",
-  "new": "\"repo_key_unproven\": \"quota\", \"repo_open_failed\": \"quota\"}",
+  "old": "\"repo_key_unproven\": \"unreadable\", \"repo_open_failed\": \"unreadable\",",
+  "new": "\"repo_key_unproven\": \"quota\", \"repo_open_failed\": \"quota\",",
   "note": "hoststop: checkRepo's mismatch words aren't 'unreadable' (K2/K3)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "\"error\", \"repo_key_unproven\", \"repo_open_failed\")",
-  "new": "\"error\")",
+  "old": "\"error\", \"repo_key_unproven\", \"repo_open_failed\", \"not_restored\")",
+  "new": "\"error\", \"not_restored\")",
   "note": "hoststop: checkRepo's words aren't the host's own (read as error)"
  },
  {
@@ -6589,8 +6589,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:\n",
-  "new": "                if False:\n",
+  "old": "            if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:\n",
+  "new": "            if False:\n",
   "note": "hoststop: an exited host whose output a descendant holds waits out the save's ceiling"
  },
  {
@@ -6613,7 +6613,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "            if gone_at is not None:\n                gone_at = clock()  # (a line still coming: the drain restarts)\n",
+  "old": "        if gone_at is not None:\n            gone_at = clock()  # (a line still coming: the drain restarts)\n",
   "new": "",
   "note": "hoststop: an exited host's lines still coming don't restart the drain"
  },
@@ -6622,5 +6622,71 @@
   "old": "EXITED_DRAIN_S = 10.0  #",
   "new": "EXITED_DRAIN_S = 1.0  #",
   "note": "hoststop: the exited drain is too short for a slow reader (Codex auto-review at 010f9ff, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "\"repo_open_failed\", \"not_restored\")",
+  "new": "\"repo_open_failed\")",
+  "note": "hoststop: not_restored isn't a save word the agent reads (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "                 \"not_restored\": \"unreadable\"}",
+  "new": "                 \"not_restored\": \"quota\"}",
+  "note": "hoststop: not_restored isn't answered unreadable (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if self.final is not None and op == \"save\" and self.retry is not None:\n            return self.held_save(command[\"id\"])\n",
+  "new": "",
+  "note": "main: a save command under a hold doesn't save again (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if command_id in self.retried:\n                self.answer(command_id, self.retried[command_id])\n                return None\n",
+  "new": "",
+  "note": "main: a repeated held save command runs again (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if self.retrying is not None:\n                self.retrying.append(command_id)\n                return None\n",
+  "new": "",
+  "note": "main: held saves run side by side (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                self.final = save\n                for i in ids:",
+  "new": "                for i in ids:",
+  "note": "main: a held save's outcome isn't the final answer a later stop gets (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                        agent.retry = lambda: command_save(held_save(member))\n",
+  "new": "                        pass\n",
+  "note": "main: the hold isn't given the held save (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if answer is None or deadline <= started:\n",
+  "new": "        if False:\n",
+  "note": "host: a refused final credential still runs the held save (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            hoststop._unlink(credential_path)  # (read once by the run;",
+  "new": "            pass  # (read once by the run;",
+  "note": "host: a held save's credential file is left behind (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                prov.stop(proc, grace=2)  # (its whole group ended",
+  "new": "                pass  # (its whole group ended",
+  "note": "host: a held save's run isn't ended and reaped (cut at its ceiling, or done) (#280; re-anchored: the explicit SIGKILL was redundant)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            answer = control.storage_credentials(incarnation, \"final\")\n            c = check(answer, \"final\")\n            expires",
+  "new": "            answer = control.storage_credentials(incarnation, \"restore\")\n            c = check(answer, \"final\")\n            expires",
+  "note": "host: a held save asks for the wrong credential (#280)"
  }
 ]

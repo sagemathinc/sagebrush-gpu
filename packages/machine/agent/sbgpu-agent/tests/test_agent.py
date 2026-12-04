@@ -529,6 +529,119 @@ class StartTest(unittest.TestCase):
         self.assertEqual(agent.handle({"id": "c3", "op": "stop"}), main.EXIT_STOPPED)
         self.assertEqual(agent.handle({"id": "c4", "op": "revoke"}), main.EXIT_REFUSED)
 
+    def held_agent(self, outcomes, gate=None):
+        """An agent held after a failed final save, with a held save (#280) that gives `outcomes` in turn."""
+        sent, runs = [], []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED, sleep=lambda s: None)
+        agent.control.token = "agent-tok"
+        agent.finish(main.failed_save("deadline"))
+
+        def retry():
+            runs.append(1)
+            if gate is not None:
+                gate.wait(5)
+            return outcomes[len(runs) - 1]
+        agent.retry = retry
+        return agent, sent, runs
+
+    def answers(self, sent):
+        return [(b["commandId"], b["save"]) for u, b in sent if u == "/agent/save-status"]
+
+    def wait_for(self, cond):
+        end = time.monotonic() + 5
+        while not cond() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(cond())
+
+    def test_a_held_save_command_saves_again_and_answers_its_own_outcome(self):
+        # (#280: under a hold, each new save command runs a held save; done answers done with its snapshot, and a
+        # later stop gets it as the final answer)
+        done = {"state": "idle", "lastSavedAt": "2026-12-04T00:00:00.000Z", "progress": None, "error": None,
+                "snapshotId": "ab" * 32}
+        agent, sent, runs = self.held_agent([done])
+        before = len(self.answers(sent))
+        self.assertIsNone(agent.handle({"id": "s1", "op": "save"}))
+        self.wait_for(lambda: len(self.answers(sent)) > before)
+        self.assertEqual(self.answers(sent)[-1], ("s1", done))
+        self.assertEqual(runs, [1])
+        self.assertEqual(agent.handle({"id": "c1", "op": "stop"}), main.EXIT_STOPPED)
+        self.assertEqual(self.answers(sent)[-1], ("c1", done))
+
+    def test_a_failed_held_save_stays_held_and_a_later_command_runs_again(self):
+        failed, done = main.failed_save("credentials"), dict(main.idle_save(), snapshotId="cd" * 32)
+        agent, sent, runs = self.held_agent([failed, done])
+        agent.handle({"id": "s1", "op": "save"})
+        self.wait_for(lambda: ("s1", failed) in self.answers(sent))
+        self.assertIsNone(agent.handle({"id": "s2", "op": "stop-after-save"}))  # (still held)
+        agent.handle({"id": "s3", "op": "save"})
+        self.wait_for(lambda: ("s3", done) in self.answers(sent))
+        self.assertEqual(runs, [1, 1])
+
+    def test_a_repeated_save_command_gets_its_answer_without_a_new_run(self):
+        failed = main.failed_save("unreadable")
+        agent, sent, runs = self.held_agent([failed])
+        agent.handle({"id": "s1", "op": "save"})
+        self.wait_for(lambda: ("s1", failed) in self.answers(sent))
+        agent.done_commands.discard("s1")  # (as after an answer control didn't take: redelivered)
+        agent.handle({"id": "s1", "op": "save"})
+        self.assertEqual(runs, [1])
+        self.assertEqual([a for a in self.answers(sent) if a[0] == "s1"], [("s1", failed), ("s1", failed)])
+
+    def test_a_save_command_during_a_held_save_waits_for_it(self):
+        gate = threading.Event()
+        done = dict(main.idle_save(), snapshotId="ef" * 32)
+        agent, sent, runs = self.held_agent([done], gate=gate)
+        agent.handle({"id": "s1", "op": "save"})
+        self.wait_for(lambda: runs == [1])
+        agent.handle({"id": "s2", "op": "save"})  # (one at a time: it gets the running save's answer)
+        self.assertNotIn("s2", [a[0] for a in self.answers(sent)])
+        gate.set()
+        self.wait_for(lambda: {"s1", "s2"} <= {a[0] for a in self.answers(sent)})
+        self.assertEqual(runs, [1])
+        self.assertEqual(sorted(a for a in self.answers(sent) if a[0] in ("s1", "s2")),
+                         [("s1", done), ("s2", done)])
+
+    def test_a_held_save_that_breaks_off_is_failed_and_held(self):
+        agent, sent, runs = self.held_agent([])
+        agent.handle({"id": "s1", "op": "save"})  # (the retry raises: no outcome)
+        self.wait_for(lambda: ("s1", main.failed_save("unreadable")) in self.answers(sent))
+        self.assertIsNone(agent.handle({"id": "s2", "op": "stop-after-save"}))
+
+    def test_the_hold_wires_the_held_save(self):
+        # (main.serve: a held pod's agent gets the life cycle's held_save for its member; a pod not held, none)
+        self.fs.boot()
+        member_seen, got = [], []
+
+        class Life:
+            member = "the-member"
+
+            def __init__(self, control, enrolled):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return {"state": "cut", "attempted": True}
+
+            def held_save(self, member):
+                member_seen.append(member)
+                return {"state": "saved", "save": dict(main.idle_save(), snapshotId="ab" * 32)}
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+
+        async def hold(agent):
+            got.append(agent.retry())
+        with mock.patch.object(main, "hold", hold):
+            main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                       sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                       stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(member_seen, ["the-member"])
+        self.assertEqual(got, [dict(main.idle_save(), snapshotId="ab" * 32)])
+
     def test_a_sigterm_ends_the_hold(self):
         # (sec2 N5: the agent is PID 1; a SIGTERM during the hold ends it rather than waiting for the SIGKILL)
         handlers = {}

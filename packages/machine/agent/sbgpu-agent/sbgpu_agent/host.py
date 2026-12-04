@@ -594,6 +594,106 @@ def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop
     return run_stop
 
 
+def save_once(member, credential, deadline_at_ms, popen=owned.Popen, switch=True, agent=AGENT, now_ms=None,
+              clock=time.monotonic, grace=prov.STOP_GRACE_S, on_progress=None, stop_path=hoststop.STOP_FILE,
+              credential_path=hoststop.SAVE_CREDENTIAL):
+    """One held save (#280): `sagebrush-agent host --user save`, the host's save without its serve loop, run as the
+    member in its own session, after the host has stopped and while the pod is held.  The same handoff as the
+    stop's (the stop file with `deadline_at_ms`, the purpose-"final" `credential`, both written fresh: the run takes
+    them on every path), and the same save lines, read with the stop's reader up to the same ceiling (the deadline
+    plus `grace`); past it the run's group is killed and the save is "cut".  It never serves the member.  Its
+    refusals (exit 3: another run or host holds the lock, the lock lost, containment unproven) and its no_key and
+    not_restored are failed results like any other; a run that couldn't start is failed "error".  Returns the
+    stop's result shape; the credential file never outlives the run."""
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    proc = None
+    try:
+        hoststop.write_credential(member, credential, path=credential_path)
+        hoststop.write_stop_file(member, deadline_at_ms, path=stop_path)
+        started = clock()
+        sc = hoststop.SaveClock(started, started + max(0, deadline_at_ms - now_ms()) / 1000 + grace)
+        try:
+            proc = popen([agent, "host", "--user", "save"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         **as_host(member, switch))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {"state": "failed", "word": "error"}
+        proc.save_lines = queue.Queue()
+
+        def drain():
+            long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
+            try:
+                for raw in iter(lambda: proc.stdout.readline(LINE_MAX + 1), b""):
+                    if long:
+                        long = not raw.endswith(b"\n")
+                        continue
+                    if len(raw) > LINE_MAX and not raw.endswith(b"\n"):
+                        long = True
+                        continue
+                    line = raw.decode("utf-8", "replace").rstrip("\n")
+                    if hoststop.save_line(line) is not None:
+                        proc.save_lines.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                proc.save_lines.put(None)
+        threading.Thread(target=drain, daemon=True).start()
+        result = hoststop.read_save(proc, sc, clock, on_progress)
+        if result is None:
+            result = {"state": "cut", "done_bytes": sc.done}
+        else:
+            prov._exited(proc.pid, max(0.0, min(grace, sc.ceiling - clock())))  # (its own end, within the ceiling)
+        return result
+    finally:
+        try:
+            if proc is not None:
+                prov.stop(proc, grace=2)  # (its whole group ended, then reaped and its output closed: nothing is left)
+        finally:
+            hoststop._unlink(credential_path)  # (read once by the run; never left behind, whatever happened)
+
+
+def held_saver(control, incarnation, hooks=None, now_ms=None, check=None, save=save_once):
+    """For a held pod (#280; main.serve's hold): one held save per new save command.  A fresh purpose-"final"
+    credential from control (it mints one while the machine is held), checked; the deadline the earlier of the
+    stop's hour and the credential's end less a minute; then `save` (save_once) as the member.  Its progress and
+    result reach the heartbeat (hooks["save"]); returns the result as the stop's, with "save" (final_save) for the
+    command's answer.  A refused or malformed credential is failed "credentials", with no run: the hold goes on."""
+    from sbgpu_agent import s3
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    check = check or s3.credentials
+
+    def report(state, progress=None, error=None, snapshot_id=None, last_saved_at=None):
+        cb = (hooks or {}).get("save")
+        if cb is not None:
+            cb(state, progress, error, snapshot_id, last_saved_at)
+
+    def held_save(member):
+        started = now_ms()
+        deadline = started + prov.FINAL_SAVE_MAX_SECONDS * 1000
+        try:
+            answer = control.storage_credentials(incarnation, "final")
+            c = check(answer, "final")
+            expires = getattr(c, "expires_at", None)
+            if expires is not None:
+                deadline = min(deadline, int(expires * 1000) - 60_000)
+        except Exception:
+            answer = None
+        if answer is None or deadline <= started:
+            result = {"state": "failed", "word": "credentials", "attempted": False}
+        else:
+            report("saving", {"bytesDone": 0, "bytesTotal": None})
+            try:
+                result = save(member, answer, deadline,
+                              on_progress=lambda done, stalled: report("saving", {"bytesDone": done, "bytesTotal": None}))
+            except Exception:
+                result = {"state": "failed", "word": "error"}  # (the run broke off: whatever it did is unknown)
+            result = dict(result, attempted=True)
+        save_status = final_save(result, True, now_ms())
+        result["save"] = save_status
+        report(save_status["state"], None, save_status["error"], save_status["snapshotId"], save_status["lastSavedAt"])
+        return result
+    return held_save
+
+
 def restored_mismatch(line, point):
     """Whether a restored line disagrees with control's restore point: restored:null (no snapshot) or another
     snapshot where `point` is one, or a snapshot where `point` is None.  Any other line: False."""
@@ -735,6 +835,7 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     try:
         life.hooks = hooks
         life.restored = restored
+        life.held_save = held_saver(control, enrolled["incarnation"], hooks=hooks)  # (#280: main.serve's hold)
     except AttributeError:
         pass
     return life

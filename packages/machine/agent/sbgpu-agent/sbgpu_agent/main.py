@@ -227,6 +227,10 @@ class Agent:
         self.saving = False  # (the final save is running: its heartbeats go on, and a stop waits for its result)
         self.pending = []  # (the ids of the commands the final save answers, when it ends)
         self.final = None  # (the final save's answer, once it has ended: a later command gets the same)
+        self.retry = None  # (#280, set during a hold: () -> a save status, one held save; None: no retry)
+        self.retrying = None  # (the ids a held save running now will answer; None while none runs)
+        self.retried = {}  # (each save command id a held save has answered, with that answer: a repeat gets it)
+        self.retry_lock = threading.Lock()
 
     def report_save(self, state, progress=None, error=None, snapshot_id=None, last_saved_at=None):
         """The member service's save state for the next heartbeat (G13r: the host's restore; its final save), sent
@@ -288,6 +292,8 @@ class Agent:
             return EXIT_REFUSED
         if op not in ("stop", "stop-after-save", "save"):
             return None  # an op this agent doesn't know: ignored, never guessed at
+        if self.final is not None and op == "save" and self.retry is not None:
+            return self.held_save(command["id"])
         if self.final is not None:  # (after the final save, a held one included: N4)
             self.answer(command["id"], self.final)
             # (a stop-after-save again, the one answered or a redelivery, never ends a hold: only a stop, a revoke or
@@ -301,6 +307,41 @@ class Agent:
             return None
         self.pending.append(command["id"])
         return EXIT_STOPPED
+
+    def held_save(self, command_id):
+        """#280: a save command while the pod is held.  Each new command id gets a held save of its own (one at a
+        time: a command that comes while one runs waits for that one and gets its answer), run beside the heartbeats
+        so they go on; a repeated id gets the answer it was given, with no new run.  The answer is that save's own:
+        done with its snapshot (control then ends the hold with its stop) or failed with its word (held still).  It
+        becomes the final answer a later stop gets."""
+        with self.retry_lock:
+            if command_id in self.retried:
+                self.answer(command_id, self.retried[command_id])
+                return None
+            if self.retrying is not None:
+                self.retrying.append(command_id)
+                return None
+            self.retrying = [command_id]
+
+        def run():
+            try:
+                save = self.retry()
+            except Exception as e:
+                self.err("Held save: %s\n" % type(e).__name__)
+                save = failed_save(NOT_SAVED)
+            with self.retry_lock:
+                ids, self.retrying = self.retrying, None
+                self.final = save
+                for i in ids:
+                    self.retried[i] = save
+            for i in ids:
+                for attempt in range(FINISH_TRIES):
+                    if attempt:
+                        self.sleep(attempt)
+                    if self.answer(i, save):
+                        break
+        threading.Thread(target=run, daemon=True).start()
+        return None
 
     def finish(self, save):
         """The final save has ended with `save` (a command's save status).  Its last word goes in a heartbeat first
@@ -572,6 +613,10 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 await asyncio.to_thread(agent.finish, command_save(result))
                 if lifecycle is not None and container and unsaved(result):
                     err("Final save didn't finish: holding the machine and its data.\n")
+                    held_save = getattr(lifecycle, "held_save", None)
+                    member = getattr(lifecycle, "member", None)
+                    if callable(held_save) and member is not None:  # (#280: each new save command saves again)
+                        agent.retry = lambda: command_save(held_save(member))
                     await hold(agent)
         finally:
             if container:

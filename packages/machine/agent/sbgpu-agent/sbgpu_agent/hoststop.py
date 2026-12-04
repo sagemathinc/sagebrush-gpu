@@ -29,7 +29,7 @@ CREDENTIAL_DIR = "/dev/shm/sagebrush-host"
 SAVE_CREDENTIAL = CREDENTIAL_DIR + "/save.json"
 RESTORE_CREDENTIAL = CREDENTIAL_DIR + "/restore.json"
 UPLOADS = 16  # (uploads in flight: fleet2's default, as ruled with #278's 768 MiB buffer)
-FAILED_WORDS = ("over_quota", "storage", "no_key", "error", "repo_key_unproven", "repo_open_failed")
+FAILED_WORDS = ("over_quota", "storage", "no_key", "error", "repo_key_unproven", "repo_open_failed", "not_restored")
 ENGINE_SNAPSHOT = re.compile(r"[0-9a-f]{64}")  # (@sbgpu/api ENGINE_SNAPSHOT_ID: the engine's own snapshot id)
 # (the host's save words as control's (@sbgpu/control commands.ts SAVE_FAILURES), for the command's answer and the
 #  heartbeat alike; "exited" is the agent's own: the host's output ended with no result)
@@ -37,7 +37,9 @@ CONTROL_WORDS = {"over_quota": "quota", "storage": "credentials", "no_key": "unr
                  "exited": "unreadable",
                  # (@sagebrush's checkRepo ruling, K2/K3: a re-key not yet proven by a save, and a repository that
                  # wouldn't open after the host's bounded retries; both held, "unreadable" for the pilot)
-                 "repo_key_unproven": "unreadable", "repo_open_failed": "unreadable"}
+                 "repo_key_unproven": "unreadable", "repo_open_failed": "unreadable",
+                 # (#280: a held retry's save-only run, its last-stop.json not exactly restored:true (L1); held)
+                 "not_restored": "unreadable"}
 
 
 def _write_member_file(path, data, member, dir_mode=None):
@@ -206,40 +208,7 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
                 os.kill(proc.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        result = None
-        gone_at = None  # (when the host's leader was first seen exited)
-        while result is None and sc.may_continue(clock()):
-            try:  # (never waiting past the ceiling, and a line read at or after it is too late)
-                line = proc.save_lines.get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,
-                                                       max(0.0, sc.ceiling - clock())))
-            except queue.Empty:
-                # (an exited host says nothing more: once its lines have had their drain, a pipe some descendant
-                # still holds open is no reason to wait out the ceiling; its output ended with no result)
-                if gone_at is None and _leader_exited(proc):
-                    gone_at = clock()
-                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:
-                    result = {"state": "failed", "word": "exited"}
-                continue
-            if not sc.may_continue(clock()):
-                break
-            if gone_at is not None:
-                gone_at = clock()  # (a line still coming: the drain restarts)
-            if line is None:
-                result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
-                break
-            kind, value = save_line(line)
-            if kind == "saving":
-                now = clock()
-                before = sc.done
-                sc.progress(now, value)
-                if on_progress is not None and sc.done > before:  # (only progress: a figure back or the same is none)
-                    on_progress(sc.done, sc.stalled(now))
-            elif kind == "saved":
-                result = {"state": "saved", "record": value}
-            elif kind == "nothing":
-                result = {"state": "nothing"}
-            elif kind == "failed":
-                result = {"state": "failed", "word": value}
+        result = read_save(proc, sc, clock, on_progress)
         if result is None:
             result = {"state": "cut", "done_bytes": sc.done}
         else:
@@ -249,6 +218,47 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
         return result
     finally:
         _unlink(credential_path)  # (read once by the host; never left behind, whatever happened)
+
+
+def read_save(proc, sc, clock=time.monotonic, on_progress=None):
+    """The host's save lines (proc.save_lines, None at their end) until its result, up to the clock's ceiling: the
+    stop's, and a held retry's (#280) alike.  Returns {"state": "saved"|"nothing"|"failed", ...}, or None at the
+    ceiling with no result."""
+    result = None
+    gone_at = None  # (when the host's leader was first seen exited)
+    while result is None and sc.may_continue(clock()):
+        try:  # (never waiting past the ceiling, and a line read at or after it is too late)
+            line = proc.save_lines.get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,
+                                                   max(0.0, sc.ceiling - clock())))
+        except queue.Empty:
+            # (an exited host says nothing more: once its lines have had their drain, a pipe some descendant
+            # still holds open is no reason to wait out the ceiling; its output ended with no result)
+            if gone_at is None and _leader_exited(proc):
+                gone_at = clock()
+            if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:
+                result = {"state": "failed", "word": "exited"}
+            continue
+        if not sc.may_continue(clock()):
+            break
+        if gone_at is not None:
+            gone_at = clock()  # (a line still coming: the drain restarts)
+        if line is None:
+            result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
+            break
+        kind, value = save_line(line)
+        if kind == "saving":
+            now = clock()
+            before = sc.done
+            sc.progress(now, value)
+            if on_progress is not None and sc.done > before:  # (only progress: a figure back or the same is none)
+                on_progress(sc.done, sc.stalled(now))
+        elif kind == "saved":
+            result = {"state": "saved", "record": value}
+        elif kind == "nothing":
+            result = {"state": "nothing"}
+        elif kind == "failed":
+            result = {"state": "failed", "word": value}
+    return result
 
 
 def _leader_exited(proc):
