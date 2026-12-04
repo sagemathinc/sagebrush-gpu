@@ -479,6 +479,66 @@ class StartTest(unittest.TestCase):
         self.assertEqual(asked, ["restore_point", "restore"])  # (read-only purpose, never "final" or "save")
         self.assertEqual(body["prefix"], prefix)  # (control's verbatim, trailing "/" included: the host drops it)
 
+    def test_a_paired_start_writes_restore_json_before_the_host_and_a_refusal_never_starts_it(self):
+        # (Codex auto-review at a76cd13 on #297: the row above held through three regressions; this one drives the
+        # life cycle's own launcher, paired, at the enrolled incarnation 7: restore.json (snapshot null, read-only
+        # purpose) is on disk when the host is started; a refused credential fails the start before the host runs)
+        import tempfile
+        from sbgpu_agent import host, provision as prov
+        from sbgpu_agent.control import ControlError
+        expires = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 1800))
+        prefix = "p/prj_%s/m/mbr_%s/mch_%s/" % ("a" * 20, "b" * 20, "c" * 20)
+        cred = {"accessKeyId": "AKID", "secretAccessKey": "SECRET", "sessionToken": "TOKEN",
+                "endpoint": "https://r2.example.com", "bucket": "bkt", "prefix": prefix, "purpose": "restore",
+                "actions": ["get", "head", "list"], "expiresAt": expires}
+        fleet = {"fingerprint": "fleet-fp", "serviceOrigin": "https://fleet.example.com"}
+        for refuse in (False, True):
+            asked, order, captured = [], [], {}
+
+            class C(Control):
+                def restore_point(self, incarnation):
+                    asked.append(("restore_point", incarnation))
+                    return {"snapshotId": None}
+
+                def storage_credentials(self, incarnation, purpose):
+                    asked.append((purpose, incarnation))
+                    if refuse:
+                        raise ControlError(409, "invalidState")
+                    return dict(cred, purpose=purpose)
+            real_launcher = host.launcher
+
+            def launcher(*a, **k):
+                captured.update(k)
+                return real_launcher(*a, **k)
+            with mock.patch.object(host, "launcher", launcher):
+                host.host_lifecycle(C("https://control.example.com", lambda *a: (200, b"{}")),
+                                    dict(ENROLLED, incarnation=7, fleet=fleet))
+            d = tempfile.mkdtemp()
+            path = os.path.join(d, "shm", "restore.json")
+
+            def run(member, **kw):
+                order.append(("run", os.path.exists(path)))
+                return "proc"
+            # (the launcher host_lifecycle built, its restore writer and fleet kept; only the pieces that touch the
+            #  real machine stand in)
+            start = real_launcher(captured.get("control", None) or C("https://control.example.com",
+                                                                      lambda *a: (200, b"{}")), 7, "mch_1",
+                                  fleet, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_pair=lambda *a, **k: order.append("pair") or True, do_run=run,
+                                  restore_credential=captured["restore_credential"])
+            m = prov.Member(prov.MEMBER_NAME, os.getuid(), os.getgid(), d)
+            with mock.patch.object(host.hoststop, "RESTORE_CREDENTIAL", path):
+                if refuse:
+                    with self.assertRaises(host.HostError) as caught:
+                        start(m, None, None, gate=prov.MemberGate())
+                    self.assertEqual(str(caught.exception), "restore_credential")
+                    self.assertEqual(order, ["pair"])  # (the host never started)
+                    self.assertFalse(os.path.exists(path))
+                else:
+                    self.assertEqual(start(m, None, None, gate=prov.MemberGate()), ("proc", None))
+                    self.assertEqual(order, ["pair", ("run", True)])  # (paired, then the file there as the host starts)
+            self.assertEqual(asked[:2], [("restore_point", 7), ("restore", 7)])  # (the enrolled incarnation)
+
     def test_an_unfinished_final_save_holds_the_machine_until_control_stops_it(self):
         # (@sagebrush's ruling on #253: never destroy the pod on a save cut at its stall or cap: the agent keeps
         # beating, its save failed (deadline), until a stop command; only then the container-wide stop)

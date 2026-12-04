@@ -6826,5 +6826,23 @@
   "old": "            answer = control.storage_credentials(incarnation, \"restore\")\n            c = check(answer, \"restore\")",
   "new": "            answer = control.storage_credentials(incarnation, \"save\")\n            c = check(answer, \"restore\")",
   "note": "host: restore.json's credential is asked for a writable purpose (#295)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if restore_credential is not None:\n                expires[0] = restore_credential(member)",
+  "new": "            if restore_credential is not None and fleet is None:\n                expires[0] = restore_credential(member)",
+  "note": "host: a paired start writes no restore.json (Codex auto-review at a76cd13, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        except Exception:\n            raise HostError(\"restore_credential\")",
+  "new": "        except Exception:\n            return None",
+  "note": "host: a refused restore credential is swallowed and the host starts (Codex auto-review at a76cd13, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                                       restore_credential=restore_credential_writer(\n                                                           control, enrolled[\"incarnation\"])))",
+  "new": "                                                       restore_credential=restore_credential_writer(\n                                                           control, 1)))",
+  "note": "host: restore.json is asked for at incarnation 1, not the enrolled one (Codex auto-review at a76cd13, 3)"
  }
 ]
