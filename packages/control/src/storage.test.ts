@@ -522,3 +522,62 @@ test("final: a record written so slowly that the ceiling has passed (stop or hol
     w.deps.db = real;
   }
 });
+
+async function restorePoint(token: string, body: unknown) {
+  const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/restore-point`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  return { status: res.status, json: JSON.parse(await res.text()) as Record<string, unknown> & { error?: { code: string } } };
+}
+
+test("restore point (SEC's P2): the machine's latest save control recorded done, never a newer one not recorded done; null for a fresh machine; refused while not running, for another incarnation, or a bad body", async () => {
+  const fresh = await machine();
+  assert.deepEqual(await restorePoint(fresh.token, { incarnation: 1 }), { status: 200, json: { snapshotId: null } }, "never saved: nothing to restore");
+  const m = await machine();
+  const [older, recorded] = [newId("snapshot"), newId("snapshot")];
+  const cmd = (op: string, created: number, done: number | null, outcome: string | null, snap: string | null, error: string | null = null) =>
+    stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id, error) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`, newId("command"), m.id, op, created, done, outcome, snap, error);
+  await w.db.batch([
+    cmd("save", T0 + 10, T0 + 20, "done", older),
+    // (the latest recorded done: the restore point)
+    cmd("save", T0 + 30, T0 + 40, "done", recorded),
+    // (newer, but not recorded done: a failed one, and one still open; another host's newer snapshot in the repository
+    // is never seen here at all)
+    cmd("save", T0 + 50, T0 + 60, "failed", null, "network"),
+    cmd("stop-after-save", T0 + 70, null, null, null),
+  ]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: recorded } });
+  // (the backup engine's own id (#252), recorded done later: returned exactly)
+  const engine = "0123456789abcdef".repeat(4);
+  await w.db.batch([cmd("save", T0 + 80, T0 + 90, "done", engine)]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: engine } });
+  for (const body of [{}, { incarnation: 0 }, { incarnation: 1, purpose: "restore" }, [], { incarnation: "1" }]) {
+    assert.equal((await restorePoint(m.token, body)).status, 400, JSON.stringify(body));
+  }
+  const other = await restorePoint(m.token, { incarnation: 2 });
+  assert.deepEqual([other.status, other.json.error?.code], [409, "invalidState"], "another incarnation");
+  const saving = await machine("saving");
+  const s = await restorePoint(saving.token, { incarnation: 1 });
+  assert.deepEqual([s.status, s.json.error?.code], [409, "invalidState"], "not running");
+});
+
+test("restore point: only the token's own machine's saves, and a tie in done time picks the row written last (TESTS on #272 at ff10a8d, its row)", async () => {
+  const a = await machine();
+  const b = await machine();
+  const fresh = await machine();
+  const [first, last, other] = [newId("snapshot"), newId("snapshot"), newId("snapshot")];
+  const done = (id: string, snapshot: string, at: number) => stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, T0, at, snapshot);
+  await w.db.batch([done(a.id, first, T0 + 20), done(a.id, last, T0 + 20), done(b.id, other, T0 + 100)]);
+  assert.deepEqual(await restorePoint(a.token, { incarnation: 1 }), { status: 200, json: { snapshotId: last } });
+  assert.deepEqual(await restorePoint(b.token, { incarnation: 1 }), { status: 200, json: { snapshotId: other } });
+  assert.deepEqual(await restorePoint(fresh.token, { incarnation: 1 }), { status: 200, json: { snapshotId: null } });
+});
+
+test("restore point: the close time orders, not the row order: a save written later but closed earlier is never the restore point (SEC's N2 on #272)", async () => {
+  const m = await machine();
+  const [newer, older] = [newId("snapshot"), newId("snapshot")];
+  const done = (inc: number, snapshot: string, at: number) => stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, ?, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, inc, T0, at, snapshot);
+  // (the save closed later is written first (the smaller rowid); the one closed earlier second (the larger rowid))
+  await w.db.batch([done(1, newer, T0 + 200), done(1, older, T0 + 100)]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: newer } });
+});

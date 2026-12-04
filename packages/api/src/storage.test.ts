@@ -19,6 +19,7 @@ import { storageLayout,
   isStoragePrefix,
   manifestKey,
   storagePrefix,
+  isAgentRestorePointRequest,
 } from "./storage.ts";
 
 import type { Endpoints } from "./routes.ts";
@@ -147,4 +148,14 @@ test("the package's own exports: the storage contract is public", async () => {
 test("the layout a credential is scoped to: rustic's data/, index/, snapshots/ and keys/, and its config object, under the machine's prefix; nothing else", () => {
   assert.deepEqual(storageLayout(P), { prefixPaths: [`${P}data/`, `${P}index/`, `${P}snapshots/`, `${P}keys/`], objectPaths: [`${P}config`] });
   for (const bad of ["", "/", "p/", `${P}data/`, P.slice(0, -1), "a/"]) assert.throws(() => storageLayout(bad), RangeError, JSON.stringify(bad));
+});
+
+test("isAgentRestorePointRequest: exactly { incarnation }, a whole number at least 1; nothing else", () => {
+  assert.equal(isAgentRestorePointRequest({ incarnation: 1 }), true);
+  for (const x of [{}, { incarnation: 0 }, { incarnation: 1.5 }, { incarnation: "1" }, { incarnation: 1, purpose: "restore" }, [], null, Object.create({ incarnation: 1 })]) {
+    assert.equal(isAgentRestorePointRequest(x), false, JSON.stringify(x));
+  }
+  const accessor = {};
+  Object.defineProperty(accessor, "incarnation", { get: () => 1, enumerable: true });
+  assert.equal(isAgentRestorePointRequest(accessor), false, "an accessor");
 });

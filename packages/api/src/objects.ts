@@ -450,9 +450,14 @@ export function isStartFailure(x: unknown): x is StartFailure {
 }
 
 export interface SaveStatus {
-  state: "idle" | "saving" | "failed";
+  /**
+   * restoring: the host restoring the member's home at start (progress as it goes); awaiting_key: waiting for the
+   * member's device to unlock it. A failed restore is failed, with error "restoring".
+   */
+  state: "idle" | "saving" | "failed" | "restoring" | "awaiting_key";
   lastSavedAt: IsoTime | null;
-  progress: { bytesDone: number; bytesTotal: number } | null;
+  /** bytesTotal is null while the total is unknown. */
+  progress: { bytesDone: number; bytesTotal: number | null } | null;
   error: string | null;
   snapshotId: SnapshotId | null;
 }
@@ -482,6 +487,15 @@ export interface Machine {
    * Null otherwise.
    */
   saveHeldUntil: IsoTime | null;
+  /**
+   * Where a start is (G13r): provisioning (the pod not yet running), booting (running, its agent not yet enrolled),
+   * awaiting_key (enrolled, waiting for the member's device to unlock the home), restoring (enrolled, restoring the
+   * home). Null once it's ready, or not starting. The machine isn't ready while awaiting_key or restoring, whatever
+   * its state (the restore runs after enroll, so usually running).
+   */
+  startStage: "provisioning" | "booting" | "awaiting_key" | "restoring" | null;
+  /** Only while restoring: whole percent 0..100 of the restore, or null when its total isn't known yet. */
+  restorePercent: number | null;
   /** Set when it never started (state failed); null otherwise. */
   startFailure: StartFailure | null;
   save: SaveStatus;

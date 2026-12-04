@@ -283,9 +283,11 @@ export function money(rows: MoneyRow[], nowMs: number): Money | null {
   let saveEstimateSeconds = 0;
   for (const x of machines.values()) {
     x.intervals.sort((a, b) => a.startMs - b.startMs);
-    // (a stopped machine's open interval is charged no further than its cap: reckoned as ended there, never as running,
-    // however late the provider confirms its end (Codex 2 on #248 at b17a134))
-    const m = { ...asOfCap(x), saveEstimate: x.saveEstimate };
+    // (a stopped machine's open interval past its cap is charged no further: reckoned as ended there, never as running,
+    // however late the provider confirms its end (Codex 2 on #248 at b17a134). Before its cap it still accrues, so it
+    // is a commitment as any running machine, never its whole remaining hour up front (TESTS on #248 at 822b681))
+    const cap = x.intervals.at(-1)?.capMs;
+    const m = cap != null && cap <= nowMs ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;
     const open = m.intervals.at(-1)?.endMs === null;
     if (!open) {
       pendings.push(pendingCharge(m));

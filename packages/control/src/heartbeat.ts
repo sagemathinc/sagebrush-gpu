@@ -11,11 +11,11 @@
 // machine leaves running (for stopping) in the same batch. The mode's own watchdog then ends it
 // through the provider (a container's revokes its boot token first).
 
-import { finalSaveReserveSeconds, isId, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
-import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands } from "./commands.ts";
+import { finalSaveReserveSeconds, isId, isSnapshotRef, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
+import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands, endSavingStmts } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
-import type { Stmt } from "./db.ts";
+import { stmt, type Stmt } from "./db.ts";
 import { HttpError, base64url, json } from "./http.ts";
 import type { JobEnv } from "./vm.ts";
 
@@ -36,7 +36,8 @@ const MAX_UPTIME_S = 10_000_000;
 const MAX_SAVE_ERROR_BYTES = 200;
 const SAFE = 9007199254740991;
 /** SaveStatus["state"]. */
-const SAVE_STATES = ["idle", "saving", "failed"] as const;
+// (restoring and awaiting_key: the restore at start (G13r); a failed restore is failed with error "restoring")
+const SAVE_STATES = ["idle", "saving", "failed", "restoring", "awaiting_key"] as const;
 
 const BAD = () => new HttpError("badRequest", "not a heartbeat");
 
@@ -90,13 +91,18 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   let bytesDone: number | null = null;
   let bytesTotal: number | null = null;
   if (s.progress !== null) {
+    // (the total may be unknown (null) while the done bytes move; with one, done <= total, here and in the CHECK)
     const p = s.progress;
-    if (!exactKeys(p, "bytesDone,bytesTotal") || !int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, p.bytesTotal as number)) throw BAD();
-    bytesDone = p.bytesDone;
-    bytesTotal = p.bytesTotal as number;
+    if (!exactKeys(p, "bytesDone,bytesTotal") || !(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)) throw BAD();
+    bytesDone = p.bytesDone as number;
+    bytesTotal = p.bytesTotal as number | null;
   }
   if (s.error !== null && (typeof s.error !== "string" || s.error.length === 0 || s.error.includes("\0") || new TextEncoder().encode(s.error).length > MAX_SAVE_ERROR_BYTES)) throw BAD();
-  if (s.snapshotId !== null && !isId("snapshot", s.snapshotId)) throw BAD();
+  // (control's snapshot id or the backup engine's (64 lowercase hex), exactly)
+  if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();
+  // (the restore's states carry no error and no snapshot; awaiting the key, no progress either)
+  if ((s.state === "restoring" || s.state === "awaiting_key") && (s.error !== null || s.snapshotId !== null)) throw BAD();
+  if (s.state === "awaiting_key" && s.progress !== null) throw BAD();
   return {
     uptimeS: b.uptimeS,
     lastTerminalInputMs: time(a.lastTerminalInputAt),
@@ -160,6 +166,14 @@ export function saveProgressStmt(machineId: string, incarnation: number, bytesDo
   };
 }
 
+/**
+ * This report is the incarnation's newest, as stored (its time is the row's: a delayed older request's never is), and
+ * says the home isn't restored (params: id, incarnation, the report's time). Only then does it end a stop asked before
+ * the first report: a stale "restoring" never cancels a final save a newer report made real (Codex on #252 at 6176c7d).
+ */
+const NEWEST_NOT_RESTORED = `EXISTS (SELECT 1 FROM machine_heartbeats nh WHERE nh.machine_id = ? AND nh.incarnation = ? AND nh.last_ms = ?
+  AND (nh.save_state IN ('restoring', 'awaiting_key') OR (nh.save_state = 'failed' AND nh.save_error = 'restoring')))`;
+
 export const HEARTBEAT_HANDLERS: Handlers = {
   async agentHeartbeat(ctx: Ctx) {
     const { deps } = ctx;
@@ -192,7 +206,24 @@ export const HEARTBEAT_HANDLERS: Handlers = {
         // (the agent's own measured rate, when usable, only lowers the assumed rate below the floor: within the hour)
         params: [finalSaveReserveSeconds(r.dirtyBytes, r.measuredBytesPerSecond ?? undefined), c.mch, c.inc],
       },
-      saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now),
+      // (upload progress only from a save's report: a restore's bytes never extend a final save, Codex 1 on #252)
+      ...(r.saveState === "saving" ? [saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now)] : []),
+      // (a stop asked before the first report, met by one saying the home isn't restored yet: nothing to save. Its
+      // stop-after-save is closed (failed, restoring) and the saving ends at once, with no hold, before delivery, so
+      // the agent never gets it; the last good snapshot stands (Codex on #252 at 72bc94f))
+      ...(r.saveState === "restoring" || r.saveState === "awaiting_key" || (r.saveState === "failed" && r.saveError === "restoring")
+        ? [
+            stmt(
+              `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'restoring'
+               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL
+                 AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')
+                 AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)
+                 AND ${NEWEST_NOT_RESTORED}`,
+              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,
+            ),
+            ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?) AND ${NEWEST_NOT_RESTORED}`, params: [c.mch, c.inc, c.mch, c.inc, now] }),
+          ]
+        : []),
       {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,
         params: [now + HEARTBEAT_LOST_MS, c.mch, c.inc, now + HEARTBEAT_LOST_MS],

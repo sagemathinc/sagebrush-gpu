@@ -115,6 +115,29 @@ export function isAgentStorageCredentialsRequest(x: unknown): x is AgentStorageC
     && (STORAGE_PURPOSES as readonly unknown[]).includes(x.purpose);
 }
 
+/**
+ * POST /v1/agent/restore-point: which snapshot the restore at a start must restore (SEC's P2, Dec 3): the latest
+ * save of this machine that control recorded done, across its incarnations; null for a machine never saved (a fresh
+ * home). The host restores exactly it: one missing from the repository is a repository mismatch (a failed restore),
+ * never "use the newest" (another writer's snapshot may be newer).
+ */
+export interface AgentRestorePointRequest {
+  incarnation: number;
+}
+export interface AgentRestorePointResponse {
+  snapshotId: SnapshotId | null;
+}
+
+/** Exactly the restore point request's shape: one key, an incarnation (a whole number, at least 1). */
+export function isAgentRestorePointRequest(x: unknown): x is AgentRestorePointRequest {
+  if (!isPlainObject(x)) return false;
+  const own = Reflect.ownKeys(x);
+  if (own.length !== 1) return false;
+  const d = Object.getOwnPropertyDescriptor(x, "incarnation");
+  if (d === undefined || d.enumerable !== true || !("value" in d)) return false;
+  return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1;
+}
+
 // ---------------------------------------------------------------- keys (S3, S5, S6)
 
 const PREFIX = /^p\/prj_[0-9a-z]{20}\/m\/mbr_[0-9a-z]{20}\/mch_[0-9a-z]{20}\/$/;
