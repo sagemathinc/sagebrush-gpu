@@ -79,6 +79,8 @@ export interface StopRow {
   save_bytes_total: number | null;
   save_error: string | null;
   save_snapshot_id: string | null;
+  /** The host install's state at this incarnation (0049), when its agent reported one. */
+  setup_state: "installing" | "done" | "failed" | null;
 }
 
 /** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
@@ -118,7 +120,8 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
             THEN 'done'
             ELSE (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') END AS final_save,
        (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,
-       h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
+       h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id,
+       (SELECT su.state FROM machine_setup su WHERE su.machine_id = m.id AND su.incarnation = m.incarnation) AS setup_state
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
      LEFT JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation
@@ -153,10 +156,12 @@ export function stopReasonOf(r: Pick<Row, "terminate_reason" | "by_staff">): Sto
 const hadSession = (r: Pick<Row, "max_end_ms" | "first_active_ms">) => r.max_end_ms !== null || r.first_active_ms !== null;
 
 /**
- * Why it never started: only for a machine that failed before it enrolled (a pod the provider reported
- * running, then exited before its agent enrolled, never started).
+ * Why it never started: a machine that failed before it enrolled (a pod the provider reported running, then exited
+ * before its agent enrolled, never started), or one whose host install failed after it enrolled (0049: ended for it,
+ * so the member's home was never restored).
  */
-export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason">): StartFailure | null {
+export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason" | "setup_state">): StartFailure | null {
+  if (r.state === "failed" && r.terminate_reason === "gate-failed" && r.setup_state === "failed") return "setupFailed";
   if (r.state !== "failed" || hadSession(r)) return null;
   if (r.terminate_reason === "create-deadline") return "createDeadline";
   if (r.terminate_reason === "pod-exited") return "podExited";
@@ -170,12 +175,16 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
  */
 /**
  * Where a start is (G13r): before enroll, from its launch (the pod not yet running: provisioning; running, the
- * agent not yet enrolled: booting); after it, from the agent's latest report at this incarnation (the restore at
- * start: awaiting_key, restoring). Null once ready, or for a machine not starting or running.
+ * agent not yet enrolled: booting); after it, from the agent's reports at this incarnation: the restore at start
+ * (awaiting_key, restoring), then the host install (0049: installing), which runs alongside the restore. Null once
+ * both are done (ready), or for a machine not starting or running.
  */
-export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state">): Machine["startStage"] {
+export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state" | "setup_state">): Machine["startStage"] {
   if (r.state !== "starting" && r.state !== "running") return null;
+  // (the restore runs alongside the install (William, Dec 4): what the member must act on, then the restore's own
+  // progress, show first; installing once the restore is through, until the install is too)
   if (r.enrolled === 1 && (r.save_state === "awaiting_key" || r.save_state === "restoring")) return r.save_state;
+  if (r.enrolled === 1 && r.setup_state === "installing") return "installing";
   if (r.state !== "starting") return null;
   return r.first_running_ms === null ? "provisioning" : "booting";
 }
@@ -199,8 +208,8 @@ export const SSH_ENDPOINT_SHOWN = false;
 export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
   const startStage = startStageOf(r);
-  // (the home isn't there yet while it's restoring or waiting for its key: not ready)
-  const ready = startStage !== "awaiting_key" && startStage !== "restoring";
+  // (the home isn't there yet while the host installs, or it's restoring or waiting for its key: not ready)
+  const ready = startStage !== "installing" && startStage !== "awaiting_key" && startStage !== "restoring";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
   const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
@@ -223,7 +232,8 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
     // (final_save: a held first save's retry that completed within its hold is the final save, as its report ended
     // the stop: done, whatever the stop-after-save's own failure said)
-    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
+    // (a failed host install ended it before the home was restored: nothing of the member's to save, 0049)
+    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done" && startFailureOf(r) !== "setupFailed",
     // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
     saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
     startStage,
