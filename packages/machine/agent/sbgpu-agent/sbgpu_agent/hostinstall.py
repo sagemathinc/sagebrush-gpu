@@ -14,6 +14,8 @@ import hashlib
 import http.client
 import os
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import tempfile
@@ -37,6 +39,7 @@ TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat", "flock")  #
 FETCH_TRIES = 3
 FETCH_TIMEOUT_S = 300
 INSTALL_TIMEOUT_S = 600
+TERM_GRACE_S = 10  # (user-install.sh removes its staging on TERM; then the group is killed)
 CHUNK = 1 << 20
 
 
@@ -64,11 +67,17 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     file with the wrong hash.  Raises OSError, ValueError or http.client.HTTPException on any failure."""
     if not url.startswith("https://"):
         raise ValueError("not https")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())  # (no *_proxy from the env)
+    # (create_default_context's settings, built by hand: it would also take SSLKEYLOGFILE from the env and write TLS
+    #  session secrets there.  TLS_CLIENT: hostname checked, certificate required)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_default_certs()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),
+                                         _HttpsOnly())  # (no *_proxy from the env)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    f = os.fdopen(fd, "wb")  # (owned from here, so a failed connection closes it too)
     h, n = hashlib.sha256(), 0
     try:
-        with opener.open(url, timeout=timeout) as r, os.fdopen(fd, "wb") as f:
+        with f, opener.open(url, timeout=timeout) as r:
             length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
             while True:
                 b = r.read(CHUNK)
@@ -98,8 +107,38 @@ def _private_dir(path, euid):
         raise InstallError("preflight", "preflight")
 
 
+def run_group(argv, env, timeout):
+    """`argv` in its own session (stdin closed, output captured), like subprocess.run.  Past `timeout`, its whole group
+    is sent TERM (user-install.sh removes its staging), then KILL after TERM_GRACE_S, and TimeoutExpired is raised;
+    whatever is left in its group when it exits is killed too.  Never a process outside that group."""
+    p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True)
+    try:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(p.pid, signal.SIGTERM)
+            try:
+                p.communicate(timeout=TERM_GRACE_S)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        return subprocess.CompletedProcess(argv, p.returncode, out, err)
+    finally:
+        _signal_group(p.pid, signal.SIGKILL)
+        if p.poll() is None:
+            p.wait()
+
+
+def _signal_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PARENT, link=LINK, get=fetch,
-            run=subprocess.run, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
+            run=run_group, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
             free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid):
     """The host installed from `pins` ({"node"|"bundle"|"engine": {"url", "sha256"}}).  `report(setup)` hears each step
     as it starts ({"state": "installing", "step", "error": None, "detail": None}).  Returns {step: seconds}.  A failure
@@ -120,10 +159,13 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         raise InstallError("preflight", "preflight")
     if any(which(x) is None for x in TOOLS):
         raise InstallError("preflight", "preflight")
-    _private_dir(work_parent, euid())
-    if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip("/")) or "/") < NEED_BYTES:
-        raise InstallError("preflight", "no_space")
-    work = tempfile.mkdtemp(prefix="sbgpu-install-", dir=work_parent)
+    try:
+        _private_dir(work_parent, euid())
+        if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip("/")) or "/") < NEED_BYTES:
+            raise InstallError("preflight", "no_space")
+        work = tempfile.mkdtemp(prefix="sbgpu-install-", dir=work_parent)
+    except OSError:
+        raise InstallError("preflight", "preflight")
     try:
         if not work.startswith(work_parent.rstrip("/") + "/sbgpu-install-"):
             raise InstallError("preflight", "preflight")
@@ -150,7 +192,7 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         try:
             r = run(["tar", "-xzf", paths["bundle"], "-C", x, "package/scripts/user-install.sh"], env=env,
-                    stdin=subprocess.DEVNULL, capture_output=True, timeout=INSTALL_TIMEOUT_S)
+                    timeout=INSTALL_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             raise InstallError("install", "install_failed")
         script = os.path.join(x, "package", "scripts", "user-install.sh")
@@ -160,12 +202,14 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
                 "--bundle", paths["bundle"], pins["bundle"]["sha256"],
                 "--engine", paths["engine"], pins["engine"]["sha256"], "--prefix", prefix]
         try:
-            r = run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=INSTALL_TIMEOUT_S)
+            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             raise InstallError("install", "install_failed")
         if r.returncode != 0:
             raise InstallError("install", "install_failed", _word(r.stderr))
         launcher = os.path.join(prefix, "bin", "sagebrush-agent")
+        if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):  # (an exit 0 with no usable launcher)
+            raise InstallError("install", "install_failed")
         tmp = "%s.%d.tmp" % (link, os.getpid())
         try:
             os.symlink(launcher, tmp)

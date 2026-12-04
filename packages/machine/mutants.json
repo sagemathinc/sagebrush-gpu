@@ -7030,5 +7030,53 @@
   "old": "\"realpath\", \"stat\", \"flock\")",
   "new": "\"realpath\", \"stat\")",
   "note": "hostinstall: a pod without flock passes the preflight and fails inside user-install.sh (sec2/fleet2/tests4 at #335 87c1cc5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n    ctx.load_default_certs()\n",
+  "new": "    ctx = ssl.create_default_context()\n",
+  "note": "hostinstall: SSLKEYLOGFILE from the env turns on TLS key logging (Codex final round at 3d2eaec, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "with f, opener.open(url, timeout=timeout) as r:",
+  "new": "with opener.open(url, timeout=timeout) as r, f:",
+  "note": "hostinstall: a failed connection leaks its file's descriptor (Codex final round at 3d2eaec, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):",
+  "new": "if False:",
+  "note": "hostinstall: an exit 0 with no launcher links a dangling launcher (Codex final round at 3d2eaec, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):",
+  "new": "if not os.path.exists(launcher) or not os.access(launcher, os.X_OK):",
+  "note": "hostinstall: a directory as the launcher is linked (Codex final round at 3d2eaec, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                         start_new_session=True)",
+  "new": "                         start_new_session=False)",
+  "note": "hostinstall: the installer in the agent's own group, its stalled child never killed (Codex final round at 3d2eaec, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _signal_group(p.pid, signal.SIGTERM)\n",
+  "new": "",
+  "note": "hostinstall: a stalled installer killed without TERM, its staging never removed (Codex final round at 3d2eaec, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        _signal_group(p.pid, signal.SIGKILL)\n",
+  "new": "",
+  "note": "hostinstall: a stalled installer's child left running (Codex final round at 3d2eaec, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    except OSError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
+  "new": "    except FileNotFoundError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
+  "note": "hostinstall: a preflight filesystem error escapes raw (Codex final round at 3d2eaec, 5)"
  }
 ]

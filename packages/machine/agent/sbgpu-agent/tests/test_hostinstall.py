@@ -23,12 +23,26 @@ printf '%s\\n' "$@" > "$RECORD"
 env > "$RECORD.env"
 mode=$(cat "$MODEFILE" 2>/dev/null || echo ok)
 case "$mode" in
-  ok) mkdir -p "$PREFIX_OUT/bin" && : > "$PREFIX_OUT/bin/sagebrush-agent"; echo "user-install: installed"; exit 0 ;;
+  ok) mkdir -p "$PREFIX_OUT/bin" && : > "$PREFIX_OUT/bin/sagebrush-agent" && chmod 755 "$PREFIX_OUT/bin/sagebrush-agent"
+      echo "user-install: installed"; exit 0 ;;
+  nolauncher) exit 0 ;;
+  dirlauncher) mkdir -p "$PREFIX_OUT/bin/sagebrush-agent"; exit 0 ;;
+  stall) trap ': > "$RECORD.termed"; exit 143' TERM
+         sh -c "trap '' TERM; exec sleep 300" & echo $! > "$RECORD.child"; wait; exit 0 ;;
   word) echo "user-install: engine_pin: the engine isn't the bundle's" >&2; exit 1 ;;
   free) echo "user-install: a_word_nobody_listed: and its detail" >&2; exit 1 ;;
   other) echo "something else entirely" >&2; exit 1 ;;
 esac
 """
+
+
+def alive(pid):
+    """`pid` running (a zombie, or gone, is not)."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
 
 
 def sha(b):
@@ -253,6 +267,57 @@ class InstallTest(unittest.TestCase):
             self.assertFalse(os.path.lexists(self.link), mode)
             self.assertEqual(self.left(), [], mode)
 
+    def test_an_exit_0_without_a_usable_launcher_is_a_failure_and_links_nothing(self):
+        # (Codex final round at 3d2eaec, 2: an installer that exits 0 but leaves no executable launcher, or a directory
+        #  in its place, is install_failed; no link is published to it)
+        for mode in ("nolauncher", "dirlauncher"):
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"), mode)
+            self.assertFalse(os.path.lexists(self.link), mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_an_installer_past_its_deadline_is_termed_then_its_whole_group_killed(self):
+        # (Codex final round at 3d2eaec, 3: a stalled install is TERMed (user-install.sh removes its staging), then
+        #  its whole group (a stalled child that ignores TERM too) is killed: install_failed, nothing left running.  Only this
+        #  test's own group, started in its own session, is signalled)
+        with open(self.modefile, "w") as f:
+            f.write("stall")
+        timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
+        hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
+        try:
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        finally:
+            hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
+        self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
+        self.assertTrue(os.path.exists(self.record + ".termed"))
+        with open(self.record + ".child") as f:
+            child = int(f.read())
+        self.assertFalse(alive(child), "the stalled child is still running")
+        self.assertEqual(self.left(), [])
+
+    def test_a_preflight_filesystem_error_is_the_preflight_word(self):
+        # (Codex final round at 3d2eaec, 5: a file where the work directory goes, or a refused mkdtemp, is
+        #  InstallError preflight, never a raw OSError)
+        os.makedirs(os.path.dirname(self.work))
+        open(self.work, "w").close()
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        os.unlink(self.work)
+        from unittest import mock
+
+        def refused(**kw):
+            raise PermissionError("denied")
+        with mock.patch.object(hostinstall.tempfile, "mkdtemp", refused):
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        self.assertEqual(self.gets, [])
+
     def test_a_bundle_without_the_installer_is_not_a_bundle(self):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as t:
@@ -313,6 +378,30 @@ class InstallTest(unittest.TestCase):
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)
         self.assertTrue(all(p.proxies == {} for p in proxies))
+        # (Codex final round at 3d2eaec, 4: a connection that fails never leaks its file's descriptor)
+        def refused(*h):
+            class Down:
+                def open(self, url, timeout=None):
+                    raise OSError("connection refused")
+            return Down()
+        with mock.patch.object(urllib.request, "build_opener", refused):
+            before = len(os.listdir("/proc/self/fd"))
+            for i in range(20):
+                with self.assertRaises(OSError):
+                    hostinstall.fetch("https://e.invalid/down", os.path.join(d, "down%d" % i), 100)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+            self.assertEqual([x for x in os.listdir(d) if x.startswith("down")], [])
+        # (Codex final round at 3d2eaec, 1: SSLKEYLOGFILE from the environment never turns on TLS key logging)
+        keylog = os.path.join(self.tmp, "keylog")
+        handlers.clear()
+        with mock.patch.dict(os.environ, {"SSLKEYLOGFILE": keylog}), \
+                mock.patch.object(urllib.request, "build_opener", lambda *h: handlers.extend(h) or Opener(b"x")):
+            Opener.promised = None
+            hostinstall.fetch("https://e.invalid/k", os.path.join(d, "k"), 100)
+        https = [x for x in handlers if isinstance(x, urllib.request.HTTPSHandler)]
+        self.assertTrue(https)
+        self.assertTrue(all(x._context.keylog_filename is None for x in https))
+        self.assertFalse(os.path.exists(keylog))
         h = hostinstall._HttpsOnly()
         with self.assertRaises(Exception):  # (a redirect away from https)
             h.redirect_request(urllib.request.Request("https://e.invalid/x"), None, 302, "Found", {}, "http://e.invalid/y")
