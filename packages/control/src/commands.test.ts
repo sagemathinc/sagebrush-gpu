@@ -643,12 +643,37 @@ test("a stop off the minute: the minute-ledger bills the open interval only to t
   const cap = T0 + 15_000 + 3_660_000;
   assert.deepEqual((await accrueAll(w.db, T0 + 3_780_000)).failed, []);
   const seconds = async () => (await w.db.all<{ s: number }>(`SELECT SUM(seconds) AS s FROM ledger_entries WHERE machine_id = ?`, [m.id]))[0]!.s;
-  assert.equal(await seconds(), (cap - T0) / 1000, "billed to the cap, to the second");
+  assert.equal(await seconds(), 3_660, "while open, billed only through the whole minutes before the cap");
   await w.db.batch(closeAccrual(m.id, 1, T0 + 3_800_000));
   const end = (await w.db.all<{ e: number }>(`SELECT end_ms AS e FROM machine_accruals WHERE machine_id = ?`, [m.id]))[0]!.e;
-  assert.equal(end, T0 + 3_720_000, "closed at the billed minutes (the cap's minute), not before them");
+  assert.equal(end, cap, "closed at the cap");
+  await accrueAll(w.db, T0 + 3_800_000);
+  assert.equal(await seconds(), (cap - T0) / 1000, "closed: billed to the cap, to the second");
   await accrueAll(w.db, T0 + 3_900_000);
   assert.equal(await seconds(), (cap - T0) / 1000, "nothing more");
+});
+
+test("a hold committed after accrual read the cap loses nothing: the cap's own minute waits for the close, then bills in full (Codex 1 on #248 at b17a134)", async () => {
+  const m = await machine();
+  await fund(m, 120 * PER_MIN);
+  await saving(m, T0 + 15_000);
+  await w.db.batch([saveProgressStmt(m.id, 1, 10 ** 9, T0 + 15_000 + 3_590_000)]);
+  const seconds = async () => (await w.db.all<{ s: number }>(`SELECT SUM(seconds) AS s FROM ledger_entries WHERE machine_id = ?`, [m.id]))[0]!.s;
+  // (accrual reads the cap; the hold commits before its batch writes)
+  const real = w.db;
+  let raced = false;
+  const racing: Db = { ...real, batch: async (ss: Parameters<Db["batch"]>[0]) => {
+    if (!raced && ss.some((x) => x.sql.includes("INSERT INTO ledger_entries"))) {
+      raced = true;
+      await real.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, m.id, T0 + 3_700_000, T0 + 7_200_000)]);
+    }
+    return real.batch(ss);
+  } } as Db;
+  assert.deepEqual((await accrueAll(racing, T0 + 3_780_000)).failed, []);
+  assert.ok(raced);
+  assert.equal(await seconds(), 3_660);
+  assert.deepEqual((await accrueAll(w.db, T0 + 3_780_000)).failed, []);
+  assert.equal(await seconds(), 3_780, "as main: every second to now");
 });
 
 test("a hold already written: a second hold writer (another failed report) leaves a retry asked during the hold open (SEC's T1 on #248)", async () => {

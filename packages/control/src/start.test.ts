@@ -10,7 +10,7 @@ import { DEFAULT_POLICY, minuteCharge, newId, requiredToStart, reserveSeconds, t
 import { ProviderError } from "@sbgpu/providers";
 import { launchContainer, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { stmt, type Db, type SqlValue, type Stmt } from "./db.ts";
-import { closeAccrual, openAccrual } from "./ledger.ts";
+import { accrueAll, closeAccrual, openAccrual } from "./ledger.ts";
 import { MIGRATIONS_DIR } from "./testing/sqlite.ts";
 import { SCHEDULED_JOBS, staleStarts } from "./jobs.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
@@ -1057,6 +1057,26 @@ test("schema: the start version only steps up by 1; the admitted rate is both or
 
 const MAX = Number.MAX_SAFE_INTEGER;
 
+test("a stopped pod past its billing cap, its end not yet confirmed, is reckoned as ended at the cap: a funded start three hours on is admitted (Codex 2 on #248 at b17a134)", async () => {
+  const m = await member(ONE());
+  const a = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.ok(a.ok, JSON.stringify(a));
+  if (!a.ok) return;
+  await intent(a.machineId);
+  await w.db.batch([
+    ...openAccrual(a.machineId, { incarnation: 1, provider: "runpod", providerCostPerHour: COST, marginBps: MARGIN, startMs: T0 }),
+    stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, a.machineId),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, a.machineId, T0 + 15_000),
+  ]);
+  w.clock.t = T0 + 3 * 3_600_000;
+  assert.deepEqual((await accrueAll(w.db, w.clock.t)).failed, []);
+  // (enough for one more machine beside what the stopped pod still owes to its cap: its last 15 s)
+  const alloc = await allocOf(m.memberId);
+  await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? + ? WHERE id = ?`, minuteCharge({ providerCostPerHour: COST, marginBps: MARGIN }, 60), ONE(), alloc)]);
+  const b = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.equal(b.ok, true, JSON.stringify(b));
+});
+
 test("G01 P1: unspent is exact near 2^53; a float difference would be off by one", () => {
   assert.equal(exactUnspent(MAX, -2, [2]), MAX, "MAX - (-2) - 2: a float gives MAX - 1");
   assert.notEqual(MAX - -2 - 2, MAX, "(the float this replaces)");
@@ -1083,7 +1103,7 @@ test("G01 P1: unspent is exact near 2^53; a float difference would be off by one
 });
 
 test("G01 P1: the admission's money reads use the exact figure (an allocation of 2^53 - 1, an adjustment of -2, a stopped machine owing 2)", () => {
-  const base = { allocation_id: "alc_1", machine_id: null, billed_through_ms: null, incarnation: null, provider: null, provider_cost_per_hour: null, margin_bps: null, start_ms: null, end_ms: null, save_estimate_seconds: null };
+  const base = { allocation_id: "alc_1", machine_id: null, billed_through_ms: null, incarnation: null, provider: null, provider_cost_per_hour: null, margin_bps: null, start_ms: null, end_ms: null, save_estimate_seconds: null, cap_ms: null };
   const alloc: MoneyRow = { ...base, kind: "alloc", amount: MAX, start_version: 0, spent: -2, adjusted: -2 };
   // one whole minute at 120 micro-USD an hour: 2 micro-USD owed, not yet billed
   const interval: MoneyRow = { ...base, kind: "interval", amount: null, start_version: null, spent: null, adjusted: null, machine_id: "mch_1", billed_through_ms: T0, incarnation: 1, provider: "runpod", provider_cost_per_hour: 120, margin_bps: 0, start_ms: T0, end_ms: T0 + 60_000, save_estimate_seconds: 0 };

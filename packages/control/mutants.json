@@ -13003,7 +13003,7 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": ": last.capMs != null ? ceilMinute(last.capMs) : null;",
+  "old": ": last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;",
   "new": ": null;",
   "note": "billing runs on past the cap's minute"
  },
@@ -13078,5 +13078,23 @@
   "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
   "new": "        t = checkedAdd(t, pendingCharge(asOfCap(x.m)));",
   "note": "a capped save counted to its cap, not the window"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;",
+  "new": "last.capMs != null ? ceilMinute(last.capMs) : null;",
+  "note": "the cap's own minute billed before the close: a hold committed after the read loses its rest"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    const m = { ...asOfCap(x), saveEstimate: x.saveEstimate };",
+  "new": "    const m = x;",
+  "note": "a capped pod awaiting its end reckoned as running at admission"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "         CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")} END\n",
+  "new": "         NULL\n",
+  "note": "admission never reads the cap"
  }
 ]
