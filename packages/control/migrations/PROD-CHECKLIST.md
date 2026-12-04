@@ -60,5 +60,6 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0047_save_first_stops.sql | Every stop saves first: machine_stops.reason (why control stopped a machine itself: its time limit or its money; NULL for a person's stop) and launches.heartbeat_lost_ms (when its agent was first found silent; the pod is kept for a grace before it ends). Two nullable columns added; no row changes. No money. |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
-ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025, 0029, 0034 and 0035 (the credit reference key, first 0029 then 0034,
-merged as 0039; machine stops, first 0035, merged as 0038).
+ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025, 0029, 0034, 0035, 0040 and 0044 (the credit reference key, first 0029 then 0034,
+merged as 0039; machine stops, first 0035, merged as 0038; the ssh endpoint, first 0040, merged as 0045; the restore
+stage, first 0044, merged as 0046).
