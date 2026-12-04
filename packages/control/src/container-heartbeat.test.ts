@@ -381,3 +381,15 @@ test("lifetime: at most a batch a run, earliest lifetime first; the search is a 
   assert.ok(plan.some((d) => /^SEARCH launches USING (COVERING )?INDEX launches_container_lifetime \(max_end_ms<\?\)$/.test(d)), JSON.stringify(plan));
   assert.ok(plan.every((d) => !/\bSCAN\b|TEMP B-TREE/.test(d)), JSON.stringify(plan));
 });
+
+test("a container back within its grace is no longer lost: its heartbeat clears the grace, and at the grace's end it isn't ended (Dec 3)", async () => {
+  const c = await container();
+  w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "kept for its grace");
+  const lost = w.clock.t;
+  w.clock.t = lost + 60_000;
+  assert.equal(await beat(c.machineId), 200, "back");
+  w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "not ended: found silent again at most, a new grace");
+  assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
+});

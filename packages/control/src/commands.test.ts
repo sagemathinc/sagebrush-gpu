@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { finalSaveReserveSeconds, newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import { stmt, type Db } from "./db.ts";
-import { SAVE_DEADLINE_TICK_MS, endSavingStmts, SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
+import { HOLD_RETRY_EVERY_MS, SAVE_DEADLINE_TICK_MS, endSavingStmts, SAVE_FAILURES, SAVE_HOLD_MS, SAVE_HOLD_OVERDRAFT_MS, effectiveFinalSaveDeadline, queueSave, runSaveDeadlines } from "./commands.ts";
 import { HARD_STOP_PERIODS, runContainerHardStop } from "./hard-stop.ts";
 import { saveProgressStmt } from "./heartbeat.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
@@ -1164,4 +1164,54 @@ test("the hard stop's final-save reserve is the running machines': a fully bille
   await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, 13 * PER_MIN, peer.id)]);
   await runContainerHardStop({ db: w.db, now: T0 + 3_720_000, vm: null, elapsedMs: () => 0 });
   assert.equal((await launch(peer.id)).state, "running");
+});
+
+test("under a hold a save is retried by itself every 10 minutes (Dec 3): not before the hold is 10 minutes old, never while a save is open, never within 10 minutes of the last one asked (by anyone)", async () => {
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  await saving(m);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1, "held");
+  const saves = async () => (await w.db.all<{ c: number; d: number | null }>(`SELECT created_ms AS c, done_ms AS d FROM machine_commands WHERE machine_id = ? AND op = 'save' ORDER BY created_ms`, [m.id])).map((x) => [x.c, x.d]);
+  await runSaveDeadlines(w.db, BASE + HOLD_RETRY_EVERY_MS - 1);
+  assert.deepEqual(await saves(), [], "not before the hold is ten minutes old");
+  await runSaveDeadlines(w.db, BASE + HOLD_RETRY_EVERY_MS);
+  assert.deepEqual(await saves(), [[BASE + HOLD_RETRY_EVERY_MS, null]], "retried by itself");
+  await runSaveDeadlines(w.db, BASE + 3 * HOLD_RETRY_EVERY_MS);
+  assert.equal((await saves()).length, 1, "never a second while one is open");
+  // (it fails: the next retry ten minutes after it was asked, not sooner)
+  const id = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save'`, [m.id]))[0]!.id;
+  w.clock.t = BASE + 3 * HOLD_RETRY_EVERY_MS;
+  assert.equal((await status(m.token, id, { state: "failed", error: "network" })).status, 200);
+  // (a person's Save now meanwhile counts as the last one asked)
+  await queueSave(w.db, m.id, 1, BASE + 3 * HOLD_RETRY_EVERY_MS + 1, "mine");
+  const mine = (await w.db.all<{ id: string }>(`SELECT id FROM machine_commands WHERE machine_id = ? AND op = 'save' AND done_ms IS NULL`, [m.id]))[0]!.id;
+  assert.equal((await status(m.token, mine, { state: "failed", error: "network" })).status, 200);
+  await runSaveDeadlines(w.db, BASE + 4 * HOLD_RETRY_EVERY_MS);
+  assert.equal((await saves()).length, 2, "within ten minutes of the person's: none");
+  await runSaveDeadlines(w.db, BASE + 4 * HOLD_RETRY_EVERY_MS + 2);
+  assert.equal((await saves()).length, 3, "ten minutes after it: retried");
+});
+
+test("the hard stop counts a capped pod's remaining charge: an allocation covering the running peer's window but not the peer plus the capped pod's remaining minutes stops the peer (SEC's N4 on #248)", async () => {
+  const pair = async () => {
+    const capped = await machine();
+    await fund(capped, 0);
+    const peer = await machine({ sharing: capped });
+    await w.db.batch(openAccrual(peer.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+    await saving(capped);
+    return { capped, peer };
+  };
+  const p = await pair();
+  // (the reference: an allocation with only a running machine like the peer)
+  const solo = await machine();
+  await fund(solo, 0);
+  const at = T0 + 600_000;
+  assert.deepEqual((await accrueAll(w.db, at)).failed, []);
+  const stops = await findHardStops(w.db, at, HARD_STOP_PERIODS);
+  const ref = stops.find((x) => x.machineIds.includes(solo.id))!;
+  const pAlloc = (await w.db.all<{ a: string }>(`SELECT allocation_id AS a FROM machines WHERE id = ?`, [p.peer.id]))[0]!.a;
+  // (covered for the peer's window alone, not for the capped pod's remaining minutes too)
+  await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = ?`, ref.threshold!, pAlloc)]);
+  await runContainerHardStop({ db: w.db, now: at, vm: null, elapsedMs: () => 0 });
+  assert.deepEqual([(await launch(p.peer.id)).state, (await w.db.all<{ r: string }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [p.peer.id])).map((x) => x.r)], ["saving", ["hard-stop"]], "the peer stopped, its final save first");
 });

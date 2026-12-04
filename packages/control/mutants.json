@@ -3059,14 +3059,14 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND ${running}`",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
   "note": "version not rechecked"
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version = ? AND 0 * ? * ? = 0`",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND 0 * ? * ? = 0`",
   "note": "mark doesn't recheck the machine"
  },
  {
@@ -5292,8 +5292,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "     ORDER BY max_end_ms, machine_id, incarnation\n     LIMIT ?`;\n\n/**\n * The hard lifetime",
-  "new": "     ORDER BY max_end_ms DESC, machine_id, incarnation\n     LIMIT ?`;\n\n/**\n * The hard lifetime",
+  "old": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms, machine_id, incarnation",
+  "new": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n     ORDER BY max_end_ms DESC, machine_id, incarnation",
   "note": "the latest lifetime first"
  },
  {
@@ -5303,22 +5303,10 @@
   "note": "the search without the index's mode term"
  },
  {
-  "file": "src/container.ts",
-  "old": "terminate_reason = 'max-session', next_ms = ?",
-  "new": "terminate_reason = 'heartbeat-lost', next_ms = ?",
+  "file": "src/hard-stop.ts",
+  "old": "stopOne(env.db, row, env.now, false, false, \"max-session\")",
+  "new": "stopOne(env.db, row, env.now, false, false, \"hard-stop\")",
   "note": "another reason"
- },
- {
-  "file": "src/container.ts",
-  "old": "        TOOK,\n        stopMachineStmt(r.machine_id, r.incarnation),\n      ]);\n      marked++;",
-  "new": "        stopMachineStmt(r.machine_id, r.incarnation),\n      ]);\n      marked++;",
-  "note": "a mark that changed nothing still counts and moves the machine"
- },
- {
-  "file": "src/container.ts",
-  "old": "        TOOK,\n        stopMachineStmt(r.machine_id, r.incarnation),\n      ]);\n      marked++;",
-  "new": "        TOOK,\n      ]);\n      marked++;",
-  "note": "the lifetime mark leaves the machine running"
  },
  {
   "file": "src/jobs.ts",
@@ -5418,8 +5406,8 @@
  },
  {
   "file": "src/hard-stop.ts",
-  "old": "        if (!(await movedOn(env, machineId, live))) notMarked.push(e instanceof Error ? e.message : String(e));\n",
-  "new": "        void e;\n",
+  "old": "        if (!(await movedOn(env, machineId, live))) notMarked.push(e instanceof Error ? e.message : String(e));\n      }\n    }\n  }",
+  "new": "        void e;\n      }\n    }\n  }",
   "note": "a mark that throws is suppressed without the re-read"
  },
  {
@@ -9816,7 +9804,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;",
+  "old": "    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave, reason) : false;",
   "new": "    return false;",
   "note": "an intent landed mid-stop left running"
  },
@@ -10390,8 +10378,8 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
-  "new": "SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1\n       WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'\n         AND EXISTS",
+  "old": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'member-stop')",
+  "new": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'hard-stop')",
   "note": "the end of saving read as another reason"
  },
  {
@@ -10420,7 +10408,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, 0, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs),\n",
+  "old": "        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason) VALUES (?, ?, ?, 0, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs, reason),\n",
   "new": "",
   "note": "the saving stop unrecorded"
  },
@@ -10486,8 +10474,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
-  "new": "`,\n        nowMs, r.id, r.incarnation,",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "new": "`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation,",
   "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
  },
  {
@@ -10498,7 +10486,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave)\n      : false;",
+  "old": "      ? stopOne(db, now, nowMs, byStaff, skipSave, reason)\n      : false;",
   "new": "      ? false\n      : false;",
   "note": "a skip that lost the race to a member's stop leaves the save running"
  },
@@ -12007,24 +11995,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "export const FIRST_SAVE_SQL = `NOT EXISTS (SELECT 1 FROM machine_commands c WHERE c.machine_id = m.id AND c.outcome = 'done')\n  AND NOT EXISTS",
-  "new": "export const FIRST_SAVE_SQL = `1\n  AND NOT EXISTS",
-  "note": "a machine whose save completed held as a first"
- },
- {
-  "file": "src/commands.ts",
-  "old": "  AND NOT EXISTS (SELECT 1 FROM machine_heartbeats h WHERE h.machine_id = m.id AND h.save_last_ms IS NOT NULL)`;",
-  "new": "  AND 1`;",
-  "note": "a machine that reported a save held as a first"
- },
- {
-  "file": "src/commands.ts",
-  "old": "    if (r.held_until === null && r.first === 1) {",
-  "new": "    if (false && r.held_until === null && r.first === 1) {",
-  "note": "a first save ended at its deadline"
- },
- {
-  "file": "src/commands.ts",
   "old": "      if (held[0]?.changes === 1) {\n        alert(hold.alert);",
   "new": "      if (held[0]?.changes === 1) {\n        void (hold.alert);",
   "note": "a hold raises no alert"
@@ -12157,12 +12127,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "      if (m) hold = await firstSaveHold(deps.db, m, now, `failed (${r.error})`);",
-  "new": "",
-  "note": "a failed first save ended, not held (Codex 6)"
- },
- {
-  "file": "src/commands.ts",
   "old": "            ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT ${HELD_SQL}`, params: held.params }),",
   "new": "            ...endSavingStmts(c.mch, c.inc, now),",
   "note": "a failure ends a held machine"
@@ -12283,8 +12247,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
-  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,",
+  "old": "r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, reason, r.id,",
+  "new": "r.id, r.incarnation, byStaff ? 1 : 0, 0, nowMs, reason, r.id,",
   "note": "skip_save not recorded"
  },
  {
@@ -12619,8 +12583,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,",
-  "new": "                         AND (l.terminate_reason = 'member-stop'))`,",
+  "old": "                         AND (l.terminate_reason = ? OR m.state = 'starting'))`,",
+  "new": "                         AND (l.terminate_reason = ? OR 0))`,",
   "note": "Codex at f5d38b4 (1): a stop whose mark lost to a refused create's claim isn't recorded in its batch"
  },
  {
@@ -12810,12 +12774,6 @@
   "note": "a hold leaves the pre-stop save open"
  },
  {
-  "file": "src/commands.ts",
-  "old": "        continue;\n      }\n      // (not held.",
-  "new": "        continue;\n      }\n      continue;\n      // (not held.",
-  "note": "a first save no longer first waits a tick"
- },
- {
   "file": "src/ledger.ts",
   "old": "${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}",
   "new": "${STORAGE_FINAL_TTL_MAX_MS + 2 * SAVE_DEADLINE_TICK_MS}",
@@ -12910,5 +12868,83 @@
   "old": "Math.max(0, ...(running.length > 0 ? running : open).map((x) => x.row.save_estimate_seconds))",
   "new": "Math.max(0, ...open.map((x) => x.row.save_estimate_seconds))",
   "note": "a capped pod's estimate widens the reserve"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (r.held_until === null) {\n      // (a final save past its deadline: held",
+  "new": "    if (false && r.held_until === null) {\n      // (a final save past its deadline: held",
+  "note": "a final save ended at its deadline, not held (Dec 3)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      if (m) hold = await finalSaveHold(deps.db, m, now, `failed (${r.error})`);",
+  "new": "",
+  "note": "a failed final save ended, not held (Dec 3)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "COALESCE((SELECT s.reason FROM machine_stops s WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'member-stop')",
+  "new": "'member-stop'",
+  "note": "control's own stop ends as the member's"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "stopOne(env.db, row, env.now, false, false, \"hard-stop\")",
+  "new": "stopOne(env.db, row, env.now, false, false, \"max-session\")",
+  "note": "a money stop recorded as the time limit's"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "      if (live.state === \"saving\" && live.held_until === null) continue;",
+  "new": "",
+  "note": "the hard stop cuts a final save in flight"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "       AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')\n",
+  "new": "",
+  "note": "the time limit selects saving machines too"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "export const HOLD_RETRY_EVERY_MS = 10 * 60_000;",
+  "new": "export const HOLD_RETRY_EVERY_MS = 20 * 60_000;",
+  "note": "a hold's retry every 20 minutes"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  await queueHoldRetries(db, nowMs);\n",
+  "new": "",
+  "note": "no retry under a hold by itself"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      AND (c.done_ms IS NULL OR c.created_ms > ?))`;",
+  "new": "      AND c.done_ms IS NULL AND ? IS NOT NULL)`;",
+  "note": "a hold retried at once after any save"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "    if (r.mode === \"container\" && r.lost_ms === null) {",
+  "new": "    if (false) {",
+  "note": "no grace for a silent pod"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "        sql: `UPDATE launches SET heartbeat_lost_ms = NULL WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_lost_ms IS NOT NULL`,",
+  "new": "        sql: `UPDATE launches SET heartbeat_lost_ms = heartbeat_lost_ms WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_lost_ms IS NOT NULL`,",
+  "note": "a heartbeat back within the grace doesn't clear it"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "export const HEARTBEAT_GRACE_MS = 30 * 60_000;",
+  "new": "export const HEARTBEAT_GRACE_MS = 0;",
+  "note": "a zero grace"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
+  "new": "",
+  "note": "a capped open interval counts nothing (SEC's N4)"
  }
 ]
