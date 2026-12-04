@@ -391,7 +391,9 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         # stop is the served one (its save fails, the host gone, and the pod is held), never "never served")
         from sbgpu_agent.lifecycle import Stopping
         e = Stopping()
-        if _taken_at_stop(lines, on_restoring):
+        # (fail closed: a reader still alive after its join may hold a state line not yet queued, so never-served
+        # isn't proven, and the stop is the served one)
+        if _taken_at_stop(lines, on_restoring) or reader.is_alive():
             e.proc, e.served = proc, True
         raise e
     raise HostError("host_failed")

@@ -6547,8 +6547,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if _taken_at_stop(lines, on_restoring):\n            e.proc, e.served = proc, True\n",
-  "new": "        if _taken_at_stop(lines, on_restoring) and False:\n            e.proc, e.served = proc, True\n",
+  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive():\n            e.proc, e.served = proc, True\n",
+  "new": "        if False:\n            e.proc, e.served = proc, True\n",
   "note": "host: an exited host that served is answered never-served (Codex auto-review at 35e4c57, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive():\n",
+  "new": "        if _taken_at_stop(lines, on_restoring):\n",
+  "note": "host: an exited host whose reader isn't done is answered never-served (cx3 at dd2b09e)"
  }
 ]

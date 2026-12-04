@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -1193,6 +1194,45 @@ class RunTest(unittest.TestCase):
             self.run_host("restored-then-exits", ready_s=30, stopping=self.exited_stopping(), on_restoring=seen.append)
         self.assertIsNone(getattr(caught.exception, "proc", None))
         self.assertEqual([json.loads(x) for x in seen], [{"v": 1, "restored": {"snapshot": "ef" * 32, "bytes": 9}}])
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_host_whose_lines_arent_all_read_is_the_served_stop(self):
+        # (cx3 at dd2b09e: the host exited, but its reader hasn't queued all it said (its state line may be among
+        # them) when the stop comes: never-served isn't proven, so the stop is the served one, fail closed)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+
+        class Pipe:  # (the reader held after the first line: whatever follows is unread at the stop)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 2:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            with self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen,
+                         stopping=self.exited_stopping())
+            self.assertIs(caught.exception.served, True)
+            self.assertIs(caught.exception.proc, procs[0])
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_an_exited_host_that_served_is_the_served_stop_and_held(self):
