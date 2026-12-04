@@ -228,6 +228,20 @@ test("the smoke test's Python fails on any version other than the pinned one", (
   }
 });
 
+test("the image fixture's pins are pins.json's, the one source the pod installs from (sec2 B1, B8)", () => {
+  // (the pod installs Node, the agent and its engine at boot from sbgpu_agent/pins.json; this CI-only image must pin
+  //  the very same bytes, or the two drift: every URL and sha256 there appears here, by the same file it names)
+  const pins = JSON.parse(readFileSync(new URL("../agent/sbgpu-agent/sbgpu_agent/pins.json", import.meta.url), "utf8"));
+  const text = DOCKERFILE.replace(/\\\n/g, " ");
+  const want: Array<[string, string]> = [["node", "node.tar.xz"], ["agent", "agent.tgz"], ["engine", "backup"]];
+  for (const [name, file] of want) {
+    const p = pins[name];
+    assert.ok(text.includes(`curl -fsSLo ${file} ${p.url} `), `${name}: the Dockerfile fetches ${p.url} as ${file}`);
+    assert.ok(text.includes(`echo "${p.sha256}  ${file}" | sha256sum -c -`), `${name}: the Dockerfile checks ${file} against ${p.sha256}`);
+  }
+  assert.match(read("smoke.sh"), new RegExp(`\\[ "\\$agent_version" = ${pins.agent.version.replace(/\./g, "\\.")} \\]`));
+});
+
 test("the agent's release is fetched from exactly the pinned release's URLs, each hash check fatal (#296)", () => {
   // (Codex auto-review at 3aa67cd: a reverted or missing URL, or a checksum made to tolerate failure, passed the pins)
   const AGENT = "0.8.19-dev.b12156e";

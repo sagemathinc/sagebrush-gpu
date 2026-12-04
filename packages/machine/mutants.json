@@ -6814,5 +6814,35 @@
   "old": "echo \"sagebrush-agent version\" >&2; exit 1; }",
   "new": "echo \"sagebrush-agent version\" >&2; exit 0; }",
   "note": "smoke: a wrong agent version passes the smoke (Codex auto-review at 3aa67cd, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "        if u != url.format(v=v):\n",
+  "new": "        if False:\n",
+  "note": "pins: a URL other than its version's is accepted (B1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "        if not (isinstance(h, str) and SHA256.match(h)):\n",
+  "new": "        if not isinstance(h, str):\n",
+  "note": "pins: a malformed sha256 is accepted (B1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "    if out[\"engine\"][\"version\"] != out[\"agent\"][\"version\"]:\n",
+  "new": "    if False:\n",
+  "note": "pins: an engine from another release than the agent's is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "    if not isinstance(o, dict) or set(o) != {\"v\", \"node\", \"agent\", \"engine\"} or o.get(\"v\") != 1 or type(o[\"v\"]) is not int:",
+  "new": "    if not isinstance(o, dict) or o.get(\"v\") != 1:",
+  "note": "pins: extra or missing pieces are accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.json",
+  "old": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517\"",
+  "new": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce518\"",
+  "note": "pins.json: the agent's pin drifts from the image fixture's (B8)"
  }
 ]
