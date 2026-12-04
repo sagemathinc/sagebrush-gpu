@@ -1062,6 +1062,42 @@ class RunTest(unittest.TestCase):
         self.assertEqual(result, {"state": "failed", "word": "exited"})
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
+    def test_a_read_error_before_the_state_line_is_the_served_stop(self):
+        # (cx3 at 010f9ff: a read error ends the reader before it sees the host's state line (restored, then served,
+        # then exited); a finished reader isn't a drained one, so never-served isn't proven: the served stop, held)
+        for err in (OSError, ValueError):
+            class Pipe:
+                def __init__(self, raw):
+                    self.raw, self.n = raw, 0
+
+                def readline(self, n=-1):
+                    self.n += 1
+                    if self.n == 2:  # (the state line, unread)
+                        raise err("injected")
+                    return self.raw.readline(n)
+
+                def __getattr__(self, k):
+                    return getattr(self.raw, k)
+            procs = []
+
+            def popen(*a, **kw):
+                p = owned.Popen(*a, **kw)
+                p.stdout = Pipe(p.stdout)
+                procs.append(p)
+                return p
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            try:
+                with self.assertRaises(host.HostError, msg=err) as caught:
+                    host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=20, popen=popen)
+                self.assertIs(caught.exception.served, True, err)
+                self.assertIs(caught.exception.never_served(), False, err)
+            finally:
+                for p in procs:
+                    prov.stop(p, grace=2)
+            os.unlink(os.path.join(self.tmp, "printed"))
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
     def test_a_failed_start_whose_reader_is_still_reading_is_the_served_stop(self):
         # (cx3 at 6907fb1: the start times out, but its reader is still alive after its join (a descendant holds the
         # output), so a state line may be in its hands, unread: never-served isn't proven, and the failed start hands

@@ -6553,14 +6553,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    return not reader.is_alive() and not state_seen.is_set() and not state_queued\n",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued\n",
   "new": "    return not state_seen.is_set() and not state_queued\n",
-  "note": "host: an exited host whose reader isn't done is answered never-served (cx3 at dd2b09e)"
+  "note": "host: an exited host whose reader isn't done or didn't reach its output's end is answered never-served (re-anchored: is_alive alone is now implied by eof)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    return not reader.is_alive() and not state_seen.is_set() and not state_queued\n",
-  "new": "    return not reader.is_alive() and not state_queued\n",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued\n",
+  "new": "    return not reader.is_alive() and eof.is_set() and not state_queued\n",
   "note": "host: a state line read after the start ended doesn't count (cx3 at f9c5315)"
  },
  {
@@ -6592,5 +6592,17 @@
   "old": "                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:\n",
   "new": "                if False:\n",
   "note": "hoststop: an exited host whose output a descendant holds waits out the save's ceiling"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set()",
+  "new": "    return not reader.is_alive() and not state_seen.is_set()",
+  "note": "host: a reader ended by a read error counts as drained (cx3 at 010f9ff)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            eof.set()  # (only a read that reached",
+  "new": "            pass  # (only a read that reached",
+  "note": "host: a clean end of the host's output is never recorded (no never-served proof at all)"
  }
 ]

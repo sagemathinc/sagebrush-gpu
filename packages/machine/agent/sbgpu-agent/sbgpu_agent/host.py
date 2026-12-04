@@ -317,6 +317,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
     state_seen = threading.Event()  # (the host said its state, whenever the reader read it: it may have served)
+    eof = threading.Event()  # (the reader read the host's output to its end: a read error leaves it unset)
 
     def drain():
         long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
@@ -337,6 +338,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                     lines.put((clock(), proc.last_line))
                 elif hoststop.save_line(proc.last_line) is not None:  # (then only its save lines, for the stop)
                     proc.save_lines.put(proc.last_line)
+            eof.set()  # (only a read that reached the output's end: after an error, what was unread is unknown)
         except (OSError, ValueError):
             pass
         finally:
@@ -375,7 +377,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 end = read_at + ready_s                        #  so, every 5 to 60 s; a malformed line says nothing)
     finally:
         starting.clear()
-    proven = lambda: never_served_proven(reader, lines, state_seen, on_restoring)  # noqa: E731
+    proven = lambda: never_served_proven(reader, lines, state_seen, eof, on_restoring)  # noqa: E731
     if stopped and not _exited(proc):
         # (a stop during the start never kills a live host: it may have served already, its state line still on its
         # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
@@ -402,15 +404,16 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     raise e
 
 
-def never_served_proven(reader, lines, state_seen, on_restoring=None):
+def never_served_proven(reader, lines, state_seen, eof, on_restoring=None):
     """THE never-served decision (@sagebrush's ruling: every path that may answer "never served" asks this, and
     nothing else may): true only once the host's output reader has finished (a bounded join first), the sticky
-    state flag was never set, and no state line is left in the start's queue.  Anything else is served or unknown:
+    state flag was never set, and no state line is left in the start's queue; and `eof`: the reader read the output
+    to its end (a read error leaves a state line possibly unread: unknown).  Anything else is served or unknown:
     saved, or held.  The queue's lines are taken here: a restore's line still goes to `on_restoring` (its snapshot is
     the never-served answer's), a state line means it served."""
     reader.join(owned.DRAIN_S)
     state_queued = _take_queued(lines, on_restoring)
-    return not reader.is_alive() and not state_seen.is_set() and not state_queued
+    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued
 
 
 def _take_queued(lines, on_restoring):
