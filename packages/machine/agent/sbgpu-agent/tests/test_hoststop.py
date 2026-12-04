@@ -217,8 +217,7 @@ class HostStopperTest(unittest.TestCase):
     SNAP = "ab" * 32  # (an engine snapshot id: 64 lowercase hex)
     AT = "2027-01-15T08:00:00.000Z"  # (now_ms's 1_800_000_000_000 as toIso)
 
-    def run_stop(self, may_save, answer=CRED, refuse=False, result=None, expires_s=1_800_000_000 + 1800, raises=None,
-                 restored=None):
+    def run_stop(self, may_save, answer=CRED, refuse=False, result=None, expires_s=1_800_000_000 + 1800, raises=None):
         asked, stopped, reports = [], [], []
 
         class C:
@@ -239,8 +238,7 @@ class HostStopperTest(unittest.TestCase):
             return result or {"state": "saved", "record": {"snapshot": self.SNAP}}
         from sbgpu_agent import host
         run = host.host_stopper(C(), 7, hooks={"save": lambda *a: reports.append(a)},
-                                now_ms=lambda: 1_800_000_000_000, check=lambda a, p: Checked(), stop=stop,
-                                restored=restored)
+                                now_ms=lambda: 1_800_000_000_000, check=lambda a, p: Checked(), stop=stop)
         out = run("daemon", member("/home/x"), may_save)
         return out, asked, stopped, reports
 
@@ -284,28 +282,23 @@ class HostStopperTest(unittest.TestCase):
             self.assertEqual(out["save"], self.failed(word))
         self.assertEqual(self.run_stop(False)[1], [])  # (no save: control isn't even asked)
 
-    def test_nothing_new_to_save_is_the_restored_snapshot(self):
-        # (gpu1 on #253: a failed final save holds a first save's pod, billed: nothing new is done, with the snapshot
-        # the host restored still the latest; with none known, or no save claimed or credential given, it isn't)
-        idle = {"state": "idle", "lastSavedAt": None, "progress": None, "error": None, "snapshotId": self.SNAP}
-        out, _, _, reports = self.run_stop(True, result={"state": "nothing"}, restored={"snapshot": self.SNAP})
-        self.assertEqual(out["save"], idle)
-        self.assertEqual(reports[-1], ("idle", None, None, self.SNAP, None))
-        self.assertFalse(__import__("sbgpu_agent.main").main.unsaved(out))
-        self.assertEqual(self.run_stop(True, result={"state": "nothing"}, restored={})[0]["save"],
-                         self.failed("unreadable"))
-        self.assertEqual(self.run_stop(False, result={"state": "nothing"}, restored={"snapshot": self.SNAP})[0]["save"],
-                         self.failed("unreadable"))
-        self.assertEqual(self.run_stop(True, refuse=True, result={"state": "nothing"},
-                                       restored={"snapshot": self.SNAP})[0]["save"], self.failed("credentials"))
-        out = self.run_stop(True, result={"state": "failed", "word": "storage"}, restored={"snapshot": self.SNAP})[0]
-        self.assertEqual(out["save"], self.failed("credentials"))  # (a real failure stays one)
+    def test_a_served_host_that_says_nothing_to_save_fails_and_is_held(self):
+        # (#258's ruling: a host that served always saves with its key; saved:null after serving never skips the
+        # save: it is failed, and with the credential handed over the pod is held)
+        from sbgpu_agent import main
+        out, _, _, reports = self.run_stop(True, result={"state": "nothing"})
+        self.assertEqual(out["save"], self.failed("unreadable"))
+        self.assertEqual(reports[-1], ("failed", None, "unreadable", None, None))
+        self.assertTrue(main.unsaved(out))
+        self.assertEqual(main.command_save(out), self.failed("unreadable"))
+        out = self.run_stop(True, refuse=True, result={"state": "nothing"})[0]
+        self.assertEqual(out["save"], self.failed("credentials"))  # (no credential given: failed, not held)
+        self.assertFalse(main.unsaved(out))
 
     def test_a_fresh_home_stop_ends_with_its_first_snapshot_and_no_hold(self):
         # (#258, Fix A: with no snapshot in the repository yet (the restore said restored:null), the host's final save
         # always makes one; the agent answers done with it, and the stop is never held)
-        out, _, _, reports = self.run_stop(True, result={"state": "saved", "record": {"snapshot": self.SNAP}},
-                                           restored={})
+        out, _, _, reports = self.run_stop(True, result={"state": "saved", "record": {"snapshot": self.SNAP}})
         self.assertEqual(out["save"], {"state": "idle", "lastSavedAt": self.AT, "progress": None, "error": None,
                                        "snapshotId": self.SNAP})
         self.assertEqual(reports[-1], ("idle", None, None, self.SNAP, self.AT))

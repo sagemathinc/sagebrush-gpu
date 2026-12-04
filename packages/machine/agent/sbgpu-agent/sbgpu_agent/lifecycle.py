@@ -13,6 +13,9 @@ from sbgpu_agent import provision as prov
 SETUP_WAIT_S = 3 * prov.ENROLL_TIMEOUT_S + 60  # (a stop waits this long for a start in progress to settle)
 
 
+NEVER_SERVED = {"state": "never_served", "attempted": False}  # (Lifecycle.stop's result when the host never served)
+
+
 class Stopping(Exception):
     """The machine began stopping while it was being set up: nothing more of the member's is started."""
 
@@ -45,6 +48,8 @@ class Lifecycle:
         self._stop_lock = threading.Lock()  # (one stop at a time: a second waits for the first and has its result)
         self._stopped = False
         self._stop_result = None
+        self.served = False
+        self.restored = None  # (a dict: "snapshot", the one the host's restore named, if any; host.host_lifecycle's)
 
     # ---- the start
     def start(self):
@@ -66,6 +71,7 @@ class Lifecycle:
                 return  # (no member service configured: the member and the restore only)
             daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
                                                processes=self.processes)
+            self.served = True  # (the member service said its state: from here it may have served the member)
             if self.gate.closing:  # (the stop came while the service was coming up: it never serves)
                 self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)
                 raise Stopping()
@@ -131,6 +137,13 @@ class Lifecycle:
                     # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
                     result = dict(result, cleanup_failed=True)
             return result
+        if self.host_stop is not None and not self.served:
+            # (#258's ruling: the agent host never served in this start (stopped before the key, a restore that didn't
+            # finish, no state line): no member code ran, so there is nothing to save, and the stop is never held)
+            if self.member is not None:
+                self.sweep(self.member.uid, processes=self.processes)
+            self.gate.claim_final_save()
+            return dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
         if self.daemon is not None and self.member is not None:
             self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
         if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):

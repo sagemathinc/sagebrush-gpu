@@ -403,7 +403,8 @@ class LauncherTest(unittest.TestCase):
                               do_run=do_run, restore_credential=refused, wall=lambda: wall[0])
         self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))  # (the host decides)
 
-    def test_the_restored_snapshot_is_kept_for_the_final_save(self):
+    def test_the_restored_snapshot_is_kept(self):
+        # (#258 as amended: a stop before the host served answers with the snapshot its restore named)
         restored = {}
 
         def do_run(m, guard, on_restoring=None, **kw):
@@ -416,9 +417,13 @@ class LauncherTest(unittest.TestCase):
                               do_run=do_run, restored=restored)
         self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
         self.assertEqual(restored, {"snapshot": "ef" * 32})
-        for line in ('{"v":1,"restored":null}', '{"v":1,"restored":{"snapshot":"s1"}}', '{"v":2,"restored":{"snapshot":"%s"}}'
-                     % ("ef" * 32), '{"v":1,"restored":{"snapshot":"%s"}}' % ("EF" * 32), "x"):
+        for line in ('{"v":1,"restored":null}', '{"v":1,"restored":{"snapshot":"s1"}}',
+                     '{"v":2,"restored":{"snapshot":"%s"}}' % ("ef" * 32),
+                     '{"v":1,"restored":{"snapshot":"%s"}}' % ("EF" * 32), "x"):
             self.assertIsNone(host.restored_snapshot(line), line)
+        life = host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                   {"incarnation": 3, "machineId": "mch_1", "fleet": None})
+        self.assertEqual(life.restored, {})  # (the life cycle's, given to the launcher too)
 
     def test_the_restore_credential_writer(self):
         from sbgpu_agent import hoststop

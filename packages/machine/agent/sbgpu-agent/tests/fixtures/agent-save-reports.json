@@ -107,30 +107,6 @@
    "progress": null,
    "snapshotId": null,
    "state": "failed"
-  },
-  {
-   "dirtyBytes": 0,
-   "error": null,
-   "lastSavedAt": null,
-   "progress": null,
-   "snapshotId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-   "state": "idle"
-  },
-  {
-   "dirtyBytes": 0,
-   "error": "unreadable",
-   "lastSavedAt": null,
-   "progress": null,
-   "snapshotId": null,
-   "state": "failed"
-  },
-  {
-   "dirtyBytes": 0,
-   "error": "credentials",
-   "lastSavedAt": null,
-   "progress": null,
-   "snapshotId": null,
-   "state": "failed"
   }
  ],
  "saveStatus": [
@@ -170,18 +146,18 @@
    "state": "failed"
   },
   {
-   "error": null,
-   "lastSavedAt": null,
-   "progress": null,
-   "snapshotId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-   "state": "idle"
-  },
-  {
    "error": "restoring",
    "lastSavedAt": null,
    "progress": null,
    "snapshotId": null,
    "state": "failed"
+  },
+  {
+   "error": null,
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "state": "idle"
   }
  ]
 }

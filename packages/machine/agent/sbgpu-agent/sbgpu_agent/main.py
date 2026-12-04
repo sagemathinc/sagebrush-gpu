@@ -400,14 +400,24 @@ async def save_beating(agent, wake, lifecycle, err, drained):
 
 
 def command_save(result):
-    """The final save's status for the commands that wait for it (host.final_save's); without one, none was made."""
+    """The final save's status for the commands that wait for it (host.final_save's).  A host that never served
+    (#258, as amended with gpu1): done with the snapshot its restore named (the home is that one, unchanged), else
+    failed "restoring" (never restored or served: nothing to save, the last good snapshot stands; control ends that
+    stop at once, never held).  Without either, no save was made."""
+    if isinstance(result, dict) and result.get("state") == "never_served":
+        snap = result.get("snapshot")
+        if isinstance(snap, str) and host.ENGINE_SNAPSHOT.fullmatch(snap):
+            return {"state": "idle", "lastSavedAt": None, "progress": None, "error": None, "snapshotId": snap}
+        return failed_save(RESTORE_WORD)
     save = result.get("save") if isinstance(result, dict) else None
     return save if save is not None else failed_save(NOT_SAVED)
 
 
 def unsaved(result):
-    """Whether the stop's final save was attempted and didn't finish (cut at its stall or cap, or failed)."""
-    return isinstance(result, dict) and result.get("attempted") is True and result.get("state") in ("cut", "failed")
+    """Whether the stop's final save was attempted and didn't finish: cut at its ceiling, failed, or (#258's ruling)
+    saved:null from a host that served, which always saves with its key."""
+    return isinstance(result, dict) and result.get("attempted") is True and \
+        result.get("state") in ("cut", "failed", "nothing")
 
 
 async def hold(agent):

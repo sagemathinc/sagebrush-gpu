@@ -400,8 +400,8 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
-    silent start unpaired.  `restored` (a dict) gets the snapshot the host restored, if it says one ("snapshot"):
-    the final save's answer when the host has nothing new to save."""
+    silent start unpaired.  `restored` (a dict) gets the snapshot the host's restore names ("snapshot"): a stop
+    before the host served answers with it (#258, Lifecycle's never-served stop)."""
 
     def report(code=None, fp=None, expires=None, paired=False):
         control.pairing(incarnation, code, fp, expires, paired=paired)
@@ -458,13 +458,13 @@ def restored_snapshot(line):
     return snap if isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap) else None
 
 
-def final_save(result, may_save, at_ms, previous=None):
+def final_save(result, may_save, at_ms):
     """The stop's result as the final save's status, in control's contract (commands.ts parse; the heartbeat the
-    same): saved is idle with its snapshot and time; nothing new to save (saved:null) is idle with `previous`, the
-    snapshot the host restored, still the latest (gpu1 on #253: a failed final save holds a first save's pod,
-    billed); anything else is failed with control's word (SaveFailure): hoststop.CONTROL_WORDS for the host's own,
-    "deadline" for a save cut at its ceiling, "credentials" when control gave no final credential, NOT_SAVED when no
-    save was claimed, or nothing was saved and no snapshot is known."""
+    same): saved is idle with its snapshot and time; anything else is failed with control's word (SaveFailure):
+    hoststop.CONTROL_WORDS for the host's own, "deadline" for a save cut at its ceiling, "credentials" when control
+    gave no final credential, NOT_SAVED when no save was claimed or none was made.  A host that served and then says
+    saved:null fails too (#258's ruling: with its key held it always makes a snapshot, so a served host never skips
+    its save); a host that never served is Lifecycle's NEVER_SERVED, never this."""
     def failed(word):
         return {"state": "failed", "lastSavedAt": None, "progress": None, "error": word, "snapshotId": None}
     state = result.get("state")
@@ -475,8 +475,6 @@ def final_save(result, may_save, at_ms, previous=None):
         return failed(NOT_SAVED)  # (a snapshot control can't name: never reported as the latest)
     if may_save and not result.get("attempted"):
         return failed(NO_CREDENTIAL)
-    if state == "nothing" and may_save and previous is not None:
-        return {"state": "idle", "lastSavedAt": None, "progress": None, "error": None, "snapshotId": previous}
     if state == "cut":
         return failed(SAVE_CUT)
     if state == "failed":
@@ -489,7 +487,7 @@ SAVE_CUT = "deadline"
 NO_CREDENTIAL = "credentials"
 
 
-def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop=None, restored=None):
+def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop=None):
     """For the life cycle (Lifecycle(host_stop=...)): the host's stop with its final save.  With `may_save`, control's
     purpose-"final" credential (checked) goes to the host, the deadline the earlier of the stop's hour and the
     credential's expiry less a minute; without it, or if control refuses, the host gets none and saves nothing.
@@ -528,7 +526,7 @@ def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop
         except Exception:
             result = {"state": "failed", "word": "error"}  # (the stop broke off: whatever the host did is unknown)
         result = dict(result, attempted=cred is not None)  # (a save was given its credential: unsaved means held)
-        save = final_save(result, may_save, now_ms(), (restored or {}).get("snapshot"))
+        save = final_save(result, may_save, now_ms())
         result["save"] = save
         report(save["state"], None, save["error"], save["snapshotId"], save["lastSavedAt"])
         return result
@@ -631,16 +629,16 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     the fleet from the enroll answer."""
     from sbgpu_agent.lifecycle import Lifecycle
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
-    restored = {}  # (the snapshot the host restored: the final save's answer when it has nothing new)
+    restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
-                                    host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
-                                                           restored=restored),
+                                    host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
                                                        enrolled.get("fleet"), hooks=hooks, restored=restored,
                                                        restore_credential=restore_credential_writer(
                                                            control, enrolled["incarnation"])))
     try:
         life.hooks = hooks
+        life.restored = restored
     except AttributeError:
         pass
     return life

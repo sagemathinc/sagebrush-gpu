@@ -319,6 +319,49 @@ class HostStopTest(unittest.TestCase):
         with self.assertRaises(OSError):
             lc.stop()
 
+    def test_a_host_that_never_served_has_nothing_to_save(self):
+        # (#258's ruling: no state line from the host in this start (its start failed: stopped before the key, a
+        # restore that didn't finish), so no member code ran: nothing to save, answered failed "restoring", never held)
+        import asyncio
+        from sbgpu_agent import main
+
+        def failing(member, fetch_token, report_remote, gate=None, processes=None):
+            raise RuntimeError("restore_failed")
+        for _ in range(1):
+            order, calls = [], []
+            lc = life([], order, restore=False, provision=failing)
+            lc.host_stop = lambda daemon, member, may_save: calls.append(may_save) or {"state": "saved"}
+            lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+            with self.assertRaises(RuntimeError):
+                lc.start()
+            result = asyncio.run(main.stop_member(lc, lambda s: None, True))
+            self.assertEqual(result, {"state": "never_served", "attempted": False, "snapshot": None})
+            self.assertEqual(calls, [])  # (the host isn't asked to save)
+            self.assertIn("sweep", order)
+            self.assertFalse(main.unsaved(result))
+            self.assertEqual(main.command_save(result), main.failed_save("restoring"))  # (gpu1: control ends it, unheld)
+        # (amended: the host's restore named its snapshot, then it never served: done with that one, never held)
+        order, calls = [], []
+        lc = life([], order, restore=False, provision=failing)
+        lc.host_stop = lambda daemon, member, may_save: calls.append(may_save) or {"state": "saved"}
+        lc.sweep = lambda uid, processes=None: True
+        lc.restored = {"snapshot": "ab" * 32}
+        with self.assertRaises(RuntimeError):
+            lc.start()
+        result = lc.stop()
+        self.assertEqual(result, {"state": "never_served", "attempted": False, "snapshot": "ab" * 32})
+        self.assertEqual(main.command_save(result), {"state": "idle", "lastSavedAt": None, "progress": None,
+                                                      "error": None, "snapshotId": "ab" * 32})
+        self.assertFalse(main.unsaved(result))
+        self.assertEqual(calls, [])
+        for bad in ("s1", "AB" * 32, None):
+            self.assertEqual(main.command_save({"state": "never_served", "snapshot": bad}), main.failed_save("restoring"))
+        order, calls = [], []
+        lc = self.started(order, calls)  # (a host that served: its stop and save as ever)
+        self.assertTrue(lc.served)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+
     def test_no_save_when_the_final_save_is_already_claimed(self):
         order, calls = [], []
         lc = self.started(order, calls)

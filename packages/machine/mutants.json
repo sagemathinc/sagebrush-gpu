@@ -6031,8 +6031,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "    return isinstance(result, dict) and result.get(\"attempted\") is True and result.get(\"state\") in (\"cut\", \"failed\")",
-  "new": "    return isinstance(result, dict) and result.get(\"state\") in (\"cut\", \"failed\")",
+  "old": "    return isinstance(result, dict) and result.get(\"attempted\") is True and \\\n",
+  "new": "    return isinstance(result, dict) and \\\n",
   "note": "serve: a save never attempted (no credential) holds the pod"
  },
  {
@@ -6276,16 +6276,16 @@
   "note": "s3: a restore credential of an hour is refused (the 1 h restore ruling)"
  },
  {
-  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    if state == \"nothing\" and may_save and previous is not None:\n",
-  "new": "    if False:\n",
-  "note": "host: nothing new to save is failed, holding a first save's pod (gpu1 on #253)"
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if isinstance(snap, str) and host.ENGINE_SNAPSHOT.fullmatch(snap):\n            return {\"state\": \"idle\", \"lastSavedAt\": None,",
+  "new": "        if False:\n            return {\"state\": \"idle\", \"lastSavedAt\": None,",
+  "note": "main: a never-served stop never answers the restored snapshot (#258 as amended)"
  },
  {
-  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    if state == \"nothing\" and may_save and previous is not None:\n",
-  "new": "    if state == \"nothing\" and previous is not None:\n",
-  "note": "host: nothing to save is done though no save was claimed"
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        if isinstance(snap, str) and host.ENGINE_SNAPSHOT.fullmatch(snap):\n            return {\"state\": \"idle\", \"lastSavedAt\": None,",
+  "new": "        if isinstance(snap, str):\n            return {\"state\": \"idle\", \"lastSavedAt\": None,",
+  "note": "main: a never-served stop answers any snapshot name (#258 as amended)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -6300,10 +6300,10 @@
   "note": "host: any restored snapshot name is kept"
  },
  {
-  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        save = final_save(result, may_save, now_ms(), (restored or {}).get(\"snapshot\"))",
-  "new": "        save = final_save(result, may_save, now_ms())",
-  "note": "host: the stopper never has the restored snapshot"
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            return dict(NEVER_SERVED, snapshot=(self.restored or {}).get(\"snapshot\"))",
+  "new": "            return dict(NEVER_SERVED, snapshot=None)",
+  "note": "lifecycle: a never-served stop never has the restored snapshot (#258 as amended)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
@@ -6316,5 +6316,35 @@
   "old": "                    result = dict(result, cleanup_failed=True)\n",
   "new": "                    result = None\n",
   "note": "lifecycle: a cleanup error after the host's stop drops the save's outcome (cx3 round 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "        if self.host_stop is not None and not self.served:\n",
+  "new": "        if False:\n",
+  "note": "lifecycle: a never-served host's stop falls to the old path, failed unreadable (#258)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            self.served = True  # (",
+  "new": "            pass  # (",
+  "note": "lifecycle: a host that served counts as never served (#258)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        result.get(\"state\") in (\"cut\", \"failed\", \"nothing\")",
+  "new": "        result.get(\"state\") in (\"cut\", \"failed\")",
+  "note": "main: saved:null from a served host isn't held (#258)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        return failed_save(RESTORE_WORD)\n    save = result.get(\"save\")",
+  "new": "        return failed_save(NOT_SAVED)\n    save = result.get(\"save\")",
+  "note": "main: a never-served stop is failed unreadable, a held first save (#258, gpu1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        life.restored = restored\n",
+  "new": "        pass\n",
+  "note": "host: the life cycle has no restored snapshot (#258 as amended)"
  }
 ]

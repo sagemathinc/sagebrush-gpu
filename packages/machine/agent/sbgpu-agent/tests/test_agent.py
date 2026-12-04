@@ -721,7 +721,8 @@ class StartTest(unittest.TestCase):
     def test_unsaved(self):
         self.assertTrue(main.unsaved({"state": "cut", "attempted": True}))
         self.assertTrue(main.unsaved({"state": "failed", "word": "storage", "attempted": True}))
-        for done in ({"state": "saved", "attempted": True}, {"state": "nothing", "attempted": True},
+        self.assertTrue(main.unsaved({"state": "nothing", "attempted": True}))  # (#258: a served host never skips)
+        for done in ({"state": "saved", "attempted": True}, {"state": "never_served", "attempted": False},
                      {"state": "cut", "attempted": False}, {"state": "failed"}, None, "cut"):
             self.assertFalse(main.unsaved(done), done)
 

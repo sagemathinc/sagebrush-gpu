@@ -17,7 +17,6 @@ from sbgpu_agent.control import Control  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "agent-save-reports.json")
 SNAP = "0123456789abcdef" * 4
-RESTORED = "fedcba9876543210" * 4  # (the snapshot the host restored: the answer when it has nothing new)
 AT_MS = 1_800_000_000_000
 ENROLLED = {"incarnation": 1, "heartbeatSeconds": 30}
 
@@ -45,8 +44,7 @@ def reports():
     for result, given in results:  # (given: control gives the final credential; else it refuses, None raising)
         for may_save in (True, False):
             run = host.host_stopper(Gives() if given else None, 1, hooks={"save": agent.report_save},
-                                    now_ms=lambda: AT_MS, check=lambda a, p: None, stop=lambda *a, **k: dict(result),
-                                    restored={"snapshot": RESTORED} if result["state"] == "nothing" else None)
+                                    now_ms=lambda: AT_MS, check=lambda a, p: None, stop=lambda *a, **k: dict(result))
             agent.report_save("saving", {"bytesDone": 0, "bytesTotal": None})
             beats.append(agent.save_field())
             out = run("daemon", None, may_save)
@@ -57,6 +55,8 @@ def reports():
         a.report_save(*state)
         answers.append(a.refusal())
     answers.append(main.command_save(None))
+    answers.append(main.command_save({"state": "never_served", "attempted": False, "snapshot": None}))  # (#258)
+    answers.append(main.command_save({"state": "never_served", "attempted": False, "snapshot": SNAP}))
     dedup = lambda xs: [json.loads(s) for s in dict.fromkeys(json.dumps(x, sort_keys=True) for x in xs)]  # noqa: E731
     return {"heartbeat": dedup(beats), "saveStatus": dedup(answers)}
 
