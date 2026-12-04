@@ -6259,8 +6259,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            commands = self.control.heartbeat(req)\n            self.sent_save = req[\"save\"]\n",
-  "new": "            commands = []\n",
+  "old": "            commands = self.control.heartbeat(req)\n        except ControlError:\n            return None\n",
+  "new": "            commands = []\n        except ControlError:\n            return None\n",
   "note": "main: no last heartbeat before the end (Codex 4)"
  },
  {
@@ -6349,8 +6349,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        self.final = save\n        self.flush()\n",
-  "new": "        self.final = save\n",
+  "old": "            commands = self.flush()\n            if commands is not None:\n                break\n",
+  "new": "            commands = []\n            if commands is not None:\n                break\n",
   "note": "main: the final save's last word isn't sent before its answers (auto-review 6)"
  },
  {
@@ -6361,8 +6361,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            self.handle(c)  # (after the final save",
-  "new": "            pass  # (after the final save",
+  "old": "                self.pending.append(c[\"id\"])  # (answered below",
+  "new": "                pass  # (answered below",
   "note": "main: the last heartbeat's commands are dropped (auto-review 6)"
  },
  {
@@ -6376,5 +6376,35 @@
   "old": "            deadline = started + prov.STOP_GRACE_S * 1000  # (no save",
   "new": "            pass  # (no save",
   "note": "host: a stop with nothing to save waits the hour (auto-review 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            commands = self.flush()\n            if commands is not None:\n                break\n",
+  "new": "            commands = self.flush()\n            break\n",
+  "note": "main: the final heartbeat is tried once (cx3 at 2155a1f, a)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        except ControlError:\n            return None\n        self.sent_save = req[\"save\"]\n        return commands",
+  "new": "        except ControlError:\n            return []\n        self.sent_save = req[\"save\"]\n        return commands",
+  "note": "main: a final heartbeat control didn't take counts as sent (cx3 at 2155a1f, a)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if c.get(\"op\") in (\"stop\", \"stop-after-save\", \"save\") and c.get(\"id\") not in self.done_commands \\\n",
+  "new": "            if c.get(\"id\") not in self.done_commands \\\n",
+  "note": "main: the last heartbeat's revoke or unknown op is answered as a save"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            self.done_commands.add(command_id)  # (taken, after a try",
+  "new": "            pass  # (taken, after a try",
+  "note": "main: an answer taken on a retry isn't done: a later delivery is answered again"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                    and c.get(\"id\") not in self.pending:\n",
+  "new": "                    and True:\n",
+  "note": "main: a command the last heartbeat delivers twice is answered twice"
  }
 ]

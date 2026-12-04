@@ -606,9 +606,33 @@ class StartTest(unittest.TestCase):
         agent.finish(self.DONE)
         self.assertEqual(len([p for p, _ in sent if p == "/agent/save-status"]), main.FINISH_TRIES)
 
+    def test_the_last_heartbeat_and_a_redelivered_answer_are_tried_again(self):
+        # (cx3 at 2155a1f: (a) the final heartbeat failing once is sent again before the agent ends; (b) a command it
+        # redelivers whose answer fails once is answered again)
+        fails = {"/heartbeat": 1, "/save-status": 1}
+
+        def flaky(url):
+            for k in fails:
+                if url.endswith(k) and fails[k]:
+                    fails[k] -= 1
+                    return True
+            return False
+        agent, sent = self.recording_agent(refuse=flaky, beat_commands=[{"id": "c9", "op": "stop-after-save"}])
+        agent.finish(self.DONE)
+        self.assertEqual([p for p, _ in sent], ["/agent/heartbeat", "/agent/heartbeat", "/agent/save-status",
+                                                "/agent/save-status"])
+        self.assertEqual(sent[-1][1]["commandId"], "c9")
+        self.assertEqual(agent.sent_save["state"], "idle")
+        n = len(sent)
+        agent.handle({"id": "c9", "op": "stop-after-save"})  # (answered once: a later delivery, in a hold, is done)
+        self.assertEqual(len(sent), n)
+
     def test_a_command_the_last_heartbeat_redelivers_is_answered(self):
-        # (Codex auto-review at 15c4fb1, 6: the final heartbeat's commands get the final answer, not dropped)
-        agent, sent = self.recording_agent(beat_commands=[{"id": "c9", "op": "stop-after-save"}])
+        # (Codex auto-review at 15c4fb1, 6: the final heartbeat's commands get the final answer, not dropped; once
+        # each, and only a stop or a save: an op it doesn't answer (a revoke, an unknown one) gets none)
+        agent, sent = self.recording_agent(beat_commands=[{"id": "c9", "op": "stop-after-save"},
+                                                          {"id": "c9", "op": "stop-after-save"},
+                                                          {"id": "r1", "op": "revoke"}, {"id": "x1", "op": "dance"}])
         agent.finish(self.DONE)
         self.assertEqual([b["commandId"] for p, b in sent if p == "/agent/save-status"], ["c9"])
 

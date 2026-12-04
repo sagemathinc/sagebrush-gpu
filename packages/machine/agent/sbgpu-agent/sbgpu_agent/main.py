@@ -261,6 +261,7 @@ class Agent:
         didn't take is forgotten as done, so its redelivery is answered again."""
         try:
             self.control.save_status({"incarnation": self.incarnation, "commandId": command_id, "save": save})
+            self.done_commands.add(command_id)  # (taken, after a try that wasn't: done again)
             return True
         except ControlError as e:
             self.done_commands.discard(command_id)
@@ -301,11 +302,21 @@ class Agent:
 
     def finish(self, save):
         """The final save has ended with `save` (a command's save status).  Its last word goes in a heartbeat first
-        (control may stop taking this agent's heartbeats once the stop's command is closed), and a command that
-        heartbeat redelivers is answered there; then the commands waiting for it are answered, each tried
+        (control may stop taking this agent's heartbeats once the stop's command is closed); then the commands
+        waiting for it, and any that heartbeat redelivers, are answered.  The heartbeat and each answer are tried
         FINISH_TRIES times, as the agent may end right after."""
         self.final = save
-        self.flush()
+        commands = None
+        for attempt in range(FINISH_TRIES):
+            if attempt:
+                self.sleep(attempt)
+            commands = self.flush()
+            if commands is not None:
+                break
+        for c in commands or ():
+            if c.get("op") in ("stop", "stop-after-save", "save") and c.get("id") not in self.done_commands \
+                    and c.get("id") not in self.pending:
+                self.pending.append(c["id"])  # (answered below, with the same tries)
         pending, self.pending = self.pending, []
         for command_id in pending:
             for attempt in range(FINISH_TRIES):
@@ -316,17 +327,17 @@ class Agent:
 
     def flush(self):
         """One more heartbeat if the save state has changed since control last took one (a failed restore, the final
-        save's end), so the last word reaches control before the agent ends."""
+        save's end), so the last word reaches control before the agent ends.  Returns its commands ([] when nothing
+        needed sending), or None when control didn't take it."""
         req = self.heartbeat_request()
         if req["save"] == self.sent_save:
-            return
+            return []
         try:
             commands = self.control.heartbeat(req)
-            self.sent_save = req["save"]
         except ControlError:
-            return
-        for c in commands:
-            self.handle(c)  # (after the final save, a stop or save is answered with it at once)
+            return None
+        self.sent_save = req["save"]
+        return commands
 
     def run(self, max_beats=None):
         beats = 0
