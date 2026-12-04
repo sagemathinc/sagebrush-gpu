@@ -9474,26 +9474,26 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n         AND NOT (op IN",
+  "new": "WHERE machine_id = ? AND incarnation = ?\n         AND NOT (op IN",
   "note": "closed commands delivered"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms DESC, id",
+  "old": "open.sort((a, b) => a.created_ms - b.created_ms ||",
+  "new": "open.sort((a, b) => b.created_ms - a.created_ms ||",
   "note": "newest first"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL ORDER BY created_ms, id",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n         AND NOT (op IN",
+  "new": "WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL\n         AND NOT (op IN",
   "note": "another incarnation's commands delivered"
  },
  {
   "file": "src/commands.ts",
-  "old": "SET delivered_ms = MAX(created_ms, ?) WHERE",
-  "new": "SET delivered_ms = ? WHERE",
+  "old": "COALESCE(delivered_ms, MAX(created_ms, ?))",
+  "new": "COALESCE(delivered_ms, ?)",
   "note": "a delivery marked before its command was created"
  },
  {
@@ -9576,12 +9576,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
-  "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
-  "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
- },
- {
-  "file": "src/commands.ts",
   "old": "  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();",
   "new": "  if (s.lastSavedAt !== null && typeof s.lastSavedAt !== \"string\") throw BAD();",
   "note": "lastSavedAt in any format"
@@ -9618,15 +9612,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
-  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "old": "open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));",
+  "new": "open.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));",
   "note": "delivered in id order, not by creation"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)",
-  "new": "WHERE id = ? AND done_ms IS NULL`, nowMs, c.id)",
-  "note": "a racing mark fails the other's"
  },
  {
   "file": "src/commands.ts",
@@ -10510,7 +10498,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
   "new": "`,\n        nowMs, r.id, r.incarnation,",
   "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
  },
@@ -12952,5 +12940,311 @@
   "old": "      credentialSecrets: credentialSecretsOf(deps.config),",
   "new": "",
   "note": "the start route has no credential secrets"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\", \"awaiting_key\"] as const;",
+  "new": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"awaiting_key\"] as const;",
+  "note": "restoring refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\", \"awaiting_key\"] as const;",
+  "new": "const SAVE_STATES = [\"idle\", \"saving\", \"failed\", \"restoring\"] as const;",
+  "note": "awaiting_key refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, SAFE)",
+  "note": "done past the total"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "note": "an unknown total refused"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();",
+  "new": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "note": "engine ids refused in the heartbeat"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && s.error !== null) throw BAD();",
+  "note": "a restore state with a snapshot"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && s.snapshotId !== null) throw BAD();",
+  "note": "a restore state with an error"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((s.state === \"restoring\" || s.state === \"awaiting_key\") && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "new": "if (s.state === \"awaiting_key\" && (s.error !== null || s.snapshotId !== null)) throw BAD();",
+  "note": "restoring with an error or snapshot"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (s.state === \"awaiting_key\" && s.progress !== null) throw BAD();",
+  "new": "",
+  "note": "awaiting the key with progress"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();",
+  "new": "if (s.snapshotId !== null && !isId(\"snapshot\", s.snapshotId)) throw BAD();",
+  "note": "engine ids refused in save-status"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "!(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "new": "!int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)",
+  "note": "save-status: an unknown total refused"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;",
+  "new": "if (r.enrolled === 1 && r.save_state === \"restoring\") return r.save_state;",
+  "note": "awaiting_key never shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;",
+  "new": "if (r.enrolled === 1 && r.save_state === \"awaiting_key\") return r.save_state;",
+  "note": "restoring never shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.state !== \"starting\") return null;",
+  "new": "",
+  "note": "a running machine shown booting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "return r.first_running_ms === null ? \"provisioning\" : \"booting\";",
+  "new": "return \"booting\";",
+  "note": "never provisioning"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "return r.first_running_ms === null ? \"provisioning\" : \"booting\";",
+  "new": "return \"provisioning\";",
+  "note": "never booting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.save_bytes_total === 0) return 100;",
+  "new": "",
+  "note": "0/0 restored"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (stage !== \"restoring\" || r.save_bytes_done === null || r.save_bytes_total === null) return null;",
+  "new": "if (r.save_bytes_done === null || r.save_bytes_total === null) return null;",
+  "note": "a percent outside the restore"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const ready = startStage !== \"awaiting_key\" && startStage !== \"restoring\";",
+  "new": "const ready = startStage !== \"awaiting_key\";",
+  "note": "terminal while restoring"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const ready = startStage !== \"awaiting_key\" && startStage !== \"restoring\";",
+  "new": "const ready = startStage !== \"restoring\";",
+  "note": "terminal while awaiting the key"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "progress: r.save_bytes_done === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },",
+  "new": "progress: r.save_bytes_done === null || r.save_bytes_total === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },",
+  "note": "progress hidden while the total is unknown"
+ },
+ {
+  "file": "migrations/0046_restore_stage.sql",
+  "old": "'failed', 'restoring', 'awaiting_key')",
+  "new": "'failed', 'restoring')",
+  "note": "awaiting_key refused by the CHECK"
+ },
+ {
+  "file": "migrations/0046_restore_stage.sql",
+  "old": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done <= save_bytes_total)",
+  "new": "(save_bytes_done IS NULL OR save_bytes_total IS NULL OR save_bytes_done IS NOT NULL)",
+  "note": "the CHECK lets done pass the total"
+ },
+ {
+  "file": "migrations/0046_restore_stage.sql",
+  "old": "OR (length(CAST(snapshot_id AS BLOB)) = 64 AND snapshot_id NOT GLOB '*[^0-9a-f]*')",
+  "new": "OR (length(CAST(snapshot_id AS BLOB)) = 64)",
+  "note": "the CHECK takes any 64 bytes"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "note": "a home awaiting its key saved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring', 'awaiting_key')))`;",
+  "note": "a home whose restore failed saved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;",
+  "new": "AND (hb.save_state IN ('restoring', 'awaiting_key') OR hb.save_state = 'failed'))`;",
+  "note": "any failed save blocks saving"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "l.outcome = 'enrolled' AND NOT ${notRestoredSql(\"m\")}",
+  "new": "l.outcome = 'enrolled'",
+  "note": "Save now while restoring"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!skipSave && !unrestored && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "new": "  if (!skipSave && r.state === \"running\" && r.outcome === \"enrolled\") {",
+  "note": "a stop while restoring asks for a final save"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  if (restoring.length > 0) throw new HttpError(\"invalidState\", \"this machine's files aren't restored yet, so there's nothing to save\");",
+  "new": "",
+  "note": "the refusal doesn't say why"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"saving\" ? [saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now)] : []),",
+  "new": "      saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now),",
+  "note": "a restore's bytes extend a final save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "Number((BigInt(r.save_bytes_done) * 100n) / BigInt(r.save_bytes_total))",
+  "new": "Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)",
+  "note": "a float percent"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (retried) return false;\n        const again = await stopRowOf(db, r.id);",
+  "new": "        return false;\n        const again = await stopRowOf(db, r.id);",
+  "note": "a stop that loses to a restore report stops nothing"
+ },
+ {
+  "file": "migrations/0046_restore_stage.sql",
+  "old": "INSERT INTO machine_commands (\"rowid\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"rowid__0046\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0046 ORDER BY \"rowid__0046\";",
+  "new": "INSERT INTO machine_commands (\"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0046 ORDER BY \"rowid__0046\";",
+  "note": "0046 renumbers kept command rows"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"restoring\" || r.saveState === \"awaiting_key\"\n        ? [",
+  "new": "      ...(false\n        ? [",
+  "note": "a restore report leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"restoring\" || r.saveState === \"awaiting_key\"\n        ? [",
+  "new": "      ...(r.saveState === \"restoring\"\n        ? [",
+  "note": "awaiting the key leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.op === \"stop-after-save\" && !done && r.error !== \"restoring\") {",
+  "new": "    if (cmd.op === \"stop-after-save\" && !done) {",
+  "note": "a refused-while-restoring final save is held"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "                 AND ${NEWEST_NOT_RESTORED}`,\n              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,",
+  "new": "                 AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)`,\n              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,",
+  "note": "a stale restoring report closes a final save"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "h.incarnation = ?) AND ${NEWEST_NOT_RESTORED}`, params:",
+  "new": "h.incarnation = ?) AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)`, params:",
+  "note": "a stale restoring report ends the saving"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": " || (r.saveState === \"failed\" && r.saveError === \"restoring\")\n        ? [",
+  "new": "\n        ? [",
+  "note": "a failed restore's first report leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "op IN ('save', 'stop-after-save') AND EXISTS",
+  "new": "op IN ('save') AND EXISTS",
+  "note": "a final save sent to a home not restored (under a hold)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "         AND NOT (op IN ('save', 'stop-after-save') AND EXISTS",
+  "new": "         AND NOT (0 AND EXISTS",
+  "note": "any save sent to a home not restored"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET delivered_ms = COALESCE(delivered_ms, MAX(created_ms, ?))",
+  "new": "SET delivered_ms = MAX(created_ms, ?)",
+  "note": "a redelivered command's mark moved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));\n",
+  "new": "",
+  "note": "commands not oldest first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    // (answered with none; delivered by a later heartbeat)\n    return [];",
+  "new": "    throw new Error(\"x\");",
+  "note": "a failed delivery fails the heartbeat"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})",
+  "new": "state = ?)",
+  "note": "a no-save stop of a home that became ready meanwhile"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (noSaveUnrestored && !retried) {",
+  "new": "    if (false) {",
+  "note": "the guarded no-save stop never retried as a save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    throw new HttpError(\"conflict\", \"this machine finished restoring its files while it was being stopped; try again\");",
+  "new": "    return false;",
+  "note": "a stop that lost twice answered as done with nothing stopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (retried) return lostTwice(db, r);",
+  "new": "        if (retried) return false;",
+  "note": "a save-first retry that lost answered as done"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (noSaveUnrestored) {\n      if (retried) return lostTwice(db, r);\n",
+  "new": "    if (noSaveUnrestored) {\n",
+  "note": "the one-retry bound dropped (no-save path)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (!(e instanceof HttpError && e.code === \"conflict\")) throw e;",
+  "new": "        throw e;",
+  "note": "stop-all aborted by one machine's conflict"
  }
 ]

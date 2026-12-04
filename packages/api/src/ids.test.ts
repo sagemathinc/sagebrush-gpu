@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ID_ALPHABET, ID_PREFIXES, idKind, isId, newId, type IdKind } from "./ids.ts";
+import { ID_ALPHABET, ID_PREFIXES, idKind, isId, isSnapshotRef, newId, type IdKind } from "./ids.ts";
 
 const KINDS = Object.keys(ID_PREFIXES) as IdKind[];
 
@@ -51,4 +51,13 @@ test("isId rejects malformed ids", () => {
   assert.equal(isId("machine", 42), false);
   assert.equal(idKind("nope_0123456789abcdefghjk"), null);
   assert.equal(idKind(null), null);
+});
+
+test("isSnapshotRef: control's snapshot id or the backup engine's (exactly 64 lowercase hex), nothing else", () => {
+  const hex = "0123456789abcdef".repeat(4);
+  assert.ok(isSnapshotRef(newId("snapshot")));
+  assert.ok(isSnapshotRef(hex));
+  for (const x of [hex.slice(1), hex + "0", hex.toUpperCase(), "g" + hex.slice(1), ` ${hex.slice(1)}`, `${hex}\n`, newId("machine"), "", null, 64]) {
+    assert.equal(isSnapshotRef(x), false, JSON.stringify(x));
+  }
 });

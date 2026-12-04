@@ -108,7 +108,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   const m = r.json as unknown as Machine;
   assert.deepEqual(m, {
     id, projectId: w.projectId, memberId: a.memberId, allocationId: await allocOf(a.memberId), gpuType: "L4", gpuCount: 1, provider: "runpod", dataCenter: "EU-SE-1",
-    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startFailure: null,
+    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startStage: null, restorePercent: null, startFailure: null,
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,
@@ -985,6 +985,39 @@ test("view: a held first save whose retry completed within its hold is complete,
   }
 });
 
+test("view: the start stage (G13r): provisioning, then booting, before enroll; after it, awaiting_key and restoring from the agent's report (not ready: no terminal or Jupyter), with the restore's percent; then ready", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const view = async (id: string) => (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+  const id = await machine(a.memberId, "creating");
+  assert.deepEqual([(await view(id)).startStage, (await view(id)).restorePercent], ["provisioning", null]);
+  await w.db.batch([stmt(`UPDATE launches SET provider_machine_id = 'pod-x', first_running_ms = ?, outcome = 'issued' WHERE machine_id = ?`, T0 + 1000, id)]);
+  assert.equal((await view(id)).startStage, "booting");
+  const r = await machine(a.memberId, "enrolled", { first: true });
+  const report = (state: string, done: number | null, total: number | null, at: number) =>
+    w.db.batch([stmt(
+      `INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_bytes_done, save_bytes_total, dirty_bytes) VALUES (?, 1, ?, 0, ?, ?, ?, 0)
+       ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, save_state = excluded.save_state, save_bytes_done = excluded.save_bytes_done, save_bytes_total = excluded.save_bytes_total`,
+      r, at, state, done, total,
+    )]);
+  const cases: Array<[string, number | null, number | null, Machine["startStage"], number | null, boolean]> = [
+    ["awaiting_key", null, null, "awaiting_key", null, false],
+    ["restoring", 5, null, "restoring", null, false],
+    ["restoring", 50, 200, "restoring", 25, false],
+    ["restoring", 199, 200, "restoring", 99, false],
+    // (exact: a byte short of the total is 99%, never a float's 100: Codex 4 on #252)
+    ["restoring", 9007199254740989, 9007199254740990, "restoring", 99, false],
+    ["restoring", 0, 0, "restoring", 100, false],
+    ["idle", null, null, null, null, true],
+  ];
+  let at = T0 + 10_000;
+  for (const [state, done, total, stage, pct, ready] of cases) {
+    await report(state, done, total, at++);
+    const v = await view(r);
+    assert.deepEqual([v.state, v.startStage, v.restorePercent, v.terminalAvailable, v.jupyterAvailable], ["running", stage, pct, ready, ready], `${state} ${done}/${total}`);
+    assert.deepEqual(v.save.progress, done === null ? null : { bytesDone: done, bytesTotal: total }, `the progress, its total unknown or not: ${done}/${total}`);
+  }
+});
+
 test("Codex at f590d0a (2, 3): a start whose launch is already ending (its create refused) is in stop-all and its stop recorded once; a retried stop answers 200, no second record", async () => {
   const a = await person(w, "a@example.com", "member");
   const staff = await person(w, "s@example.com", "assistant");
@@ -1018,4 +1051,142 @@ test("Codex at f5d38b4 (1): a stop that read creating, whose mark loses to a ref
   const st = (await w.db.all<Record<string, unknown>>(`SELECT m.id, m.incarnation, m.state, 'enrolled' AS outcome, l.mode AS launch_mode FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [run]))[0]!;
   assert.equal(await stopOne(w.db, st as never, T0 + 1, false, false), false);
   assert.equal((await stops(run)).length, 0);
+});
+
+test("a home not yet restored (G13r: restoring, awaiting the key, or its restore failed) is never saved: Save now is refused, and a stop ends it with no final save, so the last good snapshot stays the newest", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const report = (id: string, state: string, error: string | null) =>
+    w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_error, dirty_bytes) VALUES (?, 1, ?, 0, ?, ?, 0)`, id, T0 + 5000, state, error)]);
+  const commands = async (id: string) => (await w.db.all<{ op: string }>(`SELECT op FROM machine_commands WHERE machine_id = ? ORDER BY created_ms`, [id])).map((c) => c.op);
+  const state = async (id: string) => (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  for (const [st, error] of [["restoring", null], ["awaiting_key", null], ["failed", "restoring"]] as const) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await report(id, st, error);
+    const r = await save(a.cookie, id);
+    assert.equal(r.res.status, 409, `${st}: ${JSON.stringify(r.json)}`);
+    assert.match(JSON.stringify(r.json), /aren't restored/);
+    assert.equal((await stop(a.cookie, id)).res.status, 200, st);
+    assert.deepEqual(await commands(id), [], `${st}: no save of any kind`);
+    assert.deepEqual({ ...(await state(id)) }, { s: "stopping", o: "terminate" }, st);
+    assert.deepEqual((await stops(id)).map((x) => ({ ...x })), [{ by_staff: 0, skip_save: 0 }], `${st}: the member's stop, recorded`);
+  }
+  // (restored, or a save that failed for another reason: saved as ever)
+  for (const [st, error] of [["idle", null], ["failed", "network"]] as const) {
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    await report(id, st, error);
+    assert.equal((await save(a.cookie, id)).res.status, 200, st);
+    assert.equal((await stop(a.cookie, id)).res.status, 200, st);
+    assert.deepEqual(await commands(id), ["save", "stop-after-save"], st);
+    assert.equal((await state(id)).s, "saving", st);
+  }
+});
+
+test("a stop whose read says restored, losing to a restore report committed before its write, still stops the machine (as a mark, no final save): never 200 with nothing stopped (Codex 2 on #252)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled", { first: true });
+  const db = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...db, batch: async (ss) => {
+    if (!raced && ss.some((x) => x.sql.includes("SET state = 'saving'"))) {
+      raced = true;
+      await db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'restoring', 0)`, id, T0 + 5000)]);
+    }
+    return db.batch(ss);
+  } } as typeof db;
+  try {
+    assert.equal((await stop(a.cookie, id)).res.status, 200);
+  } finally {
+    w.deps.db = db;
+  }
+  assert.ok(raced);
+  const st = (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  assert.deepEqual({ ...st }, { s: "stopping", o: "terminate" });
+  assert.deepEqual((await w.db.all(`SELECT op FROM machine_commands WHERE machine_id = ?`, [id])).length, 0, "no final save");
+  assert.equal((await stops(id)).length, 1);
+});
+
+test("a stop whose read says not restored, losing to a ready report committed before its write, saves first: never a stop with no final save of a ready home (Codex 3 on #252 at ce048e1)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled", { first: true });
+  await w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'restoring', 0)`, id, T0 + 1000)]);
+  const db = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...db, batch: async (ss) => {
+    if (!raced && ss.some((x) => x.sql.includes("terminate_reason = 'member-stop'"))) {
+      raced = true;
+      await db.batch([stmt(`UPDATE machine_heartbeats SET last_ms = ?, save_state = 'idle' WHERE machine_id = ? AND incarnation = 1`, T0 + 2000, id)]);
+    }
+    return db.batch(ss);
+  } } as typeof db;
+  try {
+    assert.equal((await stop(a.cookie, id)).res.status, 200);
+  } finally {
+    w.deps.db = db;
+  }
+  assert.ok(raced);
+  const st = (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  assert.deepEqual({ ...st }, { s: "saving", o: "enrolled" });
+  assert.deepEqual((await w.db.all<{ op: string }>(`SELECT op FROM machine_commands WHERE machine_id = ?`, [id])).map((x) => x.op), ["stop-after-save"]);
+  assert.equal((await stops(id)).length, 1);
+});
+
+test("a stop whose restore state flips twice under it (between each read and its write) is never answered as done: a conflict with nothing stopped, then a stop goes through (Codex on #252 at 8216a85; SEC's N10, the one-retry bound)", async () => {
+  for (const first of ["restoring", "idle"] as const) {
+    const a = await person(w, `${first}@example.com`, "member");
+    const id = await machine(a.memberId, "enrolled", { first: true });
+    if (first === "idle") await w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'restoring', 0)`, id, T0 + 1000)]);
+    const flips = first === "restoring" ? ["restoring", "idle"] : ["idle", "restoring"];
+    const db = w.deps.db;
+    let n = 0;
+    let writes = 0;
+    w.deps.db = { ...db, batch: async (ss) => {
+      if (ss.some((x) => x.sql.includes("SET state = 'saving'") || x.sql.includes("terminate_reason = 'member-stop'"))) {
+        writes++;
+        if (n < flips.length) {
+          const st = flips[n++]!;
+          await db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, ?, 0)
+            ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, save_state = excluded.save_state`, id, T0 + 2000 + n, st)]);
+        }
+      }
+      return db.batch(ss);
+    } } as typeof db;
+    let status: number;
+    try {
+      status = (await stop(a.cookie, id)).res.status;
+    } finally {
+      w.deps.db = db;
+    }
+    assert.deepEqual([status, writes], [409, 2], `${first}: a conflict after two attempts, never a third`);
+    const st = (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+    assert.deepEqual([{ ...st }, (await stops(id)).length, (await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ?`, [id])).length], [{ s: "running", o: "enrolled" }, 0, 0], `${first}: nothing stopped`);
+    // (asked again, as it now is)
+    assert.equal((await stop(a.cookie, id)).res.status, 200);
+    assert.equal((await stops(id)).length, 1, `${first}: stopped`);
+  }
+});
+
+test("stop-all: a machine whose restore state flips twice under its stop is left out (not stopping, nothing stopped); the others are stopped", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const flipped = await machine(a.memberId, "enrolled", { first: true });
+  const other = await machine(a.memberId, "enrolled", { first: true });
+  const db = w.deps.db;
+  let n = 0;
+  w.deps.db = { ...db, batch: async (ss) => {
+    if (n < 2 && ss.some((x) => (x.sql.includes("SET state = 'saving'") || x.sql.includes("terminate_reason = 'member-stop'")) && x.params.includes(flipped))) {
+      const st = ["restoring", "idle"][n++]!;
+      await db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, ?, 0)
+        ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, save_state = excluded.save_state`, flipped, T0 + 2000 + n, st)]);
+    }
+    return db.batch(ss);
+  } } as typeof db;
+  let r: Awaited<ReturnType<typeof call>>;
+  try {
+    r = await call(w, "POST", `/v1/projects/${w.projectId}/stop-all`, { cookie: staff.cookie, body: {} });
+  } finally {
+    w.deps.db = db;
+  }
+  assert.equal(r.res.status, 200);
+  assert.deepEqual((r.json as { stopping: string[] }).stopping, [other]);
+  assert.deepEqual([(await stops(flipped)).length, (await stops(other)).length], [0, 1]);
 });
