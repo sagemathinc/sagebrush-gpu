@@ -30,7 +30,7 @@ import {
   type StopReason,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
-import { endSavingStmts, queueSave } from "./commands.ts";
+import { endSavingStmts, notRestoredSql, queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -71,7 +71,7 @@ export interface StopRow {
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
   held_until: number | null;
-  save_state: "idle" | "saving" | "failed" | null;
+  save_state: "idle" | "saving" | "failed" | "restoring" | "awaiting_key" | null;
   save_last_ms: number | null;
   save_bytes_done: number | null;
   save_bytes_total: number | null;
@@ -167,6 +167,26 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
  * expiry isn't shown.
  */
 /**
+ * Where a start is (G13r): before enroll, from its launch (the pod not yet running: provisioning; running, the
+ * agent not yet enrolled: booting); after it, from the agent's latest report at this incarnation (the restore at
+ * start: awaiting_key, restoring). Null once ready, or for a machine not starting or running.
+ */
+export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state">): Machine["startStage"] {
+  if (r.state !== "starting" && r.state !== "running") return null;
+  if (r.enrolled === 1 && (r.save_state === "awaiting_key" || r.save_state === "restoring")) return r.save_state;
+  if (r.state !== "starting") return null;
+  return r.first_running_ms === null ? "provisioning" : "booting";
+}
+
+/** The restore's whole percent (0..100) while restoring, from the agent's progress; null when its total isn't known. */
+export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_total">, stage: Machine["startStage"]): number | null {
+  if (stage !== "restoring" || r.save_bytes_done === null || r.save_bytes_total === null) return null;
+  if (r.save_bytes_total === 0) return 100;
+  // (exact integers: a float rounds a byte short of the total up to 100%, Codex 4 on #252)
+  return Math.max(0, Math.min(100, Number((BigInt(r.save_bytes_done) * 100n) / BigInt(r.save_bytes_total))));
+}
+
+/**
  * Whether the machine read shows the pod's ssh line (Machine.sshEndpoint). Off until product pods actually run sshd
  * (keys only, the student's own keys, per-pod host keys: the K1-K3 conditions, and the agent's eradication rule changed
  * with SEC): today the provider maps 22/tcp but nothing listens there, so a shown line would be a dead endpoint (gpu4,
@@ -176,6 +196,9 @@ export const SSH_ENDPOINT_SHOWN = false;
 
 export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
+  const startStage = startStageOf(r);
+  // (the home isn't there yet while it's restoring or waiting for its key: not ready)
+  const ready = startStage !== "awaiting_key" && startStage !== "restoring";
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
   const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
@@ -199,11 +222,13 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
     // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
     saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
+    startStage,
+    restorePercent: restorePercentOf(r, startStage),
     startFailure: startFailureOf(r),
     save: {
       state: r.save_state ?? "idle",
       lastSavedAt: r.save_last_ms === null ? null : toIso(r.save_last_ms),
-      progress: r.save_bytes_done === null || r.save_bytes_total === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },
+      progress: r.save_bytes_done === null ? null : { bytesDone: r.save_bytes_done, bytesTotal: r.save_bytes_total },
       error: r.save_error,
       snapshotId: r.save_snapshot_id,
     },
@@ -212,8 +237,8 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     startedAt: started === null ? null : toIso(started),
     stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,
     maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,
-    terminalAvailable: r.state === "running" && r.enrolled === 1,
-    jupyterAvailable: r.state === "running" && r.enrolled === 1,
+    terminalAvailable: r.state === "running" && r.enrolled === 1 && ready,
+    jupyterAvailable: r.state === "running" && r.enrolled === 1 && ready,
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:
@@ -275,7 +300,7 @@ function saveFlag(ctx: Ctx): boolean {
  * Stop one machine (its current incarnation). True if this call asked for the stop (a mark, or a
  * start that never launched failed); false if it was already ending or ended (nothing written).
  */
-export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean): Promise<boolean> {
+export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean, retried = false): Promise<boolean> {
   // (a start whose launch is already ending (its create refused, say) still records the member's stop, while
   // its machine is starting: so the start ends there, with no fallback to another offer (launchContainer
   // reads the stop after the launch is terminated, which fails the machine in the same batch). Once the
@@ -315,11 +340,14 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   // (the default, an enrolled machine running: it saves first. It moves to saving, its agent gets a
   // stop-after-save, and the stop is recorded, in one guarded batch; the launch is marked to end when the
   // agent reports the save, or at the final-save deadline: commands.ts)
-  if (!skipSave && r.state === "running" && r.outcome === "enrolled") {
+  // (except one whose home isn't restored yet (G13r): a final save would commit a partial home over the last good
+  // snapshot, so it's stopped as below, with no save, and that snapshot stays the newest)
+  const unrestored = r.state === "running" && (await db.all(`SELECT 1 FROM machines m WHERE m.id = ? AND m.incarnation = ? AND ${notRestoredSql("m")}`, [r.id, r.incarnation])).length > 0;
+  if (!skipSave && !unrestored && r.state === "running" && r.outcome === "enrolled") {
     try {
       await db.batch([
         stmt(
-          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running'
+          `UPDATE machines SET state = 'saving' WHERE id = ? AND incarnation = ? AND state = 'running' AND NOT ${notRestoredSql("machines")}
              AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled')`,
           r.id, r.incarnation, r.id, r.incarnation,
         ),
@@ -330,7 +358,13 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       return true;
     } catch (e) {
       // (it moved on first: another stop, or a mark; answered as it is)
-      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) return false;
+      if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) {
+        // (a restore report committed after the read (its guard): stopped as it now is, once, so the answer never
+        // says stopping with nothing stopped (Codex 2 on #252); otherwise it moved on first, answered as it is)
+        if (retried) return lostTwice(db, r);
+        const again = await stopRowOf(db, r.id);
+        return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+      }
       throw e;
     }
   }
@@ -344,12 +378,15 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   }
   // (the mark holds only while the machine is in the state read: one that moved on meanwhile, enrolled (now
   // running) or a member's stop (now saving), is stopped as it now is, re-read; a mark that came first ends it already)
+  // (a stop with no save because the home wasn't restored holds only while the stored report still says so: one that
+  // became ready meanwhile is saved first, re-read (Codex 3 on #252 at ce048e1))
+  const noSaveUnrestored = !skipSave && unrestored && r.outcome === "enrolled";
   try {
     await db.batch([
       stmt(
         `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
          WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
-           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql("machines")}` : ""})`,
         nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
       stopMachineStmt(r.id, r.incarnation),
@@ -369,6 +406,11 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    if (noSaveUnrestored) {
+      if (retried) return lostTwice(db, r);
+      const again = await stopRowOf(db, r.id);
+      return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+    }
     // (re-read: a machine that moved on is stopped as it now is; a start whose launch began ending meanwhile had
     // its stop recorded by the batch above)
     const now = await stopRowOf(db, r.id);
@@ -376,6 +418,20 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       ? stopOne(db, now, nowMs, byStaff, skipSave)
       : false;
   }
+}
+
+/**
+ * A stop whose retry lost to a restore report too (the report flipped twice, between each read and its write): if the
+ * machine is still running at that incarnation with no stop recorded, nothing was stopped, so it is never answered as
+ * done: a conflict, to try again (Codex on #252 at 8216a85). Otherwise it moved on (another stop, a mark): false.
+ */
+async function lostTwice(db: Db, r: StopRow): Promise<false> {
+  const now = await stopRowOf(db, r.id);
+  if (now !== null && now.incarnation === r.incarnation && now.state === "running" && now.outcome === "enrolled"
+    && (await db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?`, [r.id, r.incarnation])).length === 0) {
+    throw new HttpError("conflict", "this machine finished restoring its files while it was being stopped; try again");
+  }
+  return false;
 }
 
 /** Whether the caller is the machine's own member (an active member of its project, that member). */
@@ -454,7 +510,12 @@ export const MACHINE_HANDLERS: Handlers = {
     const stopping: string[] = [];
     const t = now();
     for (const r of rows) {
-      if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);
+      try {
+        if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);
+      } catch (e) {
+        // (one whose restore state flipped twice under the stop: not stopping, left for the next stop; the rest go on)
+        if (!(e instanceof HttpError && e.code === "conflict")) throw e;
+      }
     }
     return json(200, { stopping });
   },
