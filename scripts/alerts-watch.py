@@ -10,7 +10,7 @@ printed, logged or passed as an argument. Exit codes: 0 read (lines or none), 2 
 token), 3 rate-limited (429), 4 any other failure (a redirect included: never followed, as it would carry the token). Run it every minute (a cron, or an agent's watcher) and pass its
 lines on to a person.
 """
-import json, os, stat, sys, urllib.error, urllib.request
+import json, os, stat, sys, tempfile, urllib.error, urllib.request
 
 WATCHED = ("hold", "hold-ended", "agent-silent", "heartbeat-lost")
 
@@ -65,15 +65,19 @@ def read_since(path):
 
 
 def write_since(path, n):
-    tmp = path + ".tmp"
+    # (a temporary file of our own, made new under a random name (0600, O_EXCL): never a fixed name beside the state,
+    # which could be someone else's file; Codex 3 on #285)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix="." + os.path.basename(path) + ".", suffix=".tmp")
     try:
-        os.unlink(tmp)  # (a leftover of an interrupted write: ours to replace)
-    except FileNotFoundError:
-        pass
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"next": n}, f)
-    os.replace(tmp, path)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"next": n}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 #: A full page (control's STAFF_ALERTS_PAGE): a shorter one is the last.

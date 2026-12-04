@@ -301,3 +301,14 @@ test("Codex on #285: a pruned id is never reused (a reader's cursor never skips 
   const both = await Promise.all([read({ auth: `Bearer ${TOKEN}` }), read({ auth: `Bearer ${TOKEN}` })]);
   assert.deepEqual(both.map((r) => r.status).sort(), [200, 429]);
 });
+
+test("enroll's container calls alert through the app's sink, so their lines are recorded too (a launch's advisories at first running: Codex 3 on #285)", async () => {
+  const { containerEnvFor } = await import("./enroll.ts");
+  const lines: string[] = [];
+  const e = containerEnvFor({
+    db: null, now: () => 0, randomBytes: (n: number) => new Uint8Array(n), config: { appOrigin: "https://gpu.example.com", installation: "test" },
+    container: { provider: {}, expect: { image: "", launcher: [], bootEnv: "B" } }, alert: (l: string) => lines.push(l),
+  } as never)!;
+  e.alert!("control: alert: launch mch_aaaaaaaaaaaaaaaaaaaa/1 (pod p) is running with advisories: low-memory");
+  assert.deepEqual(lines, ["control: alert: launch mch_aaaaaaaaaaaaaaaaaaaa/1 (pod p) is running with advisories: low-memory"]);
+});

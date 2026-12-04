@@ -121,7 +121,8 @@ with tempfile.TemporaryDirectory() as d:
     os.chmod(state + ".tmp", 0o644)
     answer.update(status=200, body={"alerts": [], "next": json.load(open(state))["next"]})
     r = run(tok, state)
-    check("a leftover readable temp file: the state written 0600", r.returncode == 0 and (os.stat(state).st_mode & 0o777) == 0o600)
+    check("a file named like a temp file beside the state: left as it is; the state written 0600", r.returncode == 0 and (os.stat(state).st_mode & 0o777) == 0o600 and os.path.exists(state + ".tmp") and open(state + ".tmp").read() == "{}", r.stderr)
+    check("no temporary file of the watcher's left behind", not [n for n in os.listdir(d) if n.startswith(".state.json.")], str(os.listdir(d)))
     # (Codex 9) a missing token file: exit 4, no traceback
     r = run(os.path.join(d, "missing.token"), state)
     check("a missing token file: exit 4, no traceback", r.returncode == 4 and "Traceback" not in r.stderr, r.stderr)
