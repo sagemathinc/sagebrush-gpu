@@ -13180,5 +13180,23 @@
   "old": "    if (cmd.op === \"stop-after-save\" && !done && r.error !== \"restoring\") {",
   "new": "    if (cmd.op === \"stop-after-save\" && !done) {",
   "note": "a refused-while-restoring final save is held"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "                 AND ${NEWEST_NOT_RESTORED}`,\n              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,",
+  "new": "                 AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)`,\n              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,",
+  "note": "a stale restoring report closes a final save"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "h.incarnation = ?) AND ${NEWEST_NOT_RESTORED}`, params:",
+  "new": "h.incarnation = ?) AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL)`, params:",
+  "note": "a stale restoring report ends the saving"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": " || (r.saveState === \"failed\" && r.saveError === \"restoring\")\n        ? [",
+  "new": "\n        ? [",
+  "note": "a failed restore's first report leaves the early stop's final save asked for"
  }
 ]

@@ -161,6 +161,14 @@ export function saveProgressStmt(machineId: string, incarnation: number, bytesDo
   };
 }
 
+/**
+ * This report is the incarnation's newest, as stored (its time is the row's: a delayed older request's never is), and
+ * says the home isn't restored (params: id, incarnation, the report's time). Only then does it end a stop asked before
+ * the first report: a stale "restoring" never cancels a final save a newer report made real (Codex on #252 at 6176c7d).
+ */
+const NEWEST_NOT_RESTORED = `EXISTS (SELECT 1 FROM machine_heartbeats nh WHERE nh.machine_id = ? AND nh.incarnation = ? AND nh.last_ms = ?
+  AND (nh.save_state IN ('restoring', 'awaiting_key') OR (nh.save_state = 'failed' AND nh.save_error = 'restoring')))`;
+
 export const HEARTBEAT_HANDLERS: Handlers = {
   async agentHeartbeat(ctx: Ctx) {
     const { deps } = ctx;
@@ -198,16 +206,17 @@ export const HEARTBEAT_HANDLERS: Handlers = {
       // (a stop asked before the first report, met by one saying the home isn't restored yet: nothing to save. Its
       // stop-after-save is closed (failed, restoring) and the saving ends at once, with no hold, before delivery, so
       // the agent never gets it; the last good snapshot stands (Codex on #252 at 72bc94f))
-      ...(r.saveState === "restoring" || r.saveState === "awaiting_key"
+      ...(r.saveState === "restoring" || r.saveState === "awaiting_key" || (r.saveState === "failed" && r.saveError === "restoring")
         ? [
             stmt(
               `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'restoring'
                WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL
                  AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')
-                 AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)`,
-              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc,
+                 AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)
+                 AND ${NEWEST_NOT_RESTORED}`,
+              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc, now,
             ),
-            ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)`, params: [c.mch, c.inc] }),
+            ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?) AND ${NEWEST_NOT_RESTORED}`, params: [c.mch, c.inc, c.mch, c.inc, now] }),
           ]
         : []),
       {
