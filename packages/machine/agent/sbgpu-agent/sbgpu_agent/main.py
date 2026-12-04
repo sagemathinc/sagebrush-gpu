@@ -231,6 +231,9 @@ class Agent:
         self.retrying = None  # (the ids a held save running now will answer; None while none runs)
         self.retried = {}  # (each save command id a held save has answered, with that answer: a repeat gets it)
         self.retry_lock = threading.Lock()
+        self.retry_thread = None  # (the held save running now, if any: the agent's exit waits a little for it)
+        self.closed = False  # (the hold has ended (a stop, a revoke, a SIGTERM): no held save starts from now)
+        self.pending_ops = {}  # (the op of each command waiting for the final save: a save one may save again)
 
     def report_save(self, state, progress=None, error=None, snapshot_id=None, last_saved_at=None):
         """The member service's save state for the next heartbeat (G13r: the host's restore; its final save), sent
@@ -301,6 +304,7 @@ class Agent:
             return EXIT_STOPPED if op == "stop" else None
         if self.saving:
             self.pending.append(command["id"])
+            self.pending_ops[command["id"]] = op
             return None
         if op == "save":
             self.answer(command["id"], self.refusal())
@@ -334,14 +338,30 @@ class Agent:
                 self.final = save
                 for i in ids:
                     self.retried[i] = save
+            # (its outcome in a heartbeat first, as at the final save: once its done answer is taken, control may
+            # end the hold and stop taking this agent's heartbeats)
+            for attempt in range(FINISH_TRIES):
+                if attempt:
+                    self.sleep(attempt)
+                if self.flush() is not None:
+                    break
             for i in ids:
                 for attempt in range(FINISH_TRIES):
                     if attempt:
                         self.sleep(attempt)
                     if self.answer(i, save):
                         break
-        threading.Thread(target=run, daemon=True).start()
+        self.retry_thread = threading.Thread(target=run, daemon=True)
+        self.retry_thread.start()
         return None
+
+    def end_retry(self, wait_s):
+        """The hold has ended: no held save starts from now, and one running (its run ended by the container-wide
+        stop) gets up to `wait_s` to finish, so its run is reaped and its credential file removed."""
+        self.closed = True
+        t = self.retry_thread
+        if t is not None:
+            t.join(wait_s)
 
     def finish(self, save):
         """The final save has ended with `save` (a command's save status).  Its last word goes in a heartbeat first
@@ -360,8 +380,15 @@ class Agent:
             if c.get("op") in ("stop", "stop-after-save", "save") and c.get("id") not in self.done_commands \
                     and c.get("id") not in self.pending:
                 self.pending.append(c["id"])  # (answered below, with the same tries)
+                self.pending_ops[c["id"]] = c.get("op")
         pending, self.pending = self.pending, []
+        ops, self.pending_ops = self.pending_ops, {}
         for command_id in pending:
+            if ops.get(command_id) == "save" and self.retry is not None:
+                # (#280: a save command that came during the final save, or with its last heartbeat, is the hold's
+                # first retry, never the failed save's answer)
+                self.held_save(command_id)
+                continue
             for attempt in range(FINISH_TRIES):
                 if attempt:
                     self.sleep(attempt)
@@ -609,15 +636,21 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 result = None
                 if lifecycle is not None:
                     result = await save_beating(agent, wake, lifecycle, err, drained)
-                # (the stop commands get the final save's result; then its last word in a heartbeat)
-                await asyncio.to_thread(agent.finish, command_save(result))
-                if lifecycle is not None and container and unsaved(result):
-                    err("Final save didn't finish: holding the machine and its data.\n")
+                held = lifecycle is not None and container and unsaved(result)
+                if held:
                     held_save = getattr(lifecycle, "held_save", None)
                     member = getattr(lifecycle, "member", None)
-                    if callable(held_save) and member is not None:  # (#280: each new save command saves again)
-                        agent.retry = lambda: command_save(held_save(member))
-                    await hold(agent)
+                    if callable(held_save) and member is not None:  # (#280: each new save command saves again; set
+                        agent.retry = lambda: command_save(           #  before finish, so one already waiting runs)
+                            held_save(member, may_run=lambda: not agent.closed))
+                # (the stop commands get the final save's result; then its last word in a heartbeat)
+                await asyncio.to_thread(agent.finish, command_save(result))
+                if held:
+                    err("Final save didn't finish: holding the machine and its data.\n")
+                    try:
+                        await hold(agent)
+                    finally:
+                        agent.closed = True  # (no held save starts once the hold has ended)
         finally:
             if container:
                 host.quiesce_pairings()  # (a pairing still running: its deadline timer signals nothing after this)
@@ -627,10 +660,13 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                         err("Processes still there after the stop: %d.\n" % len(left))
                 except Exception as e:
                     err("stop_everything: %s\n" % e)
+                # (a held save still running had its run ended just now: it is reaped and its credential file removed)
+                await asyncio.to_thread(agent.end_retry, RETRY_END_S)
     return code
 
 
 SERVICE_POLL_S = 1.0
+RETRY_END_S = 20.0  # (at the agent's exit: how long a held save whose run was just ended gets to finish)
 
 
 async def service_ended(pid, every=SERVICE_POLL_S, waitid=os.waitid):

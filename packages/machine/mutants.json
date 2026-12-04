@@ -6025,8 +6025,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                if lifecycle is not None and container and unsaved(result):",
-  "new": "                if False:",
+  "old": "                held = lifecycle is not None and container and unsaved(result)\n",
+  "new": "                held = False\n",
   "note": "serve: an unfinished final save ends the pod (no hold)"
  },
  {
@@ -6205,7 +6205,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        if self.saving:\n            self.pending.append(command[\"id\"])\n            return None\n",
+  "old": "        if self.saving:\n            self.pending.append(command[\"id\"])\n            self.pending_ops[command[\"id\"]] = op\n            return None\n",
   "new": "",
   "note": "main: a stop during the final save ends its heartbeats (Codex 1)"
  },
@@ -6217,8 +6217,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        for command_id in pending:\n            for attempt in range(FINISH_TRIES):",
-  "new": "        for command_id in ():\n            for attempt in range(FINISH_TRIES):",
+  "old": "        for command_id in pending:\n            if ops.get",
+  "new": "        for command_id in ():\n            if ops.get",
   "note": "main: the commands waiting for the final save are never answered (Codex 1)"
  },
  {
@@ -6355,8 +6355,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        for command_id in pending:\n            for attempt in range(FINISH_TRIES):",
-  "new": "        for command_id in pending:\n            for attempt in range(1):",
+  "old": "                continue\n            for attempt in range(FINISH_TRIES):",
+  "new": "                continue\n            for attempt in range(1):",
   "note": "main: a final answer is tried once (auto-review 6)"
  },
  {
@@ -6661,14 +6661,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                        agent.retry = lambda: command_save(held_save(member))\n",
-  "new": "                        pass\n",
+  "old": "                            held_save(member, may_run=lambda: not agent.closed))\n",
+  "new": "                            held_save(member, may_run=lambda: not agent.closed))\n                        agent.retry = None\n",
   "note": "main: the hold isn't given the held save (#280)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if answer is None or deadline <= started:\n",
-  "new": "        if False:\n",
+  "old": "        if answer is None or deadline <= now or not may_run():\n",
+  "new": "        if answer is None and False:\n",
   "note": "host: a refused final credential still runs the held save (#280)"
  },
  {
@@ -6679,14 +6679,80 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                prov.stop(proc, grace=2)  # (its whole group ended",
-  "new": "                pass  # (its whole group ended",
+  "old": "        _end_run(proc, reader)\n        if result[\"state\"]",
+  "new": "        if result[\"state\"]",
   "note": "host: a held save's run isn't ended and reaped (cut at its ceiling, or done) (#280; re-anchored: the explicit SIGKILL was redundant)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            answer = control.storage_credentials(incarnation, \"final\")\n            c = check(answer, \"final\")\n            expires",
-  "new": "            answer = control.storage_credentials(incarnation, \"restore\")\n            c = check(answer, \"final\")\n            expires",
+  "old": "                fresh = control.storage_credentials(incarnation, \"final\")",
+  "new": "                fresh = control.storage_credentials(incarnation, \"restore\")",
   "note": "host: a held save asks for the wrong credential (#280)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if live.get(\"expires_ms\", 0) - now_ms() > RENEW_WITHIN_MS:",
+  "new": "        if False:",
+  "note": "host: a held save asks control for a new final credential while the live one lasts (rate-limited) (Codex at 62667a9, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if last_final is not None and expires is not None:  # (#280",
+  "new": "                if False:  # (#280",
+  "note": "host: the stop's final credential isn't kept for a held save (Codex at 62667a9, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if answer is None or deadline <= now or not may_run():",
+  "new": "        if answer is None or not may_run():",
+  "note": "host: a held save runs with a credential past its cutoff (Codex at 62667a9, 7; sec2 N2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if answer is None or deadline <= now or not may_run():",
+  "new": "        if answer is None or deadline <= now:",
+  "note": "host: a held save starts after the hold ended (Codex at 62667a9, 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if result[\"state\"] == \"saved\" and proc.returncode != 0:",
+  "new": "        if False:",
+  "note": "host: a held save's saved line counts without exit 0 (Codex at 62667a9, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if proc.returncode is None:\n        prov._killpg(proc.pid, signal.SIGKILL)\n",
+  "new": "    if proc.returncode is None:\n        prov._killpg(proc.pid, signal.SIGTERM)\n",
+  "note": "host: a held save's run gets SIGTERM, not SIGKILL, at its end (Codex at 62667a9, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " and (reader is None or not reader.is_alive()) and proc.returncode is not None:",
+  "new": " and proc.returncode is not None:",
+  "note": "host: a held save's output is closed under a reader a descendant holds (Codex at 62667a9, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if ops.get(command_id) == \"save\" and self.retry is not None:",
+  "new": "            if False:",
+  "note": "main: a save command waiting for the final save gets its failure, no retry (Codex at 62667a9, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                if self.flush() is not None:\n                    break\n            for i in ids:",
+  "new": "                break\n            for i in ids:",
+  "note": "main: a held save's answer goes before its heartbeat (Codex at 62667a9, 8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        self.closed = True\n        t = self.retry_thread",
+  "new": "        t = self.retry_thread",
+  "note": "main: the hold's end doesn't close held saves (sec2 N3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                await asyncio.to_thread(agent.end_retry, RETRY_END_S)",
+  "new": "                pass",
+  "note": "main: the agent's exit doesn't wait for a running held save (sec2 N3)"
  }
 ]

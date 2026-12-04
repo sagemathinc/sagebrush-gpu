@@ -628,19 +628,83 @@ class StartTest(unittest.TestCase):
             def stop(self, drained=True):
                 return {"state": "cut", "attempted": True}
 
-            def held_save(self, member):
-                member_seen.append(member)
+            def held_save(self, member, may_run=None):
+                member_seen.append((member, may_run()))
                 return {"state": "saved", "save": dict(main.idle_save(), snapshotId="ab" * 32)}
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
 
+        ended = []
+
         async def hold(agent):
             got.append(agent.retry())
-        with mock.patch.object(main, "hold", hold):
+        with mock.patch.object(main, "hold", hold), \
+                mock.patch.object(main.Agent, "end_retry", lambda self, s: ended.append((self.closed, s))):
             main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                        sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
                        stop_everything=lambda: [], lifecycle=Life)
-        self.assertEqual(member_seen, ["the-member"])
+        self.assertEqual(member_seen, [("the-member", True)])  # (while held, a held save may run)
+        self.assertEqual(ended, [(True, main.RETRY_END_S)])  # (closed once the hold ended; a running one waited for)
         self.assertEqual(got, [dict(main.idle_save(), snapshotId="ab" * 32)])
+
+    def test_a_held_saves_outcome_reaches_a_heartbeat_before_its_answer(self):
+        # (Codex auto-review at 62667a9, 8: once its done answer is taken, control may end the hold and take no more
+        # heartbeats, so the heartbeat carries the outcome first)
+        done = dict(main.idle_save(), snapshotId="ab" * 32)
+        agent, sent, runs = self.held_agent([done])
+
+        def retry():
+            runs.append(1)
+            agent.report_save("idle", None, None, "ab" * 32, None)  # (as the held save's hook does)
+            return done
+        agent.retry = retry
+        agent.handle({"id": "s1", "op": "save"})
+        self.wait_for(lambda: ("s1", done) in self.answers(sent))
+        urls = [u for u, _ in sent]
+        last_beat = max(i for i, u in enumerate(urls) if u == "/agent/heartbeat")
+        answer = urls.index("/agent/save-status", last_beat - 1 if last_beat else 0)
+        self.assertLess(last_beat, answer)
+        self.assertEqual(sent[last_beat][1]["save"]["snapshotId"], "ab" * 32)
+
+    def test_a_save_command_waiting_for_the_final_save_is_the_holds_first_retry(self):
+        # (Codex auto-review at 62667a9, 2: a save command that came during the final save, or with its last
+        # heartbeat, runs a held save once the final save failed, never answered with that failure)
+        done = dict(main.idle_save(), snapshotId="cd" * 32)
+        for during in (True, False):
+            sent, runs = [], []
+
+            def transport(method, url, headers, body, timeout):
+                sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+                if url.endswith("/agent/heartbeat") and not during:
+                    return 200, json.dumps({"commands": [{"id": "s9", "op": "save"}]}).encode()
+                return 200, b"{}"
+            agent = main.Agent(Control("https://control.example.com", transport), ENROLLED, sleep=lambda s: None)
+            agent.control.token = "agent-tok"
+            agent.saving = True
+            agent.handle({"id": "c1", "op": "stop"})
+            if during:
+                agent.handle({"id": "s9", "op": "save"})
+            agent.saving = False
+            agent.retry = lambda: runs.append(1) or done
+            agent.report_save("failed", None, "deadline")
+            agent.finish(main.failed_save("deadline"))
+            self.wait_for(lambda: ("s9", done) in self.answers(sent))
+            self.assertEqual(runs, [1], during)
+            self.assertIn(("c1", main.failed_save("deadline")), self.answers(sent))
+            self.assertNotIn(("s9", main.failed_save("deadline")), self.answers(sent))
+
+    def test_the_holds_end_closes_held_saves_and_waits_for_one_running(self):
+        # (sec2 N3 and Codex auto-review at 62667a9, 6: once the hold ends no held save starts, and one running gets
+        # a bounded wait so its run is reaped and its credential file removed)
+        gate = threading.Event()
+        agent, sent, runs = self.held_agent([main.failed_save("unreadable")], gate=gate)
+        agent.handle({"id": "s1", "op": "save"})
+        self.wait_for(lambda: runs == [1])
+        threading.Timer(0.2, gate.set).start()
+        t0 = time.monotonic()
+        agent.end_retry(5)
+        self.assertTrue(agent.closed)
+        self.assertFalse(agent.retry_thread.is_alive())
+        self.assertLess(time.monotonic() - t0, 4)
 
     def test_a_sigterm_ends_the_hold(self):
         # (sec2 N5: the agent is PID 1; a SIGTERM during the hold ends it rather than waiting for the SIGKILL)
