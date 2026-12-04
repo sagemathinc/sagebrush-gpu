@@ -6904,5 +6904,11 @@
   "old": "    if len(parts) >= 2 and parts[0] == \"user-install\" and parts[1].strip() in DETAILS:\n",
   "new": "    if len(parts) >= 2:\n",
   "note": "hostinstall: free text from the installer reaches control"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())",
+  "new": "urllib.request.build_opener(_HttpsOnly())",
+  "note": "hostinstall: a proxy from the environment steers a fetch (sec2's note on #299)"
  }
 ]

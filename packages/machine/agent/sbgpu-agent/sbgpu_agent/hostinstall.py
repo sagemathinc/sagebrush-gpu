@@ -62,7 +62,7 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     sha256.  Raises OSError or ValueError on any failure."""
     if not url.startswith("https://"):
         raise ValueError("not https")
-    opener = urllib.request.build_opener(_HttpsOnly())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())  # (no *_proxy from the env)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     h, n = hashlib.sha256(), 0
     try:

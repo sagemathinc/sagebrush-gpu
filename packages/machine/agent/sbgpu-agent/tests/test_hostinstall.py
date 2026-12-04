@@ -223,7 +223,8 @@ class InstallTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             hostinstall.fetch("http://example.invalid/x", os.path.join(d, "a"), 10)
         self.assertFalse(os.path.exists(os.path.join(d, "a")))
-        with mock.patch.object(urllib.request, "build_opener", lambda *h: Opener(b"x" * 100)):
+        handlers = []
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: handlers.extend(h) or Opener(b"x" * 100)):
             self.assertEqual(hostinstall.fetch("https://e.invalid/ok", os.path.join(d, "ok"), 100), sha(b"x" * 100))
             with self.assertRaises(ValueError):  # (past the cap: refused, and the partial file removed)
                 hostinstall.fetch("https://e.invalid/big", os.path.join(d, "big"), 99)
@@ -231,6 +232,10 @@ class InstallTest(unittest.TestCase):
             open(os.path.join(d, "old"), "w").close()
             with self.assertRaises(OSError):  # (O_EXCL: a file already there is never reused)
                 hostinstall.fetch("https://e.invalid/old", os.path.join(d, "old"), 100)
+        # (sec2's note on #299: no proxy from the environment steers a fetch)
+        proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
+        self.assertTrue(proxies)
+        self.assertTrue(all(p.proxies == {} for p in proxies))
         h = hostinstall._HttpsOnly()
         with self.assertRaises(Exception):  # (a redirect away from https)
             h.redirect_request(urllib.request.Request("https://e.invalid/x"), None, 302, "Found", {}, "http://e.invalid/y")
