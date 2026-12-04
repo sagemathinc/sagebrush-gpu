@@ -12898,5 +12898,17 @@
   "old": "AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
   "new": "AND c.done_ms < sh.until_ms)",
   "note": "a save done before the hold counted as its retry"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
+  "new": "t = checkedAdd(t, pendingCharge(asOfCap(x.m)));",
+  "note": "a capped save counted to its cap, not the window"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "Math.max(0, ...(running.length > 0 ? running : open).map((x) => x.row.save_estimate_seconds))",
+  "new": "Math.max(0, ...open.map((x) => x.row.save_estimate_seconds))",
+  "note": "a capped pod's estimate widens the reserve"
  }
 ]

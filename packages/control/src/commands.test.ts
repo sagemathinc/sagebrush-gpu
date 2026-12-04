@@ -1138,3 +1138,30 @@ test("the hard stop: a machine billed through its stop's cap adds nothing to its
   assert.deepEqual((await w.db.all<{ r: string }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [b.running.id])).map((x) => x.r), ["hard-stop"]);
   assert.deepEqual(await launch(b.capped.id), { outcome: "enrolled", terminate_reason: null, state: "saving" });
 });
+
+test("the hard stop counts a capped interval only for what it can be charged in the window: a final save one minute in, beside a running peer, with 28 machine-minutes left, both keep going (Codex 1 on #248 at e137d5b)", async () => {
+  const saver = await machine({ first: true });
+  // (30 machine-minutes in all; the two accrue from T0, a minute each by T0 + 60 s: 28 left)
+  await fund(saver, 20 * PER_MIN);
+  const peer = await machine({ sharing: saver });
+  await w.db.batch(openAccrual(peer.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+  await saving(saver);
+  await runContainerHardStop({ db: w.db, now: T0 + 60_000, vm: null, elapsedMs: () => 0 });
+  assert.deepEqual([(await launch(saver.id)).state, (await launch(peer.id)).state], ["saving", "running"]);
+});
+
+test("the hard stop's final-save reserve is the running machines': a fully billed pod's long save estimate never widens a funded peer's window (Codex 3 on #248 at e137d5b)", async () => {
+  const done = await machine();
+  await fund(done, 0);
+  const peer = await machine({ sharing: done });
+  await w.db.batch(openAccrual(peer.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+  await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 3600 WHERE id = ?`, done.id)]);
+  await saving(done);
+  // (its final save done at the hour plus 50 s: stopping, its end not yet confirmed; billed through its cap)
+  await w.db.batch(endSavingStmts(done.id, 1, T0 + 3_650_000));
+  assert.deepEqual((await accrueAll(w.db, T0 + 3_720_000)).failed, []);
+  // (the peer covered for 13 more minutes)
+  await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)`, 13 * PER_MIN, peer.id)]);
+  await runContainerHardStop({ db: w.db, now: T0 + 3_720_000, vm: null, elapsedMs: () => 0 });
+  assert.equal((await launch(peer.id)).state, "running");
+});
