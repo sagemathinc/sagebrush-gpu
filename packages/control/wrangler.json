@@ -15,6 +15,7 @@
   "durable_objects": { "bindings": [{ "name": "MACHINE_RELAY", "class_name": "MachineRelay" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MachineRelay"] }],
   "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
   "vars": {
     "APP_ORIGIN": "https://gpu-dev.sagebrush.space",
     "MACHINE_DOMAIN": "machines.example.com",
