@@ -534,15 +534,17 @@ class StartTest(unittest.TestCase):
                 mock.patch.object(loop_class, "remove_signal_handler", lambda loop, sig: True):
             self.assertEqual(asyncio.run(run()), main.EXIT_STOPPED)
 
-    def recording_agent(self, refuse=False):
+    def recording_agent(self, refuse=False, beat_commands=()):
         sent = []
 
         def transport(method, url, headers, body, timeout):
             sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
-            if refuse:
+            if refuse is True or (callable(refuse) and refuse(url)):
                 return 503, b'{"error":{"code":"notReady"}}'
-            return 200, b'{"commands": []}'
-        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED)
+            if url.endswith("/heartbeat"):
+                return 200, json.dumps({"commands": list(beat_commands)}).encode()
+            return 200, b'{}'
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED, sleep=lambda s: None)
         agent.control.token = "agent-tok"
         return agent, sent
 
@@ -556,7 +558,8 @@ class StartTest(unittest.TestCase):
         self.assertEqual(agent.handle({"id": "c1", "op": "stop-after-save"}), main.EXIT_STOPPED)
         self.assertEqual(sent, [])
         agent.finish(self.DONE)
-        self.assertEqual(sent, [("/agent/save-status", {"incarnation": 1, "commandId": "c1", "save": self.DONE})])
+        self.assertEqual([p for p, _ in sent], ["/agent/heartbeat", "/agent/save-status"])  # (the last word first)
+        self.assertEqual(sent[-1], ("/agent/save-status", {"incarnation": 1, "commandId": "c1", "save": self.DONE}))
 
     def test_during_the_final_save_a_stop_or_save_waits_for_it_and_the_beats_go_on(self):
         agent, sent = self.recording_agent()
@@ -565,7 +568,7 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(agent.handle({"id": "c2", "op": "save"}))
         self.assertEqual(sent, [])
         agent.finish(self.DONE)
-        self.assertEqual([b["commandId"] for _, b in sent], ["c1", "c2"])
+        self.assertEqual([b["commandId"] for p, b in sent if p == "/agent/save-status"], ["c1", "c2"])
         self.assertIsNone(agent.handle({"id": "c3", "op": "save"}))  # (later: the same answer at once)
         self.assertEqual(sent[-1][1], {"incarnation": 1, "commandId": "c3", "save": self.DONE})
 
@@ -583,9 +586,31 @@ class StartTest(unittest.TestCase):
     def test_an_answer_control_didnt_take_is_answered_again(self):
         agent, sent = self.recording_agent(refuse=True)
         agent.finish(self.DONE)
+        del sent[:]
         agent.handle({"id": "c1", "op": "save"})
         agent.handle({"id": "c1", "op": "save"})  # (its redelivery)
         self.assertEqual(len(sent), 2)
+
+    def test_a_final_answer_is_tried_again_before_the_agent_ends(self):
+        # (Codex auto-review at 15c4fb1, 6: a 503 on the stop's answer is retried, never left open at the exit)
+        tries = []
+        agent, sent = self.recording_agent(refuse=lambda url: url.endswith("/save-status") and len(tries) < 2
+                                           and not tries.append(1))
+        agent.handle({"id": "c1", "op": "stop-after-save"})
+        agent.finish(self.DONE)
+        status = [b for p, b in sent if p == "/agent/save-status"]
+        self.assertEqual(len(status), 3)
+        self.assertEqual(status[-1]["commandId"], "c1")
+        agent, sent = self.recording_agent(refuse=True)  # (never taken: FINISH_TRIES, then left to control)
+        agent.handle({"id": "c1", "op": "stop-after-save"})
+        agent.finish(self.DONE)
+        self.assertEqual(len([p for p, _ in sent if p == "/agent/save-status"]), main.FINISH_TRIES)
+
+    def test_a_command_the_last_heartbeat_redelivers_is_answered(self):
+        # (Codex auto-review at 15c4fb1, 6: the final heartbeat's commands get the final answer, not dropped)
+        agent, sent = self.recording_agent(beat_commands=[{"id": "c9", "op": "stop-after-save"}])
+        agent.finish(self.DONE)
+        self.assertEqual([b["commandId"] for p, b in sent if p == "/agent/save-status"], ["c9"])
 
     def test_the_heartbeat_names_the_snapshot_once_saved(self):
         agent, _ = self.recording_agent()

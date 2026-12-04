@@ -518,7 +518,9 @@ def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop
                 cred = answer
             except Exception:
                 cred = None  # (no credential: the host has nothing to save with, and says so)
-        if cred is not None:
+        if cred is None:
+            deadline = started + prov.STOP_GRACE_S * 1000  # (no save: the host's stop is as any service's, not an hour)
+        else:
             report("saving", {"bytesDone": 0, "bytesTotal": None})
         try:
             result = stop(daemon, member, cred, deadline,

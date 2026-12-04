@@ -205,9 +205,10 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
             kind, value = save_line(line)
             if kind == "saving":
                 now = clock()
+                before = sc.done
                 sc.progress(now, value)
-                if on_progress is not None:
-                    on_progress(value, sc.stalled(now))
+                if on_progress is not None and sc.done > before:  # (only progress: a figure back or the same is none)
+                    on_progress(sc.done, sc.stalled(now))
             elif kind == "saved":
                 result = {"state": "saved", "record": value}
             elif kind == "nothing":

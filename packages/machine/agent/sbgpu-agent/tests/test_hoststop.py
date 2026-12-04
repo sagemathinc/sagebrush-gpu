@@ -160,6 +160,20 @@ class StopCeilingTest(unittest.TestCase):
         self.assertEqual(result["state"], "saved")
         self.assertAlmostEqual(exits[0], 0.05)  # (what is left: never a fresh grace (0.1 s) past the ceiling)
 
+    def test_progress_only_goes_forward(self):
+        # (Codex auto-review at 15c4fb1, backlog: 1,000,000 then 500,000 uploaded reports 1,000,000 once)
+        now = [0.0]
+        proc = FakeProc()
+        lines = [json.dumps({"v": 1, "saving": {"done_bytes": d, "total_bytes": None}}) for d in (1_000_000, 500_000,
+                                                                                                    1_000_000)]
+        proc.save_lines = FakeLines(now, lines + [json.dumps({"v": 1, "saved": {"snapshot": "s"}})], takes=0.01)
+        seen = []
+        with mock.patch.object(prov, "_exited", lambda pid, t: True):
+            hoststop.stop_and_save(proc, member(self.tmp), CRED, 1_000_000 + 60_000, now_ms=lambda: 1_000_000,
+                                   clock=lambda: now[0], grace=0.1, on_progress=lambda d, st: seen.append(d),
+                                   stop_path=self.stop_path, credential_path=self.cred_path)
+        self.assertEqual(seen, [1_000_000])
+
     def test_no_credential_clears_a_stale_one_before_the_sigterm(self):
         # (Codex 9: a handoff left from before is never there when the host is told to stop without a save)
         os.makedirs(os.path.dirname(self.cred_path))
@@ -268,6 +282,12 @@ class HostStopperTest(unittest.TestCase):
             out, _, _, reports = self.run_stop(True, result={"state": "saved", "record": {"snapshot": snap}})
             self.assertEqual(out["save"], self.failed("unreadable"), snap)
             self.assertEqual(reports[-1], ("failed", None, "unreadable", None, None))
+
+    def test_no_credential_means_no_hour(self):
+        # (Codex auto-review at 15c4fb1, 3: a stop with nothing to save waits as any service's stop, not the hour)
+        for kw in ({"may_save": False}, {"may_save": True, "refuse": True}):
+            _, _, stopped, _ = self.run_stop(result={"state": "failed", "word": "storage"}, **kw)
+            self.assertEqual(stopped[0][1], 1_800_000_000_000 + prov.STOP_GRACE_S * 1000, kw)
 
     def test_the_hour_bounds_a_longer_credential(self):
         _, _, stopped, _ = self.run_stop(True, expires_s=1_800_000_000 + 7200)

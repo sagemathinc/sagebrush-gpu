@@ -6217,8 +6217,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        for command_id in pending:\n            self.answer(command_id, save)",
-  "new": "        pass",
+  "old": "        for command_id in pending:\n            for attempt in range(FINISH_TRIES):",
+  "new": "        for command_id in ():\n            for attempt in range(FINISH_TRIES):",
   "note": "main: the commands waiting for the final save are never answered (Codex 1)"
  },
  {
@@ -6259,13 +6259,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                await asyncio.to_thread(agent.flush)\n",
-  "new": "",
+  "old": "            commands = self.control.heartbeat(req)\n            self.sent_save = req[\"save\"]\n",
+  "new": "            commands = []\n",
   "note": "main: no last heartbeat before the end (Codex 4)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "                agent.finish(command_save(result))\n",
+  "old": "                await asyncio.to_thread(agent.finish, command_save(result))\n",
   "new": "",
   "note": "main: the stop commands are never answered (Codex 1)"
  },
@@ -6346,5 +6346,35 @@
   "old": "        life.restored = restored\n",
   "new": "        pass\n",
   "note": "host: the life cycle has no restored snapshot (#258 as amended)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        self.final = save\n        self.flush()\n",
+  "new": "        self.final = save\n",
+  "note": "main: the final save's last word isn't sent before its answers (auto-review 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            for attempt in range(FINISH_TRIES):",
+  "new": "            for attempt in range(1):",
+  "note": "main: a final answer is tried once (auto-review 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            self.handle(c)  # (after the final save",
+  "new": "            pass  # (after the final save",
+  "note": "main: the last heartbeat's commands are dropped (auto-review 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "on_progress is not None and sc.done > before:",
+  "new": "on_progress is not None:",
+  "note": "hoststop: progress that goes back is reported (auto-review backlog)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            deadline = started + prov.STOP_GRACE_S * 1000  # (no save",
+  "new": "            pass  # (no save",
+  "note": "host: a stop with nothing to save waits the hour (auto-review 3)"
  }
 ]

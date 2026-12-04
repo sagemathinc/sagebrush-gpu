@@ -195,6 +195,7 @@ def failed_save(word):
 
 # (a command's save answer when no save was made for it: control's SaveFailure word (commands.ts SAVE_FAILURES))
 NOT_SAVED = "unreadable"
+FINISH_TRIES = 3  # (a final answer control didn't take is tried again, then left to control's deadline)
 RESTORE_WORD = hoststop.RESTORE_FAILED[1]  # ("restoring": a home not yet restored is never saved)
 
 
@@ -260,9 +261,11 @@ class Agent:
         didn't take is forgotten as done, so its redelivery is answered again."""
         try:
             self.control.save_status({"incarnation": self.incarnation, "commandId": command_id, "save": save})
+            return True
         except ControlError as e:
             self.done_commands.discard(command_id)
             self.err("Save status: %s\n" % ("refused" if e.refused else "not delivered"))
+            return False
 
     def refusal(self):
         """The answer to a save asked for while none can be made now: a home not yet restored (or whose restore
@@ -297,23 +300,33 @@ class Agent:
         return EXIT_STOPPED
 
     def finish(self, save):
-        """The final save has ended with `save` (a command's save status): the commands waiting for it are answered."""
+        """The final save has ended with `save` (a command's save status).  Its last word goes in a heartbeat first
+        (control may stop taking this agent's heartbeats once the stop's command is closed), and a command that
+        heartbeat redelivers is answered there; then the commands waiting for it are answered, each tried
+        FINISH_TRIES times, as the agent may end right after."""
         self.final = save
+        self.flush()
         pending, self.pending = self.pending, []
         for command_id in pending:
-            self.answer(command_id, save)
+            for attempt in range(FINISH_TRIES):
+                if attempt:
+                    self.sleep(attempt)
+                if self.answer(command_id, save):
+                    break
 
     def flush(self):
         """One more heartbeat if the save state has changed since control last took one (a failed restore, the final
-        save's end), so the last word reaches control before the agent ends; its commands wait for the next."""
+        save's end), so the last word reaches control before the agent ends."""
         req = self.heartbeat_request()
         if req["save"] == self.sent_save:
             return
         try:
-            self.control.heartbeat(req)
+            commands = self.control.heartbeat(req)
             self.sent_save = req["save"]
         except ControlError:
-            pass
+            return
+        for c in commands:
+            self.handle(c)  # (after the final save, a stop or save is answered with it at once)
 
     def run(self, max_beats=None):
         beats = 0
@@ -537,8 +550,7 @@ async def serve(agent, relay_url, container, stop_everything=proctree.stop_every
                 if lifecycle is not None:
                     result = await save_beating(agent, wake, lifecycle, err, drained)
                 # (the stop commands get the final save's result; then its last word in a heartbeat)
-                agent.finish(command_save(result))
-                await asyncio.to_thread(agent.flush)
+                await asyncio.to_thread(agent.finish, command_save(result))
                 if lifecycle is not None and container and unsaved(result):
                     err("Final save didn't finish: holding the machine and its data.\n")
                     await hold(agent)
