@@ -1,18 +1,22 @@
 # Control's migrations: the PROD checklist
 
-Control has never been deployed to PROD. D1 migrations reach PROD only with William's OK for each file, in
-his session, after they have run on DEV (control's first DEV deploy applies them all, in order). Before
-control's first PROD deploy, every file below needs that OK. A new migration adds its line here in the same
-PR (a test checks that every file in this directory is listed).
+Control has never been deployed to PROD. D1 migrations reach PROD only with William's OK, in his session,
+after they have run on DEV (control's first DEV deploy applies them all, in order). Before launch there is
+no per-file OK: William, Nov 30, 2026 (07:53 PST): "At this stage I'm ok with these migrations: we still have
+0 users and if anything went wrong could just reset everything." So the first PROD deploy takes ONE OK for
+the whole pinned list, given on one packet (below), and William runs the PROD script in his session; PROD
+deploys stay his call. After launch, each new file needs its own OK again. A new migration adds its line here
+in the same PR (a test checks that every file in this directory is listed).
 
 The order, each step as soon as the one before is done and its reviews are CLEAR (no step waits for a date; the first pilot starts Feb 1, 2027):
 - **DEV.** Control's first DEV deploy runs at one pinned main commit. DEV counts as never
   deployed. The DEV script pins the full ordered list of files at that commit, and stops unless the files
   DEV has applied are the first files of that list (none is fine) and its pending files are exactly the rest.
-- **Packet to William.** For each file: its DEV evidence. With them, the pinned list and the
-  PROD script's hash. Once it's sent, no new migrations except fixes; a fix sent after the packet needs its own OK.
-- **PROD.** Control's first PROD deploy applies every file below, in name order, each with
-  William's OK. The PROD script, at the hash in the packet, stops unless PROD has applied none of them and
+- **Packet to William** (sent when the pilot needs PROD, not before). The pinned list, a summary of each
+  file's DEV evidence, the PROD script's hash, and the restore-point step; one OK covers the list. Once it's
+  sent, no new migrations except fixes; a fix sent after the packet needs its own OK.
+- **PROD.** Control's first PROD deploy applies every file below, in name order, under
+  William's one OK, in his session. The PROD script, at the hash in the packet, stops unless PROD has applied none of them and
   its pending files are exactly the pinned list, and it records a restore point before applying. This comes
   before the load run and drills.
 
@@ -58,7 +62,9 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0043_final_save_progress.sql | The final save's progress (per machine incarnation: the bytes uploaded and when control saw them move, which extends the stop's deadline up to its hour) and the save hold (a first final save that didn't finish keeps its pod up to 24 hours; a kept record). Two new tables, no row touched. Holds no money; nothing charges from it beyond the saving machine's own accrual. |
 | 0045_launch_ssh_endpoint.sql | Where a container pod's own sshd is published (host and port), recorded at first running for the student's ssh line. Three nullable columns on launches (host, port, and the reading's time); no row is changed. Holds no money; nothing launches or charges from it. (First numbered 0040.) |
 | 0046_restore_stage.sql | The restore stage at start and the backup engine's snapshot ids: machine_heartbeats.save_state also takes restoring and awaiting_key, and its progress may report bytes done with the total unknown; machine_commands.snapshot_id also takes 64-hex ids. Both tables rebuilt (0032's pattern): every row kept as it is, every trigger and index recreated from its text. No money. |
+| 0047_save_first_stops.sql | Every stop saves first: machine_stops.reason (why control stopped a machine itself: its time limit or its money; NULL for a person's stop) and launches.heartbeat_lost_ms (when its agent was first found silent; the pod is kept for a grace before it ends). Two nullable columns added; no row changes. No money. |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
-ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025, 0029, 0034 and 0035 (the credit reference key, first 0029 then 0034,
-merged as 0039; machine stops, first 0035, merged as 0038).
+ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025, 0029, 0034, 0035, 0040 and 0044 (the credit reference key, first 0029 then 0034,
+merged as 0039; machine stops, first 0035, merged as 0038; the ssh endpoint, first 0040, merged as 0045; the restore
+stage, first 0044, merged as 0046).

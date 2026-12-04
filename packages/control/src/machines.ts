@@ -68,6 +68,8 @@ export interface StopRow {
   enrolled: number;
   by_staff: number | null;
   skip_save: number | null;
+  /** machine_stops.reason (0047): control's own stop, its time limit or its money; null for a person's. */
+  stop_reason: string | null;
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
   held_until: number | null;
@@ -109,7 +111,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
-       s.by_staff, s.skip_save,
+       s.by_staff, s.skip_save, s.reason AS stop_reason,
        CASE WHEN EXISTS (SELECT 1 FROM save_holds sh JOIN machine_commands c ON c.machine_id = sh.machine_id AND c.incarnation = sh.incarnation
                          WHERE sh.machine_id = m.id AND sh.incarnation = m.incarnation AND c.op = 'save' AND c.outcome = 'done'
                            AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)
@@ -215,7 +217,9 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : hourlySplit(r.rate, r.margin_bps),
     state: r.state,
     incarnation: r.incarnation,
-    stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
+    // (while saving before its stop, control's own stop says why from its record, so a time limit's or a budget's
+    // final save, and its hold, show the reason: the coordinator's condition on SEC's N1, #276)
+    stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : r.state === "saving" && r.stop_reason !== null ? stopReasonOf({ terminate_reason: r.stop_reason, by_staff: r.by_staff }) : null,
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
     // (final_save: a held first save's retry that completed within its hold is the final save, as its report ended
     // the stop: done, whatever the stop-after-save's own failure said)
@@ -257,7 +261,7 @@ export async function rowOf(db: Db, machineId: string): Promise<Row | null> {
   return (await db.all<Row>(`${SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
 }
 
-async function stopRowOf(db: Db, machineId: string): Promise<StopRow | null> {
+export async function stopRowOf(db: Db, machineId: string): Promise<StopRow | null> {
   return (await db.all<StopRow>(`${STOP_SELECT} WHERE m.id = ?`, [machineId]))[0] ?? null;
 }
 
@@ -296,11 +300,16 @@ function saveFlag(ctx: Ctx): boolean {
   return s;
 }
 
+/** Why control stopped a machine itself (machine_stops.reason, 0047): its time limit, or its allocation's money. */
+export type ControlStopReason = "max-session" | "hard-stop";
+
 /**
  * Stop one machine (its current incarnation). True if this call asked for the stop (a mark, or a
  * start that never launched failed); false if it was already ending or ended (nothing written).
+ * `reason`: control's own stop (its time limit, its money), through the same save-first path as a
+ * person's (William, Dec 3: every stop saves first); null for a person's.
  */
-export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean, retried = false): Promise<boolean> {
+export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolean, skipSave: boolean, reason: ControlStopReason | null = null, retried = false): Promise<boolean> {
   // (a start whose launch is already ending (its create refused, say) still records the member's stop, while
   // its machine is starting: so the start ends there, with no fallback to another offer (launchContainer
   // reads the stop after the launch is terminated, which fails the machine in the same batch). Once the
@@ -334,7 +343,7 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     );
     if (abandoned.changes === 1) return true;
     const now = await stopRowOf(db, r.id);
-    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave) : false;
+    return now !== null && now.outcome !== null && now.incarnation === r.incarnation ? stopOne(db, now, nowMs, byStaff, skipSave, reason) : false;
   }
   if (r.launch_mode !== "container") throw new HttpError("invalidState", "this machine can't be stopped here yet");
   // (the default, an enrolled machine running: it saves first. It moves to saving, its agent gets a
@@ -353,7 +362,7 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
         ),
         stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
         stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, ?, 'stop-after-save', ?)`, newId("command"), r.id, r.incarnation, nowMs),
-        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, ?, ?, 0, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs),
+        stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason) VALUES (?, ?, ?, 0, ?, ?)`, r.id, r.incarnation, byStaff ? 1 : 0, nowMs, reason),
       ]);
       return true;
     } catch (e) {
@@ -363,7 +372,7 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
         // says stopping with nothing stopped (Codex 2 on #252); otherwise it moved on first, answered as it is)
         if (retried) return lostTwice(db, r);
         const again = await stopRowOf(db, r.id);
-        return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+        return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, reason, true) : false;
       }
       throw e;
     }
@@ -384,22 +393,22 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   try {
     await db.batch([
       stmt(
-        `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
+        `UPDATE launches SET outcome = 'terminate', terminate_reason = ?, next_ms = ?, watchdog_version = watchdog_version + 1
          WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
            AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql("machines")}` : ""})`,
-        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
+        reason ?? "member-stop", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
       stopMachineStmt(r.id, r.incarnation),
       // The stop's record, in the same batch as its mark, as one decision: written when this batch marked the launch
       // (member-stop), or when the launch is already ending while its machine still starts (a refused create's own
       // end began after the stop's read: Codex at f5d38b4), so a fallback to another offer reads it; never twice.
       stmt(
-        `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms)
-         SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)
+        `INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason)
+         SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?)
            AND EXISTS (SELECT 1 FROM launches l JOIN machines m ON m.id = l.machine_id AND m.incarnation = l.incarnation
                        WHERE l.machine_id = ? AND l.incarnation = ? AND l.mode = 'container' AND l.outcome = 'terminate'
-                         AND (l.terminate_reason = 'member-stop' OR m.state = 'starting'))`,
-        r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, r.id, r.incarnation, r.id, r.incarnation,
+                         AND (l.terminate_reason = ? OR m.state = 'starting'))`,
+        r.id, r.incarnation, byStaff ? 1 : 0, skipSave ? 1 : 0, nowMs, reason, r.id, r.incarnation, r.id, r.incarnation, reason ?? "member-stop",
       ),
       stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`),
     ]);
@@ -409,13 +418,13 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     if (noSaveUnrestored) {
       if (retried) return lostTwice(db, r);
       const again = await stopRowOf(db, r.id);
-      return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+      return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, reason, true) : false;
     }
     // (re-read: a machine that moved on is stopped as it now is; a start whose launch began ending meanwhile had
     // its stop recorded by the batch above)
     const now = await stopRowOf(db, r.id);
     return now !== null && now.incarnation === r.incarnation && now.state !== r.state
-      ? stopOne(db, now, nowMs, byStaff, skipSave)
+      ? stopOne(db, now, nowMs, byStaff, skipSave, reason)
       : false;
   }
 }

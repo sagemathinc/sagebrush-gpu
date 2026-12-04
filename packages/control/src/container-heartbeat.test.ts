@@ -5,9 +5,11 @@ import { newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import type { ProviderMachineStatus, LaunchSpec } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
-import { CONNECT_WINDOW_MS, CONTAINER_LIFETIME_SELECT, launchContainer, runContainerLifetime, recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { CONNECT_WINDOW_MS, CONTAINER_LIFETIME_SELECT, launchContainer, recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
-import { HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, runHeartbeatWatchdog } from "./heartbeat.ts";
+import { runContainerLifetime } from "./hard-stop.ts";
+import { endSavingStmts, runSaveDeadlines } from "./commands.ts";
+import { HEARTBEAT_GRACE_MS, HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, runHeartbeatWatchdog } from "./heartbeat.ts";
 import { containerLifetime } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { WATCHDOG_BATCH, type JobEnv } from "./vm.ts";
@@ -179,11 +181,21 @@ test("the enroll time (the token's use) bounds a container report's times from b
 
 // ================================================================ the watchdog
 
-test("a container silent past its due time is marked heartbeat-lost, then revoked and ended by the container watchdog", async () => {
+test("a container silent past its due time is kept for its grace (Dec 3), then marked heartbeat-lost, revoked and ended by the container watchdog", async () => {
   const c = await container();
   w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS;
   assert.equal(await runHeartbeatWatchdog(jenv()), 0, "not lost at exactly its due time");
   w.clock.t += 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "found silent: kept, not marked");
+  assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
+  const lost = w.clock.t;
+  assert.equal(HEARTBEAT_GRACE_MS, 30 * 60_000, "the ruling's 30 minutes (Dec 3)");
+  w.clock.t = lost + HEARTBEAT_GRACE_MS - 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "within its grace");
+  // (kept, its due time moved on (never left due, crowding the watchdog's batch), at most to just before the grace's end)
+  assert.equal((await launch(c.machineId)).heartbeat_due_ms, lost + HEARTBEAT_GRACE_MS - 1);
+  // (its grace's end is reached exactly: marked at that instant, not a tick later, Codex 6 on #276)
+  w.clock.t = lost + HEARTBEAT_GRACE_MS;
   assert.equal(await runHeartbeatWatchdog(jenv()), 1);
   assert.deepEqual([(await launch(c.machineId)).outcome, (await launch(c.machineId)).terminate_reason, (await launch(c.machineId)).next_ms], ["terminate", "heartbeat-lost", w.clock.t]);
   assert.equal(await machineState(c.machineId), "stopping", "the machine leaves running in the mark's own batch");
@@ -255,12 +267,76 @@ test("a heartbeat landing first keeps the container; a machine not running is de
   w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 1;
   assert.equal(await runHeartbeatWatchdog(jenv()), 0);
   assert.equal((await launch(c.machineId)).outcome, "enrolled");
-  // the machine saving (not running): its due time moves 120 s on
+  // the machine stopping (not live): its due time moves 120 s on
   const d = await container();
-  await w.db.run(`UPDATE machines SET state = 'saving' WHERE id = ?`, [d.machineId]);
+  await w.db.run(`UPDATE machines SET state = 'stopping' WHERE id = ?`, [d.machineId]);
   w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 10;
   await runHeartbeatWatchdog(jenv());
   assert.deepEqual([(await launch(d.machineId)).outcome, (await launch(d.machineId)).heartbeat_due_ms], ["enrolled", w.clock.t + HEARTBEAT_LOST_MS]);
+});
+
+test("a silent agent's pod stopped by its time limit, then held for its final save, is still ended at its grace's end: never kept for the save's deadline and a day's hold (SEC's C1 on #276)", async () => {
+  const c = await container();
+  const maxEnd = T0 + 2000 + LIFE_MS;
+  // (the agent goes silent: found so 10 minutes before the time limit, its grace starts)
+  const silentAt = maxEnd - 10 * 60_000;
+  await w.db.run(`UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ?`, [silentAt - 1, c.machineId]);
+  w.clock.t = silentAt;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "kept for its grace");
+  const lost = (await w.db.all<{ l: number }>(`SELECT heartbeat_lost_ms AS l FROM launches WHERE machine_id = ?`, [c.machineId]))[0]!.l;
+  assert.equal(lost, silentAt);
+  // (the time limit: stopped with its final save first, which the dead agent never makes)
+  w.clock.t = maxEnd;
+  assert.equal(await runContainerLifetime(jenv()), 1);
+  assert.equal(await machineState(c.machineId), "saving");
+  // (its deadline passes: the failed final save is held, as any is)
+  w.clock.t = maxEnd + 15 * 60_000;
+  await runSaveDeadlines(w.db, w.clock.t);
+  assert.equal((await w.db.all(`SELECT 1 FROM save_holds WHERE machine_id = ?`, [c.machineId])).length, 1, "held");
+  // (the watchdog still runs the silent agent's grace: just before its end, kept; at its end, ended)
+  w.clock.t = lost + HEARTBEAT_GRACE_MS - 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0);
+  assert.equal(await machineState(c.machineId), "saving");
+  w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 1);
+  const l = await launch(c.machineId);
+  assert.deepEqual([l.outcome, l.terminate_reason, await machineState(c.machineId)], ["terminate", "heartbeat-lost", "stopping"], "ended at the grace's end, not after a day");
+});
+
+test("the time limit alerts a stop it couldn't make (thrown), and makes it on its next run (SEC's N2 on #276)", async () => {
+  const c = await container();
+  w.clock.t = T0 + 2000 + LIFE_MS;
+  const alerts: string[] = [];
+  const real = w.db;
+  const failing = { ...real, batch: async () => { throw new Error("D1 down"); } } as typeof real;
+  assert.equal(await runContainerLifetime({ ...jenv(), db: failing, alert: (l) => alerts.push(l) }), 0);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0]!, /time limit's stop wasn't made \(D1 down\)/);
+  assert.equal(await machineState(c.machineId), "running");
+  assert.equal(await runContainerLifetime(jenv()), 1, "the next run makes it");
+  assert.equal(await machineState(c.machineId), "saving");
+});
+
+test("a heartbeat back within the grace ends it, and a second silence gets its own grace from its own due time, never the first grace's end (Codex 3 on #276)", async () => {
+  const c = await container();
+  const due = T0 + 2000 + HEARTBEAT_LOST_MS;
+  w.clock.t = due + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "found silent: its grace begins");
+  // (one heartbeat a minute in, then silent again)
+  w.clock.t = due + 60_000;
+  assert.equal(await beat(c.machineId), 200);
+  const back = w.clock.t;
+  // (found silent again at its own due time (back + the period), not 30 minutes on: a new grace begins there)
+  w.clock.t = back + HEARTBEAT_LOST_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0);
+  const lost2 = (await w.db.all<{ l: number | null }>(`SELECT heartbeat_lost_ms AS l FROM launches WHERE machine_id = ?`, [c.machineId]))[0]!.l;
+  assert.equal(lost2, back + HEARTBEAT_LOST_MS + 1, "the second silence found at its own due time");
+  // (and ended at that grace's end, exactly)
+  w.clock.t = lost2! + HEARTBEAT_GRACE_MS - 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0);
+  w.clock.t = lost2! + HEARTBEAT_GRACE_MS;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 1);
+  assert.deepEqual([(await launch(c.machineId)).outcome, (await launch(c.machineId)).terminate_reason], ["terminate", "heartbeat-lost"]);
 });
 
 test("the watchdog's search takes VM and container launches alike, in due order", async () => {
@@ -303,7 +379,7 @@ test("end to end: launched, enrolled through the endpoint, then heartbeating wit
 
 // ---------------------------------------------------------------- the hard lifetime
 
-test("lifetime, through the scheduled job: an enrolled container at its max_end_ms (not a millisecond before) is marked max-session with its machine stopping, then revoked and ended", async () => {
+test("lifetime, through the scheduled job: an enrolled container at its max_end_ms (not a millisecond before) is stopped with its final save first, recorded as its time limit's (Dec 3); once saved, marked max-session, revoked and ended", async () => {
   const c = await container();
   const end = T0 + 2000 + LIFE_MS;
   assert.equal((await w.db.all<{ max_end_ms: number }>(`SELECT max_end_ms FROM launches WHERE machine_id = ?`, [c.machineId]))[0]!.max_end_ms, end);
@@ -312,6 +388,11 @@ test("lifetime, through the scheduled job: an enrolled container at its max_end_
   assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
   w.clock.t = end;
   assert.equal(await containerLifetime.run(jenv()), 1);
+  assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "saving"], "its final save first");
+  assert.deepEqual((await w.db.all<{ op: string }>(`SELECT op FROM machine_commands WHERE machine_id = ?`, [c.machineId])).map((x) => x.op), ["stop-after-save"]);
+  assert.deepEqual((await w.db.all<{ r: string }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [c.machineId])).map((x) => x.r), ["max-session"]);
+  // (its save done: the stop goes ahead, as its time limit's)
+  await w.db.batch(endSavingStmts(c.machineId, 1, end));
   const l = await launch(c.machineId);
   assert.deepEqual([l.outcome, l.terminate_reason, l.next_ms, await machineState(c.machineId)], ["terminate", "max-session", end, "stopping"]);
   // its agent is refused at once
@@ -329,15 +410,14 @@ test("lifetime: a launch another mark ended first, or one changed after the read
   const end = T0 + 2000 + LIFE_MS;
   // heartbeat-lost came first
   const a = await container();
-  w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 1;
-  assert.equal(await runHeartbeatWatchdog(jenv()), 1);
+  await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [T0 + 3000, a.machineId]);
   // changed between the lifetime job's read and its mark (a heartbeat-lost mark lands then)
   w.clock.t = T0;
   const b = await container();
   const batch = w.db.batch.bind(w.db);
   let raced = false;
   w.db.batch = async (ss) => {
-    if (!raced && ss.some((s) => /terminate_reason = 'max-session'/.test(s.sql))) {
+    if (!raced && ss.some((s) => /UPDATE machines SET state = 'saving'/.test(s.sql))) {
       raced = true;
       await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [end, b.machineId]);
     }
@@ -362,10 +442,22 @@ test("lifetime: at most a batch a run, earliest lifetime first; the search is a 
   for (let k = 0; k <= WATCHDOG_BATCH; k++) ids.push((await container("enrolled", T0 + 2000 + (WATCHDOG_BATCH - k) * 1000)).machineId); // (later fixtures end earlier)
   w.clock.t = T0 + WATCHDOG_BATCH * 1000 + 2000 + LIFE_MS;
   assert.equal(await runContainerLifetime(jenv()), WATCHDOG_BATCH);
-  assert.equal((await launch(ids[0]!)).outcome, "enrolled", "the latest lifetime waits for the next run");
-  for (const m of ids.slice(1)) assert.equal((await launch(m)).terminate_reason, "max-session");
+  assert.equal(await machineState(ids[0]!), "running", "the latest lifetime waits for the next run");
+  for (const m of ids.slice(1)) assert.equal(await machineState(m), "saving", "stopped, its final save first");
   assert.equal(await runContainerLifetime(jenv()), 1);
   const plan = (w.db.raw.prepare(`EXPLAIN QUERY PLAN ${CONTAINER_LIFETIME_SELECT}`).all(w.clock.t, WATCHDOG_BATCH) as Array<{ detail: string }>).map((p) => p.detail);
   assert.ok(plan.some((d) => /^SEARCH launches USING (COVERING )?INDEX launches_container_lifetime \(max_end_ms<\?\)$/.test(d)), JSON.stringify(plan));
   assert.ok(plan.every((d) => !/\bSCAN\b|TEMP B-TREE/.test(d)), JSON.stringify(plan));
+});
+
+test("a container back within its grace is no longer lost: its heartbeat clears the grace, and at the grace's end it isn't ended (Dec 3)", async () => {
+  const c = await container();
+  w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "kept for its grace");
+  const lost = w.clock.t;
+  w.clock.t = lost + 60_000;
+  assert.equal(await beat(c.machineId), 200, "back");
+  w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "not ended: found silent again at most, a new grace");
+  assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
 });

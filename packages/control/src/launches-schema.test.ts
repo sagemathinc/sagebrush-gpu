@@ -527,7 +527,7 @@ test("boot_tokens: one per launch, and a token's mode is its launch's even while
 
 test("the VM paths never touch a container launch: the VM watchdog, the heartbeat watchdog, enroll", async () => {
   const env = { db: w.db, now: T0 + 10 * 3_600_000, vm, elapsedMs: () => 0 };
-  const rows = async () => w.db.all(`SELECT * FROM launches ORDER BY machine_id`);
+  const rows = async () => w.db.all<Record<string, unknown>>(`SELECT * FROM launches ORDER BY machine_id`);
   // due to terminate, and enrolled long silent
   const a = await machine();
   await container(a, { provider_machine_id: "pod-a", outcome: "terminate", terminate_reason: "abort", next_ms: T0 });
@@ -537,7 +537,10 @@ test("the VM paths never touch a container launch: the VM watchdog, the heartbea
   const before = await rows();
   assert.equal(await runVmWatchdog(env), 0);
   assert.equal(await runHeartbeatWatchdog(env), 0);
-  assert.deepEqual([await rows(), vm.calls], [before, []]);
+  // (the heartbeat watchdog serves container launches too: a silent one is only kept for its grace (its lost time and
+  // due time set, Dec 3), nothing else about it changes, and no VM call is made)
+  const graceless = (rs: Record<string, unknown>[]) => rs.map(({ heartbeat_lost_ms: _l, heartbeat_due_ms: _d, ...r }) => r);
+  assert.deepEqual([graceless(await rows()), vm.calls], [graceless(before), []]);
   // a container's boot token presented to the VM enroll: refused, nothing used or changed
   const c = await machine();
   await container(c, { provider_machine_id: "pod-c", outcome: "issued", first_running_ms: T0 });
