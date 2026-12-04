@@ -77,8 +77,10 @@ export async function runContainerHardStop(env: JobEnv): Promise<number> {
         }
         continue;
       }
-      // (saving before its stop, not held: its final save is in flight, ended by the deadline job within the hour, its
-      // billing capped (#248). Only one whose hold has ended is ended here, with its alert)
+      // (saving before its stop, not held: its final save is in flight; the deadline job ends it or holds it (any failed
+      // final save is held, bounded by the cover plus an hour and a day), and its billing is capped until a hold lifts
+      // the cap (#248). A silent agent's is ended at its heartbeat grace either way. Only one whose hold has ended is
+      // ended here, with its alert)
       if (live.state === "saving" && live.held_until === null) continue;
       try {
         await env.db.batch([
@@ -136,8 +138,10 @@ export async function runContainerLifetime(env: JobEnv): Promise<number> {
     try {
       const row = await stopRowOf(env.db, r.machine_id);
       if (row && row.incarnation === r.incarnation && (await stopOne(env.db, row, env.now, false, false, "max-session"))) stopped++;
-    } catch {
-      // (it changed meanwhile: a stop or a mark came first; the next run reads it again)
+    } catch (e) {
+      // (a machine that merely moved on is answered false, never thrown; a throw is a stop not made (a restore report
+      // flipping twice under it, a database error): alerted, and the next run reads it again (SEC's N2 on #276))
+      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made (${e instanceof Error ? e.message : String(e)}); retried next run`);
     }
   }
   return stopped;

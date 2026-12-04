@@ -8,7 +8,7 @@ import { stmt } from "./db.ts";
 import { CONNECT_WINDOW_MS, CONTAINER_LIFETIME_SELECT, launchContainer, recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
 import { runContainerLifetime } from "./hard-stop.ts";
-import { endSavingStmts } from "./commands.ts";
+import { endSavingStmts, runSaveDeadlines } from "./commands.ts";
 import { HEARTBEAT_GRACE_MS, HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, runHeartbeatWatchdog } from "./heartbeat.ts";
 import { containerLifetime } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
@@ -264,12 +264,54 @@ test("a heartbeat landing first keeps the container; a machine not running is de
   w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 1;
   assert.equal(await runHeartbeatWatchdog(jenv()), 0);
   assert.equal((await launch(c.machineId)).outcome, "enrolled");
-  // the machine saving (not running): its due time moves 120 s on
+  // the machine stopping (not live): its due time moves 120 s on
   const d = await container();
-  await w.db.run(`UPDATE machines SET state = 'saving' WHERE id = ?`, [d.machineId]);
+  await w.db.run(`UPDATE machines SET state = 'stopping' WHERE id = ?`, [d.machineId]);
   w.clock.t = T0 + 2000 + HEARTBEAT_LOST_MS + 10;
   await runHeartbeatWatchdog(jenv());
   assert.deepEqual([(await launch(d.machineId)).outcome, (await launch(d.machineId)).heartbeat_due_ms], ["enrolled", w.clock.t + HEARTBEAT_LOST_MS]);
+});
+
+test("a silent agent's pod stopped by its time limit, then held for its final save, is still ended at its grace's end: never kept for the save's deadline and a day's hold (SEC's C1 on #276)", async () => {
+  const c = await container();
+  const maxEnd = T0 + 2000 + LIFE_MS;
+  // (the agent goes silent: found so 10 minutes before the time limit, its grace starts)
+  const silentAt = maxEnd - 10 * 60_000;
+  await w.db.run(`UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ?`, [silentAt - 1, c.machineId]);
+  w.clock.t = silentAt;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0, "kept for its grace");
+  const lost = (await w.db.all<{ l: number }>(`SELECT heartbeat_lost_ms AS l FROM launches WHERE machine_id = ?`, [c.machineId]))[0]!.l;
+  assert.equal(lost, silentAt);
+  // (the time limit: stopped with its final save first, which the dead agent never makes)
+  w.clock.t = maxEnd;
+  assert.equal(await runContainerLifetime(jenv()), 1);
+  assert.equal(await machineState(c.machineId), "saving");
+  // (its deadline passes: the failed final save is held, as any is)
+  w.clock.t = maxEnd + 15 * 60_000;
+  await runSaveDeadlines(w.db, w.clock.t);
+  assert.equal((await w.db.all(`SELECT 1 FROM save_holds WHERE machine_id = ?`, [c.machineId])).length, 1, "held");
+  // (the watchdog still runs the silent agent's grace: just before its end, kept; at its end, ended)
+  w.clock.t = lost + HEARTBEAT_GRACE_MS - 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 0);
+  assert.equal(await machineState(c.machineId), "saving");
+  w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
+  assert.equal(await runHeartbeatWatchdog(jenv()), 1);
+  const l = await launch(c.machineId);
+  assert.deepEqual([l.outcome, l.terminate_reason, await machineState(c.machineId)], ["terminate", "heartbeat-lost", "stopping"], "ended at the grace's end, not after a day");
+});
+
+test("the time limit alerts a stop it couldn't make (thrown), and makes it on its next run (SEC's N2 on #276)", async () => {
+  const c = await container();
+  w.clock.t = T0 + 2000 + LIFE_MS;
+  const alerts: string[] = [];
+  const real = w.db;
+  const failing = { ...real, batch: async () => { throw new Error("D1 down"); } } as typeof real;
+  assert.equal(await runContainerLifetime({ ...jenv(), db: failing, alert: (l) => alerts.push(l) }), 0);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0]!, /time limit's stop wasn't made \(D1 down\)/);
+  assert.equal(await machineState(c.machineId), "running");
+  assert.equal(await runContainerLifetime(jenv()), 1, "the next run makes it");
+  assert.equal(await machineState(c.machineId), "saving");
 });
 
 test("the watchdog's search takes VM and container launches alike, in due order", async () => {

@@ -3029,8 +3029,8 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "m.incarnation = v.incarnation AND m.state = 'running') AS running",
-  "new": "m.incarnation = v.incarnation) AS running",
+  "old": "AND (m.state = 'running' OR (v.mode = 'container' AND m.state = 'saving'))) AS running",
+  "new": "AND (m.state IN ('running', 'stopping') OR (v.mode = 'container' AND m.state = 'saving'))) AS running",
   "note": "non-running read as running"
  },
  {
@@ -13486,5 +13486,23 @@
   "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
   "new": "        continue;",
   "note": "a capped open interval counts nothing (SEC's N4)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND (m.state = 'running' OR (v.mode = 'container' AND m.state = 'saving'))) AS running",
+  "new": "AND m.state = 'running') AS running",
+  "note": "a silent agent's saving pod never picked as live: kept for its deadline and a day's hold"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "state IN (${r.mode === \"container\" ? \"'running', 'saving'\" : \"'running'\"}))`;",
+  "new": "state IN ('running'))`;",
+  "note": "a silent agent's saving pod never marked heartbeat-lost"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made",
+  "new": "      void (`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made",
+  "note": "the time limit swallows a stop it couldn't make"
  }
 ]

@@ -272,7 +272,8 @@ interface Candidate {
  * is the bound, never the fleet. (Exported for its query-plan test.)
  */
 export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.watchdog_version, v.heartbeat_due_ms AS due_ms, v.heartbeat_lost_ms AS lost_ms, v.mode,
-       EXISTS (SELECT 1 FROM machines m WHERE m.id = v.machine_id AND m.incarnation = v.incarnation AND m.state = 'running') AS running
+       EXISTS (SELECT 1 FROM machines m WHERE m.id = v.machine_id AND m.incarnation = v.incarnation
+         AND (m.state = 'running' OR (v.mode = 'container' AND m.state = 'saving'))) AS running
      FROM launches v
      WHERE v.outcome = 'enrolled' AND v.heartbeat_due_ms < ?
      ORDER BY v.heartbeat_due_ms, v.machine_id, v.incarnation
@@ -287,15 +288,18 @@ const TOOK = { sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1
  * (heartbeat-lost), with an alert that the changes since its last save are lost (it can't save);
  * its mode's watchdog then ends it through the provider. Each mark is one batch whose update rechecks
  * what was read (the launch enrolled at its version and due time, the machine running at its
- * incarnation) and fails whole unless it changed exactly that row. A launch whose machine
- * isn't running (saving, stopping, or another incarnation) isn't marked: its due time moves
- * 120 s on, so it leaves the batch's places to others. Returns how many it marked.
+ * incarnation) and fails whole unless it changed exactly that row. A container machine saving before its stop
+ * (held or not) is watched the same way: a silent agent can't make its final save or any retry, so it is ended at
+ * its grace's end, never kept for the save's deadline and a day's hold (SEC's C1 on #276). A launch whose machine
+ * isn't live (stopping, another incarnation, a VM's saving) isn't marked: its due time moves 120 s on, so it
+ * leaves the batch's places to others. Returns how many it marked.
  */
 export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
   const rows = await env.db.all<Candidate>(HEARTBEAT_WATCHDOG_SELECT, [env.now, HEARTBEAT_WATCHDOG_BATCH]);
   let marked = 0;
   for (const r of rows) {
-    const running = `EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'running')`;
+    // (live: running, or for a container also saving before its stop)
+    const running = `EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state IN (${r.mode === "container" ? "'running', 'saving'" : "'running'"}))`;
     const same = `machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms = ?`;
     if (!r.running) {
       // (deferred; a heartbeat or the machine running again since the read leaves it as it is)
@@ -332,7 +336,7 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
         stopMachineStmt(r.machine_id, r.incarnation), // (a container's machine leaves running; a VM's is left)
       ]);
       marked++;
-      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace; the pod is being stopped and the changes since its last save are lost`);
+      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace; the pod is being stopped (any final save can't complete) and the changes since its last save are lost`);
     } catch {
       // (it changed meanwhile: a heartbeat, a stop or another mark came first; nothing written)
     }
