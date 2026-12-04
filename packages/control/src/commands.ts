@@ -339,7 +339,9 @@ export const COMMAND_HANDLERS: Handlers = {
     const held = { sql: HELD_SQL, params: [c.mch, c.inc, now] as SqlValue[] };
     // (a FIRST save that fails is held, as at its deadline (the ruling, case 2), never ended: reckoned before the batch)
     let hold: { untilMs: number; alert: string } | null = null;
-    if (cmd.op === "stop-after-save" && !done) {
+    // (a stop-after-save refused because the home isn't restored (error "restoring": a stop asked before the first
+    // report) is never held: there's nothing to save, the last good snapshot stands; it ends as below, Codex on #252)
+    if (cmd.op === "stop-after-save" && !done && r.error !== "restoring") {
       const m = (await deps.db.all<{ id: string; incarnation: number; member_id: string; allocation_id: string }>(
         `SELECT id, incarnation, member_id, allocation_id FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving'`, [c.mch, c.inc]))[0];
       if (m) hold = await firstSaveHold(deps.db, m, now, `failed (${r.error})`);

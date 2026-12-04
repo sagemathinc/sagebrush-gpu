@@ -744,7 +744,11 @@ test("a restore's bytes are never a final save's progress: reported while saving
       save: { state, lastSavedAt: null, progress: { bytesDone: 5_000_000, bytesTotal: null }, error: null, snapshotId: null, dirtyBytes: 0 },
     });
     assert.equal(r.status, 200, JSON.stringify(r.json));
-    assert.equal(await runSaveDeadlines(w.db, BASE), state === "restoring" ? 1 : 0, state);
+    // (a restore's report ends the stop at once, with no final save (there is none to make); a save's moving bytes
+    // keep it past its base deadline)
+    assert.equal(await runSaveDeadlines(w.db, BASE), 0, state);
+    assert.equal((await launch(m.id)).state, state === "restoring" ? "stopping" : "saving", state);
+    assert.deepEqual(await progress(m.id), state === "restoring" ? [] : [[1, 5_000_000, BASE - 30_000]], `${state}: only a save's bytes are progress`);
   }
 });
 
@@ -956,4 +960,36 @@ test("progress: a megabyte exactly a minute after the baseline counts (2 MB at 5
   w.clock.t = T0 + 590_001;
   await beat(late.token, 3_000_000);
   assert.deepEqual(await progress(late.id), [[1, 3_000_000, T0 + 530_000]]);
+});
+
+test("a stop asked before the first report, met by one saying the home isn't restored: no final save, no hold; the stop goes ahead at once, its stop-after-save never delivered; a failed 'restoring' report on it never holds (Codex on #252 at 72bc94f)", async () => {
+  const hb = (token: string, state: string) => post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0 },
+  });
+  for (const report of ["restoring", "awaiting_key"]) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const stop = await saving(m);
+    w.clock.t += 1000;
+    const r = await hb(m.token, report);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], `${report}: nothing delivered`);
+    assert.deepEqual([(await row(stop)).outcome, (await row(stop)).error], ["failed", "restoring"], report);
+    assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" }, report);
+    assert.deepEqual(await holdOf(m.id), [], `${report}: never held`);
+  }
+  // (the agent refusing the final save itself: failed, error restoring: ended, never held)
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  assert.equal((await status(m.token, stop, { state: "failed", error: "restoring" })).status, 200);
+  assert.deepEqual([await holdOf(m.id), (await launch(m.id)).state], [[], "stopping"]);
+  // (any other failure of a first save is still held)
+  const n = await machine({ first: true });
+  await fund(n, 100_000_000);
+  const s2 = await saving(n);
+  assert.equal((await status(n.token, s2, { state: "failed", error: "network" })).status, 200);
+  assert.equal((await holdOf(n.id)).length, 1);
 });

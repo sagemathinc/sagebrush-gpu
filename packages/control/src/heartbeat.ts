@@ -12,10 +12,10 @@
 // through the provider (a container's revokes its boot token first).
 
 import { finalSaveReserveSeconds, isId, isSnapshotRef, signToken, toIso, type AgentClaims, type AgentHeartbeatResponse } from "@sbgpu/api";
-import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands } from "./commands.ts";
+import { DEADLINE_JOINS, EFFECTIVE_DEADLINE_SQL, SAVE_MOVED_MIN_BYTES, SAVE_MOVED_WINDOW_MS, deliverCommands, endSavingStmts } from "./commands.ts";
 import type { Ctx, Handlers } from "./app.ts";
 import { stopMachineStmt } from "./container.ts";
-import type { Stmt } from "./db.ts";
+import { stmt, type Stmt } from "./db.ts";
 import { HttpError, base64url, json } from "./http.ts";
 import type { JobEnv } from "./vm.ts";
 
@@ -195,6 +195,21 @@ export const HEARTBEAT_HANDLERS: Handlers = {
       },
       // (upload progress only from a save's report: a restore's bytes never extend a final save, Codex 1 on #252)
       ...(r.saveState === "saving" ? [saveProgressStmt(c.mch, c.inc, r.bytesDone ?? 0, now)] : []),
+      // (a stop asked before the first report, met by one saying the home isn't restored yet: nothing to save. Its
+      // stop-after-save is closed (failed, restoring) and the saving ends at once, with no hold, before delivery, so
+      // the agent never gets it; the last good snapshot stands (Codex on #252 at 72bc94f))
+      ...(r.saveState === "restoring" || r.saveState === "awaiting_key"
+        ? [
+            stmt(
+              `UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'restoring'
+               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL
+                 AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving')
+                 AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)`,
+              now, c.mch, c.inc, c.mch, c.inc, c.mch, c.inc,
+            ),
+            ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?)`, params: [c.mch, c.inc] }),
+          ]
+        : []),
       {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,
         params: [now + HEARTBEAT_LOST_MS, c.mch, c.inc, now + HEARTBEAT_LOST_MS],

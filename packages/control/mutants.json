@@ -13006,5 +13006,23 @@
   "old": "INSERT INTO machine_commands (\"rowid\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"rowid__0044\", \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
   "new": "INSERT INTO machine_commands (\"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\") SELECT \"id\", \"machine_id\", \"incarnation\", \"op\", \"created_ms\", \"name\", \"delivered_ms\", \"done_ms\", \"outcome\", \"error\", \"snapshot_id\" FROM machine_commands__0044 ORDER BY \"rowid__0044\";",
   "note": "0044 renumbers kept command rows"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"restoring\" || r.saveState === \"awaiting_key\"\n        ? [",
+  "new": "      ...(false\n        ? [",
+  "note": "a restore report leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      ...(r.saveState === \"restoring\" || r.saveState === \"awaiting_key\"\n        ? [",
+  "new": "      ...(r.saveState === \"restoring\"\n        ? [",
+  "note": "awaiting the key leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    if (cmd.op === \"stop-after-save\" && !done && r.error !== \"restoring\") {",
+  "new": "    if (cmd.op === \"stop-after-save\" && !done) {",
+  "note": "a refused-while-restoring final save is held"
  }
 ]
