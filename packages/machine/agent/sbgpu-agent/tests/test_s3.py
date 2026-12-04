@@ -105,8 +105,8 @@ class CredentialChecks(unittest.TestCase):
 
     def test_each_purpose_with_its_own_actions_only(self):
         # (control's table, @sbgpu/api storage.ts: a restore lists; a save and a final save also put and delete)
-        self.assertEqual(s3.PURPOSE_ACTIONS, {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put", "delete"),
-                                              "final": ("get", "head", "list", "put", "delete")})
+        self.assertEqual(s3.PURPOSE_ACTIONS, {"restore": ("get", "head", "list"), "save": ("get", "head", "list", "put"),
+                                              "final": ("get", "head", "list", "put")})
         for purpose in ("restore", "save", "final"):
             self.assertEqual(s3.credentials(answer(purpose), purpose, now=NOW).actions, s3.PURPOSE_ACTIONS[purpose])
         self.refused(answer("save"), "restore")
@@ -114,7 +114,8 @@ class CredentialChecks(unittest.TestCase):
         self.refused(answer("save"), "final")
         self.refused(answer("restore", actions=["get", "head", "put"]), "restore")
         self.refused(answer("restore", actions=["head", "get", "list"]), "restore")
-        self.refused(answer("save", actions=["get", "head", "list", "put"]))
+        self.refused(answer("save", actions=["get", "head", "list", "put", "delete"]))  # (a delete: never, since #239)
+        self.refused(answer("final", actions=["get", "head", "list", "put", "delete"]), "final")
         self.refused(answer("save"), "delete")
 
     def test_exactly_the_fields(self):
@@ -155,6 +156,10 @@ class CredentialChecks(unittest.TestCase):
         self.assertEqual(s3.credentials(answer("final", expiresAt="2027-01-15T09:00:00Z"), "final", now=NOW).expires_at,
                          NOW + 3600)
         self.refused(answer("final", expiresAt="2027-01-15T09:05:00Z"), "final")
+        # (a restore's: an hour, @sagebrush's ruling Dec 3, so a long restore never outlives its credential)
+        self.assertEqual(s3.credentials(answer("restore", expiresAt="2027-01-15T09:00:00Z"), "restore",
+                                        now=NOW).expires_at, NOW + 3600)
+        self.refused(answer("restore", expiresAt="2027-01-15T09:05:00Z"), "restore")
         # (strict calendar fields: each of these would normalize to a time inside the window)
         for bad in ("2027-01-15 08:15:00Z", "2027-01-15T08:15:00+00:00", "2027-02-30T08:15:00Z", 1800000900, "",
                     "2027-01-14T32:15:00Z", "2027-01-15T07:75:00Z", "2027-01-15T08:09:60Z", "2027-01-15T24:00:00Z",

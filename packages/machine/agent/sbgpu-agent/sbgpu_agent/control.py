@@ -302,3 +302,8 @@ class Control:
             return self.post("/v1/agent/pairing", {"incarnation": incarnation, "paired": True})
         return self.post("/v1/agent/pairing", {"incarnation": incarnation, "code": code,
                                                 "hostFingerprint": host_fingerprint, "expiresAt": expires_at})
+
+    def storage_credentials(self, incarnation, purpose):
+        """POST /v1/agent/storage-credentials (@sbgpu/api AgentStorageCredentialsRequest): one purpose's credential
+        for the machine's prefix.  The caller checks the answer (s3.credentials) before any use.  Never logged."""
+        return self.post("/v1/agent/storage-credentials", {"incarnation": incarnation, "purpose": purpose})

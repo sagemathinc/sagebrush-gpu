@@ -166,8 +166,20 @@ class StopTest(unittest.TestCase):
         self.assertEqual(saved, [{"snapshotId": None, "etag": None}])
         with self.assertRaises(prov.ProvisionError):
             lc.gate.admit()  # (closing: no terminal, kernel or daemon starts any more)
-        self.assertIsNone(lc.stop())  # (a second stop saves nothing)
+        del order[:]
+        self.assertEqual(lc.stop(), "saved")  # (a second stop saves nothing: it has the first's result, Codex 8)
         self.assertEqual(len(saved), 1)
+        self.assertEqual(order, [])
+
+    def test_a_final_save_already_claimed_on_the_gate_is_never_made_again(self):
+        # (the gate's one final save is the gate's, not only this stop's: one claimed already means no save)
+        order, saved = [], []
+        lc = self.started(order, lambda member, record: saved.append(record) or "saved")
+        lc.sweep = lambda uid, processes=None: True
+        lc.gate.begin_stop()
+        self.assertTrue(lc.gate.claim_final_save())
+        self.assertIsNone(lc.stop())
+        self.assertEqual(saved, [])
 
     def test_a_drain_that_left_a_terminal_process_means_no_save(self):
         # (Codex auto-review at ad81b30, 2: the stop goes on, and the one final save is used up without saving)
@@ -226,6 +238,204 @@ class StopTest(unittest.TestCase):
         gate.begin_stop()
         self.assertTrue(gate.claim_final_save())
         self.assertFalse(gate.claim_final_save())
+
+
+class HostStopTest(unittest.TestCase):
+    """The agent host saves the home itself as it stops (G3b): the life cycle gives it the one final save only when
+    it is claimed and the terminals drained, then ends what is left of the member's."""
+
+    def started(self, order, calls):
+        lc = life([(200, {"kind": "token", "token": "tok", "handoff": 1}), (200, {"kind": "enrolled", "remoteId": "rA_9"})],
+                  order)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or order.append("host-stop") \
+            or {"state": "saved" if may_save else "nothing"}
+        lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+        lc.start()
+        del order[:]
+        return lc
+
+    def test_the_host_saves_then_the_rest_is_ended(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
+        del order[:]
+        self.assertEqual(lc.stop(), {"state": "saved"})  # (a second stop: the first's result, nothing run again)
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, [])
+
+    def test_a_second_stop_waits_for_the_first_and_has_its_result(self):
+        # (Codex 8 on #253: no host_stop(False), daemon stop or sweep beside the first's save; its result for both)
+        order, calls = [], []
+        lc = self.started(order, calls)
+        inside, release = threading.Event(), threading.Event()
+        first = lc.host_stop
+
+        def slow(daemon, member, may_save):
+            inside.set()
+            release.wait(5)
+            return first(daemon, member, may_save)
+        lc.host_stop = slow
+        results = []
+        t1 = threading.Thread(target=lambda: results.append(lc.stop()))
+        t1.start()
+        self.assertTrue(inside.wait(5))
+        t2 = threading.Thread(target=lambda: results.append(lc.stop()))
+        t2.start()
+        t2.join(0.3)
+        self.assertTrue(t2.is_alive())  # (waiting for the first)
+        self.assertEqual(order, [])  # (nothing of the second's beside the save)
+        release.set()
+        t1.join(5)
+        t2.join(5)
+        self.assertEqual(results, [{"state": "saved"}, {"state": "saved"}])
+        self.assertEqual(calls, [("daemon", True)])
+        self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
+
+    def test_a_cleanup_error_keeps_the_saves_outcome(self):
+        # (cx3 round 2 on #253: the daemon's stop or the sweep raising after an unfinished save never loses it, so
+        # serve still holds the pod)
+        import asyncio
+        from sbgpu_agent import main
+
+        def boom(*a, **k):
+            raise OSError("cleanup")
+        for name in ("stop_daemon", "sweep"):
+            order, calls = [], []
+            lc = self.started(order, calls)
+            lc.host_stop = lambda daemon, member, may_save: {"state": "cut", "attempted": True}
+            setattr(lc, name, boom)
+            result = asyncio.run(main.stop_member(lc, lambda s: None, True))
+            self.assertEqual(result, {"state": "cut", "attempted": True, "cleanup_failed": True}, name)
+            self.assertTrue(main.unsaved(result), name)
+        order, calls = [], []
+        lc = self.started(order, calls)  # (with no outcome at all, the cleanup's error goes on)
+
+        def raising(daemon, member, may_save):
+            raise RuntimeError("stop")
+        lc.host_stop = raising
+        lc.sweep = boom
+        with self.assertRaises(OSError):
+            lc.stop()
+
+    def test_a_host_that_never_served_has_nothing_to_save(self):
+        # (#258's ruling: no state line from the host in this start (its start failed: stopped before the key, a
+        # restore that didn't finish), so no member code ran: nothing to save, answered failed "restoring", never held)
+        import asyncio
+        from sbgpu_agent import main
+
+        def failing(member, fetch_token, report_remote, gate=None, processes=None):
+            raise RuntimeError("restore_failed")
+        for _ in range(1):
+            order, calls = [], []
+            lc = life([], order, restore=False, provision=failing)
+            lc.host_stop = lambda daemon, member, may_save: calls.append(may_save) or {"state": "saved"}
+            lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+            with self.assertRaises(RuntimeError):
+                lc.start()
+            result = asyncio.run(main.stop_member(lc, lambda s: None, True))
+            self.assertEqual(result, {"state": "never_served", "attempted": False, "snapshot": None})
+            self.assertEqual(calls, [])  # (the host isn't asked to save)
+            self.assertIn("sweep", order)
+            self.assertFalse(main.unsaved(result))
+            self.assertEqual(main.command_save(result), main.failed_save("restoring"))  # (gpu1: control ends it, unheld)
+        # (amended: the host's restore named its snapshot, then it never served: done with that one, never held)
+        order, calls = [], []
+        lc = life([], order, restore=False, provision=failing)
+        lc.host_stop = lambda daemon, member, may_save: calls.append(may_save) or {"state": "saved"}
+        lc.sweep = lambda uid, processes=None: True
+        lc.restored = {"snapshot": "ab" * 32}
+        with self.assertRaises(RuntimeError):
+            lc.start()
+        result = lc.stop()
+        self.assertEqual(result, {"state": "never_served", "attempted": False, "snapshot": "ab" * 32})
+        self.assertEqual(main.command_save(result), {"state": "idle", "lastSavedAt": None, "progress": None,
+                                                      "error": None, "snapshotId": "ab" * 32})
+        self.assertFalse(main.unsaved(result))
+        self.assertEqual(calls, [])
+        for bad in ("s1", "AB" * 32, None):
+            self.assertEqual(main.command_save({"state": "never_served", "snapshot": bad}), main.failed_save("restoring"))
+        order, calls = [], []
+        lc = self.started(order, calls)  # (a host that served: its stop and save as ever)
+        self.assertTrue(lc.served)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+
+    def test_a_host_stopped_during_its_start_takes_the_stop_and_save(self):
+        from sbgpu_agent import main
+        # (Codex auto-review at 7338d16, @sagebrush: once the home may have served, the stop takes the same
+        # save-or-hold path as a registered host: never killed unsaved, never answered with an old snapshot)
+        for served, says, expect in ((True, {"state": "nothing", "attempted": True},
+                                      {"state": "nothing", "attempted": True}),  # (served: held, #258)
+                                     (True, {"state": "saved"}, {"state": "saved"}),
+                                     (False, {"state": "saved"}, {"state": "saved"}),  # (it wrote a snapshot)
+                                     (False, {"state": "nothing", "attempted": True},
+                                      {"state": "never_served", "attempted": False, "snapshot": "ab" * 32}),
+                                     # (cx3 at c349885: no credential given (control's 503), saved:null says
+                                     # nothing of serving: unsaved, held)
+                                     (False, {"state": "nothing", "attempted": False},
+                                      {"state": "nothing", "attempted": False})):
+            def stopped_mid_start(member, fetch_token, report_remote, gate=None, processes=None):
+                e = Stopping()
+                e.proc, e.served = "host-proc", served
+                raise e
+            order, calls = [], []
+            lc = life([], order, restore=False, provision=stopped_mid_start)
+            lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or dict(says)
+            lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+            lc.restored = {"snapshot": "ab" * 32}
+            with self.assertRaises(Stopping):
+                lc.start()
+            out = lc.stop()
+            self.assertEqual(out, expect, (served, says))
+            if expect["state"] in ("nothing", "never_served"):  # (unsaved: held; never served: not)
+                self.assertEqual(main.unsaved(out), expect["state"] == "nothing", (served, says))
+            self.assertEqual(calls, [("host-proc", True)])  # (its own stop and save, the final one claimed)
+            self.assertEqual(order[-2:], ["daemon-stopped", "sweep"])
+        # (the host said its state, then the stop came before the start registered it: the same)
+        order, calls = [], []
+        lc = life([(200, {"kind": "token", "token": "tok", "handoff": 1}), (200, {"kind": "enrolled", "remoteId": "rA_9"})],
+                  order)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or {"state": "saved"}
+        lc.sweep = lambda uid, processes=None: True
+        real = lc.provision
+
+        def then_stop(*a, **k):
+            out = real(*a, **k)
+            lc.gate.begin_stop()
+            return out
+        lc.provision = then_stop
+        with self.assertRaises(Stopping):
+            lc.start()
+        self.assertNotIn("daemon-stopped", order)  # (not ended unsaved at the start)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+
+    def test_no_save_when_the_final_save_is_already_claimed(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        lc.gate.begin_stop()
+        self.assertTrue(lc.gate.claim_final_save())
+        lc.stop()
+        self.assertEqual(calls, [("daemon", False)])
+
+    def test_no_save_when_the_terminals_didnt_drain(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        lc.stop(drained=False)
+        self.assertEqual(calls, [("daemon", False)])
+
+    def test_the_rest_is_ended_even_when_the_host_stop_fails(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+
+        def boom(daemon, member, may_save):
+            raise RuntimeError("x")
+        lc.host_stop = boom
+        with self.assertRaises(RuntimeError):
+            lc.stop()
+        self.assertEqual(order, ["daemon-stopped", "sweep"])
 
 
 class StopDuringStartTest(unittest.TestCase):

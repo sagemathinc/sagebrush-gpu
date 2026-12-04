@@ -33,7 +33,7 @@ import subprocess
 import threading
 import time
 
-from sbgpu_agent import owned
+from sbgpu_agent import hoststop, owned
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -57,6 +57,7 @@ DECIMAL_OCTET_RE = re.compile(r"0|[1-9][0-9]{0,2}")
 HEX_NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]*")
 OVERLONG = object()  # (the reader's mark for a line past LINE_MAX)
 EXIT_POLL_S = 0.05  # (how often the pairing looks for its command's exit once its output has ended)
+STOP_POLL_S = 1.0  # (how often the start's wait looks whether a stop has begun)
 RUN_READY_S = 120  # (the host's own start, containment included, until it says its state)
 # (Node and bun first: the npm sagebrush in /opt/node/bin is the host's engine, not the Python one in /usr/local/bin)
 HOST_PATH = "/opt/node/bin:/opt/bun/bin:/usr/local/bin:/usr/bin:/bin"
@@ -279,25 +280,32 @@ def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monot
 
 
 def run_status(line):
-    """A status line of the host's: "up" (it says its state), "failed" (a refusal or a failure), else None."""
+    """A status line of the host's: "up" (it says its state: the restore, if any, has finished), "failed" (a refusal,
+    a failure, a failed restore), "restoring" (the restore is alive: waiting for the key, or its progress), else
+    None."""
     try:
         o = json.loads(line)
     except ValueError:
         return None
     if not _v1(o):
         return None
-    if "refused" in o or "failed" in o:
+    if "refused" in o or "failed" in o or "restore_failed" in o:
         return "failed"
+    if "restoring" in o:
+        return "restoring"
     return "up" if isinstance(o.get("state"), str) else None
 
 
 def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S, clock=time.monotonic,
-        guard=contextlib.nullcontext):
+        guard=contextlib.nullcontext, on_restoring=None, stopping=None):
     """`sagebrush-agent host --user run` as the member, its own session, its stderr (where it says its status) joined
     with its stdout.  A thread reads the lines and keeps the last (the stop reads the host's lines from there).
-    Returns once the host says its state; its refusal or failure, its exit, or no state within `ready_s` first is
-    HostError("host_failed"), its group killed.  `guard()` is held while it is started (the launcher's: no start once
-    a stop has begun)."""
+    Returns once the host says its state, which it says only once its restore has finished; its refusal or failure
+    (a failed restore included), its exit, or `ready_s` with no line at all first is HostError("host_failed"), its
+    group killed.  A restore's lines keep it alive (waiting for the student's key has no limit of its own) and go to
+    `on_restoring(line)`.  `guard()` is held while it is started (the launcher's: no start once a stop has begun);
+    `stopping()` true ends the wait at once (the start is Stopping, the host's group killed): a restore waiting
+    for a key that never comes can't hold the machine's stop."""
     with guard():
         try:
             proc = popen([agent, "host", "--user", "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -305,6 +313,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         except (OSError, subprocess.SubprocessError, ValueError):
             raise HostError("host_failed")
     proc.last_line = None
+    proc.save_lines = queue.Queue()  # (after the start: the host's save lines, for its stop; None at the end)
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
 
@@ -323,19 +332,28 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
                 if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
                     lines.put((clock(), proc.last_line))
+                elif hoststop.save_line(proc.last_line) is not None:  # (then only its save lines, for the stop)
+                    proc.save_lines.put(proc.last_line)
         except (OSError, ValueError):
             pass
         finally:
             lines.put((clock(), None))
+            proc.save_lines.put(None)
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     end = clock() + ready_s
+    stopped = False
     try:
         while True:
+            if stopping is not None and stopping():
+                stopped = True
+                break
             try:
-                read_at, line = lines.get(timeout=max(0.0, end - clock()))
+                read_at, line = lines.get(timeout=max(0.0, min(end - clock(), STOP_POLL_S)))
             except queue.Empty:
-                break  # (no state in time)
+                if clock() >= end:
+                    break  # (no line in time)
+                continue
             if read_at >= end:
                 break  # (read at or after the deadline, however long it waited in the queue: too late)
             if line is None or line is OVERLONG:
@@ -345,14 +363,52 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 if _exited(proc):
                     break  # (it said its state, then exited before the start took it: not a start)
                 return proc
+            restore = hoststop.restore_save(line)
+            if on_restoring is not None and restore is not None:
+                on_restoring(line)  # (every restore line, its end and its failure included, for the heartbeat)
             if status == "failed":
                 break
+            if status == "restoring" and restore is not None:  # (alive: a restore has no time limit while it says
+                end = read_at + ready_s                        #  so, every 5 to 60 s; a malformed line says nothing)
     finally:
         starting.clear()
+    if stopped and not _exited(proc):
+        # (a stop during the start never kills a live host: it may have served already, its state line still on its
+        # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
+        # save, and the host says whether it served (saved:null only if it never did).  The lines read before the
+        # stop still count: a restore's end, and its state line (it served))
+        served = False
+        while True:
+            try:
+                _, line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if not isinstance(line, str):
+                continue
+            if run_status(line) == "up":
+                served = True
+            if on_restoring is not None and hoststop.restore_save(line) is not None:
+                on_restoring(line)
+        from sbgpu_agent.lifecycle import Stopping
+        e = Stopping()
+        e.proc, e.served = proc, served
+        raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
     if not reader.is_alive():
         proc.stdout.close()
+    if stopped:
+        # (a restore line read before the stop but not yet taken still counts: its end, and the snapshot it names,
+        # reach the heartbeat and the never-served stop's answer)
+        while on_restoring is not None:
+            try:
+                _, line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(line, str) and hoststop.restore_save(line) is not None:
+                on_restoring(line)
+        from sbgpu_agent.lifecycle import Stopping
+        raise Stopping()
     raise HostError("host_failed")
 
 
@@ -366,12 +422,16 @@ def _exited(proc):
         return True
 
 
+RESTORE_REFRESH_S = 300  # (the restore credential is written again while the key is awaited, this long before it ends)
+
+
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
-             do_run=run):
+             do_run=run, hooks=None, restore_credential=None, wall=time.time, restored=None):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
-    silent start unpaired."""
+    silent start unpaired.  `restored` (a dict) gets the snapshot the host's restore names ("snapshot"): a stop
+    before the host served answers with it (#258, Lifecycle's never-served stop)."""
 
     def report(code=None, fp=None, expires=None, paired=False):
         control.pairing(incarnation, code, fp, expires, paired=paired)
@@ -384,8 +444,144 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
-            return do_run(member, guard=lambda: unless_stopping(g)), None
+            expires = [None]
+            if restore_credential is not None:
+                expires[0] = restore_credential(member)  # (the host reads it at its start, then deletes it)
+            kw = {"guard": lambda: unless_stopping(g), "stopping": lambda: g.closing}
+            hook = (hooks or {}).get("restore")
+
+            def on_restoring(line):
+                if hook is not None:
+                    hook(line)
+                snap = restored_snapshot(line)
+                if snap is not None and restored is not None:
+                    restored["snapshot"] = snap
+                # (waiting for the student's key has no limit, a credential has: while the key is awaited, one about
+                # to end is written again, so the restore's first read after the key has a live one)
+                if restore_credential is not None and hoststop.restore_save(line)[0] == "awaiting_key" and \
+                        expires[0] is not None and wall() >= expires[0] - RESTORE_REFRESH_S:
+                    try:
+                        expires[0] = restore_credential(member)
+                    except HostError:
+                        pass  # (control refused: the host's own restore fails on the ended one, and the start with it)
+            if hook is not None or restore_credential is not None or restored is not None:
+                kw["on_restoring"] = on_restoring
+            try:
+                return do_run(member, **kw), None
+            finally:
+                if restore_credential is not None:
+                    hoststop._unlink(hoststop.RESTORE_CREDENTIAL)  # (never left behind, whatever the start did)
     return start
+
+
+ENGINE_SNAPSHOT = re.compile(r"[0-9a-f]{64}")  # (@sbgpu/api ENGINE_SNAPSHOT_ID: the engine's own snapshot id)
+
+
+def restored_snapshot(line):
+    """The engine snapshot a {"v":1,"restored":{"snapshot":...}} line names, or None."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    r = o.get("restored") if _v1(o) else None
+    snap = r.get("snapshot") if isinstance(r, dict) else None
+    return snap if isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap) else None
+
+
+def final_save(result, may_save, at_ms):
+    """The stop's result as the final save's status, in control's contract (commands.ts parse; the heartbeat the
+    same): saved is idle with its snapshot and time; anything else is failed with control's word (SaveFailure):
+    hoststop.CONTROL_WORDS for the host's own, "deadline" for a save cut at its ceiling, "credentials" when control
+    gave no final credential, NOT_SAVED when no save was claimed or none was made.  A host that served and then says
+    saved:null fails too (#258's ruling: with its key held it always makes a snapshot, so a served host never skips
+    its save); a host that never served is Lifecycle's NEVER_SERVED, never this."""
+    def failed(word):
+        return {"state": "failed", "lastSavedAt": None, "progress": None, "error": word, "snapshotId": None}
+    state = result.get("state")
+    if state == "saved":
+        snap = result.get("record", {}).get("snapshot")
+        if isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap):
+            return {"state": "idle", "lastSavedAt": iso_ms(at_ms), "progress": None, "error": None, "snapshotId": snap}
+        return failed(NOT_SAVED)  # (a snapshot control can't name: never reported as the latest)
+    if may_save and not result.get("attempted"):
+        return failed(NO_CREDENTIAL)
+    if state == "cut":
+        return failed(SAVE_CUT)
+    if state == "failed":
+        return failed(hoststop.CONTROL_WORDS.get(result.get("word"), NOT_SAVED))
+    return failed(NOT_SAVED)
+
+
+NOT_SAVED = "unreadable"  # (SaveFailure words: no save made; a save cut at its ceiling; no final credential)
+SAVE_CUT = "deadline"
+NO_CREDENTIAL = "credentials"
+
+
+def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop=None):
+    """For the life cycle (Lifecycle(host_stop=...)): the host's stop with its final save.  With `may_save`, control's
+    purpose-"final" credential (checked) goes to the host, the deadline the earlier of the stop's hour and the
+    credential's expiry less a minute; without it, or if control refuses, the host gets none and saves nothing.
+    Its progress and result reach the heartbeat (hooks["save"]) as the save's state; the result carries the final
+    save's status ("save", final_save) for the commands that wait for it.  A stop that raises once the credential
+    is handed over (the stop file unwritable, say) is a failed save, attempted: the pod is held as for any other."""
+    from sbgpu_agent import s3
+    now_ms = now_ms or (lambda: int(time.time() * 1000))
+    check = check or s3.credentials
+    stop = stop or hoststop.stop_and_save
+
+    def report(state, progress=None, error=None, snapshot_id=None, last_saved_at=None):
+        cb = (hooks or {}).get("save")
+        if cb is not None:
+            cb(state, progress, error, snapshot_id, last_saved_at)
+
+    def run_stop(daemon, member, may_save):
+        started = now_ms()
+        deadline = started + prov.FINAL_SAVE_MAX_SECONDS * 1000
+        cred = None
+        if may_save:
+            try:
+                answer = control.storage_credentials(incarnation, "final")
+                c = check(answer, "final")
+                expires = getattr(c, "expires_at", None)
+                if expires is not None:
+                    deadline = min(deadline, int(expires * 1000) - 60_000)
+                cred = answer
+            except Exception:
+                cred = None  # (no credential: the host has nothing to save with, and says so)
+        if cred is None:
+            deadline = started + prov.STOP_GRACE_S * 1000  # (no save: the host's stop is as any service's, not an hour)
+        else:
+            report("saving", {"bytesDone": 0, "bytesTotal": None})
+        try:
+            result = stop(daemon, member, cred, deadline,
+                          on_progress=lambda done, stalled: report("saving", {"bytesDone": done, "bytesTotal": None}))
+        except Exception:
+            result = {"state": "failed", "word": "error"}  # (the stop broke off: whatever the host did is unknown)
+        result = dict(result, attempted=cred is not None)  # (a save was given its credential: unsaved means held)
+        save = final_save(result, may_save, now_ms())
+        result["save"] = save
+        report(save["state"], None, save["error"], save["snapshotId"], save["lastSavedAt"])
+        return result
+    return run_stop
+
+
+def restore_credential_writer(control, incarnation, path=None, check=None):
+    """For the launcher: control's purpose-"restore" credential, checked, written for the host (hoststop's file).
+    A refusal or a malformed answer fails the start (HostError restore_credential): the host must never start a
+    restore it can't finish, nor an empty home where a saved one exists."""
+    from sbgpu_agent import s3
+    check = check or s3.credentials
+
+    def write(member):
+        """Returns the credential's end (epoch seconds), or None if it doesn't say."""
+        try:
+            answer = control.storage_credentials(incarnation, "restore")
+            c = check(answer, "restore")
+            hoststop.write_credential(member, answer, path=path or hoststop.RESTORE_CREDENTIAL)
+        except Exception:
+            raise HostError("restore_credential")
+        return getattr(c, "expires_at", None)
+    return write
 
 
 @contextlib.contextmanager
@@ -464,6 +660,17 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
     from sbgpu_agent.lifecycle import Lifecycle
-    return (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+    hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
+    restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
+    life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+                                    host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
-                                                                       enrolled.get("fleet")))
+                                                       enrolled.get("fleet"), hooks=hooks, restored=restored,
+                                                       restore_credential=restore_credential_writer(
+                                                           control, enrolled["incarnation"])))
+    try:
+        life.hooks = hooks
+        life.restored = restored
+    except AttributeError:
+        pass
+    return life

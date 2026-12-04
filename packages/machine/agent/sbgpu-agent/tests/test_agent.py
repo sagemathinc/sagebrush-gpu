@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -415,6 +416,390 @@ class StartTest(unittest.TestCase):
                        sleep=lambda s: time.sleep(0.02), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1000,
                        stop_everything=lambda: [], lifecycle=Life)
         self.assertEqual(seen, {"closing": True})
+
+    def test_the_hosts_restore_reaches_the_heartbeat_at_once(self):
+        # (G13r: the restore's state rides the heartbeat's save; each report wakes the heartbeat)
+        agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b"{}")), ENROLLED)
+        agent.wake = threading.Event()
+        self.assertEqual(agent.heartbeat_request()["save"]["state"], "idle")
+        agent.report_save("awaiting_key")
+        self.assertTrue(agent.wake.is_set())
+        self.assertEqual({k: agent.heartbeat_request()["save"][k] for k in ("state", "progress", "error")},
+                         {"state": "awaiting_key", "progress": None, "error": None})
+        agent.report_save("failed", None, "restoring")
+        self.assertEqual(agent.heartbeat_request()["save"]["error"], "restoring")
+
+    def test_host_lifecycle_hooks_reach_the_launcher(self):
+        from sbgpu_agent import host
+        life = host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                   dict(ENROLLED, fleet=None))
+        self.assertEqual(life.hooks, {})
+
+    def test_an_unfinished_final_save_holds_the_machine_until_control_stops_it(self):
+        # (@sagebrush's ruling on #253: never destroy the pod on a save cut at its stall or cap: the agent keeps
+        # beating, its save failed (deadline), until a stop command; only then the container-wide stop)
+        self.fs.boot()
+        events = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return {"state": "cut", "attempted": True}
+        beats = [(200, {"commands": []})] * 2 + [(200, {"commands": [{"id": "c1", "op": "stop"}]})]
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": beats,
+                               "/v1/agent/save-status": [(200, {})]})
+        real_hold, in_hold = main.hold, []
+
+        async def hold(agent):  # (the heartbeats the hold itself sends, apart from the final save's own)
+            before = [c[0] for c in control.calls].count("/v1/agent/heartbeat")
+            code = await real_hold(agent)
+            in_hold.append([c[0] for c in control.calls].count("/v1/agent/heartbeat") - before)
+            return code
+        with mock.patch.object(main, "hold", hold):
+            code = main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                              sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep,
+                              max_beats=1, stop_everything=lambda: events.append("stop-everything") or [],
+                              lifecycle=Life)
+        self.assertEqual(len(in_hold), 1)
+        self.assertGreaterEqual(in_hold[0], 1)  # (it kept beating after the stop's save)
+        self.assertEqual(events, ["stop-everything"])  # (only once the hold ended)
+        self.assertEqual(code, 0)
+
+    def test_a_stop_with_no_final_credential_holds(self):
+        # (Codex auto-review at dd427ef, 2, @sagebrush's ruling (data loss): control refused the final credential,
+        # so a served home isn't saved; control holds a first save and retries it, so the pod is held, never shut
+        # down by the agent.  This replaces sec2's C1 on #253, "no credential never holds")
+        self.fs.boot()
+        events = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return {"state": "failed", "word": "storage", "attempted": False}
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        held = []
+
+        async def hold(agent):
+            held.append(agent)
+        with mock.patch.object(main, "hold", hold):
+            main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                       sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                       stop_everything=lambda: events.append("stop-everything") or [], lifecycle=Life)
+        self.assertEqual(len(held), 1)  # (held, then the container-wide stop once the hold ends)
+        self.assertEqual(events, ["stop-everything"])
+
+    def test_a_held_save_keeps_its_reason_in_the_stop_commands_answer(self):
+        # (sec2 N4: a stop command during the hold answers with the unfinished save's reason)
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED)
+        agent.control.token = "agent-tok"
+        agent.finish(main.failed_save("deadline"))
+        self.assertEqual(agent.handle({"id": "c1", "op": "stop"}), main.EXIT_STOPPED)
+        self.assertEqual(sent[-1], ("/agent/save-status", {"incarnation": 1, "commandId": "c1",
+                                                           "save": main.failed_save("deadline")}))
+
+    def test_a_stop_after_save_again_never_ends_a_hold(self):
+        # (Codex auto-review at dd427ef, 2: the stop-after-save answered (or redelivered after a failed answer) is
+        # answered with the held save's result, and the hold goes on; only a stop, a revoke or a refusal ends it)
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED)
+        agent.control.token = "agent-tok"
+        agent.finish(main.failed_save("credentials"))
+        self.assertIsNone(agent.handle({"id": "c1", "op": "stop-after-save"}))
+        self.assertEqual(sent[-1][1]["save"], main.failed_save("credentials"))
+        self.assertIsNone(agent.handle({"id": "c2", "op": "save"}))  # (control's retry under the hold: answered)
+        self.assertEqual(agent.handle({"id": "c3", "op": "stop"}), main.EXIT_STOPPED)
+        self.assertEqual(agent.handle({"id": "c4", "op": "revoke"}), main.EXIT_REFUSED)
+
+    def test_a_sigterm_ends_the_hold(self):
+        # (sec2 N5: the agent is PID 1; a SIGTERM during the hold ends it rather than waiting for the SIGKILL)
+        handlers = {}
+
+        def capture(loop, sig, cb, *a):
+            handlers[sig] = cb
+        probe = asyncio.new_event_loop()
+        loop_class = type(probe)
+        probe.close()
+        agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b'{"commands": []}')), ENROLLED,
+                           sleep=lambda s: time.sleep(0.02))
+        agent.control.token = "agent-tok"
+        agent.wake = threading.Event()
+
+        async def run():
+            task = asyncio.ensure_future(main.hold(agent))
+            await asyncio.sleep(0.2)
+            handlers[signal.SIGTERM]()
+            return await asyncio.wait_for(task, 5)
+        with mock.patch.object(loop_class, "add_signal_handler", capture), \
+                mock.patch.object(loop_class, "remove_signal_handler", lambda loop, sig: True):
+            self.assertEqual(asyncio.run(run()), main.EXIT_STOPPED)
+
+    def recording_agent(self, refuse=False, beat_commands=()):
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            if refuse is True or (callable(refuse) and refuse(url)):
+                return 503, b'{"error":{"code":"notReady"}}'
+            if url.endswith("/heartbeat"):
+                return 200, json.dumps({"commands": list(beat_commands)}).encode()
+            return 200, b'{}'
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED, sleep=lambda s: None)
+        agent.control.token = "agent-tok"
+        return agent, sent
+
+    SNAP = "cd" * 32
+    DONE = {"state": "idle", "lastSavedAt": "2027-01-15T08:00:00.000Z", "progress": None, "error": None,
+            "snapshotId": "cd" * 32}
+
+    def test_a_stop_is_answered_with_the_final_saves_result(self):
+        # (Codex 1: no "not-built" up front: the stop waits for the save, then has its snapshot)
+        agent, sent = self.recording_agent()
+        self.assertEqual(agent.handle({"id": "c1", "op": "stop-after-save"}), main.EXIT_STOPPED)
+        self.assertEqual(sent, [])
+        agent.finish(self.DONE)
+        self.assertEqual([p for p, _ in sent], ["/agent/heartbeat", "/agent/save-status"])  # (the last word first)
+        self.assertEqual(sent[-1], ("/agent/save-status", {"incarnation": 1, "commandId": "c1", "save": self.DONE}))
+
+    def test_during_the_final_save_a_stop_or_save_waits_for_it_and_the_beats_go_on(self):
+        agent, sent = self.recording_agent()
+        agent.saving = True
+        self.assertIsNone(agent.handle({"id": "c1", "op": "stop"}))
+        self.assertIsNone(agent.handle({"id": "c2", "op": "save"}))
+        self.assertEqual(sent, [])
+        agent.finish(self.DONE)
+        self.assertEqual([b["commandId"] for p, b in sent if p == "/agent/save-status"], ["c1", "c2"])
+        self.assertIsNone(agent.handle({"id": "c3", "op": "save"}))  # (later: the same answer at once)
+        self.assertEqual(sent[-1][1], {"incarnation": 1, "commandId": "c3", "save": self.DONE})
+
+    def test_a_save_now_is_refused_in_controls_words(self):
+        # (Codex 2: "restoring" while the home isn't restored (G13r, #252); else the host saves only at its stop)
+        for report, word in ((("awaiting_key",), "restoring"), (("restoring", {"bytesDone": 1, "bytesTotal": None}),
+                             "restoring"), (("failed", None, "restoring"), "restoring"), (("idle",), "unreadable"),
+                             (None, "unreadable")):
+            agent, sent = self.recording_agent()
+            if report is not None:
+                agent.report_save(*report)
+            self.assertIsNone(agent.handle({"id": "c1", "op": "save"}))
+            self.assertEqual(sent[-1][1]["save"], main.failed_save(word), report)
+
+    def test_an_answer_control_didnt_take_is_answered_again(self):
+        agent, sent = self.recording_agent(refuse=True)
+        agent.finish(self.DONE)
+        del sent[:]
+        agent.handle({"id": "c1", "op": "save"})
+        agent.handle({"id": "c1", "op": "save"})  # (its redelivery)
+        self.assertEqual(len(sent), 2)
+
+    def test_a_final_answer_is_tried_again_before_the_agent_ends(self):
+        # (Codex auto-review at 15c4fb1, 6: a 503 on the stop's answer is retried, never left open at the exit)
+        tries = []
+        agent, sent = self.recording_agent(refuse=lambda url: url.endswith("/save-status") and len(tries) < 2
+                                           and not tries.append(1))
+        agent.handle({"id": "c1", "op": "stop-after-save"})
+        agent.finish(self.DONE)
+        status = [b for p, b in sent if p == "/agent/save-status"]
+        self.assertEqual(len(status), 3)
+        self.assertEqual(status[-1]["commandId"], "c1")
+        agent, sent = self.recording_agent(refuse=True)  # (never taken: FINISH_TRIES, then left to control)
+        agent.handle({"id": "c1", "op": "stop-after-save"})
+        agent.finish(self.DONE)
+        self.assertEqual(len([p for p, _ in sent if p == "/agent/save-status"]), main.FINISH_TRIES)
+
+    def test_the_last_heartbeat_and_a_redelivered_answer_are_tried_again(self):
+        # (cx3 at 2155a1f: (a) the final heartbeat failing once is sent again before the agent ends; (b) a command it
+        # redelivers whose answer fails once is answered again)
+        fails = {"/heartbeat": 1, "/save-status": 1}
+
+        def flaky(url):
+            for k in fails:
+                if url.endswith(k) and fails[k]:
+                    fails[k] -= 1
+                    return True
+            return False
+        agent, sent = self.recording_agent(refuse=flaky, beat_commands=[{"id": "c9", "op": "stop-after-save"}])
+        agent.finish(self.DONE)
+        self.assertEqual([p for p, _ in sent], ["/agent/heartbeat", "/agent/heartbeat", "/agent/save-status",
+                                                "/agent/save-status"])
+        self.assertEqual(sent[-1][1]["commandId"], "c9")
+        self.assertEqual(agent.sent_save["state"], "idle")
+        n = len(sent)
+        agent.handle({"id": "c9", "op": "stop-after-save"})  # (answered once: a later delivery, in a hold, is done)
+        self.assertEqual(len(sent), n)
+
+    def test_a_command_the_last_heartbeat_redelivers_is_answered(self):
+        # (Codex auto-review at 15c4fb1, 6: the final heartbeat's commands get the final answer, not dropped; once
+        # each, and only a stop or a save: an op it doesn't answer (a revoke, an unknown one) gets none)
+        agent, sent = self.recording_agent(beat_commands=[{"id": "c9", "op": "stop-after-save"},
+                                                          {"id": "c9", "op": "stop-after-save"},
+                                                          {"id": "r1", "op": "revoke"}, {"id": "x1", "op": "dance"}])
+        agent.finish(self.DONE)
+        self.assertEqual([b["commandId"] for p, b in sent if p == "/agent/save-status"], ["c9"])
+
+    def test_the_heartbeat_names_the_snapshot_once_saved(self):
+        agent, _ = self.recording_agent()
+        agent.report_save("idle", None, None, self.SNAP, "2027-01-15T08:00:00.000Z")
+        save = agent.heartbeat_request()["save"]
+        self.assertEqual((save["state"], save["snapshotId"], save["lastSavedAt"]),
+                         ("idle", self.SNAP, "2027-01-15T08:00:00.000Z"))
+        agent.report_save("failed", None, "deadline")
+        save = agent.heartbeat_request()["save"]
+        self.assertEqual((save["snapshotId"], save["lastSavedAt"]), (None, "2027-01-15T08:00:00.000Z"))
+
+    def test_a_wake_is_consumed(self):
+        # (Codex 3: one report, one early heartbeat; then the interval again, never a busy loop)
+        wake = threading.Event()
+        sleep = main.wake_sleep(wake)
+        wake.set()
+        sleep(5)
+        self.assertFalse(wake.is_set())
+        t = time.monotonic()
+        sleep(0.05)
+        self.assertGreaterEqual(time.monotonic() - t, 0.04)
+
+    def test_flush_sends_only_a_changed_save(self):
+        agent, sent = self.recording_agent()
+        agent.run(max_beats=1)
+        agent.flush()
+        self.assertEqual(len(sent), 1)  # (unchanged: nothing more)
+        agent.report_save("failed", None, "restoring")
+        agent.flush()
+        self.assertEqual(sent[-1][1]["save"]["error"], "restoring")
+        agent.flush()
+        self.assertEqual(len(sent), 2)
+
+    def test_the_heartbeats_go_on_through_the_final_save(self):
+        # (Codex 1: control's watchdog sees the save's progress; the stop command gets its snapshot after)
+        self.fs.boot()
+        seen = threading.Event()
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)],
+                               "/v1/agent/heartbeat": [(200, {"commands": [{"id": "c1", "op": "stop-after-save"}]}),
+                                                       (200, {"commands": [{"id": "c2", "op": "stop"}]}),
+                                                       (200, {"commands": []})],
+                               "/v1/agent/save-status": [(200, {"ok": True})]})
+        snap = self.SNAP
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.hooks = {}
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                self.hooks["save"]("saving", {"bytesDone": 7, "bytesTotal": None})
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not seen.is_set():  # (two beats while saving: c2 ended neither)
+                    if sum(c[0] == "/v1/agent/heartbeat" and c[2]["save"]["state"] == "saving"
+                           for c in control.calls) >= 2:
+                        seen.set()
+                    time.sleep(0.01)
+                self.hooks["save"]("idle", None, None, snap, "2027-01-15T08:00:00.000Z")
+                return {"state": "saved", "attempted": True, "save": dict(StartTest.DONE)}
+        code = main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                          sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep,
+                          stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(code, 0)
+        self.assertTrue(seen.is_set())
+        status = [c[2] for c in control.calls if c[0] == "/v1/agent/save-status"]
+        self.assertEqual([(s["commandId"], s["save"]) for s in status], [("c1", self.DONE), ("c2", self.DONE)])
+        last = [c[2] for c in control.calls if c[0] == "/v1/agent/heartbeat"][-1]["save"]
+        self.assertEqual((last["state"], last["snapshotId"]), ("idle", snap))  # (its last word, flushed)
+
+    def test_a_failed_restore_reaches_control_before_the_agent_ends(self):
+        # (Codex 4: the setup fails while a heartbeat is out; the failed/restoring report is still sent)
+        self.fs.boot()
+        out = threading.Event()
+        release = threading.Event()
+
+        def transport(method, url, headers, body, timeout):
+            path = url.split("https://control.example.com", 1)[1]
+            if path == "/v1/agent/enroll":
+                return 200, json.dumps(ENROLLED).encode()
+            calls.append((path, json.loads(body)))
+            if path == "/v1/agent/heartbeat" and len(calls) == 1:
+                out.set()
+                release.wait(5)  # (the first beat is out while the restore fails)
+            return 200, b'{"commands": []}'
+        calls = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.hooks = {}
+
+            def start(self):
+                out.wait(5)
+                self.hooks["restore"]('{"v":1,"restore_failed":"error"}')
+                release.set()
+                raise RuntimeError("restore")
+
+            def stop(self, drained=True):
+                return None
+        # (the save's own heartbeats left out: the flush alone carries it)
+        with mock.patch.object(main, "save_beating", lambda agent, wake, life, err, drained:
+                               main.stop_member(life, err, drained)):
+            code = main.start(self.fs.root, transport=transport, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                              sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep,
+                              stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(code, 3)
+        beats = [b["save"] for p, b in calls if p == "/v1/agent/heartbeat"]
+        self.assertEqual((beats[-1]["state"], beats[-1]["error"]), ("failed", "restoring"))
+
+    def test_the_hosts_reports_are_wired_to_the_heartbeat(self):
+        # (main.start gives the life cycle's hooks both reports: the restore's and the final save's)
+        self.fs.boot()
+        lives = []
+
+        class Life:
+            def __init__(self, control, enrolled):
+                self.hooks = {}
+                lives.append(self)
+
+            def start(self):
+                pass
+
+            def stop(self, drained=True):
+                return None
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+                   sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
+                   stop_everything=lambda: [], lifecycle=Life)
+        self.assertEqual(sorted(lives[0].hooks), ["restore", "save"])
+        lives[0].hooks["save"]("saving", {"bytesDone": 3, "bytesTotal": None}, None)  # (reaches the agent's beat)
+
+    def test_unsaved(self):
+        # (every stop whose answer is failed, but a never-served one, holds: control decides what follows)
+        failed = main.failed_save
+        for held in ({"state": "cut", "attempted": True, "save": failed("deadline")},
+                     {"state": "failed", "word": "storage", "attempted": True, "save": failed("credentials")},
+                     {"state": "nothing", "attempted": True, "save": failed("unreadable")},
+                     {"state": "failed", "attempted": False, "save": failed("credentials")},  # (no credential)
+                     {"state": "failed"}):  # (no answer at all: failed unreadable)
+            self.assertTrue(main.unsaved(held), held)
+        for done in ({"state": "saved", "attempted": True, "save": {"state": "idle", "lastSavedAt": None,
+                                                                     "progress": None, "error": None,
+                                                                     "snapshotId": "ab" * 32}},
+                     {"state": "never_served", "attempted": False, "snapshot": None},
+                     {"state": "never_served", "attempted": False, "snapshot": "ab" * 32}, None, "cut"):
+            self.assertFalse(main.unsaved(done), done)
 
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):
         # (the member and the host are the container's: a VM's member is the VM launcher's, never this start's)

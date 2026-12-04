@@ -13,6 +13,9 @@ from sbgpu_agent import provision as prov
 SETUP_WAIT_S = 3 * prov.ENROLL_TIMEOUT_S + 60  # (a stop waits this long for a start in progress to settle)
 
 
+NEVER_SERVED = {"state": "never_served", "attempted": False}  # (Lifecycle.stop's result when the host never served)
+
+
 class Stopping(Exception):
     """The machine began stopping while it was being set up: nothing more of the member's is started."""
 
@@ -25,8 +28,10 @@ class Lifecycle:
     --provisioned`, is the Dec 8 fallback and needs control's provision handler)."""
 
     def __init__(self, control, incarnation, restore=None, save=None, ensure_member=prov.ensure_member,
-                 provision=None, stop_daemon=prov.stop, processes=prov.member_processes, sweep=prov.sweep_member):
+                 provision=None, stop_daemon=prov.stop, processes=prov.member_processes, sweep=prov.sweep_member,
+                 host_stop=None):
         self.control, self.incarnation = control, incarnation
+        self.host_stop = host_stop  # (the agent host's own stop and final save: host.host_stopper)
         self.restore, self.save = restore, save
         self.ensure_member, self.provision, self.stop_daemon, self.processes = (ensure_member, provision, stop_daemon,
                                                                                processes)
@@ -40,6 +45,11 @@ class Lifecycle:
         self._lock = threading.Lock()
         self._settled = threading.Event()  # (set once start() has returned or raised)
         self._started = False
+        self._stop_lock = threading.Lock()  # (one stop at a time: a second waits for the first and has its result)
+        self._stopped = False
+        self._stop_result = None
+        self.served = False
+        self.restored = None  # (a dict: "snapshot", the one the host's restore named, if any; host.host_lifecycle's)
 
     # ---- the start
     def start(self):
@@ -59,9 +69,23 @@ class Lifecycle:
                 raise Stopping()
             if self.provision is None:
                 return  # (no member service configured: the member and the restore only)
-            daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
-                                               processes=self.processes)
-            if self.gate.closing:  # (the stop came while the service was coming up: it never serves)
+            try:
+                daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
+                                                   processes=self.processes)
+            except Stopping as e:
+                # (the agent host, stopped during its start but alive: it may have served, so it is the stop's to
+                # end, with its final save; it says itself whether it served)
+                proc = getattr(e, "proc", None)
+                if proc is not None and self.host_stop is not None:
+                    self.daemon, self.served = proc, bool(getattr(e, "served", False))
+                elif proc is not None:
+                    self.stop_daemon(proc, uid=self.member.uid, processes=self.processes)
+                raise
+            self.served = True  # (the member service said its state: from here it may have served the member)
+            if self.gate.closing:  # (the stop came while the service was coming up)
+                if self.host_stop is not None:  # (the agent host saves as it stops: never ended unsaved)
+                    self.daemon, self.remote_id = daemon, remote_id
+                    raise Stopping()
                 self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)
                 raise Stopping()
             self.daemon, self.remote_id = daemon, remote_id
@@ -100,6 +124,45 @@ class Lifecycle:
             started = self._started
         if started and not self._settled.wait(wait_s):
             return None  # (a start still running: saving beside it could save a home being written)
+        with self._stop_lock:  # (a second stop never signals, sweeps or saves beside the first: it has its result)
+            if not self._stopped:
+                try:
+                    self._stop_result = self._stop(drained)
+                finally:
+                    self._stopped = True
+            return self._stop_result
+
+    def _stop(self, drained):
+        if self.daemon is not None and self.member is not None and self.host_stop is not None:
+            # (the agent host saves the home itself, as it stops: it may save only with the one final save claimed and
+            # the terminals drained; then whatever of the member's is left is ended, as for any member service)
+            may_save = drained and self.gate.claim_final_save()
+            result = None
+            try:
+                result = self.host_stop(self.daemon, self.member, may_save)
+            finally:
+                try:
+                    self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
+                    self.sweep(self.member.uid, processes=self.processes)
+                except Exception:
+                    if not isinstance(result, dict):
+                        raise
+                    # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
+                    result = dict(result, cleanup_failed=True)
+            if not self.served and isinstance(result, dict) and result.get("state") == "nothing" and \
+                    result.get("attempted") is True:
+                # (stopped during its start, and the host, given its final credential, says it had nothing to save
+                # with: no key, so it never served (fleet2's protocol).  Without the credential its saved:null says
+                # nothing of that (its state line may be unread yet), and the stop stays unsaved: held)
+                result = dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
+            return result
+        if self.host_stop is not None and not self.served:
+            # (#258's ruling: the agent host never served in this start (stopped before the key, a restore that didn't
+            # finish, no state line): no member code ran, so there is nothing to save, and the stop is never held)
+            if self.member is not None:
+                self.sweep(self.member.uid, processes=self.processes)
+            self.gate.claim_final_save()
+            return dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
         if self.daemon is not None and self.member is not None:
             self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
         if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):

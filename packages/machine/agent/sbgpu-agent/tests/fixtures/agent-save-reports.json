@@ -1,0 +1,163 @@
+{
+ "heartbeat": [
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "idle"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "awaiting_key"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": null,
+   "progress": {
+    "bytesDone": 5,
+    "bytesTotal": 9
+   },
+   "snapshotId": null,
+   "state": "restoring"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": null,
+   "progress": {
+    "bytesDone": 5,
+    "bytesTotal": null
+   },
+   "snapshotId": null,
+   "state": "restoring"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": "restoring",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": null,
+   "progress": {
+    "bytesDone": 0,
+    "bytesTotal": null
+   },
+   "snapshotId": null,
+   "state": "saving"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "state": "idle"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": null,
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": {
+    "bytesDone": 0,
+    "bytesTotal": null
+   },
+   "snapshotId": null,
+   "state": "saving"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": "quota",
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": "credentials",
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": "unreadable",
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "dirtyBytes": 0,
+   "error": "deadline",
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  }
+ ],
+ "saveStatus": [
+  {
+   "error": null,
+   "lastSavedAt": "2027-01-15T08:00:00.000Z",
+   "progress": null,
+   "snapshotId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "state": "idle"
+  },
+  {
+   "error": "quota",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "error": "credentials",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "error": "unreadable",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "error": "deadline",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "error": "restoring",
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": null,
+   "state": "failed"
+  },
+  {
+   "error": null,
+   "lastSavedAt": null,
+   "progress": null,
+   "snapshotId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "state": "idle"
+  }
+ ]
+}
