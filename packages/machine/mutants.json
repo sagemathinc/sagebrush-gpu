@@ -6766,5 +6766,29 @@
   "old": "        with self.beat_lock:\n            req = self.heartbeat_request()",
   "new": "        if True:\n            req = self.heartbeat_request()",
   "note": "main: a held save's heartbeat (flush) isn't serialized with one in flight (cx3 round 2 at 88d685c)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "      sleep $((15 << n)); \\",
+  "new": "      sleep 30; \\",
+  "note": "image: the apt retry's backoff is flat (#292)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "      && break; \\",
+  "new": "      ; \\",
+  "note": "image: a successful apt attempt doesn't end the retry loop (#292)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "      apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update",
+  "new": "      apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update",
+  "note": "image: apt's own per-file retries are off (#292)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "      [ \"$n\" -lt 4 ] || { echo \"the apt snapshot is unreachable: 4 attempts failed\" >&2; exit 1; }; \\",
+  "new": "      :; \\",
+  "note": "image: a snapshot still down after 4 attempts doesn't fail the build (#292)"
  }
 ]

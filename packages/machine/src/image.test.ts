@@ -44,17 +44,50 @@ test("the base image is pinned by digest, and apt reads only one signed snapshot
   assert.match(source, /"URIs: https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\$APT_SNAPSHOT"/);
   assert.match(source, /'Signed-By: \/usr\/share\/keyrings\/ubuntu-archive-keyring\.gpg'/);
   assert.match(source, /> \/etc\/apt\/sources\.list\.d\/snapshot\.sources$/);
-  const apt = steps.filter((c) => c.startsWith("apt-get"));
-  assert.deepEqual(apt.map((c) => c.split(" ").slice(0, 3).join(" ")), [
-    "apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
-    "apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
+  // (the update and install run inside the retry loop: its first step opens it)
+  const loopAt = steps.findIndex((c) => c.startsWith("for n in 1 2 3 4; do "));
+  assert.equal(loopAt, steps.indexOf(source) + 1); // (removal, the checked source, then the loop with the first apt call)
+  const apt = steps.map((c) => c.replace(/^for n in 1 2 3 4; do\s+/, "")).filter((c) => c.startsWith("apt-get"));
+  assert.deepEqual(apt.map((c) => c.split(/\s+/).slice(0, 5).join(" ")), [
+    "apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
+    "apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem",
   ]);
   assert.match(apt[0]!, / update --error-on=any$/);
   assert.match(apt[1]!, / install -y --no-install-recommends /);
-  assert.equal(steps.indexOf(apt[0]!), steps.indexOf(source) + 1); // (removal, the checked source, then the first apt call)
   assert.doesNotMatch(DOCKERFILE, /(archive|security|ports)\.ubuntu\.com/);
   assert.doesNotMatch(DOCKERFILE, /trusted=yes|AllowInsecure|allow-unauthenticated|Acquire::Check-Date|Verify-Peer/i);
   assert.match(DOCKERFILE, /^COPY apt\/cacert\.pem \/opt\/sbgpu\/apt-ca\.pem$/m);
+});
+
+test("apt's update and install are retried against the snapshot only, then fail saying so (#292)", () => {
+  // (the loop as the Dockerfile has it, run with apt-get and sleep stood in: 4 attempts, 30/60/120 s apart; a success
+  // ends it at once; never another source)
+  const run = instructions.find((l) => l.includes("apt-get") && l.startsWith("RUN "))!;
+  const m = /for n in 1 2 3 4; do .*?\bdone\b/.exec(run);
+  assert.ok(m, "the retry loop");
+  const loop = m[0];
+  assert.doesNotMatch(loop, /https?:\/\//); // (no URL of its own: the one source is the snapshot's)
+  const dir = mkdtempSync(join(tmpdir(), "apt-retry-"));
+  try {
+    const log = join(dir, "log");
+    writeFileSync(join(dir, "apt-get"), `#!/bin/sh\necho "apt-get $*" >> ${log}\nn=$(grep -c ' update ' ${log})\n[ "$n" -gt "$FAILS" ] || exit 100\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "sleep"), `#!/bin/sh\necho "sleep $1" >> ${log}\n`, { mode: 0o755 });
+    const sh = (fails: number) => {
+      rmSync(log, { force: true });
+      const r = spawnSync("sh", ["-c", loop], { env: { PATH: `${dir}:${process.env.PATH!}`, APT_SNAPSHOT: "20261126T000000Z", FAILS: String(fails) }, encoding: "utf8" });
+      const lines = readFileSync(log, "utf8").trim().split("\n");
+      return { status: r.status, stderr: r.stderr, sleeps: lines.filter((l) => l.startsWith("sleep ")), updates: lines.filter((l) => l.includes(" update ")).length };
+    };
+    const ok = sh(0);
+    assert.deepEqual([ok.status, ok.updates, ok.sleeps], [0, 1, []]);
+    const late = sh(2);
+    assert.deepEqual([late.status, late.updates, late.sleeps], [0, 3, ["sleep 30", "sleep 60"]]);
+    const down = sh(9);
+    assert.deepEqual([down.status, down.updates, down.sleeps], [1, 4, ["sleep 30", "sleep 60", "sleep 120"]]);
+    assert.match(down.stderr, /the apt snapshot is unreachable: 4 attempts failed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the committed CA bundle is the one pinned, and the workflow checks the same hash", () => {
