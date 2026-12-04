@@ -207,7 +207,7 @@ test("the agent host's pieces are each checked against a pin written in the Dock
   assert.match(text, /echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node\.tar\.xz" \| sha256sum -c -/);
   assert.match(text, /echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun\.zip" \| sha256sum -c -/);
   assert.ok(text.includes(`= "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ]`));
-  assert.match(text, /echo "cd1af126268d908677f9355f161fe361c3bca1ff1fd8642a16b69ff0ab963d66  agent\.tgz" \| sha256sum -c -/);
+  assert.match(text, /echo "76d3f0a0c6e665c4b2dba5b859e3e2ce339b20640551ed958d13544e47dba341  agent\.tgz" \| sha256sum -c -/);
   // (the host's backup engine: its own sha256, which must also be the agent's pin, before it is installed root's 0755)
   assert.match(text, /echo "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae  backup" \| sha256sum -c -/);
   assert.match(text, /\[ "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \]/);
@@ -239,7 +239,7 @@ test("the image has the user sagebrush (1000) with sudo, the host's state direct
   const smoke = read("smoke.sh");
   assert.match(smoke, /ls \/etc\/ssh\/ssh_host_\* >\/dev\/null 2>&1; then echo "a host key is baked into the image"/);
   assert.match(smoke, /\[ "\$node_version" = v22\.23\.5 \]/);
-  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.6807c2a \]/);
+  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.81185d7 \]/);
 });
 
 test("the smoke test runs sagebrush-agent from the path the Dockerfile installs it at, with node on its PATH", () => {
@@ -260,7 +260,7 @@ test("the smoke test requires every agent-host version and the host's usage, exi
     /^\[ "\$node_version" = v22\.23\.5 \]/m,
     /^\[ "\$bun_version" = 1\.4\.5 \]/m,
     /^\[ "\$engine_version" = 0\.10\.4 \]/m,
-    /^\[ "\$agent_version" = 0\.8\.19-dev\.6807c2a \]/m,
+    /^\[ "\$agent_version" = 0\.8\.19-dev\.81185d7 \]/m,
     /^backup=\/opt\/sagebrush-agent\/bin\/sagebrush-agent-backup$/m,
     /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" \] \|\|$/m,
     /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \] \|\|$/m,
