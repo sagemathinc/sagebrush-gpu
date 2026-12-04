@@ -29,12 +29,15 @@ CREDENTIAL_DIR = "/dev/shm/sagebrush-host"
 SAVE_CREDENTIAL = CREDENTIAL_DIR + "/save.json"
 RESTORE_CREDENTIAL = CREDENTIAL_DIR + "/restore.json"
 UPLOADS = 16  # (uploads in flight: fleet2's default, as ruled with #278's 768 MiB buffer)
-FAILED_WORDS = ("over_quota", "storage", "no_key", "error")
+FAILED_WORDS = ("over_quota", "storage", "no_key", "error", "repo_key_unproven", "repo_open_failed")
 ENGINE_SNAPSHOT = re.compile(r"[0-9a-f]{64}")  # (@sbgpu/api ENGINE_SNAPSHOT_ID: the engine's own snapshot id)
 # (the host's save words as control's (@sbgpu/control commands.ts SAVE_FAILURES), for the command's answer and the
 #  heartbeat alike; "exited" is the agent's own: the host's output ended with no result)
 CONTROL_WORDS = {"over_quota": "quota", "storage": "credentials", "no_key": "unreadable", "error": "unreadable",
-                 "exited": "unreadable"}
+                 "exited": "unreadable",
+                 # (@sagebrush's checkRepo ruling, K2/K3: a re-key not yet proven by a save, and a repository that
+                 # wouldn't open after the host's bounded retries; both held, "unreadable" for the pilot)
+                 "repo_key_unproven": "unreadable", "repo_open_failed": "unreadable"}
 
 
 def _write_member_file(path, data, member, dir_mode=None):

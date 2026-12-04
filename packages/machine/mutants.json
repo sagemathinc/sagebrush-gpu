@@ -6532,5 +6532,17 @@
   "old": "                point.extend(getattr(restore_credential, \"point\", ())[:1])\n",
   "new": "",
   "note": "host: the launcher doesn't know the restore point"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "\"repo_key_unproven\": \"unreadable\", \"repo_open_failed\": \"unreadable\"}",
+  "new": "\"repo_key_unproven\": \"quota\", \"repo_open_failed\": \"quota\"}",
+  "note": "hoststop: checkRepo's mismatch words aren't 'unreadable' (K2/K3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "\"error\", \"repo_key_unproven\", \"repo_open_failed\")",
+  "new": "\"error\")",
+  "note": "hoststop: checkRepo's words aren't the host's own (read as error)"
  }
 ]

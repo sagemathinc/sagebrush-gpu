@@ -531,6 +531,13 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(main.command_save(never), main.failed_save("restoring"))
         self.assertFalse(main.unsaved(never))
 
+    def test_an_empty_restore_with_a_recorded_save_is_a_mismatch(self):
+        # (@sagebrush's checkRepo ruling, K4: a missing repository reads as empty only when control recorded no save;
+        # with a recorded restore point, an empty restore (restored:null, or an empty snapshot) fails the start)
+        for line in ('{"v":1,"restored":null}', '{"v":1,"restored":{"snapshot":null,"bytes":0}}'):
+            self.assertTrue(host.restored_mismatch(line, "ab" * 32), line)
+            self.assertFalse(host.restored_mismatch(line, None), line)  # (no recorded save: empty is right)
+
     def test_the_restore_point(self):
         # (gpu1's #272, fleet2's protocol (2): the host restores exactly control's recorded snapshot, the engine's
         # 64-hex id, or a never-saved home's null; anything else fails the start, never the newest snapshot)

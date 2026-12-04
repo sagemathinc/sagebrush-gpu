@@ -69,16 +69,21 @@ RUN d="$(mktemp -d)" && cd "$d" \
  && cd / && rm -rf "$d"
 
 # the sagebrush engine (npm, no dependencies) by its registry sha512, and sagebrush-agent by sha256 (a dev build of its
-# main, published as a GitHub pre-release); the agent's dependencies are pinned by integrity in its npm-shrinkwrap.json; no
+# main, published as a GitHub pre-release) with its backup engine, the host's one save and restore path, by sha256,
+# which must also be the agent's own pin (lib/fleet/host/backup.sha256: the host refuses any other); the agent's dependencies are pinned by integrity in its npm-shrinkwrap.json; no
 # install script runs for either
 RUN d="$(mktemp -d)" && cd "$d" \
  && curl -fsSLo sagebrush.tgz https://registry.npmjs.org/sagebrush/-/sagebrush-0.10.4.tgz \
  && [ "$(python3 -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' sagebrush.tgz)" \
       = "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ] \
  && PATH=/opt/node/bin:$PATH npm install -g --ignore-scripts --no-audit --no-fund ./sagebrush.tgz \
- && curl -fsSLo agent.tgz https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.a0279a8/sagebrush-agent-0.8.19-dev.a0279a8.tgz \
- && echo "710568162211f89868a0accac383f61e835b66956ee0731e2d7a9fb93ebd5b89  agent.tgz" | sha256sum -c - \
+ && curl -fsSLo agent.tgz https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.6807c2a/sagebrush-agent-0.8.19-dev.6807c2a.tgz \
+ && echo "cd1af126268d908677f9355f161fe361c3bca1ff1fd8642a16b69ff0ab963d66  agent.tgz" | sha256sum -c - \
+ && curl -fsSLo backup https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.6807c2a/sagebrush-agent-backup \
+ && echo "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae  backup" | sha256sum -c - \
  && mkdir /opt/sagebrush-agent && tar -xzf agent.tgz -C /opt/sagebrush-agent --strip-components=1 --no-same-owner \
+ && [ "$(cut -d' ' -f1 /opt/sagebrush-agent/lib/fleet/host/backup.sha256)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae ] \
+ && install -o root -g root -m 0755 backup /opt/sagebrush-agent/bin/sagebrush-agent-backup \
  && cd /opt/sagebrush-agent && PATH=/opt/node/bin:$PATH npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
  && ln -s /opt/sagebrush-agent/bin/sagebrush-agent.mjs /usr/local/bin/sagebrush-agent \
  && cd / && rm -rf "$d" /root/.npm
