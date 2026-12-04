@@ -228,6 +228,33 @@ test("the smoke test's Python fails on any version other than the pinned one", (
   }
 });
 
+test("the agent's release is fetched from exactly the pinned release's URLs, each hash check fatal (#296)", () => {
+  // (Codex auto-review at 3aa67cd: a reverted or missing URL, or a checksum made to tolerate failure, passed the pins)
+  const AGENT = "0.8.19-dev.b12156e";
+  const BASE = `https://github.com/sagemathinc/sagebrush-agent/releases/download/v${AGENT}/`;
+  const text = DOCKERFILE.replace(/\\\n/g, " ");
+  const urls = [...text.matchAll(/curl -fsSLo (\S+) (https:\/\/github\.com\/sagemathinc\/sagebrush-agent\/\S+)/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(urls, [["agent.tgz", `${BASE}sagebrush-agent-${AGENT}.tgz`], ["backup", `${BASE}sagebrush-agent-backup`]]);
+  // (every sha256 check in the Dockerfile is a step of its && chain: nothing after it can swallow its failure)
+  const checks = [...text.matchAll(/\| sha256sum -c -([^&]*?)(&&|$)/g)];
+  assert.equal(checks.length, 4);
+  for (const c of checks) assert.equal(c[1]!.trim(), "", `a sha256 check followed by "${c[1]!.trim()}"`);
+  assert.doesNotMatch(DOCKERFILE, /\|\|\s*true/);
+});
+
+test("the smoke's agent version guard fails the smoke on a mismatch (#296)", () => {
+  // (Codex auto-review at 3aa67cd: a guard whose failure branch exits 0 passed the pin row; run it as written)
+  const smoke = read("smoke.sh");
+  const guard = /^\[ "\$agent_version" = [^\n]+$/m.exec(smoke)![0];
+  const sh = (v: string) => spawnSync("sh", ["-c", `agent_version=${v}; ${guard}; echo reached`], { encoding: "utf8" });
+  const ok = sh("0.8.19-dev.b12156e");
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /reached/);
+  const bad = sh("0.8.19-dev.81185d7");
+  assert.notEqual(bad.status, 0);
+  assert.doesNotMatch(bad.stdout, /reached/);
+});
+
 test("the agent host's pieces are each checked against a pin written in the Dockerfile, never a build argument", () => {
   const text = instructions.join("\n");
   // (no ARG carries a pin: a build argument could replace it)
