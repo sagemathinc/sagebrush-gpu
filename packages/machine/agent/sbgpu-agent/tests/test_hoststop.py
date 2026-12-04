@@ -301,6 +301,16 @@ class HostStopperTest(unittest.TestCase):
         out = self.run_stop(True, result={"state": "failed", "word": "storage"}, restored={"snapshot": self.SNAP})[0]
         self.assertEqual(out["save"], self.failed("credentials"))  # (a real failure stays one)
 
+    def test_a_fresh_home_stop_ends_with_its_first_snapshot_and_no_hold(self):
+        # (#258, Fix A: with no snapshot in the repository yet (the restore said restored:null), the host's final save
+        # always makes one; the agent answers done with it, and the stop is never held)
+        out, _, _, reports = self.run_stop(True, result={"state": "saved", "record": {"snapshot": self.SNAP}},
+                                           restored={})
+        self.assertEqual(out["save"], {"state": "idle", "lastSavedAt": self.AT, "progress": None, "error": None,
+                                       "snapshotId": self.SNAP})
+        self.assertEqual(reports[-1], ("idle", None, None, self.SNAP, self.AT))
+        self.assertFalse(__import__("sbgpu_agent.main").main.unsaved(out))
+
     def test_attempted_only_with_a_credential(self):
         # (sec2 C1: no credential (no claim, or a refusal) is never "attempted", so serve never holds for it)
         failed = {"state": "failed", "word": "storage"}
