@@ -470,9 +470,10 @@ class StartTest(unittest.TestCase):
         self.assertEqual(events, ["stop-everything"])  # (only once the hold ended)
         self.assertEqual(code, 0)
 
-    def test_a_stop_with_no_final_credential_never_holds(self):
-        # (sec2 C1 on #253: no credential given (refused, or nothing to claim) and the host failed: straight to the
-        # container-wide stop, no hold)
+    def test_a_stop_with_no_final_credential_holds(self):
+        # (Codex auto-review at dd427ef, 2, @sagebrush's ruling (data loss): control refused the final credential,
+        # so a served home isn't saved; control holds a first save and retries it, so the pod is held, never shut
+        # down by the agent.  This replaces sec2's C1 on #253, "no credential never holds")
         self.fs.boot()
         events = []
 
@@ -494,7 +495,7 @@ class StartTest(unittest.TestCase):
             main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                        sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
                        stop_everything=lambda: events.append("stop-everything") or [], lifecycle=Life)
-        self.assertEqual(held, [])  # (no hold)
+        self.assertEqual(len(held), 1)  # (held, then the container-wide stop once the hold ends)
         self.assertEqual(events, ["stop-everything"])
 
     def test_a_held_save_keeps_its_reason_in_the_stop_commands_answer(self):
@@ -510,6 +511,23 @@ class StartTest(unittest.TestCase):
         self.assertEqual(agent.handle({"id": "c1", "op": "stop"}), main.EXIT_STOPPED)
         self.assertEqual(sent[-1], ("/agent/save-status", {"incarnation": 1, "commandId": "c1",
                                                            "save": main.failed_save("deadline")}))
+
+    def test_a_stop_after_save_again_never_ends_a_hold(self):
+        # (Codex auto-review at dd427ef, 2: the stop-after-save answered (or redelivered after a failed answer) is
+        # answered with the held save's result, and the hold goes on; only a stop, a revoke or a refusal ends it)
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((url.rsplit("/v1", 1)[1], json.loads(body)))
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED)
+        agent.control.token = "agent-tok"
+        agent.finish(main.failed_save("credentials"))
+        self.assertIsNone(agent.handle({"id": "c1", "op": "stop-after-save"}))
+        self.assertEqual(sent[-1][1]["save"], main.failed_save("credentials"))
+        self.assertIsNone(agent.handle({"id": "c2", "op": "save"}))  # (control's retry under the hold: answered)
+        self.assertEqual(agent.handle({"id": "c3", "op": "stop"}), main.EXIT_STOPPED)
+        self.assertEqual(agent.handle({"id": "c4", "op": "revoke"}), main.EXIT_REFUSED)
 
     def test_a_sigterm_ends_the_hold(self):
         # (sec2 N5: the agent is PID 1; a SIGTERM during the hold ends it rather than waiting for the SIGKILL)
@@ -768,11 +786,19 @@ class StartTest(unittest.TestCase):
         lives[0].hooks["save"]("saving", {"bytesDone": 3, "bytesTotal": None}, None)  # (reaches the agent's beat)
 
     def test_unsaved(self):
-        self.assertTrue(main.unsaved({"state": "cut", "attempted": True}))
-        self.assertTrue(main.unsaved({"state": "failed", "word": "storage", "attempted": True}))
-        self.assertTrue(main.unsaved({"state": "nothing", "attempted": True}))  # (#258: a served host never skips)
-        for done in ({"state": "saved", "attempted": True}, {"state": "never_served", "attempted": False},
-                     {"state": "cut", "attempted": False}, {"state": "failed"}, None, "cut"):
+        # (every stop whose answer is failed, but a never-served one, holds: control decides what follows)
+        failed = main.failed_save
+        for held in ({"state": "cut", "attempted": True, "save": failed("deadline")},
+                     {"state": "failed", "word": "storage", "attempted": True, "save": failed("credentials")},
+                     {"state": "nothing", "attempted": True, "save": failed("unreadable")},
+                     {"state": "failed", "attempted": False, "save": failed("credentials")},  # (no credential)
+                     {"state": "failed"}):  # (no answer at all: failed unreadable)
+            self.assertTrue(main.unsaved(held), held)
+        for done in ({"state": "saved", "attempted": True, "save": {"state": "idle", "lastSavedAt": None,
+                                                                     "progress": None, "error": None,
+                                                                     "snapshotId": "ab" * 32}},
+                     {"state": "never_served", "attempted": False, "snapshot": None},
+                     {"state": "never_served", "attempted": False, "snapshot": "ab" * 32}, None, "cut"):
             self.assertFalse(main.unsaved(done), done)
 
     def test_a_vm_boot_through_this_start_gets_no_member_life_cycle(self):

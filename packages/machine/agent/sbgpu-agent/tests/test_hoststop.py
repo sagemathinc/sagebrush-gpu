@@ -312,8 +312,8 @@ class HostStopperTest(unittest.TestCase):
         self.assertTrue(main.unsaved(out))
         self.assertEqual(main.command_save(out), self.failed("unreadable"))
         out = self.run_stop(True, refuse=True, result={"state": "nothing"})[0]
-        self.assertEqual(out["save"], self.failed("credentials"))  # (no credential given: failed, not held)
-        self.assertFalse(main.unsaved(out))
+        self.assertEqual(out["save"], self.failed("credentials"))  # (no credential given: failed, and held too)
+        self.assertTrue(main.unsaved(out))
 
     def test_a_fresh_home_stop_ends_with_its_first_snapshot_and_no_hold(self):
         # (#258, Fix A: with no snapshot in the repository yet (the restore said restored:null), the host's final save
@@ -354,7 +354,7 @@ class HostStopperTest(unittest.TestCase):
         from sbgpu_agent import main
         self.assertTrue(main.unsaved(out))
         out, _, _, _ = self.run_stop(False, raises=OSError(28, "No space left on device"))
-        self.assertFalse(main.unsaved(out))  # (no credential was handed over: nothing to hold for)
+        self.assertTrue(main.unsaved(out))  # (no credential handed over, but the home isn't saved: held)
 
 
 def host_mod():

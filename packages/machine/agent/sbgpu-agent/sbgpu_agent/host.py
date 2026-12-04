@@ -377,6 +377,15 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     if not reader.is_alive():
         proc.stdout.close()
     if stopped:
+        # (a restore line read before the stop but not yet taken still counts: its end, and the snapshot it names,
+        # reach the heartbeat and the never-served stop's answer)
+        while on_restoring is not None:
+            try:
+                _, line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(line, str) and hoststop.restore_save(line) is not None:
+                on_restoring(line)
         from sbgpu_agent.lifecycle import Stopping
         raise Stopping()
     raise HostError("host_failed")

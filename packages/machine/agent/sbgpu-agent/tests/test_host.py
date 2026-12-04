@@ -48,6 +48,9 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "restore-fails":
             say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode == "restored-then-marked":  # (its restore's end, then a mark the test waits for; no state line)
+            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))
+            open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
         if mode == "malformed-restoring":  # (restoring lines the table rejects, for 3 s, then its state)
             for i in range(10):
                 say('{"v":1,"restoring":"unknown"}'); time.sleep(0.3)
@@ -1009,6 +1012,30 @@ class RunTest(unittest.TestCase):
             self.run_host("malformed-restoring", ready_s=1.0, on_restoring=seen.append)
         self.assertLess(time.monotonic() - t0, 2.5)
         self.assertEqual(seen, [])
+
+    def test_a_restore_line_read_before_a_stop_still_counts(self):
+        # (Codex auto-review at dd427ef, 3: the stop comes with the restore's end already read but not yet taken;
+        # it still reaches on_restoring, so the never-served answer names the restored snapshot)
+        from sbgpu_agent.lifecycle import Stopping
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True  # (from its first look: nothing is taken in the start loop)
+        seen, restored = [], {}
+
+        def on_restoring(line):
+            seen.append(line)
+            snap = host.restored_snapshot(line)
+            if snap:
+                restored["snapshot"] = snap
+        with self.assertRaises(Stopping):
+            self.run_host("restored-then-marked", ready_s=30, stopping=stopping, on_restoring=on_restoring)
+        self.assertEqual(restored, {"snapshot": "ef" * 32})
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_stop_ends_the_wait_for_a_restore(self):
         # (a restore waiting for a key that never comes can't hold the machine's stop: the start is Stopping at once)

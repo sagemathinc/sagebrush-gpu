@@ -259,8 +259,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "return EXIT_STOPPED if op != \"save\" else None",
-  "new": "return None",
+  "old": "            return EXIT_STOPPED if op == \"stop\" else None",
+  "new": "            return None",
   "note": "agent: commands: stop ignored"
  },
  {
@@ -6031,9 +6031,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "    return isinstance(result, dict) and result.get(\"attempted\") is True and \\\n",
-  "new": "    return isinstance(result, dict) and \\\n",
-  "note": "serve: a save never attempted (no credential) holds the pod"
+  "old": "    return save[\"state\"] == \"failed\" and save[\"error\"] != RESTORE_WORD",
+  "new": "    return save[\"state\"] == \"failed\" and save[\"error\"] != RESTORE_WORD and result.get(\"attempted\") is True",
+  "note": "main: a stop with no credential handed over is never held (Codex auto-review at dd427ef, 2)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
@@ -6331,9 +6331,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        result.get(\"state\") in (\"cut\", \"failed\", \"nothing\")",
-  "new": "        result.get(\"state\") in (\"cut\", \"failed\")",
-  "note": "main: saved:null from a served host isn't held (#258)"
+  "old": "    if not isinstance(result, dict):\n        return False\n    save = command_save(result)",
+  "new": "    save = command_save(result)",
+  "note": "main: a stop with no outcome is held"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
@@ -6406,5 +6406,23 @@
   "old": "                    and c.get(\"id\") not in self.pending:\n",
   "new": "                    and True:\n",
   "note": "main: a command the last heartbeat delivers twice is answered twice"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            return EXIT_STOPPED if op == \"stop\" else None",
+  "new": "            return EXIT_STOPPED if op != \"save\" else None",
+  "note": "main: a stop-after-save again ends the hold (Codex auto-review at dd427ef, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    return save[\"state\"] == \"failed\" and save[\"error\"] != RESTORE_WORD",
+  "new": "    return save[\"state\"] == \"failed\"",
+  "note": "main: a never-served stop (failed restoring) is held"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        while on_restoring is not None:\n            try:\n                _, line = lines.get_nowait()",
+  "new": "        while False:\n            try:\n                _, line = lines.get_nowait()",
+  "note": "host: a restore line read before a stop is lost (Codex auto-review at dd427ef, 3)"
  }
 ]

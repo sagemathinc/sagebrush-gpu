@@ -290,7 +290,9 @@ class Agent:
             return None  # an op this agent doesn't know: ignored, never guessed at
         if self.final is not None:  # (after the final save, a held one included: N4)
             self.answer(command["id"], self.final)
-            return EXIT_STOPPED if op != "save" else None
+            # (a stop-after-save again, the one answered or a redelivery, never ends a hold: only a stop, a revoke or
+            # control's refusal does)
+            return EXIT_STOPPED if op == "stop" else None
         if self.saving:
             self.pending.append(command["id"])
             return None
@@ -438,10 +440,16 @@ def command_save(result):
 
 
 def unsaved(result):
-    """Whether the stop's final save was attempted and didn't finish: cut at its ceiling, failed, or (#258's ruling)
-    saved:null from a host that served, which always saves with its key."""
-    return isinstance(result, dict) and result.get("attempted") is True and \
-        result.get("state") in ("cut", "failed", "nothing")
+    """Whether the stop leaves a home unsaved: its answer to control is failed, whatever the cause (the save cut,
+    failed or skipped, no final credential, no claim, an error in the stop).  The agent then holds the pod and
+    control decides what follows (@sagebrush's ruling: the agent never ends a pod whose home isn't saved; control's
+    rules hold a first save and end a later one).  A host that never served (failed "restoring") has no home of its
+    own to save, and is never held; nor is a stop with no outcome at all (no member service was stopped: a start
+    still settling)."""
+    if not isinstance(result, dict):
+        return False
+    save = command_save(result)
+    return save["state"] == "failed" and save["error"] != RESTORE_WORD
 
 
 async def hold(agent):
