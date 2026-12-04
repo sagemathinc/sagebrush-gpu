@@ -6583,14 +6583,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,",
-  "new": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ? + 1000000`,",
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ? + 1000000`,",
   "note": "a raised save estimate accepted"
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,",
-  "new": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) >= 0 AND ? IS NOT NULL`,",
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) >= 0 AND ? IS NOT NULL`,",
   "note": "the save estimate unbound"
  },
  {
@@ -10432,12 +10432,6 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
-  "new": "`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation,",
-  "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
- },
- {
-  "file": "src/machines.ts",
   "old": "now.incarnation === r.incarnation && now.state !== r.state",
   "new": "now.incarnation === r.incarnation && now.state === r.state",
   "note": "a stop that lost the race to a state change isn't re-read"
@@ -13303,7 +13297,7 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    const m = cap != null && cap <= nowMs ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;",
+  "old": "    const m = pastCap(x, nowMs) ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;",
   "new": "    const m = x;",
   "note": "a capped pod awaiting its end reckoned as running at admission"
  },
@@ -13314,16 +13308,40 @@
   "note": "admission never reads the cap"
  },
  {
+  "file": "src/ledger.ts",
+  "old": "m: x.m.id !== runningId && pastCap(x.m, nowMs) ? asOfCap(x.m) : x.m",
+  "new": "m: x.m.id !== runningId ? asOfCap(x.m) : x.m",
+  "note": "the hold's cover reserves a stopping peer's minutes to its future cap"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "             AND s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))",
+  "new": "             AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))",
+  "note": "a final save not first delivered past its reserve (before its hour): dropped"
+ },
+ {
   "file": "src/start.ts",
-  "old": "cap != null && cap <= nowMs ? { ...asOfCap(x)",
-  "new": "cap != null ? { ...asOfCap(x)",
-  "note": "a pod before its cap reckoned as ended at it: its whole remaining hour up front"
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT (0 AND ? IS NOT NULL))) <= ?`,",
+  "note": "the guarded write counts a pod past its cap the read left out"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      `UPDATE allocations SET start_version = start_version + 1 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)",
+  "new": "      `UPDATE allocations SET start_version = start_version WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)",
+  "note": "a hold doesn't step the start version: a racing start goes through"
  },
  {
   "file": "src/ledger.ts",
-  "old": "m: x.m.id !== runningId && cap != null && cap <= nowMs ? asOfCap(x.m) : x.m",
-  "new": "m: x.m.id !== runningId ? asOfCap(x.m) : x.m",
-  "note": "the hold's cover reserves a stopping peer's minutes to its future cap"
+  "old": "last.capMs != null && last.capMs <= nowMs;",
+  "new": "last.capMs != null;",
+  "note": "pastCap ignores whether the cap has passed"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "new": "`,\n        reason ?? \"member-stop\", nowMs, r.id, r.incarnation,",
+  "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
  },
  {
   "file": "src/heartbeat.ts",

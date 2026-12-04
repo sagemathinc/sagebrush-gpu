@@ -48,7 +48,7 @@ import {
 import { countryAllowed, localityFor } from "@sbgpu/providers";
 import type { Db, SqlValue, Stmt } from "./db.ts";
 import { stmt } from "./db.ts";
-import { asOfCap, pendingCharge, stopCapSql, type LedgerMachine } from "./ledger.ts";
+import { asOfCap, pastCap, pastCapSql, pendingCharge, stopCapSql, type LedgerMachine } from "./ledger.ts";
 
 /** How old an offer may be (control's clock) and still be admitted. */
 export const OFFER_FRESH_MS = 60_000;
@@ -286,8 +286,7 @@ export function money(rows: MoneyRow[], nowMs: number): Money | null {
     // (a stopped machine's open interval past its cap is charged no further: reckoned as ended there, never as running,
     // however late the provider confirms its end (Codex 2 on #248 at b17a134). Before its cap it still accrues, so it
     // is a commitment as any running machine, never its whole remaining hour up front (TESTS on #248 at 822b681))
-    const cap = x.intervals.at(-1)?.capMs;
-    const m = cap != null && cap <= nowMs ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;
+    const m = pastCap(x, nowMs) ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;
     const open = m.intervals.at(-1)?.endMs === null;
     if (!open) {
       pendings.push(pendingCharge(m));
@@ -411,15 +410,17 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
       // (the CAS binds every input of the money decision that can change under it: the version
       // (another admission), the amount (an allocation change), the non-compute ledger total (an
       // adjustment), and the accruing machines' final-save estimates (a heartbeat's), which may only
-      // have fallen since the read. Accrual's own writes only move money the read already counted:
+      // have fallen since the read; the machines past their cap left out by the same rule as the read (pastCap /
+      // pastCapSql, Codex on #248 at ba57201). A hold written since the read steps the version (commands.ts). Accrual's own writes only move money the read already counted:
       // compute entries for minutes it charged as unbilled, billed-through moving forward, an
       // interval closing into its exact charge.)
       stmt(
         `UPDATE allocations SET start_version = start_version + 1 WHERE id = ? AND start_version = ? AND amount = ?
            AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?
            AND (SELECT COALESCE(MAX(m.save_estimate_seconds), 0) FROM machines m
-                WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,
-        mn.allocationId, mn.startVersion, mn.amount, mn.adjusted, mn.saveEstimateSeconds,
+                WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL
+                  AND NOT ${pastCapSql("a.machine_id", "a.incarnation", "a.start_ms")})) <= ?`,
+        mn.allocationId, mn.startVersion, mn.amount, mn.adjusted, nowMs, mn.saveEstimateSeconds,
       ),
       guard,
       stmt(
