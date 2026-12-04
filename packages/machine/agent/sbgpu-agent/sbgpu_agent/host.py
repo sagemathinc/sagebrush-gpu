@@ -377,39 +377,41 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
         # save, and the host says whether it served (saved:null only if it never did).  The lines read before the
         # stop still count: a restore's end, and its state line (it served))
-        served = False
-        while True:
-            try:
-                _, line = lines.get_nowait()
-            except queue.Empty:
-                break
-            if not isinstance(line, str):
-                continue
-            if run_status(line) == "up":
-                served = True
-            if on_restoring is not None and hoststop.restore_save(line) is not None:
-                on_restoring(line)
         from sbgpu_agent.lifecycle import Stopping
         e = Stopping()
-        e.proc, e.served = proc, served
+        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring)
         raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
     if not reader.is_alive():
         proc.stdout.close()
     if stopped:
-        # (a restore line read before the stop but not yet taken still counts: its end, and the snapshot it names,
-        # reach the heartbeat and the never-served stop's answer)
-        while on_restoring is not None:
-            try:
-                _, line = lines.get_nowait()
-            except queue.Empty:
-                break
-            if isinstance(line, str) and hoststop.restore_save(line) is not None:
-                on_restoring(line)
+        # (the host has exited by the stop.  The lines it said before still count: a restore's end, and the snapshot
+        # it names, reach the heartbeat and the never-served answer; and its state line means it served, so the
+        # stop is the served one (its save fails, the host gone, and the pod is held), never "never served")
         from sbgpu_agent.lifecycle import Stopping
-        raise Stopping()
+        e = Stopping()
+        if _taken_at_stop(lines, on_restoring):
+            e.proc, e.served = proc, True
+        raise e
     raise HostError("host_failed")
+
+
+def _taken_at_stop(lines, on_restoring):
+    """The start's lines read but not yet taken when a stop came: each restore line goes to `on_restoring`; returns
+    whether one was the host's state line (it served)."""
+    served = False
+    while True:
+        try:
+            _, line = lines.get_nowait()
+        except queue.Empty:
+            return served
+        if not isinstance(line, str):
+            continue
+        if run_status(line) == "up":
+            served = True
+        if on_restoring is not None and hoststop.restore_save(line) is not None:
+            on_restoring(line)
 
 
 def _exited(proc):

@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from sbgpu_agent import host, owned  # noqa: E402
+from sbgpu_agent import host, hoststop, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
 
@@ -48,9 +48,11 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "restore-fails":
             say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
-        if mode == "restored-then-exits":  # (its restore's end, a mark, then it exits with no state line)
-            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))
-            open(os.environ["HOME"] + "/printed", "w").close(); sys.exit(0)
+        if mode in ("restored-then-exits", "up-then-exits"):  # (a restore's end, or its state too, then it exits;
+            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))  # its pid marked first)
+            if mode == "up-then-exits":
+                say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").write(str(os.getpid())); sys.exit(0)
         if mode == "up-then-marked":  # (its state (it serves from here), then a mark the test waits for)
             say('{"v":1,"state":"PAIRED","serving":true}')
             open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
@@ -1162,23 +1164,54 @@ class RunTest(unittest.TestCase):
             prov.stop(caught.exception.proc, grace=2)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
-    def test_an_exited_hosts_restore_line_read_before_the_stop_still_counts(self):
-        # (#275's campaign: the host has exited by the stop; the restore line it read before still reaches
-        # on_restoring, so its snapshot is kept)
-        from sbgpu_agent.lifecycle import Stopping
+    def exited_stopping(self):
+        """A stopping() that says yes once the stand-in has exited (a zombie: its pid, from its mark, unreaped)."""
         mark = os.path.join(self.tmp, "printed")
 
         def stopping():
             end = time.monotonic() + 10
-            while not os.path.exists(mark) and time.monotonic() < end:
+            while time.monotonic() < end:
+                try:
+                    with open(mark) as f:
+                        pid = int(f.read())
+                    with open("/proc/%d/stat" % pid) as f:
+                        if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                            break
+                except (OSError, ValueError):
+                    pass
                 time.sleep(0.02)
-            time.sleep(0.5)  # (the host has exited by now)
+            time.sleep(0.2)  # (and its reader has queued what it said)
             return True
+        return stopping
+
+    def test_an_exited_hosts_restore_line_read_before_the_stop_still_counts(self):
+        # (#275's campaign: the host has exited by the stop; the restore line it read before still reaches
+        # on_restoring, so its snapshot is kept; it never said its state, so nothing is handed to the stop)
+        from sbgpu_agent.lifecycle import Stopping
         seen = []
         with self.assertRaises(Stopping) as caught:
-            self.run_host("restored-then-exits", ready_s=30, stopping=stopping, on_restoring=seen.append)
-        self.assertIsNone(getattr(caught.exception, "proc", None))  # (exited: nothing is handed to the stop)
+            self.run_host("restored-then-exits", ready_s=30, stopping=self.exited_stopping(), on_restoring=seen.append)
+        self.assertIsNone(getattr(caught.exception, "proc", None))
         self.assertEqual([json.loads(x) for x in seen], [{"v": 1, "restored": {"snapshot": "ef" * 32, "bytes": 9}}])
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_host_that_served_is_the_served_stop_and_held(self):
+        # (Codex auto-review at 35e4c57, 1: the host served, took writes and exited before the stop read its state
+        # line; the stop is the served one: its save fails (the host gone) and the pod is held, never "never served"
+        # with the old snapshot)
+        from sbgpu_agent import main
+        from sbgpu_agent.lifecycle import Stopping
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("up-then-exits", ready_s=30, stopping=self.exited_stopping())
+        e = caught.exception
+        self.assertIs(e.served, True)
+        result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000, grace=1,
+                                        stop_path=os.path.join(self.tmp, "stop.json"),
+                                        credential_path=os.path.join(self.tmp, "save.json"))
+        prov.stop(e.proc, grace=2)
+        self.assertEqual(result, {"state": "failed", "word": "exited"})
+        out = dict(result, attempted=True, save=host.final_save(dict(result, attempted=True), True, 0))
+        self.assertTrue(main.unsaved(out))
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_host_that_said_its_state_before_the_stop_has_served(self):

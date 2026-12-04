@@ -6421,8 +6421,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        while on_restoring is not None:\n            try:\n                _, line = lines.get_nowait()",
-  "new": "        while False:\n            try:\n                _, line = lines.get_nowait()",
+  "old": "        if on_restoring is not None and hoststop.restore_save(line) is not None:\n            on_restoring(line)\n\n\ndef _exited",
+  "new": "        pass\n\n\ndef _exited",
   "note": "host: a restore line read before a stop is lost (Codex auto-review at dd427ef, 3)"
  },
  {
@@ -6433,8 +6433,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if run_status(line) == \"up\":\n                served = True\n",
-  "new": "            if run_status(line) == \"up\":\n                pass\n",
+  "old": "        if run_status(line) == \"up\":\n            served = True\n",
+  "new": "        if run_status(line) == \"up\":\n            pass\n",
   "note": "host: a state line read before the stop doesn't count as served (Codex at 7338d16)"
  },
  {
@@ -6544,5 +6544,11 @@
   "old": "\"error\", \"repo_key_unproven\", \"repo_open_failed\")",
   "new": "\"error\")",
   "note": "hoststop: checkRepo's words aren't the host's own (read as error)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if _taken_at_stop(lines, on_restoring):\n            e.proc, e.served = proc, True\n",
+  "new": "        if _taken_at_stop(lines, on_restoring) and False:\n            e.proc, e.served = proc, True\n",
+  "note": "host: an exited host that served is answered never-served (Codex auto-review at 35e4c57, 1)"
  }
 ]

@@ -954,8 +954,10 @@ class ControlTest(unittest.TestCase):
         c = Control("https://control.example.com", transport)
         c.token = "agent-tok"
         c.storage_credentials(7, "final")
-        self.assertEqual(sent, [("POST", "https://control.example.com/v1/agent/storage-credentials", "Bearer agent-tok",
-                                 {"incarnation": 7, "purpose": "final"})])
+        c.storage_credentials(1, "restore")  # (each call's own arguments, not fixed ones)
+        url = "https://control.example.com/v1/agent/storage-credentials"
+        self.assertEqual(sent, [("POST", url, "Bearer agent-tok", {"incarnation": 7, "purpose": "final"}),
+                                ("POST", url, "Bearer agent-tok", {"incarnation": 1, "purpose": "restore"})])
 
     def test_the_restore_point_request(self):
         # (gpu1's #272: POST /v1/agent/restore-point, body exactly {incarnation}, the agent's token)
