@@ -68,6 +68,8 @@ export interface StopRow {
   enrolled: number;
   by_staff: number | null;
   skip_save: number | null;
+  /** machine_stops.reason (0047): control's own stop, its time limit or its money; null for a person's. */
+  stop_reason: string | null;
   /** The incarnation's stop-after-save, once closed: done (the final save committed) or failed. */
   final_save: "done" | "failed" | null;
   held_until: number | null;
@@ -109,7 +111,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
-       s.by_staff, s.skip_save,
+       s.by_staff, s.skip_save, s.reason AS stop_reason,
        CASE WHEN EXISTS (SELECT 1 FROM save_holds sh JOIN machine_commands c ON c.machine_id = sh.machine_id AND c.incarnation = sh.incarnation
                          WHERE sh.machine_id = m.id AND sh.incarnation = m.incarnation AND c.op = 'save' AND c.outcome = 'done'
                            AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)
@@ -215,7 +217,9 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     pricePerHour: r.rate === null || r.margin_bps === null ? ZERO : hourlySplit(r.rate, r.margin_bps),
     state: r.state,
     incarnation: r.incarnation,
-    stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : null,
+    // (while saving before its stop, control's own stop says why from its record, so a time limit's or a budget's
+    // final save, and its hold, show the reason: the coordinator's condition on SEC's N1, #276)
+    stopReason: ended || r.state === "stopping" ? stopReasonOf(r) : r.state === "saving" && r.stop_reason !== null ? stopReasonOf({ terminate_reason: r.stop_reason, by_staff: r.by_staff }) : null,
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
     // (final_save: a held first save's retry that completed within its hold is the final save, as its report ended
     // the stop: done, whatever the stop-after-save's own failure said)

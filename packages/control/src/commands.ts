@@ -168,7 +168,11 @@ async function finalSaveHold(db: Db, m: { id: string; incarnation: number; membe
   }
   const untilMs = nowMs + Math.min(SAVE_HOLD_MS, (cover?.coverMs ?? 0) + SAVE_HOLD_OVERDRAFT_MS);
   const until = new Date(untilMs).toISOString();
-  const head = `control: alert: machine ${m.id}/${m.incarnation} (member ${m.member_id}): its final save ${why}`;
+  // (a hold on control's own stop says so, so a person can intervene: the time limit's especially, as its pod then runs
+  // past its time limit (the coordinator's ruling on SEC's N1, #276))
+  const reason = (await db.all<{ r: string | null }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ? AND incarnation = ?`, [m.id, m.incarnation]).catch(() => []))[0]?.r ?? null;
+  const by = reason === "max-session" ? " (stopped by its time limit: the pod runs past it while held)" : reason === "hard-stop" ? " (stopped by its budget)" : "";
+  const head = `control: alert: machine ${m.id}/${m.incarnation} (member ${m.member_id})${by}: its final save ${why}`;
   if (untilMs < nowMs + SAVE_HOLD_MS) {
     const short = cover === null ? "its allocation's balance couldn't be reckoned" : `its allocation covers it at ${dollars(cover.perHour)} an hour`;
     return { untilMs, alert: `${head}; the pod is kept running only until ${until} (${short}, plus an hour), not a day: staff may extend it, else the changes since its last save are lost then` };

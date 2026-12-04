@@ -9624,7 +9624,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    stopReason: ended || r.state === \"stopping\" ? stopReasonOf(r) : null,",
+  "old": "    stopReason: ended || r.state === \"stopping\" ? stopReasonOf(r) : r.state === \"saving\" && r.stop_reason !== null ? stopReasonOf({ terminate_reason: r.stop_reason, by_staff: r.by_staff }) : null,",
   "new": "    stopReason: stopReasonOf(r),",
   "note": "a reason while still running"
  },
@@ -13504,5 +13504,17 @@
   "old": "      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made",
   "new": "      void (`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made",
   "note": "the time limit swallows a stop it couldn't make"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.state === \"saving\" && r.stop_reason !== null ? stopReasonOf({ terminate_reason: r.stop_reason, by_staff: r.by_staff }) : null,",
+  "new": "null,",
+  "note": "a time limit's held save shows no reason while saving"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "reason === \"max-session\" ? \" (stopped by its time limit: the pod runs past it while held)\" :",
+  "new": "reason === \"max-session\" ? \"\" :",
+  "note": "a hold on a time limit's stop alerts without saying so"
  }
 ]

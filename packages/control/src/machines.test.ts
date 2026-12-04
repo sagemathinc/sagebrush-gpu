@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf } from "./machines.ts";
+import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -1203,4 +1203,19 @@ test("stop-all: a machine whose restore state flips twice under its stop is left
   assert.equal(r.res.status, 200);
   assert.deepEqual((r.json as { stopping: string[] }).stopping, [other]);
   assert.deepEqual([(await stops(flipped)).length, (await stops(other)).length], [0, 1]);
+});
+
+test("a hold on a time limit's stop is visible: the machine says it was stopped by its time limit while it saves and is held, and the hold's alert says so (the coordinator's ruling on SEC's N1, #276)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled");
+  const row = (await stopRowOf(w.db, id))!;
+  assert.equal(await stopOne(w.db, row, T0, false, false, "max-session"), true);
+  const view = async () => (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
+  assert.deepEqual([(await view()).state, (await view()).stopReason], ["saving", "maxSession"], "saving, and why");
+  // (its final save never completes: held at its deadline, the alert naming the time limit)
+  const alerts: string[] = [];
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000, (l) => alerts.push(l)), 1);
+  const v = await view();
+  assert.deepEqual([v.state, v.stopReason, v.saveHeldUntil !== null], ["saving", "maxSession", true]);
+  assert.ok(alerts.some((l) => l.includes("stopped by its time limit")), alerts.join("\n"));
 });
