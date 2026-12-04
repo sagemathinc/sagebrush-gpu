@@ -11,7 +11,11 @@
 # If writing the file fails after the secret was set, just run it again (with --rotate if a file was left): the
 # secret then matches the new token.
 set -euo pipefail
+set +x  # (never traced: a trace would print the token; Codex 2 on #285)
 umask 077
+# (never inherited or exported: an exported TOKEN from the caller would reach every child; Codex 2 on #285)
+unset -v TOKEN HASH
+declare +x TOKEN HASH
 die() { echo "alerts-reader-token: $*" >&2; exit 1; }
 
 [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die "usage: $0 dev|prod OUTFILE [--rotate]"
@@ -43,15 +47,24 @@ TOKEN=$(python3 -I -c 'import base64, secrets; print(base64.urlsafe_b64encode(se
 [ "${#TOKEN}" -eq 43 ] || die "making the token"
 HASH=$(printf '%s' "$TOKEN" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
 
-# The secret first: if it fails, no token file is written (nothing half-done to clean up).
-printf '%s' "$HASH" | (cd "$CONTROL" && "$WRANGLER" secret put ALERTS_READER_SHA256 --config wrangler.json "${ENV_ARGS[@]}") >/dev/null \
-  || die "setting the Worker secret ALERTS_READER_SHA256 ($ENV_NAME); no token file written"
-
-TMPF=$(mktemp -- "$DIR/.alerts-reader.XXXXXX")
+# The token file is made (in a temporary name beside OUTFILE) before the secret changes, so an unwritable directory
+# fails here, with the old token still working (Codex 3 on #285).
+TMPF=$(mktemp -- "$DIR/.alerts-reader.XXXXXX") || die "can't write in $DIR; nothing changed"
 trap 'rm -f -- "$TMPF"' EXIT
-printf '%s\n' "$TOKEN" > "$TMPF"
+printf '%s\n' "$TOKEN" > "$TMPF" || die "can't write in $DIR; nothing changed"
 chmod 600 -- "$TMPF"
-mv -f -- "$TMPF" "$OUT"
+
+printf '%s' "$HASH" | (cd "$CONTROL" && "$WRANGLER" secret put ALERTS_READER_SHA256 --config wrangler.json "${ENV_ARGS[@]}") >/dev/null \
+  || die "setting the Worker secret ALERTS_READER_SHA256 ($ENV_NAME); no token file written, the old token still works"
+
+# Installed: replacing the old token with --rotate; without it, never over a file that appeared since the checks
+# (ln refuses an existing name).
+if [ "$ROTATE" = "--rotate" ]; then
+  mv -f -- "$TMPF" "$OUT"
+else
+  ln -- "$TMPF" "$OUT" 2>/dev/null || die "OUTFILE appeared meanwhile; the secret is already new: run again with --rotate"
+  rm -f -- "$TMPF"
+fi
 trap - EXIT
 unset TOKEN HASH
 echo "alerts-reader-token: set ALERTS_READER_SHA256 for $ENV_NAME and wrote the token to $OUT (mode 0600)"

@@ -240,7 +240,8 @@ export function createWorker(o: WorkerOptions = {}) {
     if (url.origin !== config.appOrigin) return fail(404, "notFound", "no such host");
     // Stripe's deliveries: signed, not a browser's, so not through the app's origin and session checks.
     if (url.pathname === STRIPE_WEBHOOK_PATH) {
-      const alert = (line: string) => log(`control: alert: ${line}`);
+      // (recorded for staff too, as every alert: staff-alerts.ts; Codex 5 on #285)
+      const alert = recordingAlert(log, d1Db(env.DB), now, guardedWaitUntil(ctx, log));
       return handleStripeWebhook(req, {
         db: d1Db(env.DB),
         now,
@@ -317,7 +318,7 @@ export function createWorker(o: WorkerOptions = {}) {
       // the watchdog can't reach (no installation or key): one alert line a run (why they can't end).
       if (config !== null) {
         const d = containerDepsFrom(config, providerOf(env), expect, orgProviderOf);
-        if ("unusable" in d) log(`control: alert: container launch is on but ${d.unusable}: launches not started`);
+        if ("unusable" in d) alert(`container launch is on but ${d.unusable}: launches not started`);
         let deps: ContainerDeps | null = "deps" in d ? d.deps : null;
         if (deps === null) {
           let pending = true;
@@ -329,7 +330,7 @@ export function createWorker(o: WorkerOptions = {}) {
           if (pending) {
             const c = cleanupDepsFrom(config, providerOf(env), expect, orgProviderOf);
             if ("deps" in c) deps = c.deps;
-            else log(`control: alert: container launches are due but ${c.unusable}: they can't be ended`);
+            else alert(`container launches are due but ${c.unusable}: they can't be ended`);
           }
         }
         if (deps !== null) {
@@ -384,7 +385,7 @@ export function createWorker(o: WorkerOptions = {}) {
       }
       // Pending top-ups (Codex audit G01 P2): re-fetched until Stripe knows the fee, then credited once.
       // Only where the Stripe key is set; its alerts are throttled like the webhook's.
-      const stripe = stripeFromEnv(env, { now, alert: (line) => log(`control: alert: ${line}`), throttle: stripeThrottle, fetch: (input, init) => fetch(input, init) }).stripe;
+      const stripe = stripeFromEnv(env, { now, alert, throttle: stripeThrottle, fetch: (input, init) => fetch(input, init) }).stripe;
       if (!("unusable" in stripe)) {
         try {
           const n = await reconcilePendingTopups({
@@ -392,7 +393,7 @@ export function createWorker(o: WorkerOptions = {}) {
             nowMs: t,
             stripe,
             alert: (key, line) => {
-              if (stripeThrottle.allow(key, now())) log(`control: alert: ${line}`);
+              if (stripeThrottle.allow(key, now())) alert(line);
             },
           });
           if (n > 0) log(`control: pending top-ups credited: ${n}`);

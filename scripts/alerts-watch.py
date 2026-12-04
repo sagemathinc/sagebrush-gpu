@@ -26,17 +26,28 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+class Fail(Exception):
+    """A refusal or a failure: its message to stderr, exit 4 (never a traceback)."""
+
+
+#: Pages a run reads at most (a backlog is caught up within the run, so a new hold is printed at once).
+MAX_PAGES = 25
+
+
 def read_token(path):
-    st = os.lstat(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise Fail("the token file can't be read")
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise SystemExit("alerts-watch: the token file is a symlink or not a regular file: refused")
+        raise Fail("the token file is a symlink or not a regular file: refused")
     if st.st_uid != os.getuid():
-        raise SystemExit("alerts-watch: the token file belongs to another user: refused")
+        raise Fail("the token file belongs to another user: refused")
     if stat.S_IMODE(st.st_mode) & 0o077:
-        raise SystemExit("alerts-watch: the token file is readable by others: refused (chmod 600 it)")
+        raise Fail("the token file is readable by others: refused (chmod 600 it)")
     tok = open(path).read().strip()
     if len(tok) != 43 or not all(c.isalnum() or c in "-_" for c in tok):
-        raise SystemExit("alerts-watch: the token file doesn't hold a reader token")
+        raise Fail("the token file doesn't hold a reader token")
     return tok
 
 
@@ -45,8 +56,10 @@ def read_since(path):
         v = json.load(open(path)).get("next", 0)
     except FileNotFoundError:
         return 0
+    except (OSError, ValueError, AttributeError):
+        raise Fail("the state file is malformed")
     if not isinstance(v, int) or v < 0:
-        raise SystemExit("alerts-watch: the state file is malformed")
+        raise Fail("the state file is malformed")
     return v
 
 
@@ -60,6 +73,28 @@ def write_since(path, n):
     with os.fdopen(fd, "w") as f:
         json.dump({"next": n}, f)
     os.replace(tmp, path)
+
+
+#: A full page (control's STAFF_ALERTS_PAGE): a shorter one is the last.
+PAGE = 100
+
+
+def valid_page(body, since):
+    """The page's alerts and next cursor, or None when the answer isn't a well-formed page after `since`: alerts are
+    objects with increasing ids above `since`, and `next` is the last id (or `since` for an empty page)."""
+    if not isinstance(body, dict):
+        return None
+    alerts, nxt = body.get("alerts"), body.get("next")
+    if not isinstance(alerts, list) or not isinstance(nxt, int) or isinstance(nxt, bool) or len(alerts) > PAGE:
+        return None
+    last = since
+    for a in alerts:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), int) or a["id"] <= last or not isinstance(a.get("kind"), str):
+            return None
+        last = a["id"]
+    if nxt != last:
+        return None
+    return alerts, nxt
 
 
 def line(a):
@@ -81,32 +116,54 @@ def main(argv):
     if not (base.startswith("https://") or base.startswith("http://127.0.0.1:")):
         print("alerts-watch: BASE_URL must be https (or loopback, for tests)", file=sys.stderr)
         return 4
-    tok = read_token(token_file)
-    since = read_since(state_file)
-    req = urllib.request.Request(f"{base.rstrip('/')}/v1/staff/alerts?since={since}", headers={"authorization": f"Bearer {tok}"})
     try:
-        with OPENER.open(req, timeout=30) as r:
-            body = json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            print("alerts-watch: refused (401): the token is wrong or unset; re-run scripts/alerts-reader-token.sh", file=sys.stderr)
-            return 2
-        if e.code == 429:
-            print("alerts-watch: rate-limited (429); next minute", file=sys.stderr)
-            return 3
-        print(f"alerts-watch: HTTP {e.code}", file=sys.stderr)
+        tok = read_token(token_file)
+        since = read_since(state_file)
+    except Fail as e:
+        print(f"alerts-watch: {e}", file=sys.stderr)
         return 4
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        print(f"alerts-watch: read failed ({type(e).__name__})", file=sys.stderr)
+    lines, cursor = [], since
+    for _ in range(MAX_PAGES):
+        req = urllib.request.Request(f"{base.rstrip('/')}/v1/staff/alerts?since={cursor}", headers={"authorization": f"Bearer {tok}"})
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                body = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                print("alerts-watch: refused (401): the token is wrong or unset; re-run scripts/alerts-reader-token.sh", file=sys.stderr)
+                return 2
+            if e.code == 429:
+                print("alerts-watch: rate-limited (429); next minute", file=sys.stderr)
+                return 3
+            print(f"alerts-watch: HTTP {e.code}", file=sys.stderr)
+            return 4
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            print(f"alerts-watch: read failed ({type(e).__name__})", file=sys.stderr)
+            return 4
+        page = valid_page(body, cursor)
+        if page is None:
+            print("alerts-watch: an unexpected answer", file=sys.stderr)
+            return 4
+        alerts, nxt = page
+        lines += [line(a) for a in alerts if a["kind"] in WATCHED]
+        cursor = nxt
+        if len(alerts) < PAGE:
+            break
+    # (the lines delivered first; the cursor moves only once they were, so a closed pipe loses nothing: Codex 7 on #285)
+    try:
+        for l in lines:
+            sys.stdout.write(l + "\n")
+        sys.stdout.flush()
+    except OSError:
+        # (out at once: the interpreter's exit would flush the same buffer again and fail with its own code)
+        sys.stderr.write("alerts-watch: the output couldn't be delivered; the cursor is kept\n")
+        sys.stderr.flush()
+        os._exit(4)
+    try:
+        write_since(state_file, cursor)
+    except OSError:
+        print("alerts-watch: the state file can't be written", file=sys.stderr)
         return 4
-    alerts, nxt = body.get("alerts"), body.get("next")
-    if not isinstance(alerts, list) or not isinstance(nxt, int) or nxt < since:
-        print("alerts-watch: an unexpected answer", file=sys.stderr)
-        return 4
-    for a in alerts:
-        if a.get("kind") in WATCHED:
-            print(line(a))
-    write_since(state_file, nxt)
     return 0
 
 

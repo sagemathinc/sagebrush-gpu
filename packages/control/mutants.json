@@ -13579,8 +13579,8 @@
  },
  {
   "file": "src/staff-alerts.ts",
-  "old": "WHERE a.id > ? AND EXISTS (SELECT 1 FROM members x WHERE x.project_id = m.project_id AND x.user_id = ?",
-  "new": "WHERE a.id > ? AND EXISTS (SELECT 1 FROM members x WHERE x.user_id = ?",
+  "old": "WHERE a.id > ? AND (EXISTS (SELECT 1 FROM members x WHERE x.project_id = m.project_id AND x.user_id = ? AND x.status = 'active'",
+  "new": "WHERE a.id > ? AND (EXISTS (SELECT 1 FROM members x WHERE x.user_id = ? AND x.status = 'active'",
   "note": "a staff session reads other projects' alerts"
  },
  {
@@ -13636,5 +13636,17 @@
   "old": "      [now - STAFF_ALERTS_KEPT_MS, STAFF_ALERTS_PRUNE_BATCH],",
   "new": "      [now, STAFF_ALERTS_PRUNE_BATCH],",
   "note": "every alert pruned, however new"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "           OR EXISTS (SELECT 1 FROM projects p JOIN org_members o ON o.org_id = p.org_id WHERE p.id = m.project_id AND o.user_id = ? AND o.role = 'owner'))",
+  "new": "           OR (0 AND ? IS NOT NULL))",
+  "note": "an organization's owner sees no alerts by session"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "const MACHINE = /\\b(mch_[0-9a-z]{20})(?:\\/(\\d{1,16})\\b| incarnation (\\d{1,16})\\b)?/;",
+  "new": "const MACHINE = /\\bmachine (mch_[0-9a-z]{20})\\/(\\d{1,15})\\b()/;",
+  "note": "only the machine/N format parsed"
  }
 ]

@@ -34,6 +34,10 @@ test("alert lines parse to their kind and ids only: a hold with its end, a hold 
   assert.deepEqual(parseAlert(LINES.silent), { kind: "agent-silent", machineId: MCH, incarnation: 3, memberId: null, untilMs: null });
   assert.deepEqual(parseAlert(LINES.lost), { kind: "heartbeat-lost", machineId: MCH, incarnation: 3, memberId: null, untilMs: null });
   assert.deepEqual(parseAlert(LINES.other), { kind: "other", machineId: null, incarnation: null, memberId: null, untilMs: null });
+  // (the machine in the other formats: a launch's, the sweep's "(mch incarnation n)", and a 16-digit incarnation: Codex 6 on #285)
+  assert.deepEqual(parseAlert(`control: alert: launch ${MCH}/2 (pod p1) is running with advisories: x`), { kind: "other", machineId: MCH, incarnation: 2, memberId: null, untilMs: null });
+  assert.deepEqual(parseAlert(`orphan pod p1 (${MCH} incarnation 4): gone; ended`), { kind: "other", machineId: MCH, incarnation: 4, memberId: null, untilMs: null });
+  assert.equal(parseAlert(`control: alert: machine ${MCH}/9007199254740991: its agent stayed silent past its grace; x`).incarnation, 9007199254740991);
   // (one prefix, however many the callers added)
   assert.equal(normalizeAlert(`${ALERT_PREFIX}${ALERT_PREFIX}x`), `${ALERT_PREFIX}x`);
   assert.equal(normalizeAlert("x"), `${ALERT_PREFIX}x`);
@@ -56,7 +60,7 @@ test("the sink logs each alert once (one prefix) and records its row, ids only; 
   const pending2: Promise<unknown>[] = [];
   recordingAlert((l) => logs2.push(l), failing, () => T0, (p) => void pending2.push(p))(LINES.lost);
   await Promise.all(pending2);
-  assert.deepEqual(logs2, [LINES.lost, "control: an alert wasn't recorded (Error)"]);
+  assert.deepEqual(logs2, [LINES.lost, "control: an alert wasn't recorded"]);
 });
 
 async function read(o: { auth?: string; cookie?: string; since?: string } = {}) {
@@ -154,7 +158,7 @@ test("the phrases the kinds rest on are still the sources' own words (a reworded
   const hardStop = src("./hard-stop.ts");
   for (const [text, phrase] of [
     [commands, "its final save ${why}"], [commands, "the pod is kept running only until ${until}"], [commands, "the pod is kept running (billed at its rate) until ${until}"],
-    [hardStop, "its hold ended with its final save never completed"],
+    [hardStop, "its hold ended with its final save never completed"], [commands, "its hold ended with its final save never completed"],
     [heartbeat, "its agent is silent; the pod is kept running (billed) until"], [heartbeat, "its agent stayed silent past its grace"],
   ] as const) assert.ok(text.includes(phrase), phrase);
 });
@@ -257,4 +261,43 @@ test("SEC's N1 on #285: alerts older than 90 days are pruned, a batch a run, the
   await Promise.all(pending);
   assert.equal((await w.db.all(`SELECT 1 FROM staff_alerts WHERE kind = 'other'`)).length, 2);
   assert.equal((await w.db.all(`SELECT 1 FROM staff_alerts WHERE kind = 'heartbeat-lost'`)).length, 2);
+});
+
+test("Codex on #285: a pruned id is never reused (a reader's cursor never skips a new hold); an organization's owner sees its projects' alerts; a bad cursor without auth is 401, not 400; the 30th of overlapping reads is let through", async () => {
+  w.deps.config.alertsReaderSha256 = sha(TOKEN);
+  // (4) ids: read to the cursor, prune everything, a new hold: a fresh id, returned
+  await seed("hold", MCH);
+  const first = await read({ auth: `Bearer ${TOKEN}` });
+  await w.db.batch([stmt(`DELETE FROM staff_alerts`)]);
+  await seed("hold", MCH);
+  const after = await read({ auth: `Bearer ${TOKEN}`, since: String(first.json.next) });
+  assert.equal(after.json.alerts.length, 1, "the new hold is seen");
+  assert.ok(after.json.alerts[0]!.id > first.json.next);
+  // (12) authentication first
+  delete w.deps.config.alertsReaderSha256;
+  assert.equal((await read({ since: "-1" })).status, 401);
+  assert.equal((await read({ auth: `Bearer ${TOKEN}`, since: "-1" })).status, 401);
+  // (11) the organization's owner, with no membership in the project
+  const student = await person(w, "s3@example.com", "member");
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [student.memberId]))[0]!.id;
+  const ours = newId("machine");
+  await w.db.batch([
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+       VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'EU-SE-1', 'stopped', 1, ?)`,
+      `m:${w.projectId}:${student.memberId}`, ours, w.projectId, alloc, student.memberId, T0,
+    ),
+  ]);
+  await seed("hold", ours);
+  const cookie = await signIn(w, "boss@example.com");
+  const uid = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = ?`, ["boss@example.com"]))[0]!.id;
+  assert.deepEqual((await read({ cookie })).json.alerts, [], "no role: none");
+  await w.db.batch([stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'owner')`, w.orgId, uid)]);
+  assert.deepEqual((await read({ cookie })).json.alerts.map((a) => a.machineId), [ours], "the owner of its organization: its alerts");
+  // (10) after 29 reads, two overlapping reads: one 200, one 429
+  w.deps.config.alertsReaderSha256 = sha(TOKEN);
+  w.clock.t = T0 + 10 * 60_000;
+  for (let i = 0; i < READER_POLLS_PER_MINUTE - 1; i++) assert.equal((await read({ auth: `Bearer ${TOKEN}` })).status, 200);
+  const both = await Promise.all([read({ auth: `Bearer ${TOKEN}` }), read({ auth: `Bearer ${TOKEN}` })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 429]);
 });

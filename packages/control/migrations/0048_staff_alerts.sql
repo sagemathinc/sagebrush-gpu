@@ -6,7 +6,8 @@
 --   record: old rows may be pruned.
 -- - alerts_feed_polls: the reader token's fixed one-minute windows and their request counts (its rate limit).
 CREATE TABLE staff_alerts (
-  id INTEGER PRIMARY KEY,
+  -- (AUTOINCREMENT: a pruned id is never reused, so a reader's cursor never skips a newer alert)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   at_ms INTEGER NOT NULL CHECK (at_ms BETWEEN 0 AND 9007199254740991),
   kind TEXT NOT NULL CHECK (kind IN ('hold', 'hold-ended', 'agent-silent', 'heartbeat-lost', 'other')),
   machine_id TEXT CHECK (machine_id IS NULL OR (length(machine_id) = 24 AND machine_id GLOB 'mch_*')),

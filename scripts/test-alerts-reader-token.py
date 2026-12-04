@@ -9,7 +9,9 @@ import json, os, sys
 d = os.environ["STUB_DIR"]
 data = sys.stdin.read()
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"argv": sys.argv[1:], "stdin": data, "cwd": os.getcwd()}) + "\\n")
+    f.write(json.dumps({"argv": sys.argv[1:], "stdin": data, "cwd": os.getcwd(), "env_token": os.environ.get("TOKEN"), "env_hash": os.environ.get("HASH")}) + "\\n")
+if os.environ.get("STUB_CREATE"):
+    open(os.environ["STUB_CREATE"], "w").write("someone else's\\n")
 sys.exit(int(os.environ.get("STUB_RC", "0")))
 """
 fails = 0
@@ -22,15 +24,15 @@ def check(name, cond, detail=""):
     else:
         print(f"ok   {name}")
 
-def run(args, stub_rc=0, cwd=None):
+def run(args, stub_rc=0, cwd=None, extra_env=None, trace=False):
     with tempfile.TemporaryDirectory() as stubdir:
         bin_ = os.path.join(stubdir, "bin")
         os.mkdir(bin_)
         p = os.path.join(bin_, "wrangler")
         open(p, "w").write(STUB)
         os.chmod(p, 0o755)
-        env = {"PATH": bin_ + ":/usr/bin:/bin", "STUB_DIR": stubdir, "STUB_RC": str(stub_rc), "HOME": stubdir}
-        r = subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True, env=env, cwd=cwd)
+        env = {"PATH": bin_ + ":/usr/bin:/bin", "STUB_DIR": stubdir, "STUB_RC": str(stub_rc), "HOME": stubdir, **(extra_env or {})}
+        r = subprocess.run(["bash", *(["-x"] if trace else []), SCRIPT, *args], capture_output=True, text=True, env=env, cwd=cwd)
         calls_path = os.path.join(stubdir, "calls.jsonl")
         import json
         calls = [json.loads(l) for l in open(calls_path)] if os.path.exists(calls_path) else []
@@ -76,6 +78,31 @@ with tempfile.TemporaryDirectory() as root:
     before = sorted(os.listdir(d))
     r, calls = run(["dev", outf], stub_rc=1)
     check("wrangler fails: nonzero, no file written, nothing left", r.returncode != 0 and not os.path.exists(outf) and sorted(os.listdir(d)) == before, r.stderr)
+
+    # an exported TOKEN or HASH from the caller never reaches a child; a traced run never prints the token (Codex 2 on #285)
+    ox = os.path.join(d, "exported.token")
+    r, calls = run(["dev", ox], extra_env={"TOKEN": "inherited", "HASH": "inherited"})
+    tokx = open(ox).read().strip() if os.path.exists(ox) else ""
+    check("an exported TOKEN/HASH from the caller: not in the child's environment", r.returncode == 0 and calls and calls[0]["env_token"] is None and calls[0]["env_hash"] is None, str(calls))
+    otr = os.path.join(d, "traced.token")
+    r, calls = run(["dev", otr], trace=True)
+    tokt = open(otr).read().strip() if os.path.exists(otr) else "missing"
+    check("bash -x: the token never in the trace", r.returncode == 0 and tokt not in r.stderr + r.stdout, r.stderr[-300:])
+    # an unwritable directory: refused before the secret changes, the old token kept (Codex 3 on #285)
+    ro = os.path.join(root, "ro")
+    os.mkdir(ro, 0o700)
+    old = os.path.join(ro, "t.token")
+    open(old, "w").write("old\n")
+    os.chmod(old, 0o600)
+    os.chmod(ro, 0o500)
+    r, calls = run(["dev", old, "--rotate"])
+    os.chmod(ro, 0o700)
+    check("an unwritable directory: refused, the secret untouched, the old token kept", r.returncode != 0 and calls == [] and open(old).read() == "old\n", r.stderr)
+    # a file that appears after the checks (without --rotate): never overwritten
+    late = os.path.join(d, "late.token")
+    r, calls = run(["dev", late], extra_env={"STUB_CREATE": late})
+    check("a file appearing meanwhile, no --rotate: never overwritten; told to re-run with --rotate", r.returncode != 0 and open(late).read() == "someone else's\n" and "--rotate" in r.stderr, r.stderr)
+    check("nothing left behind in the directory", not any(n.startswith(".alerts-reader.") for n in os.listdir(d)), str(os.listdir(d)))
 
     # refusals, wrangler never called
     link = os.path.join(d, "link.token")

@@ -20,7 +20,8 @@ def check(name, cond, detail=""):
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         seen.append((self.path, self.headers.get("authorization")))
-        b = json.dumps(answer["body"]).encode()
+        body = answer["body"](self.path) if callable(answer["body"]) else answer["body"]
+        b = json.dumps(body).encode()
         self.send_response(answer["status"])
         if answer["location"]:
             self.send_header("location", answer["location"])
@@ -55,7 +56,10 @@ A = lambda i, kind, **k: {"id": i, "at": "2027-02-01T09:00:00.000Z", "kind": kin
 M = "mch_" + "a" * 20
 
 
-def run(tok_file, state, base=BASE):
+def run(tok_file, state, base=BASE, stdout=None):
+    if stdout is not None:
+        r = subprocess.run([sys.executable, "-I", SCRIPT, base, tok_file, state], stdout=stdout, stderr=subprocess.PIPE, text=True)
+        return r
     r = subprocess.run([sys.executable, "-I", SCRIPT, base, tok_file, state], capture_output=True, text=True)
     return r
 
@@ -92,12 +96,42 @@ with tempfile.TemporaryDirectory() as d:
     answer.update(status=200, body={"alerts": [], "next": 1})
     r = run(tok, state)
     check("a cursor going back: refused, kept", r.returncode == 4 and json.load(open(state)) == {"next": 3})
+    # (Codex 9 on #285) an empty page claiming a new cursor; a null alert; ids not above the cursor: refused, kept
+    for name, body in [("an empty page claiming a new cursor", {"alerts": [], "next": 12}), ("a null alert", {"alerts": [None], "next": 4}),
+                       ("an id not above the cursor", {"alerts": [A(3, "hold")], "next": 3})]:
+        answer.update(status=200, body=body)
+        r = run(tok, state)
+        check(f"{name}: exit 4, the cursor kept, no traceback", r.returncode == 4 and json.load(open(state)) == {"next": 3} and "Traceback" not in r.stderr, r.stderr)
+    # (Codex 7) output that can't be delivered: the cursor stays, so the hold comes again
+    answer.update(status=200, body={"alerts": [A(13, "hold", m=M, inc=1)], "next": 13})
+    with open("/dev/full", "w") as full:
+        r = run(tok, state, stdout=full)
+    check("undeliverable output: exit 4, the cursor kept", r.returncode == 4 and json.load(open(state)) == {"next": 3}, f"{r.returncode} {r.stderr}")
+    # (Codex 8) a backlog: a page of 100 others, then a hold: printed in the same run
+    def pages(path):
+        since = int(path.split("since=")[1])
+        if since < 103:
+            return {"alerts": [A(i, "other") for i in range(since + 1, since + 101)], "next": since + 100}
+        return {"alerts": [A(since + 1, "hold", m=M, inc=1)], "next": since + 1}
+    answer.update(status=200, body=pages)
+    r = run(tok, state)
+    check("a backlog: the hold behind 100 others printed in the same run", r.returncode == 0 and r.stdout.count("alert hold") == 1 and json.load(open(state)) == {"next": 104}, f"{r.stdout} {r.stderr}")
+    # (Codex 9) a leftover temporary cursor file that others can read: the state still 0600
+    open(state + ".tmp", "w").write("{}")
+    os.chmod(state + ".tmp", 0o644)
+    answer.update(status=200, body={"alerts": [], "next": json.load(open(state))["next"]})
+    r = run(tok, state)
+    check("a leftover readable temp file: the state written 0600", r.returncode == 0 and (os.stat(state).st_mode & 0o777) == 0o600)
+    # (Codex 9) a missing token file: exit 4, no traceback
+    r = run(os.path.join(d, "missing.token"), state)
+    check("a missing token file: exit 4, no traceback", r.returncode == 4 and "Traceback" not in r.stderr, r.stderr)
 
     # a redirect, wherever to: never followed, the token never sent there (SEC's C1 on #285)
+    kept = json.load(open(state))
     for code in (301, 302, 303, 307, 308):
         answer.update(status=code, body={}, location=f"http://localhost:{thief.server_port}/stolen")
         r = run(tok, state)
-        check(f"a {code} redirect: exit 4, never followed, the cursor kept", r.returncode == 4 and stolen == [] and json.load(open(state)) == {"next": 3}, f"{r.returncode} {stolen}")
+        check(f"a {code} redirect: exit 4, never followed, the cursor kept", r.returncode == 4 and stolen == [] and json.load(open(state)) == kept, f"{r.returncode} {stolen}")
     answer.update(location=None)
 
     os.chmod(tok, 0o644)

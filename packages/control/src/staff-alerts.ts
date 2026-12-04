@@ -31,7 +31,8 @@ export interface AlertRecord {
   untilMs: number | null;
 }
 
-const MACHINE = /\bmachine (mch_[0-9a-z]{20})\/(\d{1,15})\b/;
+// (the machine wherever it appears, "machine mch_x/3", "launch mch_x/3" or "(mch_x incarnation 3)": Codex 6 on #285)
+const MACHINE = /\b(mch_[0-9a-z]{20})(?:\/(\d{1,16})\b| incarnation (\d{1,16})\b)?/;
 const MEMBER = /\(member (mbr_[0-9a-z]{20})\)/;
 const UNTIL = /\buntil (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)\b/;
 
@@ -51,7 +52,8 @@ export function parseAlert(line: string): AlertRecord {
   else if (s.includes("its final save") && s.includes("the pod is kept running")) kind = "hold";
   const until = kind === "hold" ? UNTIL.exec(s) : null;
   const untilMs = until ? Date.parse(until[1]!) : null;
-  const inc = m ? Number(m[2]) : null;
+  const incText = m ? (m[2] ?? m[3]) : undefined;
+  const inc = incText !== undefined ? Number(incText) : null;
   return {
     kind,
     machineId: m ? m[1]! : null,
@@ -99,7 +101,8 @@ export function recordingAlert(log: (line: string) => void, db: Db, now: () => n
   return (line) => {
     const s = normalizeAlert(line);
     log(s);
-    defer(db.batch([recordAlertStmt(now(), parseAlert(s))]).catch((e: unknown) => log(`control: an alert wasn't recorded (${e instanceof Error ? e.name : typeof e})`)));
+    // (a fixed line: no part of the error, not even its name, which could be anything, reaches the log: Codex 13 on #285)
+    defer(db.batch([recordAlertStmt(now(), parseAlert(s))]).catch(() => log("control: an alert wasn't recorded")));
   };
 }
 
@@ -138,7 +141,6 @@ function sinceOf(ctx: Ctx): number {
 export const STAFF_ALERT_HANDLERS: Handlers = {
   async listStaffAlerts(ctx: Ctx) {
     const { deps } = ctx;
-    const since = sinceOf(ctx);
     const auth = ctx.req.headers.get("authorization");
     let rows: Row[];
     if (auth !== null) {
@@ -148,27 +150,34 @@ export const STAFF_ALERT_HANDLERS: Handlers = {
       if (want === undefined || !m || !sameDigest(await sha256Hex(m[1]!), want)) throw new HttpError("unauthenticated", "not a reader token");
       const t = deps.now();
       const window = t - (t % 60_000);
-      await deps.db.batch([
-        stmt(`DELETE FROM alerts_feed_polls WHERE window_ms < ?`, window - 3_600_000),
-        stmt(`INSERT INTO alerts_feed_polls (window_ms, n) VALUES (?, 1) ON CONFLICT (window_ms) DO UPDATE SET n = n + 1`, window),
-      ]);
-      const n = (await deps.db.all<{ n: number }>(`SELECT n FROM alerts_feed_polls WHERE window_ms = ?`, [window]))[0]?.n ?? 0;
+      // (counted and read in one statement, so two overlapping reads get one count each: Codex 10 on #285)
+      const n = (await deps.db.all<{ n: number }>(
+        `INSERT INTO alerts_feed_polls (window_ms, n) VALUES (?, 1) ON CONFLICT (window_ms) DO UPDATE SET n = n + 1 RETURNING n`,
+        [window],
+      ))[0]?.n ?? 0;
+      await deps.db.batch([stmt(`DELETE FROM alerts_feed_polls WHERE window_ms < ?`, window - 3_600_000)]);
       if (n > READER_POLLS_PER_MINUTE) throw new HttpError("rateLimited", "at most 30 reads a minute");
+      const since = sinceOf(ctx);
       rows = await deps.db.all<Row>(`SELECT ${COLS} FROM staff_alerts a WHERE a.id > ? ORDER BY a.id LIMIT ?`, [since, STAFF_ALERTS_PAGE]);
     } else {
       // (a staff session: the alerts of machines in projects where the caller is an active assistant, manager or owner)
       // (app.ts imports this module for its routes: its session check is loaded at the call, not at import)
       const { sessionUser } = await import("./app.ts");
       const s = await sessionUser(deps, ctx.req);
+      // (after authentication: an unauthenticated request never learns its cursor was bad, Codex 12 on #285)
+      const since = sinceOf(ctx);
+      // (staff of the machine's project: an active assistant, manager or owner, or the owner of its organization, who
+      // is the project's owner too (effectiveProjectRole): Codex 11 on #285)
       rows = await deps.db.all<Row>(
         `SELECT ${COLS} FROM staff_alerts a JOIN machines m ON m.id = a.machine_id
-         WHERE a.id > ? AND EXISTS (SELECT 1 FROM members x WHERE x.project_id = m.project_id AND x.user_id = ? AND x.status = 'active'
-           AND x.role IN ('assistant', 'manager', 'owner'))
+         WHERE a.id > ? AND (EXISTS (SELECT 1 FROM members x WHERE x.project_id = m.project_id AND x.user_id = ? AND x.status = 'active'
+             AND x.role IN ('assistant', 'manager', 'owner'))
+           OR EXISTS (SELECT 1 FROM projects p JOIN org_members o ON o.org_id = p.org_id WHERE p.id = m.project_id AND o.user_id = ? AND o.role = 'owner'))
          ORDER BY a.id LIMIT ?`,
-        [since, s.userId, STAFF_ALERTS_PAGE],
+        [since, s.userId, s.userId, STAFF_ALERTS_PAGE],
       );
     }
-    const out: StaffAlertsResponse = { alerts: rows.map(viewOf), next: rows.length > 0 ? rows[rows.length - 1]!.id : since };
+    const out: StaffAlertsResponse = { alerts: rows.map(viewOf), next: rows.length > 0 ? rows[rows.length - 1]!.id : sinceOf(ctx) };
     return json(200, out, { "cache-control": "no-store" });
   },
 };
