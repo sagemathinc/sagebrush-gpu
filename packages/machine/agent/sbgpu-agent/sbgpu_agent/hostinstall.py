@@ -71,6 +71,7 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
     #  session secrets there.  TLS_CLIENT: hostname checked, certificate required)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_default_certs()
+    ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN  # (as create_default_context on 3.13+)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),
                                          _HttpsOnly())  # (no *_proxy from the env)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -128,6 +129,8 @@ def run_group(argv, env, timeout):
         _signal_group(p.pid, signal.SIGKILL)
         if p.poll() is None:
             p.wait()
+        for pipe in (p.stdout, p.stderr):  # (closed by communicate unless it was cut off: never left to the GC)
+            pipe.close()
 
 
 def _signal_group(pgid, sig):

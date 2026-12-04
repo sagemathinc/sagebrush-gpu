@@ -287,11 +287,18 @@ class InstallTest(unittest.TestCase):
             f.write("stall")
         timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
         hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
+        import gc
+        import warnings
         try:
-            with self.assertRaises(hostinstall.InstallError) as caught:
-                self.install()
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                with self.assertRaises(hostinstall.InstallError) as caught:
+                    self.install()
+                gc.collect()
         finally:
             hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
+        # (CI at a1f600f: the cut-off run's pipes were left to the GC; they are closed, no ResourceWarning)
+        self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [])
         self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
         self.assertTrue(os.path.exists(self.record + ".termed"))
         with open(self.record + ".child") as f:
@@ -401,6 +408,12 @@ class InstallTest(unittest.TestCase):
         https = [x for x in handlers if isinstance(x, urllib.request.HTTPSHandler)]
         self.assertTrue(https)
         self.assertTrue(all(x._context.keylog_filename is None for x in https))
+        # (sec2's N1 at a1f600f: the hand-built context still verifies: hostname, certificate, strict X.509)
+        import ssl
+        for x in https:
+            self.assertIs(x._context.check_hostname, True)
+            self.assertEqual(x._context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(x._context.verify_flags & ssl.VERIFY_X509_STRICT)
         self.assertFalse(os.path.exists(keylog))
         h = hostinstall._HttpsOnly()
         with self.assertRaises(Exception):  # (a redirect away from https)

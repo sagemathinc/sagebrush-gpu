@@ -7078,5 +7078,23 @@
   "old": "    except OSError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
   "new": "    except FileNotFoundError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
   "note": "hostinstall: a preflight filesystem error escapes raw (Codex final round at 3d2eaec, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            pipe.close()\n",
+  "new": "            pass\n",
+  "note": "hostinstall: a cut-off installer's pipes left to the GC (CI at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx.load_default_certs()\n",
+  "new": "    ctx.load_default_certs()\n    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE\n",
+  "note": "hostinstall: TLS verification off (sec2's N1 at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN",
+  "new": "    pass",
+  "note": "hostinstall: no strict X.509 (sec2's N1 at a1f600f)"
  }
 ]
