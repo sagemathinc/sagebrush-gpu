@@ -69,8 +69,9 @@ test("the deploy config: the Worker runs before every asset, the SPA fallback, a
   assert.equal(WRANGLER.assets.not_found_handling, "single-page-application");
   assert.deepEqual(WRANGLER.triggers.crons, ["* * * * *"]);
   // (Workers Logs on: control's "control: alert: ..." lines, a final-save hold's among them, are kept and searchable,
-  // not only seen by a live tail; the coordinator's ruling on #276)
-  assert.deepEqual((WRANGLER as unknown as { observability: unknown }).observability, { enabled: true });
+  // not only seen by a live tail (the coordinator's ruling on #276). Its own console lines only: the invocation records
+  // stay off, as they carry each request's URL, and the sign-in callback's carries a one-time code (Codex on #283))
+  assert.deepEqual((WRANGLER as unknown as { observability: unknown }).observability, { enabled: true, logs: { enabled: true, invocation_logs: false } });
   const text = readFileSync(new URL("../wrangler.json", import.meta.url), "utf8");
   assert.doesNotMatch(text, /account_id/);
   for (const id of text.match(/"database_id":\s*"([^"]*)"/g) ?? []) assert.match(id, /"0{8}-0{4}-0{4}-0{4}-0{12}"/);
