@@ -39,6 +39,8 @@ import { COMMAND_HANDLERS, SAVE_STATUS_MAX_BODY_BYTES } from "./commands.ts";
 import { MEMBER_HANDLERS } from "./members.ts";
 import { TEAM_HANDLERS } from "./teams.ts";
 import { PROJECT_HANDLERS } from "./projects.ts";
+import { START_HANDLERS } from "./start-route.ts";
+import type { PlacementDeps } from "./placement.ts";
 import { MACHINE_HANDLERS } from "./machines.ts";
 import { STORAGE_HANDLERS, type StorageDeps } from "./storage.ts";
 import { HOST_HANDLERS } from "./host.ts";
@@ -168,6 +170,8 @@ export interface AppDeps {
   credentialCheck: CredentialCheck | null;
   /** The storage data plane's credential mint (storage.ts); null where none is wired (the storage credentials route then answers unavailable). */
   storage: StorageDeps | null;
+  /** Placement for the start route (placement.ts); null where none is wired (starting then answers unavailable). */
+  placement: PlacementDeps | null;
 }
 
 // ---------------------------------------------------------------- http helpers
@@ -389,7 +393,7 @@ const AUTH_HANDLERS: Handlers = {
   },
 };
 
-export const HANDLERS: Handlers = { ...HOST_HANDLERS, ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
+export const HANDLERS: Handlers = { ...HOST_HANDLERS, ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...START_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
 
 // ---------------------------------------------------------------- dispatch
 
