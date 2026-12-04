@@ -16,16 +16,23 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 
 # (APT_SNAPSHOT must be exactly 16 characters of digits, T and Z, so no build argument can add a line or a second
 # stanza.  Check-Valid-Until: no, because a snapshot's Release files outlive their Valid-Until; the instant in the URI
-# is the freshness pin, and the Ubuntu archive signature is still required.)
+# is the freshness pin, and the Ubuntu archive signature is still required.  The snapshot is the only source: a 5xx from
+# it is retried (apt's own Acquire::Retries for each file, then the whole update and install up to 4 times, 30, 60 and
+# 120 s apart), never answered with another archive, and a snapshot still unreachable fails the build, saying so.)
 COPY apt/cacert.pem /opt/sbgpu/apt-ca.pem
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
  && [ "${#APT_SNAPSHOT}" -eq 16 ] && case "$APT_SNAPSHOT" in *[!0-9TZ]*) false ;; esac \
  && printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT" \
       'Suites: noble noble-updates noble-security' 'Components: main universe' 'Check-Valid-Until: no' \
       'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/snapshot.sources \
- && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update --error-on=any \
- && apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem install -y --no-install-recommends \
-      python3 python3-venv ca-certificates curl tar gzip coreutils xz-utils unzip gpg gpgv sudo openssh-server \
+ && for n in 1 2 3 4; do \
+      apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update --error-on=any \
+      && apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem install -y --no-install-recommends \
+           python3 python3-venv ca-certificates curl tar gzip coreutils xz-utils unzip gpg gpgv sudo openssh-server \
+      && break; \
+      [ "$n" -lt 4 ] || { echo "the apt snapshot is unreachable: 4 attempts failed" >&2; exit 1; }; \
+      sleep $((15 << n)); \
+    done \
  && rm -f /etc/ssh/ssh_host_* \
  && rm -rf /var/lib/apt/lists/*
 
