@@ -364,8 +364,8 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                     break  # (it said its state, then exited before the start took it: not a start)
                 return proc
             restore = hoststop.restore_save(line)
-            if on_restoring is not None and restore is not None:
-                on_restoring(line)  # (every restore line, its end and its failure included, for the heartbeat)
+            if on_restoring is not None and restore is not None and on_restoring(line) is False:
+                break  # (a restore the launcher refuses (not the recorded snapshot): the host never serves)
             if status == "failed":
                 break
             if status == "restoring" and restore is not None:  # (alive: a restore has no time limit while it says
@@ -444,15 +444,20 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             host_json(member)
             if fleet is not None and not do_pair(member, fleet, report):
                 raise HostError("pairing_failed")
-            expires = [None]
+            expires, point = [None], []
             if restore_credential is not None:
                 expires[0] = restore_credential(member)  # (the host reads it at its start, then deletes it)
+                point.extend(getattr(restore_credential, "point", ())[:1])
             kw = {"guard": lambda: unless_stopping(g), "stopping": lambda: g.closing}
             hook = (hooks or {}).get("restore")
 
             def on_restoring(line):
                 if hook is not None:
                     hook(line)
+                if point and restored_mismatch(line, point[0]):
+                    # (the host restored another snapshot than control's point, or none: refused, and never kept as
+                    # the restored one, so no stop can name it)
+                    return False
                 snap = restored_snapshot(line)
                 if snap is not None and restored is not None:
                     restored["snapshot"] = snap
@@ -474,7 +479,7 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
     return start
 
 
-ENGINE_SNAPSHOT = re.compile(r"[0-9a-f]{64}")  # (@sbgpu/api ENGINE_SNAPSHOT_ID: the engine's own snapshot id)
+ENGINE_SNAPSHOT = hoststop.ENGINE_SNAPSHOT
 
 
 def restored_snapshot(line):
@@ -565,22 +570,57 @@ def host_stopper(control, incarnation, hooks=None, now_ms=None, check=None, stop
     return run_stop
 
 
+def restored_mismatch(line, point):
+    """Whether a restored line disagrees with control's restore point: restored:null (no snapshot) or another
+    snapshot where `point` is one, or a snapshot where `point` is None.  Any other line: False."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return False
+    if not _v1(o) or "restored" not in o:
+        return False
+    r = o["restored"]
+    snap = r.get("snapshot") if isinstance(r, dict) else None
+    return snap != point
+
+
+def restore_point(answer):
+    """Control's restore point (@sbgpu/api AgentRestorePointResponse, exactly {"snapshotId"}) as the snapshot the
+    host restores: the engine's 64-hex id, or None for a home never saved.  Anything else (control's own snp_ id
+    included: the host restores by the engine's id) is ValueError: the start fails, never the newest snapshot."""
+    if not isinstance(answer, dict) or set(answer) != {"snapshotId"}:
+        raise ValueError("restore point")
+    snap = answer["snapshotId"]
+    if snap is None or (isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap)):
+        return snap
+    raise ValueError("restore point")
+
+
 def restore_credential_writer(control, incarnation, path=None, check=None):
-    """For the launcher: control's purpose-"restore" credential, checked, written for the host (hoststop's file).
-    A refusal or a malformed answer fails the start (HostError restore_credential): the host must never start a
-    restore it can't finish, nor an empty home where a saved one exists."""
+    """For the launcher: control's purpose-"restore" credential, checked, written for the host (hoststop's file)
+    with the snapshot to restore, control's restore point (asked once a start; a credential written again while
+    the key is awaited names the same).  A refusal or a malformed answer fails the start (HostError
+    restore_credential, or restore_point): the host must never start a restore it can't finish, restore another
+    snapshot than the one control recorded, nor an empty home where a saved one exists."""
     from sbgpu_agent import s3
     check = check or s3.credentials
+    point = []
 
     def write(member):
         """Returns the credential's end (epoch seconds), or None if it doesn't say."""
+        if not point:
+            try:
+                point.append(restore_point(control.restore_point(incarnation)))
+            except Exception:
+                raise HostError("restore_point")
         try:
             answer = control.storage_credentials(incarnation, "restore")
             c = check(answer, "restore")
-            hoststop.write_credential(member, answer, path=path or hoststop.RESTORE_CREDENTIAL)
+            hoststop.write_credential(member, answer, path=path or hoststop.RESTORE_CREDENTIAL, snapshot=point[0])
         except Exception:
             raise HostError("restore_credential")
         return getattr(c, "expires_at", None)
+    write.point = point  # (the launcher's: the restore line must name this one)
     return write
 
 

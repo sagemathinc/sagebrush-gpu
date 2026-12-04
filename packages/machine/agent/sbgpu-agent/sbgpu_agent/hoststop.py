@@ -16,6 +16,7 @@ kill the host's group, and the previous snapshot stays the latest."""
 
 import json
 import os
+import re
 import queue
 import secrets
 import signal
@@ -29,6 +30,7 @@ SAVE_CREDENTIAL = CREDENTIAL_DIR + "/save.json"
 RESTORE_CREDENTIAL = CREDENTIAL_DIR + "/restore.json"
 UPLOADS = 16  # (uploads in flight: fleet2's default, as ruled with #278's 768 MiB buffer)
 FAILED_WORDS = ("over_quota", "storage", "no_key", "error")
+ENGINE_SNAPSHOT = re.compile(r"[0-9a-f]{64}")  # (@sbgpu/api ENGINE_SNAPSHOT_ID: the engine's own snapshot id)
 # (the host's save words as control's (@sbgpu/control commands.ts SAVE_FAILURES), for the command's answer and the
 #  heartbeat alike; "exited" is the agent's own: the host's output ended with no result)
 CONTROL_WORDS = {"over_quota": "quota", "storage": "credentials", "no_key": "unreadable", "error": "unreadable",
@@ -76,10 +78,18 @@ CREDENTIAL_KEYS = {"accessKeyId": "access_key_id", "secretAccessKey": "secret_ac
                    "expiresAt": "expires_at"}
 
 
-def credential_file(cred):
+NO_SNAPSHOT = object()  # (a save's credential file: no "snapshot" key)
+
+
+def credential_file(cred, snapshot=NO_SNAPSHOT):
     """Control's credential (@sbgpu/api AgentStorageCredentialsResponse) as the host's file: exactly its keys,
-    snake_case, every one a non-empty string."""
+    snake_case, every one a non-empty string.  A restore's also names the snapshot to restore ("snapshot": the
+    engine's 64-hex id, or null for a home never saved: fleet2's protocol (2))."""
     out = {"v": 1}
+    if snapshot is not NO_SNAPSHOT:
+        if not (snapshot is None or (isinstance(snapshot, str) and ENGINE_SNAPSHOT.fullmatch(snapshot))):
+            raise ValueError("snapshot")
+        out["snapshot"] = snapshot
     for k, name in CREDENTIAL_KEYS.items():
         v = cred.get(k) if isinstance(cred, dict) else None
         if not isinstance(v, str) or not v:
@@ -88,9 +98,9 @@ def credential_file(cred):
     return json.dumps(out, separators=(",", ":")).encode()
 
 
-def write_credential(member, cred, path=SAVE_CREDENTIAL):
+def write_credential(member, cred, path=SAVE_CREDENTIAL, snapshot=NO_SNAPSHOT):
     """The credential for the host (tmpfs, its directory 0700, the file 0600, both the member's).  Never logged."""
-    _write_member_file(path, credential_file(cred), member, dir_mode=0o700)
+    _write_member_file(path, credential_file(cred, snapshot), member, dir_mode=0o700)
 
 
 def save_line(line):
