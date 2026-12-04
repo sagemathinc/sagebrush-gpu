@@ -79,7 +79,7 @@ test("buildPath refuses missing or unsafe parameters", () => {
 
 test("access rules", () => {
   const publicRoutes = NAMES.filter((n) => ROUTES[n].access.auth === "public").sort();
-  assert.deepEqual(publicRoutes, ["agentAbort", "agentAnnounce", "agentEnroll", "getSession", "signInCallback", "startSignIn"]);
+  assert.deepEqual(publicRoutes, ["agentAbort", "agentAnnounce", "agentEnroll", "getSession", "listStaffAlerts", "signInCallback", "startSignIn"]);
   const system = NAMES.filter((n) => ROUTES[n].access.auth === "system");
   assert.deepEqual(system, ["addOrgCredit", "getOrphanReport"]);
   // the orphan report is read-only and operators-only

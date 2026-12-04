@@ -13546,5 +13546,107 @@
   "old": "      if (r.mode === \"container\") {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
   "new": "      if (true) {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
   "note": "a VM gets the containers' grace alert"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "if (want === undefined || !m || !sameDigest(await sha256Hex(m[1]!), want))",
+  "new": "if (want === undefined || !m)",
+  "note": "any well-formed token reads the alerts"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "if (want === undefined || !m || !sameDigest(await sha256Hex(m[1]!), want))",
+  "new": "if (!m || (want !== undefined && !sameDigest(await sha256Hex(m[1]!), want)))",
+  "note": "with no reader set, any token reads the alerts"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);",
+  "new": "  for (let i = 0; i < 1; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);",
+  "note": "the digests compared on their first character only"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "if (n > READER_POLLS_PER_MINUTE)",
+  "new": "if (n > READER_POLLS_PER_MINUTE * 1000)",
+  "note": "the reader token not rate-limited"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "           AND x.role IN ('assistant', 'manager', 'owner'))",
+  "new": "           AND x.role IN ('member', 'assistant', 'manager', 'owner'))",
+  "note": "a member's session reads its project's alerts"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "WHERE a.id > ? AND (EXISTS (SELECT 1 FROM members x WHERE x.project_id = m.project_id AND x.user_id = ? AND x.status = 'active'",
+  "new": "WHERE a.id > ? AND (EXISTS (SELECT 1 FROM members x WHERE x.user_id = ? AND x.status = 'active'",
+  "note": "a staff session reads other projects' alerts"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "  if (s.includes(\"its agent is silent;\")) kind = \"agent-silent\";\n  else if",
+  "new": "  if",
+  "note": "a grace begun read as a hold"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "  const until = kind === \"hold\" ? UNTIL.exec(s) : null;",
+  "new": "  const until = UNTIL.exec(s);",
+  "note": "an end recorded for a kind other than a hold"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "`SELECT ${COLS} FROM staff_alerts a WHERE a.id > ? ORDER BY a.id LIMIT ?`",
+  "new": "`SELECT ${COLS} FROM staff_alerts a WHERE a.id >= 0 * ? ORDER BY a.id LIMIT ?`",
+  "note": "the reader's cursor ignored"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "  while (s.startsWith(ALERT_PREFIX)) s = s.slice(ALERT_PREFIX.length);",
+  "new": "",
+  "note": "a doubled prefix kept"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "      await Promise.allSettled(recordings);\n",
+  "new": "",
+  "note": "the scheduled run ends before its alerts are recorded"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    alert: recordingAlert(log, d1Db(env.DB), now, waitUntil),",
+  "new": "    alert: (line) => log(`control: alert: ${line}`),",
+  "note": "the request path's alerts never recorded"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "/^[0-9a-f]{64}$/.test(env.ALERTS_READER_SHA256)",
+  "new": "/^[0-9a-f]*$/.test(env.ALERTS_READER_SHA256)",
+  "note": "a malformed reader hash accepted"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "     WHERE NOT (? = 'other' AND ? IS NULL AND EXISTS",
+  "new": "     WHERE NOT (? = 'nothing' AND ? IS NULL AND EXISTS",
+  "note": "unauthenticated-triggered alerts never throttled"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "      [now - STAFF_ALERTS_KEPT_MS, STAFF_ALERTS_PRUNE_BATCH],",
+  "new": "      [now, STAFF_ALERTS_PRUNE_BATCH],",
+  "note": "every alert pruned, however new"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "           OR EXISTS (SELECT 1 FROM projects p JOIN org_members o ON o.org_id = p.org_id WHERE p.id = m.project_id AND o.user_id = ? AND o.role = 'owner'))",
+  "new": "           OR (0 AND ? IS NOT NULL))",
+  "note": "an organization's owner sees no alerts by session"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "const MACHINE = /\\b(mch_[0-9a-z]{20})(?:\\/(\\d{1,16})\\b| incarnation (\\d{1,16})\\b)?/;",
+  "new": "const MACHINE = /\\bmachine (mch_[0-9a-z]{20})\\/(\\d{1,15})\\b()/;",
+  "note": "only the machine/N format parsed"
  }
 ]

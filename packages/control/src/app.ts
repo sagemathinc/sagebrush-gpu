@@ -43,6 +43,7 @@ import { START_HANDLERS } from "./start-route.ts";
 import type { PlacementDeps } from "./placement.ts";
 import { MACHINE_HANDLERS } from "./machines.ts";
 import { STORAGE_HANDLERS, type StorageDeps } from "./storage.ts";
+import { STAFF_ALERT_HANDLERS } from "./staff-alerts.ts";
 import { HOST_HANDLERS } from "./host.ts";
 import { SNAPSHOT_HANDLERS } from "./snapshots.ts";
 import { SPEND_HANDLERS } from "./spend.ts";
@@ -76,6 +77,11 @@ export interface AppConfig {
   /** The credential store's Worker secrets, as set (credential-seal.ts parses them strictly; missing or malformed: the store is unavailable). */
   credentialKeks?: string;
   credentialFingerprintKey?: string;
+  /**
+   * The alerts-reader token's sha256 (ALERTS_READER_SHA256, 64 lowercase hex), set only by
+   * scripts/alerts-reader-token.sh. Unset or malformed: GET /v1/staff/alerts takes staff sessions only.
+   */
+  alertsReaderSha256?: string;
 }
 
 /** What every container launch pins: the release's image, and its agent tarball with that tarball's sha256. */
@@ -133,6 +139,7 @@ export function configFromEnv(env: Record<string, unknown>): AppConfig {
   // (passed on as set: the store parses them strictly, and anything malformed leaves it unavailable)
   const keks = typeof env.CREDENTIAL_KEKS === "string" ? env.CREDENTIAL_KEKS : undefined;
   const fp = typeof env.CREDENTIAL_FINGERPRINT_KEY === "string" ? env.CREDENTIAL_FINGERPRINT_KEY : undefined;
+  const reader = typeof env.ALERTS_READER_SHA256 === "string" && /^[0-9a-f]{64}$/.test(env.ALERTS_READER_SHA256) ? env.ALERTS_READER_SHA256 : undefined;
   return {
     ...DEFAULT_CONFIG,
     appOrigin,
@@ -142,6 +149,7 @@ export function configFromEnv(env: Record<string, unknown>): AppConfig {
     containerLaunch: containerLaunchFromEnv(env, appOrigin),
     ...(keks !== undefined ? { credentialKeks: keks } : {}),
     ...(fp !== undefined ? { credentialFingerprintKey: fp } : {}),
+    ...(reader !== undefined ? { alertsReaderSha256: reader } : {}),
   };
 }
 
@@ -268,7 +276,7 @@ export interface Ctx {
 }
 
 // (check: revalidate with WorkOS when due. Sign-out doesn't, so a WorkOS outage never keeps anyone signed in.)
-async function sessionUser(deps: AppDeps, req: Request, check = true): Promise<{ userId: string; hash: string }> {
+export async function sessionUser(deps: AppDeps, req: Request, check = true): Promise<{ userId: string; hash: string }> {
   const value = cookieValue(req, SESSION_COOKIE);
   // a malformed value hashes to nothing stored, so it fails the lookup below
   if (!value) throw new HttpError("unauthenticated", "sign in first");
@@ -393,7 +401,7 @@ const AUTH_HANDLERS: Handlers = {
   },
 };
 
-export const HANDLERS: Handlers = { ...HOST_HANDLERS, ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...START_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS };
+export const HANDLERS: Handlers = { ...HOST_HANDLERS, ...AUTH_HANDLERS, ...SIGN_IN_HANDLERS, ...MEMBER_HANDLERS, ...TEAM_HANDLERS, ...PROJECT_HANDLERS, ...SNAPSHOT_HANDLERS, ...STORAGE_HANDLERS, ...MACHINE_HANDLERS, ...SPEND_HANDLERS, ...START_HANDLERS, ...VM_HANDLERS, ...ENROLL_HANDLERS, ...HEARTBEAT_HANDLERS, ...COMMAND_HANDLERS, ...ASSURANCE_HANDLERS, ...CREDENTIAL_HANDLERS, ...STAFF_ALERT_HANDLERS };
 
 // ---------------------------------------------------------------- dispatch
 
