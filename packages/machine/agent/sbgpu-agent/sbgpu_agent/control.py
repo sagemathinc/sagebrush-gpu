@@ -19,6 +19,14 @@ PROVISION_TOKEN_MAX_BYTES = 4096  # (@sbgpu/api PROVISION_TOKEN_MAX_BYTES)
 REMOTE_ID_RE = re.compile(r"\Ar[A-Za-z0-9_-]{1,127}\Z")  # (@sbgpu/api REMOTE_ID_PATTERN)
 
 
+def _unique(pairs):
+    """json's object_pairs_hook: an object whose keys are each said once, else ValueError."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a repeated key")
+    return out
+
+
 class ControlError(Exception):
     """A refused or failed call.  `status` is the HTTP status, or None for a network or format failure; `code` the
     answer's error code (a short word, or None)."""
@@ -224,6 +232,8 @@ class Control:
         self.token = None  # the agent token, once enrolled
 
     def post(self, path, payload, auth=True, timeout=TIMEOUT_S):
+        """One request; its answer an object whose keys are each said once (a repeated key, whose value JSON leaves
+        to the parser, is no answer: ControlError)."""
         headers = {"content-type": "application/json", "accept": "application/json"}
         if auth:
             if not self.token:
@@ -234,7 +244,7 @@ class Control:
         if len(data) > RESPONSE_MAX:
             raise ControlError(status, "response too large")
         try:
-            parsed = json.loads(data.decode("utf-8")) if data else {}
+            parsed = json.loads(data.decode("utf-8"), object_pairs_hook=_unique) if data else {}
         except ValueError:
             raise ControlError(status, "response isn't JSON")
         if not 200 <= status < 300:

@@ -957,6 +957,17 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(sent, [("POST", "https://control.example.com/v1/agent/restore-point", "Bearer agent-tok",
                                  {"incarnation": 7})])
 
+    def test_a_repeated_key_is_no_answer(self):
+        # (Codex auto-review at 1a1de10, 3: {"snapshotId": X, "snapshotId": null} is refused, never read as its last)
+        dup = b'{"snapshotId": "' + b"cd" * 32 + b'", "snapshotId": null}'
+        c = Control("https://control.example.com", lambda *a: (200, dup))
+        c.token = "agent-tok"
+        with self.assertRaises(ControlError):
+            c.restore_point(7)
+        nested = b'{"a": {"x": 1, "x": 2}}'
+        with self.assertRaises(ControlError):
+            Control("https://control.example.com", lambda *a: (200, nested)).enroll({})
+
     def test_https_only(self):
         with self.assertRaises(ControlError) as e:
             Control("http://127.0.0.1:9").enroll({})

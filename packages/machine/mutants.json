@@ -6502,5 +6502,35 @@
   "old": "        return self.post(\"/v1/agent/restore-point\", {\"incarnation\": incarnation})",
   "new": "        return self.post(\"/v1/agent/restore-point\", {})",
   "note": "control: the restore point asked without the incarnation"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "object_pairs_hook=_unique)",
+  "new": "object_pairs_hook=dict)",
+  "note": "control: a repeated key in an answer is read as its last (auto-review at 1a1de10, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if on_restoring is not None and restore is not None and on_restoring(line) is False:\n                break",
+  "new": "            if on_restoring is not None and restore is not None and on_restoring(line) is False:\n                pass",
+  "note": "host: a refused restore line doesn't end the start (auto-review at 1a1de10, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                if point and restored_mismatch(line, point[0]):\n                    return False",
+  "new": "                if point and restored_mismatch(line, point[0]):\n                    pass",
+  "note": "host: the launcher never refuses a restore of another snapshot (auto-review at 1a1de10, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return snap != point\n",
+  "new": "    return False\n",
+  "note": "host: no restored line disagrees with the restore point"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                point.extend(getattr(restore_credential, \"point\", ())[:1])\n",
+  "new": "",
+  "note": "host: the launcher doesn't know the restore point"
  }
 ]
