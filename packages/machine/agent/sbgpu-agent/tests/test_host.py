@@ -25,8 +25,45 @@ NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
 #  `host --user run` by the file run-mode in its HOME, its status lines on stderr as the pinned host's)
 STAND_IN = textwrap.dedent('''\
     #!%s
-    import os, sys, time
+    import json, os, signal, sys, time
     a = sys.argv[1:]
+    if a[:3] == ["host", "--user", "save"]:  # (#280's save-only run, by the file save-mode in its HOME)
+        home = os.environ["HOME"]
+        mode = open(home + "/save-mode").read()
+        say = lambda s: print(s, file=sys.stderr, flush=True)
+        took = [os.path.exists(home + "/shm/save.json"), os.path.exists(home + "/stop.json")]
+        for f in ("/shm/save.json", "/stop.json"):  # (taken on every path, as the real run once it holds the lock)
+            if os.path.exists(home + f):
+                os.unlink(home + f)
+        open(home + "/save-took", "w").write(json.dumps(took))
+        if mode == "saved":
+            say('{"v":1,"saving":{"done_bytes":5}}')
+            say('{"v":1,"saved":{"snapshot":"' + "ab" * 32 + '","bytes":9,"uploaded_bytes":9,"uploads_peak":1}}')
+            sys.exit(0)
+        if mode == "saved-then-4":  # (a saved line, then exit 4: no proof the save stands)
+            say('{"v":1,"saved":{"snapshot":"' + "ab" * 32 + '","bytes":9,"uploaded_bytes":9,"uploads_peak":1}}')
+            sys.exit(4)
+        if mode == "saved-then-hangs":  # (a saved line, then it never ends: killed at its ceiling)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            say('{"v":1,"saved":{"snapshot":"' + "ab" * 32 + '","bytes":9,"uploaded_bytes":9,"uploads_peak":1}}')
+            time.sleep(60); sys.exit(0)
+        if mode == "escapes-then-saved":  # (a descendant leaves its session holding the output; saved, exit 0)
+            g = os.fork()
+            if g == 0:
+                os.setsid(); time.sleep(60); os._exit(0)
+            open(home + "/escaped", "w").write(str(g))
+            say('{"v":1,"saved":{"snapshot":"' + "ab" * 32 + '","bytes":9,"uploaded_bytes":9,"uploads_peak":1}}')
+            sys.exit(0)
+        if mode == "silent-ignores-term":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(60); sys.exit(0)
+        if mode in ("locked", "lock_lost"):
+            say('{"v":1,"save_failed":"error","reason":"' + mode + '"}'); sys.exit(3)
+        if mode == "containment":
+            say('{"v":1,"containment":"unproven"}'); sys.exit(3)
+        if mode in ("not_restored", "no_key", "storage", "over_quota"):
+            say('{"v":1,"save_failed":"' + mode + '"}'); sys.exit(4)
+        time.sleep(30); sys.exit(0)  # (silent: cut at its ceiling)
     if a[:3] == ["host", "--user", "run"]:
         mode = open(os.environ["HOME"] + "/run-mode").read()
         say = lambda s: print(s, file=sys.stderr, flush=True)
@@ -163,6 +200,173 @@ def fake_run(record, value=None):
 
 def member(home):
     return prov.Member(prov.MEMBER_NAME, os.getuid(), os.getgid(), home)
+
+
+class HeldSaveTest(unittest.TestCase):
+    """#280: a held save, the host's save-only run as the member, with a fresh final credential per command."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.agent = os.path.join(self.tmp, "sagebrush-agent")
+        with open(self.agent, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(self.agent, 0o755)
+        self.before = set(owned.OWNED)
+        self.cred = {"accessKeyId": "AKID", "secretAccessKey": "SECRET", "sessionToken": "TOKEN",
+                     "endpoint": "https://r2.example.com", "bucket": "b", "prefix": "p/prj_x/m/mbr_x/mch_x/",
+                     "purpose": "final", "actions": ["get", "head", "list", "put"],
+                     "expiresAt": "2026-12-03T10:00:00.000Z"}
+
+    def save_once(self, mode, deadline_s=30, grace=1):
+        with open(os.path.join(self.tmp, "save-mode"), "w") as f:
+            f.write(mode)
+        progress = []
+        result = host.save_once(member(self.tmp), self.cred, int(time.time() * 1000) + deadline_s * 1000,
+                                switch=False, agent=self.agent, grace=grace, on_progress=lambda d, st: progress.append(d),
+                                stop_path=os.path.join(self.tmp, "stop.json"),
+                                credential_path=os.path.join(self.tmp, "shm", "save.json"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "shm", "save.json")), mode)  # (never left behind)
+        self.assertEqual(set(owned.OWNED) - self.before, set(), mode)  # (the run's group ended and reaped)
+        return result, progress
+
+    def test_each_outcome_of_the_save_only_run(self):
+        result, progress = self.save_once("saved")
+        self.assertEqual(result["state"], "saved")
+        self.assertEqual(result["record"]["snapshot"], "ab" * 32)
+        self.assertEqual(progress, [5])
+        with open(os.path.join(self.tmp, "save-took")) as f:
+            self.assertEqual(json.loads(f.read()), [True, True])  # (both handoff files written fresh for it)
+        self.assertEqual(host.final_save(dict(result, attempted=True), True, NOW_MS)["state"], "idle")
+        for mode, word in (("locked", "unreadable"), ("lock_lost", "unreadable"), ("containment", "unreadable"),
+                           ("not_restored", "unreadable"), ("no_key", "unreadable"), ("storage", "credentials"),
+                           ("over_quota", "quota")):
+            result, _ = self.save_once(mode)
+            save = host.final_save(dict(result, attempted=True), True, NOW_MS)
+            self.assertEqual((save["state"], save["error"]), ("failed", word), mode)
+        self.assertEqual(self.save_once("not_restored")[0], {"state": "failed", "word": "not_restored"})
+
+    def test_a_run_cut_at_its_ceiling_has_its_group_killed(self):
+        t0 = time.monotonic()
+        result, _ = self.save_once("silent", deadline_s=1, grace=1)
+        self.assertEqual(result["state"], "cut")
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertEqual(host.final_save(dict(result, attempted=True), True, NOW_MS)["error"], "deadline")
+
+    def test_a_saved_line_counts_only_with_exit_0(self):
+        # (Codex auto-review at 62667a9, 3: the host's protocol: done only with exit 0)
+        for mode in ("saved-then-4", "saved-then-hangs"):
+            result, _ = self.save_once(mode, deadline_s=1, grace=1)
+            self.assertEqual(result, {"state": "failed", "word": "error"}, mode)
+
+    def test_a_run_ignoring_sigterm_is_killed_at_its_ceiling(self):
+        # (Codex auto-review at 62667a9, 5: SIGKILL at the ceiling, never a SIGTERM grace first)
+        t0 = time.monotonic()
+        result, _ = self.save_once("silent-ignores-term", deadline_s=1, grace=0.5)
+        self.assertEqual(result["state"], "cut")
+        self.assertLess(time.monotonic() - t0, 2.5)  # (ceiling 1.5 s; a SIGTERM grace first would add 2 s)
+
+    def test_a_descendant_holding_the_output_never_stalls_the_end(self):
+        # (Codex auto-review at 62667a9, 4: the run has exited, a descendant holds its output: the answer and the
+        # handoff's removal never wait on that pipe)
+        t0 = time.monotonic()
+        try:
+            with open(os.path.join(self.tmp, "save-mode"), "w") as f:
+                f.write("escapes-then-saved")
+            result = host.save_once(member(self.tmp), self.cred, int(time.time() * 1000) + 30_000, switch=False,
+                                    agent=self.agent, grace=1, stop_path=os.path.join(self.tmp, "stop.json"),
+                                    credential_path=os.path.join(self.tmp, "shm", "save.json"))
+            self.assertEqual(result["state"], "saved")
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "shm", "save.json")))
+            self.assertLess(time.monotonic() - t0, 10)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+
+    def test_a_run_that_cant_start_is_failed(self):
+        result = host.save_once(member(self.tmp), self.cred, int(time.time() * 1000) + 30_000, switch=False,
+                                agent=os.path.join(self.tmp, "nonexistent"), stop_path=os.path.join(self.tmp, "stop.json"),
+                                credential_path=os.path.join(self.tmp, "shm", "save.json"))
+        self.assertEqual(result, {"state": "failed", "word": "error"})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "shm", "save.json")))
+
+    def test_held_saver_credential_then_run(self):
+        reports, runs = [], []
+
+        class C:
+            def __init__(self, refuse=False):
+                self.refuse, self.asked = refuse, []
+
+            def storage_credentials(self, incarnation, purpose):
+                self.asked.append((incarnation, purpose))
+                if self.refuse:
+                    raise ControlError(503, "no")
+                return {"expiresAt": "x"}
+
+        class Checked:
+            expires_at = (NOW_MS + 3_600_000) / 1000
+
+        def save(member_, cred, deadline, on_progress=None):
+            runs.append((cred, deadline))
+            on_progress(7, False)
+            return {"state": "saved", "record": {"snapshot": "cd" * 32}}
+        c = C()
+        held = host.held_saver(c, 4, hooks={"save": lambda *a: reports.append(a)}, now_ms=lambda: NOW_MS,
+                               check=lambda answer, purpose: Checked(), save=save)
+        result = held(member(self.tmp))
+        self.assertEqual(c.asked, [(4, "final")])  # (a fresh final credential for each held save)
+        self.assertEqual(runs, [({"expiresAt": "x"}, NOW_MS + 3_600_000 - 60_000)])
+        self.assertEqual(result["save"]["state"], "idle")
+        self.assertEqual(result["save"]["snapshotId"], "cd" * 32)
+        self.assertEqual([r[0] for r in reports], ["saving", "saving", "idle"])
+        # (control refuses the credential: failed "credentials", no run, still held)
+        runs.clear()
+        held = host.held_saver(C(refuse=True), 4, now_ms=lambda: NOW_MS, check=lambda a, p: Checked(), save=save)
+        result = held(member(self.tmp))
+        self.assertEqual(runs, [])
+        self.assertEqual((result["save"]["state"], result["save"]["error"]), ("failed", "credentials"))
+        # (Codex auto-review at 62667a9, 1: control mints no new final credential while one lives past 90 s, so
+        # the live one (the stop's) is reused, and a new one is asked only near its end)
+        runs.clear()
+        c = C()
+        live = {"answer": {"live": 1}, "expires_ms": NOW_MS + 30 * 60_000}
+        held = host.held_saver(c, 4, now_ms=lambda: NOW_MS, check=lambda a, p: Checked(), save=save, last_final=live)
+        self.assertEqual(held(member(self.tmp))["save"]["state"], "idle")
+        self.assertEqual(c.asked, [])
+        self.assertEqual(runs, [({"live": 1}, NOW_MS + 30 * 60_000 - 60_000)])
+        live["expires_ms"] = NOW_MS + 89_000  # (within control's renewal window: a new one)
+        held(member(self.tmp))
+        self.assertEqual(c.asked, [(4, "final")])
+        self.assertEqual(live["answer"], {"expiresAt": "x"})
+        # (Codex 7 and sec2 N2: a credential ending within a minute of the answer's arrival, or an answer that comes
+        # past that cutoff: no run, failed "credentials")
+        for expires_s, arrives_ms in ((NOW_MS + 50_000) / 1000, 0), ((NOW_MS + 65_000) / 1000, 8_000):
+            runs.clear()
+            clock = [NOW_MS]
+
+            class Soon:
+                expires_at = expires_s
+
+            class Slow(C):
+                def storage_credentials(self, incarnation, purpose):
+                    clock[0] += arrives_ms
+                    return {"expiresAt": "soon"}
+            held = host.held_saver(Slow(), 4, now_ms=lambda: clock[0], check=lambda a, p: Soon(), save=save)
+            result = held(member(self.tmp))
+            self.assertEqual(runs, [], arrives_ms)
+            self.assertEqual(result["save"]["error"], "credentials")
+        # (Codex 6: the hold ended while the credential was asked for: no run)
+        runs.clear()
+        held = host.held_saver(C(), 4, now_ms=lambda: NOW_MS, check=lambda a, p: Checked(), save=save)
+        self.assertEqual(held(member(self.tmp), may_run=lambda: False)["save"]["state"], "failed")
+        self.assertEqual(runs, [])
+        # (a run that breaks off: failed, never saved)
+        held = host.held_saver(C(), 4, now_ms=lambda: NOW_MS, check=lambda a, p: Checked(),
+                               save=lambda *a, **k: 1 / 0)
+        self.assertEqual(held(member(self.tmp))["save"]["error"], "unreadable")
 
 
 class PairTest(unittest.TestCase):

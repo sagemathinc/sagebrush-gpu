@@ -318,6 +318,23 @@ class HostStopperTest(unittest.TestCase):
         self.assertEqual(out["save"], {"state": "idle", "lastSavedAt": self.AT, "progress": None, "error": None,
                                        "snapshotId": self.SNAP})
 
+    def test_the_stops_final_credential_is_kept_for_a_held_save(self):
+        # (#280, Codex auto-review at 62667a9, 1: control mints no second final credential while this one lives, so a
+        # held save reuses it)
+        from sbgpu_agent import host
+        live = {}
+
+        class C:
+            def storage_credentials(self, incarnation, purpose):
+                return CRED
+
+        class Checked:
+            expires_at = 1_800_000_000 + 1800
+        run = host.host_stopper(C(), 7, now_ms=lambda: 1_800_000_000_000, check=lambda a, p: Checked(),
+                                stop=lambda *a, **k: {"state": "cut"}, last_final=live)
+        run("daemon", member("/home/x"), True)
+        self.assertEqual(live, {"answer": CRED, "expires_ms": 1_800_001_800_000})
+
     def test_the_time_is_toIso(self):
         from sbgpu_agent import host
         self.assertEqual(host.iso_ms(1_800_000_000_007), "2027-01-15T08:00:00.007Z")
