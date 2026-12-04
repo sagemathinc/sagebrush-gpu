@@ -526,6 +526,10 @@ class LauncherTest(unittest.TestCase):
         start(self.m, None, None, gate=prov.MemberGate())
         self.assertEqual(seen, [False])
         self.assertEqual(restored, {})
+        from sbgpu_agent import main  # (then a stop: never served, nothing named, failed "restoring", not done B)
+        never = {"state": "never_served", "attempted": False, "snapshot": restored.get("snapshot")}
+        self.assertEqual(main.command_save(never), main.failed_save("restoring"))
+        self.assertFalse(main.unsaved(never))
 
     def test_the_restore_point(self):
         # (gpu1's #272, fleet2's protocol (2): the host restores exactly control's recorded snapshot, the engine's
