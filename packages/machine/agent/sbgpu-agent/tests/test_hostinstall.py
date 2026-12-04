@@ -213,8 +213,11 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(caught.exception.setup()["detail"], "not_a_bundle")
 
     def test_the_preflight_refuses_before_any_fetch(self):
-        for kw, error in ((dict(free=lambda p: 1 << 20), "no_space"),
-                          (dict(which=lambda x: None if x == "xz" else "/usr/bin/" + x), "preflight")):
+        # (each of user-install.sh's tools, flock among them since its prefix lock: a stock image without one fails
+        #  here with a clear word, never inside the installer)
+        self.assertIn("flock", hostinstall.TOOLS)
+        missing = [(dict(which=lambda x, t=t: None if x == t else "/usr/bin/" + x), "preflight") for t in hostinstall.TOOLS]
+        for kw, error in [(dict(free=lambda p: 1 << 20), "no_space")] + missing:
             self.gets.clear()
             with self.assertRaises(hostinstall.InstallError) as caught:
                 self.install(**kw)

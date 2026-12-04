@@ -8,7 +8,8 @@ import re
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pins.json")
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
-VERSION = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?\Z")
+# (a release tag's version: major.minor.patch, then optionally "-" and dot-separated non-empty identifiers)
+VERSION = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\Z")
 # (each piece's URL, exactly: its host and path follow from its version; nothing else is ever fetched)
 URLS = {
     "node": "https://nodejs.org/dist/v{v}/node-v{v}-linux-x64.tar.xz",
@@ -44,6 +45,22 @@ def check(o):
     return out
 
 
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise PinError("a duplicate key")
+    return dict(pairs)
+
+
 def load(path=PATH):
+    """pins.json, read strictly: UTF-8, JSON with no duplicate key at any level, then check().  Any failure to read
+    it as such is PinError, never a partial or last-key-wins read."""
     with open(path, "rb") as f:
-        return check(json.loads(f.read().decode("utf-8")))
+        raw = f.read()
+    try:
+        o = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
+    except (UnicodeDecodeError, ValueError) as e:
+        if isinstance(e, PinError):
+            raise
+        raise PinError("not JSON")
+    return check(o)

@@ -1299,7 +1299,10 @@ class RunTest(unittest.TestCase):
             finally:
                 for p in procs:
                     prov.stop(p, grace=2)
-            os.unlink(os.path.join(self.tmp, "printed"))
+            try:  # (the stand-in's mark: under load its group may be killed before it writes it)
+                os.unlink(os.path.join(self.tmp, "printed"))
+            except FileNotFoundError:
+                pass
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_restore_line_left_in_the_queue_never_reaches_the_heartbeat_after_the_stop(self):

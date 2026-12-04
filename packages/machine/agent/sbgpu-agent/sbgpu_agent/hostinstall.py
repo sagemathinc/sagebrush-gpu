@@ -33,7 +33,7 @@ PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bund
           ("engine", "fetch_engine", "engine"))
 MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20}  # (each well above its size today)
 NEED_BYTES = 2 << 30  # (free space under PREFIX's parent and the work directory before anything is fetched)
-TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat")  # (user-install.sh's)
+TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat", "flock")  # (user-install.sh's; flock: its prefix lock)
 FETCH_TRIES = 3
 FETCH_TIMEOUT_S = 300
 INSTALL_TIMEOUT_S = 600

@@ -360,14 +360,14 @@ function containerEnv(ctx: Ctx): ContainerEnv | null {
 }
 
 /** The container env enroll's calls run in: the app's container deps, with the org adapter and the credential store's secrets (BYO). */
-export function containerEnvFor(deps: Pick<AppDeps, "container" | "db" | "config" | "now" | "randomBytes">): ContainerEnv | null {
+export function containerEnvFor(deps: Pick<AppDeps, "container" | "db" | "config" | "now" | "randomBytes" | "alert">): ContainerEnv | null {
   const c = deps.container;
   if (!c) return null;
   return {
     db: deps.db, installation: deps.config.installation, clock: deps.now, provider: c.provider, expect: c.expect, randomBytes: deps.randomBytes, elapsedMs: () => 0,
     orgProvider: c.orgProvider, credentialSecrets: credentialSecretsOf(deps.config),
-    // (the Worker's log is the console)
-    alert: (line) => console.error(line),
+    // (the app's own sink: logged, and recorded for staff (staff-alerts.ts), as every other alert on the request path; Codex 3 on #285)
+    alert: (line) => deps.alert(line),
   };
 }
 

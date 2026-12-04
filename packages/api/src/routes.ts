@@ -14,6 +14,7 @@ import type { OrgRole, ProjectRole } from "./objects.ts";
 import type { ProviderId } from "./providers.ts";
 import type { CredentialAssuranceRequest, ProviderCredential, ProviderPause, PutCredentialRequest } from "./credentials.ts";
 import type { OrphanReport } from "./orphans.ts";
+import type { StaffAlertsResponse } from "./alerts.ts";
 import type { ListSnapshotsResponse, NameSnapshotRequest, RestoreSnapshotRequest, SaveMachineRequest, Snapshot } from "./snapshots.ts";
 import type { AgentRestorePointRequest, AgentRestorePointResponse, AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
 import type { AgentPairingRequest, FleetSetting, SshKeys } from "./host.ts";
@@ -204,6 +205,7 @@ export interface Endpoints {
 
   // operators
   getOrphanReport: { method: "GET"; path: "/v1/system/orphan-report"; params: {}; query: {}; body: undefined; response: OrphanReport };
+  listStaffAlerts: { method: "GET"; path: "/v1/staff/alerts"; params: {}; query: { since?: string }; body: undefined; response: StaffAlertsResponse };
 }
 
 export type EndpointName = keyof Endpoints;
@@ -342,6 +344,12 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },
 
+  listStaffAlerts: {
+    method: "GET",
+    path: "/v1/staff/alerts",
+    access: { auth: "public" },
+    note: "control's alerts, ids only (staff-alerts.ts): to a staff session, its projects' machines' alerts; to the alerts-reader token (Authorization: Bearer, checked by its sha256 against ALERTS_READER_SHA256), every alert, at most 30 reads a minute; anything else is unauthenticated",
+  },
   getOrphanReport: {
     method: "GET",
     path: "/v1/system/orphan-report",

@@ -6816,6 +6816,36 @@
   "note": "smoke: a wrong agent version passes the smoke (Codex auto-review at 3aa67cd, 3)"
  },
  {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                                       restore_credential=restore_credential_writer(\n                                                           control, enrolled[\"incarnation\"])))",
+  "new": "                                                       restore_credential=None))",
+  "note": "host: a container start writes no restore.json (#295)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            answer = control.storage_credentials(incarnation, \"restore\")\n            c = check(answer, \"restore\")",
+  "new": "            answer = control.storage_credentials(incarnation, \"save\")\n            c = check(answer, \"restore\")",
+  "note": "host: restore.json's credential is asked for a writable purpose (#295)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if restore_credential is not None:\n                expires[0] = restore_credential(member)",
+  "new": "            if restore_credential is not None and fleet is None:\n                expires[0] = restore_credential(member)",
+  "note": "host: a paired start writes no restore.json (Codex auto-review at a76cd13, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        except Exception:\n            raise HostError(\"restore_credential\")",
+  "new": "        except Exception:\n            return None",
+  "note": "host: a refused restore credential is swallowed and the host starts (Codex auto-review at a76cd13, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                                       restore_credential=restore_credential_writer(\n                                                           control, enrolled[\"incarnation\"])))",
+  "new": "                                                       restore_credential=restore_credential_writer(\n                                                           control, 1)))",
+  "note": "host: restore.json is asked for at incarnation 1, not the enrolled one (Codex auto-review at a76cd13, 3)"
+ },
+ {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
   "old": "        if u != url.format(v=v):\n",
   "new": "        if False:\n",
@@ -6844,6 +6874,54 @@
   "old": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517\"",
   "new": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce518\"",
   "note": "pins.json: the agent's pin drifts from the image fixture's (B8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "json.loads(raw.decode(\"utf-8\"), object_pairs_hook=_no_duplicates)",
+  "new": "json.loads(raw.decode(\"utf-8\"))",
+  "note": "pins: a duplicate key is last-key-wins (Codex auto-review at 9ff82f0, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "(?:-[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)?\\Z",
+  "new": "(?:-[0-9A-Za-z.-]+)?\\Z",
+  "note": "pins: a version no release tag can name is accepted (Codex auto-review at 9ff82f0, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "except (UnicodeDecodeError, ValueError) as e:",
+  "new": "except json.JSONDecodeError as e:",
+  "note": "pins: a file not UTF-8 escapes as something other than PinError (Codex auto-review at 9ff82f0, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}\\Z\")",
+  "new": "SHA256 = re.compile(r\"^[0-9a-f]{64}$\")",
+  "note": "pins: a sha256 with a trailing newline is accepted (Codex auto-review at 9ff82f0, 6)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "new": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "note": "image: node.tar.xz downloaded again after its check (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
+  "new": " && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n",
+  "note": "image: node.tar.xz used before its check (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
+  "new": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz # https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
+  "note": "image: Node's pinned URL only in a comment (Codex auto-review at 9ff82f0, 2)"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "agent_version=\"$(/opt/node/bin/node -p 'require(\"/opt/sagebrush-agent/package.json\").version')\"",
+  "new": "agent_version=0.8.19-dev.b12156e",
+  "note": "smoke: the agent version a literal, not the installed one (Codex auto-review at 9ff82f0, 3)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
@@ -6946,5 +7024,11 @@
   "old": " or not os.path.isfile(script) or os.path.islink(script):",
   "new": " or not os.path.isfile(script):",
   "note": "hostinstall: a linked user-install.sh in the bundle is run (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"realpath\", \"stat\", \"flock\")",
+  "new": "\"realpath\", \"stat\")",
+  "note": "hostinstall: a pod without flock passes the preflight and fails inside user-install.sh (sec2/fleet2/tests4 at #335 87c1cc5)"
  }
 ]

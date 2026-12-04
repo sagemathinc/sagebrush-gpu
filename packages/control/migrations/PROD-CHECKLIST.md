@@ -18,7 +18,9 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 - **PROD.** Control's first PROD deploy applies every file below, in name order, under
   William's one OK, in his session. The PROD script, at the hash in the packet, stops unless PROD has applied none of them and
   its pending files are exactly the pinned list, and it records a restore point before applying. This comes
-  before the load run and drills.
+  before the load run and drills. With it, William runs `scripts/alerts-reader-token.sh prod OUTFILE` once (it sets
+  the alerts-reader secret's hash and writes the token to a 0600 file outside any repo), so a watcher can see PROD's
+  holds from the first day.
 
 | File | What it does |
 |---|---|
@@ -63,6 +65,7 @@ The order, each step as soon as the one before is done and its reviews are CLEAR
 | 0045_launch_ssh_endpoint.sql | Where a container pod's own sshd is published (host and port), recorded at first running for the student's ssh line. Three nullable columns on launches (host, port, and the reading's time); no row is changed. Holds no money; nothing launches or charges from it. (First numbered 0040.) |
 | 0046_restore_stage.sql | The restore stage at start and the backup engine's snapshot ids: machine_heartbeats.save_state also takes restoring and awaiting_key, and its progress may report bytes done with the total unknown; machine_commands.snapshot_id also takes 64-hex ids. Both tables rebuilt (0032's pattern): every row kept as it is, every trigger and index recreated from its text. No money. |
 | 0047_save_first_stops.sql | Every stop saves first: machine_stops.reason (why control stopped a machine itself: its time limit or its money; NULL for a person's stop) and launches.heartbeat_lost_ms (when its agent was first found silent; the pod is kept for a grace before it ends). Two nullable columns added; no row changes. No money. |
+| 0048_staff_alerts.sql | Control's alerts kept for staff: staff_alerts (one row per alert, ids only: kind, machine and incarnation, member, a hold's end; never the alert's text; prunable, not a kept record) and alerts_feed_polls (the alerts-reader token's one-minute request counts). Two new tables, no row touched. Holds no money. |
 
 Skipped numbers. A migration that merges after main has a higher one is renumbered above it (the Nov 28, 2026
 ruling; CI refuses one added at or below the base's highest), so these numbers are never used: 0024, 0025, 0029, 0034, 0035, 0040 and 0044 (the credit reference key, first 0029 then 0034,
