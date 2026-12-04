@@ -6814,5 +6814,17 @@
   "old": "echo \"sagebrush-agent version\" >&2; exit 1; }",
   "new": "echo \"sagebrush-agent version\" >&2; exit 0; }",
   "note": "smoke: a wrong agent version passes the smoke (Codex auto-review at 3aa67cd, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                                       restore_credential=restore_credential_writer(\n                                                           control, enrolled[\"incarnation\"])))",
+  "new": "                                                       restore_credential=None))",
+  "note": "host: a container start writes no restore.json (#295)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            answer = control.storage_credentials(incarnation, \"restore\")\n            c = check(answer, \"restore\")",
+  "new": "            answer = control.storage_credentials(incarnation, \"save\")\n            c = check(answer, \"restore\")",
+  "note": "host: restore.json's credential is asked for a writable purpose (#295)"
  }
 ]
