@@ -560,3 +560,24 @@ test("restore point (SEC's P2): the machine's latest save control recorded done,
   const s = await restorePoint(saving.token, { incarnation: 1 });
   assert.deepEqual([s.status, s.json.error?.code], [409, "invalidState"], "not running");
 });
+
+test("restore point: only the token's own machine's saves, and a tie in done time picks the row written last (TESTS on #272 at ff10a8d, its row)", async () => {
+  const a = await machine();
+  const b = await machine();
+  const fresh = await machine();
+  const [first, last, other] = [newId("snapshot"), newId("snapshot"), newId("snapshot")];
+  const done = (id: string, snapshot: string, at: number) => stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, T0, at, snapshot);
+  await w.db.batch([done(a.id, first, T0 + 20), done(a.id, last, T0 + 20), done(b.id, other, T0 + 100)]);
+  assert.deepEqual(await restorePoint(a.token, { incarnation: 1 }), { status: 200, json: { snapshotId: last } });
+  assert.deepEqual(await restorePoint(b.token, { incarnation: 1 }), { status: 200, json: { snapshotId: other } });
+  assert.deepEqual(await restorePoint(fresh.token, { incarnation: 1 }), { status: 200, json: { snapshotId: null } });
+});
+
+test("restore point: the close time orders, not the row order: a save written later but closed earlier is never the restore point (SEC's N2 on #272)", async () => {
+  const m = await machine();
+  const [newer, older] = [newId("snapshot"), newId("snapshot")];
+  const done = (inc: number, snapshot: string, at: number) => stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, ?, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, inc, T0, at, snapshot);
+  // (the save closed later is written first (the smaller rowid); the one closed earlier second (the larger rowid))
+  await w.db.batch([done(1, newer, T0 + 200), done(1, older, T0 + 100)]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: newer } });
+});
