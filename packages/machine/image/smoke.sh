@@ -44,7 +44,7 @@ bun_version="$(/opt/bun/bin/bun --version)"
 engine_version="$(/opt/node/bin/node -p 'require("/opt/node/lib/node_modules/sagebrush/package.json").version')"
 [ "$engine_version" = 0.10.4 ] || { echo "sagebrush (npm) version" >&2; exit 1; }
 agent_version="$(/opt/node/bin/node -p 'require("/opt/sagebrush-agent/package.json").version')"
-[ "$agent_version" = 0.8.19-dev.6807c2a ] || { echo "sagebrush-agent version" >&2; exit 1; }
+[ "$agent_version" = 0.8.19-dev.81185d7 ] || { echo "sagebrush-agent version" >&2; exit 1; }
 # (its backup engine: the agent's own pin, root's, 0755; without it every save fails)
 backup=/opt/sagebrush-agent/bin/sagebrush-agent-backup
 [ "$(sha256sum "$backup" | cut -d' ' -f1)" = "$(cut -d' ' -f1 /opt/sagebrush-agent/lib/fleet/host/backup.sha256)" ] ||
