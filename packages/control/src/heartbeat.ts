@@ -231,6 +231,7 @@ interface Candidate {
   due_ms: number;
   running: number;
   lost_ms: number | null;
+  mode: string;
 }
 
 /**
@@ -239,7 +240,7 @@ interface Candidate {
  * a range scan of the due index, each row's machine looked up by its key, so the work examined
  * is the bound, never the fleet. (Exported for its query-plan test.)
  */
-export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.watchdog_version, v.heartbeat_due_ms AS due_ms, v.heartbeat_lost_ms AS lost_ms,
+export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.watchdog_version, v.heartbeat_due_ms AS due_ms, v.heartbeat_lost_ms AS lost_ms, v.mode,
        EXISTS (SELECT 1 FROM machines m WHERE m.id = v.machine_id AND m.incarnation = v.incarnation AND m.state = 'running') AS running
      FROM launches v
      WHERE v.outcome = 'enrolled' AND v.heartbeat_due_ms < ?
@@ -249,7 +250,7 @@ export const HEARTBEAT_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
 const TOOK = { sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`, params: [] };
 
 /**
- * The heartbeat watchdog job. A running machine found silent is first kept: its launch records when
+ * The heartbeat watchdog job. A running container machine found silent is first kept: its launch records when
  * (heartbeat_lost_ms) and its due time moves HEARTBEAT_GRACE_MS on, with an alert, as its agent may
  * come back (a heartbeat clears it). Still silent at the grace's end, its launch is marked to terminate
  * (heartbeat-lost), with an alert that the changes since its last save are lost (it can't save);
@@ -275,8 +276,8 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
       ]);
       continue;
     }
-    if (r.lost_ms === null) {
-      // (the grace: kept, billed, its due time moved on; once, as the mark rechecks it unset)
+    if (r.mode === "container" && r.lost_ms === null) {
+      // (a container pod's grace: kept, billed, its due time moved on; once, as the mark rechecks it unset)
       const kept = await env.db.batch([
         {
           sql: `UPDATE launches SET heartbeat_lost_ms = ?, heartbeat_due_ms = ?
@@ -293,7 +294,7 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
       await env.db.batch([
         {
           sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ?, watchdog_version = watchdog_version + 1
-                WHERE ${same} AND watchdog_version = ? AND heartbeat_lost_ms IS NOT NULL AND ${running}`,
+                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`,
           params: [env.now, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
         },
         TOOK,

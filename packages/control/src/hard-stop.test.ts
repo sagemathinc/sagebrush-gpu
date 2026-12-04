@@ -7,7 +7,7 @@ import { machineName, nameFields } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
-import { runSaveDeadlines } from "./commands.ts";
+import { endSavingStmts, runSaveDeadlines } from "./commands.ts";
 import { HARD_STOP_PERIODS, runContainerHardStop } from "./hard-stop.ts";
 import { containerHardStop, SCHEDULED_JOBS } from "./jobs.ts";
 import { accrueAll, findHardStops } from "./ledger.ts";
@@ -110,14 +110,19 @@ const launch = async (m: string) => (await w.db.all<{ outcome: string; terminate
 const machineState = async (m: string) => (await w.db.all<{ state: string }>(`SELECT state FROM machines WHERE id = ?`, [m]))[0]!.state;
 const entries = async (m: string) => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM ledger_entries WHERE machine_id = ?`, [m]))[0]!.n;
 const RICH = 500_000_000; // (half the test project's budget)
+/** Why control stopped the machine itself (its stop record's reason, 0047), if it did. */
+const stopReason = async (m: string) => (await w.db.all<{ r: string | null }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [m]))[0]?.r ?? null;
 
-test("accrue, find, mark: an allocation that's used up has its container marked hard-stop (machine stopping), then revoked and ended; a funded one runs on", async () => {
+test("accrue, find, stop: an allocation that's used up has its container stopped with its final save first (Dec 3), as its money's; once saved, marked hard-stop, revoked and ended; a funded one runs on", async () => {
   const poor = await container(0);
   const rich = await container(RICH);
   w.clock.t = T0 + 5 * MIN + 1000;
   assert.equal(await runContainerHardStop(jenv()), 1);
   // the ledger billed both machines' closed minutes in the same run
   assert.ok((await entries(poor.machineId)) > 0 && (await entries(rich.machineId)) > 0);
+  assert.deepEqual([(await launch(poor.machineId)).outcome, await machineState(poor.machineId), await stopReason(poor.machineId)], ["enrolled", "saving", "hard-stop"], "its final save first");
+  // (its save done: the stop goes ahead, as its money's)
+  await w.db.batch(endSavingStmts(poor.machineId, 1, w.clock.t));
   const l = await launch(poor.machineId);
   assert.deepEqual([l.outcome, l.terminate_reason, l.next_ms, await machineState(poor.machineId)], ["terminate", "hard-stop", w.clock.t, "stopping"]);
   assert.deepEqual([(await launch(rich.machineId)).outcome, await machineState(rich.machineId)], ["enrolled", "running"]);
@@ -155,8 +160,8 @@ test("the periods are admission's (check 60 s, safety 60 s): money between the 0
   await w.db.run(`UPDATE allocations SET amount = ? WHERE id = ?`, [amount(stopped.allocationId, t0, t60), stopped.allocationId]);
   await w.db.run(`UPDATE allocations SET amount = ? WHERE id = ?`, [amount(kept.allocationId, t60, t120), kept.allocationId]);
   assert.equal(await runContainerHardStop(jenv()), 1);
-  assert.equal((await launch(stopped.machineId)).terminate_reason, "hard-stop");
-  assert.equal((await launch(kept.machineId)).outcome, "enrolled");
+  assert.equal(await stopReason(stopped.machineId), "hard-stop");
+  assert.equal(await stopReason(kept.machineId), null);
 });
 
 test("a pod accruing before enroll (creating with its accrual open, or issued) is marked too (its machine stays starting, for the start path); a launch another mark ended first, or one changed after the read, is left as it is", async () => {
@@ -174,7 +179,7 @@ test("a pod accruing before enroll (creating with its accrual open, or issued) i
   let done = false;
   let enrolled = false;
   w.db.batch = async (ss) => {
-    if (!done && ss.some((s) => /terminate_reason = 'hard-stop'/.test(s.sql) && s.params.includes(raced.machineId))) {
+    if (!done && ss.some((s) => /UPDATE machines SET state = 'saving'/.test(s.sql) && s.params.includes(raced.machineId))) {
       done = true;
       await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'max-session', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [T0, raced.machineId]);
     }
@@ -199,8 +204,8 @@ test("a pod accruing before enroll (creating with its accrual open, or issued) i
   }
   assert.ok(done && enrolled);
   assert.deepEqual([(await launch(enrolling.machineId)).outcome, await machineState(enrolling.machineId)], ["enrolled", "running"]);
-  assert.equal(await runContainerHardStop(jenv()), 1, "the next run marks the newly enrolled launch");
-  assert.equal((await launch(enrolling.machineId)).terminate_reason, "hard-stop");
+  assert.equal(await runContainerHardStop(jenv()), 1, "the next run stops the newly enrolled machine, its final save first");
+  assert.deepEqual([await machineState(enrolling.machineId), await stopReason(enrolling.machineId)], ["saving", "hard-stop"]);
   assert.deepEqual([(await launch(creating.machineId)).terminate_reason, await machineState(creating.machineId)], ["hard-stop", "starting"]);
   assert.deepEqual([(await launch(issued.machineId)).terminate_reason, await machineState(issued.machineId)], ["hard-stop", "starting"]);
   assert.equal((await launch(lost.machineId)).terminate_reason, "heartbeat-lost");
@@ -242,7 +247,7 @@ test("an accrual that fails still lets the hard stop run, then fails the job by 
   } finally {
     w.db.batch = batch;
   }
-  assert.deepEqual([(await launch(poor.machineId)).terminate_reason, await machineState(poor.machineId)], ["hard-stop", "stopping"]);
+  assert.deepEqual([await stopReason(poor.machineId), await machineState(poor.machineId)], ["hard-stop", "saving"]);
   assert.equal(await entries(other.machineId), 0);
 });
 
@@ -265,7 +270,7 @@ test("an accrual that throws outright still lets the hard stop run, then fails t
     w.db.all = all;
   }
   assert.equal(thrown, 1);
-  assert.deepEqual([(await launch(poor.machineId)).terminate_reason, await machineState(poor.machineId)], ["hard-stop", "stopping"]);
+  assert.deepEqual([await stopReason(poor.machineId), await machineState(poor.machineId)], ["hard-stop", "saving"]);
   assert.equal(await entries(poor.machineId), 0);
 });
 
@@ -277,7 +282,7 @@ test("a mark batch that fails with the launch still live at its version is a sto
     const all = w.db.all.bind(w.db);
     let failedMark = false;
     w.db.batch = async (ss) => {
-      if (ss.some((s) => /terminate_reason = 'hard-stop'/.test(s.sql) && s.params.includes(failing.machineId))) {
+      if (ss.some((s) => /UPDATE machines SET state = 'saving'/.test(s.sql) && s.params.includes(failing.machineId))) {
         failedMark = true;
         throw new Error("D1 down");
       }
@@ -296,7 +301,7 @@ test("a mark batch that fails with the launch still live at its version is a sto
       w.db.all = all;
     }
     assert.deepEqual([(await launch(failing.machineId)).outcome, await machineState(failing.machineId)], ["enrolled", "running"]);
-    assert.equal((await launch(other.machineId)).terminate_reason, "hard-stop");
+    assert.equal(await stopReason(other.machineId), "hard-stop");
     // (written off for the next case: its stop is made now)
     assert.equal(await runContainerHardStop(jenv()), 1);
   }
@@ -307,7 +312,7 @@ test("the hard stop is scheduled", () => {
   assert.equal(containerHardStop.run, runContainerHardStop);
 });
 
-test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end at the first tick at or after the hour, billed at most one tick past it (Codex 2 on #222 at 653ad5b; the amended condition 2)", async () => {
+test("a full batch of saves still running at their stop's hour are all held in the run that reaches them: 21 stopped 15 s after a tick, held at the first tick at or after the hour, none deleted (Dec 3; was Codex 2 on #222 at 653ad5b)", async () => {
   assert.equal(WATCHDOG_BATCH, 20);
   const stopAt = T0 + 15_000;
   const ms: { machineId: string; pid: string }[] = [];
@@ -326,14 +331,15 @@ test("a full batch of saves at their stop's hour all end in the run that marks t
   // (the cron's first run at or after the hour: 45 s past it; the deadline job, then the watchdog, as the Worker runs them)
   w.clock.t = stopAt + 3_645_000;
   assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
-  assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
-  assert.deepEqual(new Set(rp.terminated), new Set(ms.map((c) => c.pid)));
-  for (const c of ms) assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["terminated", "stopped"]);
-  const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
-  assert.ok(ended[0]!.t <= stopAt + 3_600_000 + 60_000, `billed to ${ended[0]!.t - stopAt} ms after the stop: at most one tick past the hour`);
+  assert.equal(await runContainerWatchdog(cenv()), 0, "nothing to end: every pod kept for a retry");
+  assert.deepEqual(rp.terminated, []);
+  for (const c of ms) {
+    assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "saving"]);
+    assert.deepEqual((await w.db.all<{ s: number }>(`SELECT since_ms AS s FROM save_holds WHERE machine_id = ?`, [c.machineId])).map((x) => x.s), [w.clock.t]);
+  }
 });
 
-test("a cut final save is never billed past its stop's hour plus one tick, however late its pod ends (1 s per termination, and one ended a tick later still); a held first save is billed to its own end (Codex 3 on #248 at 7dd91d1)", async () => {
+test("a stop is never billed past its hour plus one tick, however late its pod ends (final saves done just past the hour, 1 s per termination); a held save is billed to its own end (Codex 3 on #248 at 7dd91d1)", async () => {
   const stopAt = T0 + 15_000;
   const ms: { machineId: string; pid: string }[] = [];
   for (let i = 0; i <= WATCHDOG_BATCH + 1; i++) {
@@ -352,8 +358,9 @@ test("a cut final save is never billed past its stop's hour plus one tick, howev
   await w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, held.machineId, stopAt + 3_600_000, stopAt + 3_700_000)]);
   // (each termination takes a second)
   rp.onTerminate = async () => void (w.clock.t += 1000);
+  // (their final saves done 45 s past the hour, each ending its saving as its done report does)
   w.clock.t = stopAt + 3_645_000;
-  assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
+  for (const c of ms) await w.db.batch(endSavingStmts(c.machineId, 1, w.clock.t));
   assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
   assert.ok(w.clock.t > stopAt + 3_660_000, "the pods ended past the hour plus a tick");
   for (const c of ms) assert.equal(await machineState(c.machineId), "stopped");

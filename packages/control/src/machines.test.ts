@@ -81,6 +81,7 @@ async function machine(memberId: string, stage: Stage = "enrolled", o: { rate?: 
 
 const launchOf = async (id: string) => ({ ...(await w.db.all<Record<string, SqlValue>>(`SELECT outcome, terminate_reason FROM launches WHERE machine_id = ?`, [id]))[0] });
 const stateOf = async (id: string) => (await w.db.all<{ state: string }>(`SELECT state FROM machines WHERE id = ?`, [id]))[0]!.state;
+const heldSince = async (id: string) => (await w.db.all<{ s: number }>(`SELECT since_ms AS s FROM save_holds WHERE machine_id = ?`, [id])).map((r) => r.s);
 const stops = async (id: string) => w.db.all<Record<string, SqlValue>>(`SELECT by_staff, skip_save FROM machine_stops WHERE machine_id = ?`, [id]);
 const finalSaves = async (id: string) =>
   (await w.db.all<Record<string, SqlValue>>(`SELECT op, incarnation, created_ms, done_ms FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [id])).map((r) => ({ ...r }));
@@ -226,13 +227,17 @@ test("stop: the member's own running machine saves first: it moves to saving, it
   assert.deepEqual([again.res.status, (again.json as unknown as Machine).state], [200, "saving"]);
   assert.equal((await stops(id)).length, 1);
   assert.equal((await finalSaves(id)).length, 1);
-  // the deadline (the stop's time plus the 10-minute reserve): the launch marked, the machine stopping, the save failed (deadline)
+  // the deadline (the stop's time plus the 10-minute reserve): held, never deleted (Dec 3); at the hold's end (an
+  // unfunded machine's: the overdraft hour) the launch marked, the machine stopping, the save failed (deadline)
   assert.equal(await runSaveDeadlines(w.db, T0 + 10 * 60_000 - 1), 0, "not yet");
   assert.equal(await runSaveDeadlines(w.db, T0 + 10 * 60_000), 1);
+  assert.deepEqual(await heldSince(id), [T0 + 10 * 60_000]);
+  assert.equal(await stateOf(id), "saving");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 10 * 60_000 + 3_600_000), 1);
   assert.deepEqual(await launchOf(id), { outcome: "terminate", terminate_reason: "member-stop" });
   assert.equal(await stateOf(id), "stopping");
   assert.deepEqual((await w.db.all<Record<string, SqlValue>>(`SELECT outcome, error FROM machine_commands WHERE machine_id = ?`, [id])).map((x) => ({ ...x })), [{ outcome: "failed", error: "deadline" }]);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 20 * 60_000), 0, "ended once");
+  assert.equal(await runSaveDeadlines(w.db, T0 + 20 * 60_000 + 3_600_000), 0, "ended once");
   // once ended, the view says why and when, and that the final save is incomplete
   await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, T0 + 11 * 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
   const v = (await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).json as unknown as Machine;
@@ -868,7 +873,7 @@ test("the deadline job selects only machines saving: a full batch of stop record
   const saving = await machine(a.memberId);
   await stop(a.cookie, saving);
   assert.equal(await runSaveDeadlines(w.db, T0 + 600_000), 1);
-  assert.equal(await stateOf(saving), "stopping");
+  assert.deepEqual(await heldSince(saving), [T0 + 600_000]);
 });
 
 test("the deadline job, a full batch due: the soonest deadline goes first, whenever its stop was asked", async () => {
@@ -884,8 +889,8 @@ test("the deadline job, a full batch due: the soonest deadline goes first, whene
   const soonest = await machine(a.memberId);
   await stop(a.cookie, soonest);
   assert.equal(await runSaveDeadlines(w.db, T0 + 1_200_000), SAVE_DEADLINE_BATCH);
-  assert.equal(await stateOf(soonest), "stopping", "due at 10 minutes, asked last");
-  assert.equal((await Promise.all(long.map(stateOf))).filter((s) => s === "saving").length, 1);
+  assert.equal((await heldSince(soonest)).length, 1, "due at 10 minutes, asked last");
+  assert.equal((await Promise.all(long.map(heldSince))).filter((h) => h.length === 0).length, 1);
 });
 
 test("the deadline job leaves alone a machine a manager's skip ended after it was selected: its save stays open, not counted", async () => {
@@ -918,8 +923,8 @@ test("the deadline job takes machines already due, soonest first: one due behind
   const due = await machine(a.memberId);
   await stop(a.cookie, due);
   assert.equal(await runSaveDeadlines(w.db, T0 + 1000 + 600_000), 1);
-  assert.equal(await stateOf(due), "stopping");
-  assert.equal(await stateOf(long[0]!), "saving");
+  assert.deepEqual(await heldSince(due), [T0 + 1000 + 600_000]);
+  assert.deepEqual(await heldSince(long[0]!), []);
 });
 
 test("the deadline job caps a long save estimate at an hour (ended by the last run before it)", async () => {
