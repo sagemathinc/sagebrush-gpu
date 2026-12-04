@@ -169,7 +169,8 @@ class SaveClock:
 
 
 LINE_WAIT_S = 1.0  # (how long the stop waits for a save line before looking at its clock again)
-EXITED_DRAIN_S = 1.0  # (once the host's leader has exited: at most this long for the lines it said to be read)
+EXITED_DRAIN_S = 10.0  # (once the host's leader has exited: this long with no line before its output counts as ended;
+#  each line read restarts it, so a slow reader still delivers what the host said)
 
 
 def _unlink(path):
@@ -221,6 +222,8 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
                 continue
             if not sc.may_continue(clock()):
                 break
+            if gone_at is not None:
+                gone_at = clock()  # (a line still coming: the drain restarts)
             if line is None:
                 result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
                 break

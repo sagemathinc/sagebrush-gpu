@@ -1098,6 +1098,25 @@ class RunTest(unittest.TestCase):
             os.unlink(os.path.join(self.tmp, "printed"))
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
+    def test_a_restore_line_left_in_the_queue_never_reaches_the_heartbeat_after_the_stop(self):
+        # (Codex auto-review at 010f9ff, 2: a waiting_for_key line still queued when the proof is asked after the
+        # stop is the stopped host's past: no "awaiting_key" heartbeat, no restore credential refresh)
+        from sbgpu_agent.lifecycle import Stopping
+        seen = []
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restoring-then-silent")
+        def stopping():  # (from its first look, once the host has said its line: nothing is taken in the start)
+            time.sleep(1.0)
+            return True
+        with mock.patch.object(host, "_take_queued", lambda lines, on_restoring: False), \
+                self.assertRaises(Stopping) as caught:  # (the line left queued at the stop, as in the race)
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, on_restoring=seen.append,
+                     stopping=stopping)
+        prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)
+        self.assertEqual(seen, [])  # (asked after the stop: the queued line never reaches on_restoring)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
     def test_a_failed_start_whose_reader_is_still_reading_is_the_served_stop(self):
         # (cx3 at 6907fb1: the start times out, but its reader is still alive after its join (a descendant holds the
         # output), so a state line may be in its hands, unread: never-served isn't proven, and the failed start hands
@@ -1127,9 +1146,10 @@ class RunTest(unittest.TestCase):
             e = caught.exception
             self.assertIs(e.served, True)
             t0 = time.monotonic()
-            result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000,
-                                            grace=1, stop_path=os.path.join(self.tmp, "stop.json"),
-                                            credential_path=os.path.join(self.tmp, "save.json"))
+            with mock.patch.object(hoststop, "EXITED_DRAIN_S", 1.0):  # (the drain's length is hoststop's row's)
+                result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000,
+                                                grace=1, stop_path=os.path.join(self.tmp, "stop.json"),
+                                                credential_path=os.path.join(self.tmp, "save.json"))
             self.assertEqual(result, {"state": "failed", "word": "exited"})
             self.assertLess(time.monotonic() - t0, 10)
         finally:

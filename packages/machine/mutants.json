@@ -6604,5 +6604,23 @@
   "old": "            eof.set()  # (only a read that reached",
   "new": "            pass  # (only a read that reached",
   "note": "host: a clean end of the host's output is never recorded (no never-served proof at all)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    proven_later = lambda: never_served_proven(reader, lines, state_seen, eof)  # noqa: E731\n",
+  "new": "    proven_later = proven\n",
+  "note": "host: the proof asked after the stop sends a queued restore line to the heartbeat (Codex auto-review at 010f9ff, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            if gone_at is not None:\n                gone_at = clock()  # (a line still coming: the drain restarts)\n",
+  "new": "",
+  "note": "hoststop: an exited host's lines still coming don't restart the drain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "EXITED_DRAIN_S = 10.0  #",
+  "new": "EXITED_DRAIN_S = 1.0  #",
+  "note": "hoststop: the exited drain is too short for a slow reader (Codex auto-review at 010f9ff, 1)"
  }
 ]

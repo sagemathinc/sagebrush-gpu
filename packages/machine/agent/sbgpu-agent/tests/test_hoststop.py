@@ -168,6 +168,44 @@ class StopCeilingTest(unittest.TestCase):
         self.assertEqual(result["state"], "saved")
         self.assertAlmostEqual(exits[0], 0.05)  # (what is left: never a fresh grace (0.1 s) past the ceiling)
 
+    def test_an_exited_hosts_slow_lines_are_still_read(self):
+        # (Codex auto-review at 010f9ff, 1: the host said its result and exited, and its reader delivers it 3 s later:
+        # still "saved"; and an exited host whose lines keep coming is drained until they stop)
+        saved = json.dumps({"v": 1, "saved": {"snapshot": "B"}})
+
+        class Late(FakeLines):
+            def __init__(self, now, at):
+                super().__init__(now, [])
+                self.at = at  # ([time, line]: each line once the fake clock reaches it)
+
+            def get(self, timeout):
+                self.timeouts.append(timeout)
+                self.now[0] += timeout
+                if self.at and self.now[0] >= self.at[0][0]:
+                    return self.at.pop(0)[1]
+                raise queue.Empty()
+        for at in ([(3.0, saved)],
+                   [(t, json.dumps({"v": 1, "saving": {"done_bytes": t, "total_bytes": None}})) for t in range(8, 40, 8)]
+                   + [(40.0, saved)]):
+            now = [0.0]
+            proc = FakeProc()
+            proc.save_lines = Late(now, list(at))
+            with mock.patch.object(prov, "_exited", lambda pid, t: True):
+                result = hoststop.stop_and_save(proc, member(self.tmp), CRED, 1_000_000 + 600_000,
+                                                now_ms=lambda: 1_000_000, clock=lambda: now[0], grace=0.1,
+                                                stop_path=self.stop_path, credential_path=self.cred_path)
+            self.assertEqual(result, {"state": "saved", "record": {"snapshot": "B"}}, at[-1][0])
+        # (and one that goes quiet is "exited" once the drain has passed, never waiting out the ceiling)
+        now = [0.0]
+        proc = FakeProc()
+        proc.save_lines = Late(now, [])
+        with mock.patch.object(prov, "_exited", lambda pid, t: True):
+            result = hoststop.stop_and_save(proc, member(self.tmp), CRED, 1_000_000 + 600_000,
+                                            now_ms=lambda: 1_000_000, clock=lambda: now[0], grace=0.1,
+                                            stop_path=self.stop_path, credential_path=self.cred_path)
+        self.assertEqual(result, {"state": "failed", "word": "exited"})
+        self.assertLess(now[0], hoststop.EXITED_DRAIN_S + 2)
+
     def test_progress_only_goes_forward(self):
         # (Codex auto-review at 15c4fb1, backlog: 1,000,000 then 500,000 uploaded reports 1,000,000 once)
         now = [0.0]

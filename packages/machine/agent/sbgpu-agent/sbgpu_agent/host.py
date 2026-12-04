@@ -378,6 +378,9 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     finally:
         starting.clear()
     proven = lambda: never_served_proven(reader, lines, state_seen, eof, on_restoring)  # noqa: E731
+    # (the proof asked later, once the host's stop has ended: a restore line left in the queue then is the stopped
+    # host's past, never the heartbeat's present (no "awaiting_key", no credential refresh after the stop))
+    proven_later = lambda: never_served_proven(reader, lines, state_seen, eof)  # noqa: E731
     if stopped and not _exited(proc):
         # (a stop during the start never kills a live host: it may have served already, its state line still on its
         # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
@@ -385,7 +388,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         from sbgpu_agent.lifecycle import Stopping
         _take_queued(lines, on_restoring)  # (a restore's end read before the stop reaches the heartbeat now; a state
         e = Stopping()                     #  line taken here was flagged as it was read, so it still counts)
-        e.proc, e.served, e.never_served = proc, None, proven
+        e.proc, e.served, e.never_served = proc, None, proven_later
         raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
@@ -400,7 +403,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         # (the host has exited, by the stop or as the start failed, and never-served isn't proven: it said its state,
         # or its reader may still hold a line.  Its stop is the served one, with its final save (failed, the host
         # gone: held), never "never served")
-        e.proc, e.served, e.never_served = proc, True, proven
+        e.proc, e.served, e.never_served = proc, True, proven_later
     raise e
 
 
