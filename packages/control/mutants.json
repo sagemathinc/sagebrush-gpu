@@ -13087,7 +13087,7 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    const m = { ...asOfCap(x), saveEstimate: x.saveEstimate };",
+  "old": "    const m = cap != null && cap <= nowMs ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;",
   "new": "    const m = x;",
   "note": "a capped pod awaiting its end reckoned as running at admission"
  },
@@ -13096,5 +13096,11 @@
   "old": "         CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")} END\n",
   "new": "         NULL\n",
   "note": "admission never reads the cap"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "cap != null && cap <= nowMs ? { ...asOfCap(x)",
+  "new": "cap != null ? { ...asOfCap(x)",
+  "note": "a pod before its cap reckoned as ended at it: its whole remaining hour up front"
  }
 ]

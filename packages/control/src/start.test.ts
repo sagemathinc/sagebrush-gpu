@@ -1077,6 +1077,25 @@ test("a stopped pod past its billing cap, its end not yet confirmed, is reckoned
   assert.equal(b.ok, true, JSON.stringify(b));
 });
 
+test("a stopped pod before its cap is a commitment as a running one, never its whole remaining hour up front: a funded peer start is admitted (TESTS on #248 at 822b681, its row)", async () => {
+  const m = await member(TWO());
+  const a = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.ok(a.ok, JSON.stringify(a));
+  if (!a.ok) return;
+  await intent(a.machineId);
+  await w.db.batch([
+    ...openAccrual(a.machineId, { incarnation: 1, provider: "runpod", providerCostPerHour: COST, marginBps: MARGIN, startMs: T0 }),
+    stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, a.machineId),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, a.machineId, T0),
+  ]);
+  w.clock.t = T0 + 60_000;
+  assert.deepEqual((await accrueAll(w.db, w.clock.t)).failed, []);
+  const alloc = await allocOf(m.memberId);
+  await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = ?`, TWO(), alloc)]);
+  const b = await admitStart(w.db, w.clock.t, req(m.userId));
+  assert.equal(b.ok, true, JSON.stringify(b));
+});
+
 test("G01 P1: unspent is exact near 2^53; a float difference would be off by one", () => {
   assert.equal(exactUnspent(MAX, -2, [2]), MAX, "MAX - (-2) - 2: a float gives MAX - 1");
   assert.notEqual(MAX - -2 - 2, MAX, "(the float this replaces)");
