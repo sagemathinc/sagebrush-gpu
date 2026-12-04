@@ -44,7 +44,14 @@ bun_version="$(/opt/bun/bin/bun --version)"
 engine_version="$(/opt/node/bin/node -p 'require("/opt/node/lib/node_modules/sagebrush/package.json").version')"
 [ "$engine_version" = 0.10.4 ] || { echo "sagebrush (npm) version" >&2; exit 1; }
 agent_version="$(/opt/node/bin/node -p 'require("/opt/sagebrush-agent/package.json").version')"
-[ "$agent_version" = 0.8.19-dev.a0279a8 ] || { echo "sagebrush-agent version" >&2; exit 1; }
+[ "$agent_version" = 0.8.19-dev.6807c2a ] || { echo "sagebrush-agent version" >&2; exit 1; }
+# (its backup engine: the agent's own pin, root's, 0755; without it every save fails)
+backup=/opt/sagebrush-agent/bin/sagebrush-agent-backup
+[ "$(sha256sum "$backup" | cut -d' ' -f1)" = "$(cut -d' ' -f1 /opt/sagebrush-agent/lib/fleet/host/backup.sha256)" ] ||
+  { echo "the backup engine isn't the agent's pin" >&2; exit 1; }
+[ "$(sha256sum "$backup" | cut -d' ' -f1)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae ] ||
+  { echo "the backup engine" >&2; exit 1; }
+[ "$(stat -c '%u:%g %a' "$backup")" = "0:0 755" ] || { echo "the backup engine's owner or mode" >&2; exit 1; }
 # (the agent has no command that exits 0 without acting: host --help prints its usage and exits 2; both the status and
 # the usage are required, which shows
 # the whole binary and its dependencies load; called by the path the Dockerfile links, with node on PATH for its
