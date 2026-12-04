@@ -944,6 +944,19 @@ class StartTest(unittest.TestCase):
 
 
 class ControlTest(unittest.TestCase):
+    def test_the_storage_credentials_request(self):
+        # (#275's campaign: POST /v1/agent/storage-credentials, body exactly {incarnation, purpose}, the agent's token)
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append((method, url, headers.get("authorization"), json.loads(body)))
+            return 200, b'{}'
+        c = Control("https://control.example.com", transport)
+        c.token = "agent-tok"
+        c.storage_credentials(7, "final")
+        self.assertEqual(sent, [("POST", "https://control.example.com/v1/agent/storage-credentials", "Bearer agent-tok",
+                                 {"incarnation": 7, "purpose": "final"})])
+
     def test_the_restore_point_request(self):
         # (gpu1's #272: POST /v1/agent/restore-point, body exactly {incarnation}, the agent's token)
         sent = []

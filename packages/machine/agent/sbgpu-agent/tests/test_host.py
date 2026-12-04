@@ -48,6 +48,9 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "restore-fails":
             say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode == "restored-then-exits":  # (its restore's end, a mark, then it exits with no state line)
+            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))
+            open(os.environ["HOME"] + "/printed", "w").close(); sys.exit(0)
         if mode == "up-then-marked":  # (its state (it serves from here), then a mark the test waits for)
             say('{"v":1,"state":"PAIRED","serving":true}')
             open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
@@ -1157,6 +1160,25 @@ class RunTest(unittest.TestCase):
             self.assertIs(caught.exception.served, False)  # (no state line: the host decides, at its stop)
         finally:
             prov.stop(caught.exception.proc, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_hosts_restore_line_read_before_the_stop_still_counts(self):
+        # (#275's campaign: the host has exited by the stop; the restore line it read before still reaches
+        # on_restoring, so its snapshot is kept)
+        from sbgpu_agent.lifecycle import Stopping
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.5)  # (the host has exited by now)
+            return True
+        seen = []
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("restored-then-exits", ready_s=30, stopping=stopping, on_restoring=seen.append)
+        self.assertIsNone(getattr(caught.exception, "proc", None))  # (exited: nothing is handed to the stop)
+        self.assertEqual([json.loads(x) for x in seen], [{"v": 1, "restored": {"snapshot": "ef" * 32, "bytes": 9}}])
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_host_that_said_its_state_before_the_stop_has_served(self):
