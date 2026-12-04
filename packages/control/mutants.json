@@ -13111,8 +13111,8 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
-  "new": "",
+  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
+  "new": "        continue;",
   "note": "a capped open interval counts nothing (SEC's N4)"
  }
 ]
