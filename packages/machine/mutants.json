@@ -6451,8 +6451,14 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "            if not self.served and isinstance(result, dict) and result.get(\"state\") == \"nothing\":\n",
-  "new": "            if False:\n",
+  "old": "            if not self.served and isinstance(result, dict) and result.get(\"state\") == \"nothing\" and \\\n",
+  "new": "            if False and \\\n",
   "note": "lifecycle: a host stopped mid-start that never served is held as unsaved"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "result.get(\"state\") == \"nothing\" and \\\n                    result.get(\"attempted\") is True:\n",
+  "new": "result.get(\"state\") == \"nothing\":\n",
+  "note": "lifecycle: an unread state line with no credential is answered never-served (cx3 at c349885)"
  }
 ]

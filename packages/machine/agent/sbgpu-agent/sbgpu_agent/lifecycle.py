@@ -149,8 +149,11 @@ class Lifecycle:
                         raise
                     # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
                     result = dict(result, cleanup_failed=True)
-            if not self.served and isinstance(result, dict) and result.get("state") == "nothing":
-                # (stopped during its start, and the host says it had nothing to save with: it never served)
+            if not self.served and isinstance(result, dict) and result.get("state") == "nothing" and \
+                    result.get("attempted") is True:
+                # (stopped during its start, and the host, given its final credential, says it had nothing to save
+                # with: no key, so it never served (fleet2's protocol).  Without the credential its saved:null says
+                # nothing of that (its state line may be unread yet), and the stop stays unsaved: held)
                 result = dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
             return result
         if self.host_stop is not None and not self.served:

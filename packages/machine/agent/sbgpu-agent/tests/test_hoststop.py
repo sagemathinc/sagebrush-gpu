@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -517,3 +518,88 @@ class StopAndSaveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartupStopLiveTest(unittest.TestCase):
+    """cx3's live probe at c349885 (@sagebrush: fail closed): a host that wrote the member's data and said it serves,
+    its state line not yet read when the stop comes, with control refusing the final credential (503).  Never
+    answered as never-served: the save failed, and the pod is held.  The stand-in host answers saved:null at its
+    SIGTERM (as with no credential)."""
+
+    def test_an_unread_state_line_with_no_credential_is_held(self):
+        from sbgpu_agent import main
+        from sbgpu_agent.control import Control
+        from sbgpu_agent.lifecycle import Lifecycle, Stopping
+        for prior in (None, "ab" * 32):
+            home = tempfile.mkdtemp()
+            program = os.path.join(home, "mock-host")
+            with open(program, "w") as f:
+                f.write("#!%s\n" % sys.executable + textwrap.dedent("""\
+                    import os, signal, sys, time
+                    def stop(*a):
+                        print('{"v":1,"saved":null}', flush=True); sys.exit(0)
+                    signal.signal(signal.SIGTERM, stop)
+                    print('{"v":1,"state":"PAIRED","serving":true}', flush=True)
+                    open(os.environ["HOME"] + "/member-data", "w").write("new user write")
+                    open(os.environ["HOME"] + "/serving", "w").close()
+                    while True:
+                        time.sleep(1)
+                    """))
+            os.chmod(program, 0o700)
+            release, processes = threading.Event(), []
+
+            class Pipe:  # (the reader held before its first line: the state line is unread at the stop)
+                def __init__(self, raw):
+                    self.raw, self.first = raw, True
+
+                def readline(self, n):
+                    if self.first:
+                        self.first = False
+                        release.wait(5)
+                    return self.raw.readline(n)
+
+                def __getattr__(self, k):
+                    return getattr(self.raw, k)
+
+            def popen(*a, **kw):
+                proc = owned.Popen(*a, **kw)
+                processes.append(proc)
+                proc.stdout = Pipe(proc.stdout)
+                return proc
+
+            def stopping():
+                end = time.monotonic() + 5
+                while not os.path.exists(os.path.join(home, "serving")) and time.monotonic() < end:
+                    time.sleep(0.005)
+                return True
+
+            def provision(m, *a, **kw):
+                try:
+                    return host.run(m, switch=False, agent=program, popen=popen, stopping=stopping), None
+                finally:
+                    release.set()
+
+            control = Control("https://control.example.com", lambda *a: (503, b'{"error":{"code":"notReady"}}'))
+            control.token = "mock"
+            m = member(home)
+
+            def stop(proc, mem, cred, deadline, **kw):
+                return hoststop.stop_and_save(proc, mem, cred, deadline, credential_path=os.path.join(home, "f.json"),
+                                              stop_path=os.path.join(home, "stop.json"), **kw)
+            life = Lifecycle(control, 1, ensure_member=lambda: m, provision=provision,
+                             host_stop=host.host_stopper(control, 1, stop=stop),
+                             stop_daemon=lambda proc, **kw: prov.stop(proc, grace=2), sweep=lambda *a, **kw: True,
+                             processes=lambda uid: [])
+            life.restored = {"snapshot": prior}
+            try:
+                with self.assertRaises(Stopping):
+                    life.start()
+                with open(os.path.join(home, "member-data")) as f:
+                    self.assertEqual(f.read(), "new user write")
+                result = life.stop()
+                self.assertEqual(main.command_save(result), main.failed_save("credentials"), prior)
+                self.assertTrue(main.unsaved(result), prior)  # (held: never "restoring", never the old snapshot)
+            finally:
+                release.set()
+                for proc in processes:
+                    prov.stop(proc, grace=2)

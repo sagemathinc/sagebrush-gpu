@@ -363,13 +363,19 @@ class HostStopTest(unittest.TestCase):
         self.assertEqual(calls, [("daemon", True)])
 
     def test_a_host_stopped_during_its_start_takes_the_stop_and_save(self):
+        from sbgpu_agent import main
         # (Codex auto-review at 7338d16, @sagebrush: once the home may have served, the stop takes the same
         # save-or-hold path as a registered host: never killed unsaved, never answered with an old snapshot)
-        for served, says, expect in ((True, {"state": "nothing"}, {"state": "nothing"}),  # (served: held, #258)
+        for served, says, expect in ((True, {"state": "nothing", "attempted": True},
+                                      {"state": "nothing", "attempted": True}),  # (served: held, #258)
                                      (True, {"state": "saved"}, {"state": "saved"}),
                                      (False, {"state": "saved"}, {"state": "saved"}),  # (it wrote a snapshot)
-                                     (False, {"state": "nothing"}, {"state": "never_served", "attempted": False,
-                                                                    "snapshot": "ab" * 32})):
+                                     (False, {"state": "nothing", "attempted": True},
+                                      {"state": "never_served", "attempted": False, "snapshot": "ab" * 32}),
+                                     # (cx3 at c349885: no credential given (control's 503), saved:null says
+                                     # nothing of serving: unsaved, held)
+                                     (False, {"state": "nothing", "attempted": False},
+                                      {"state": "nothing", "attempted": False})):
             def stopped_mid_start(member, fetch_token, report_remote, gate=None, processes=None):
                 e = Stopping()
                 e.proc, e.served = "host-proc", served
@@ -381,7 +387,10 @@ class HostStopTest(unittest.TestCase):
             lc.restored = {"snapshot": "ab" * 32}
             with self.assertRaises(Stopping):
                 lc.start()
-            self.assertEqual(lc.stop(), expect, (served, says))
+            out = lc.stop()
+            self.assertEqual(out, expect, (served, says))
+            if expect["state"] in ("nothing", "never_served"):  # (unsaved: held; never served: not)
+                self.assertEqual(main.unsaved(out), expect["state"] == "nothing", (served, says))
             self.assertEqual(calls, [("host-proc", True)])  # (its own stop and save, the final one claimed)
             self.assertEqual(order[-2:], ["daemon-stopped", "sweep"])
         # (the host said its state, then the stop came before the start registered it: the same)
