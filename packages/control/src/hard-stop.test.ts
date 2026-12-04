@@ -307,6 +307,22 @@ test("a mark batch that fails with the launch still live at its version is a sto
   }
 });
 
+test("a direct mark (a pod not yet enrolled) that fails with the launch still live is a stop not made: the job fails naming it", async () => {
+  const failing = await container(0, "issued");
+  const batch = w.db.batch.bind(w.db);
+  w.db.batch = async (ss) => {
+    if (ss.some((s) => /SET outcome = 'terminate'/.test(s.sql) && s.params.includes(failing.machineId))) throw new Error("D1 down");
+    return batch(ss);
+  };
+  w.clock.t += 5 * MIN + 1000;
+  try {
+    await assert.rejects(runContainerHardStop(jenv()), /^Error: 1 hard stop\(s\) not marked \(D1 down\)$/);
+  } finally {
+    w.db.batch = batch;
+  }
+  assert.equal((await launch(failing.machineId)).outcome, "issued");
+});
+
 test("the hard stop is scheduled", () => {
   assert.ok(SCHEDULED_JOBS.includes(containerHardStop));
   assert.equal(containerHardStop.run, runContainerHardStop);

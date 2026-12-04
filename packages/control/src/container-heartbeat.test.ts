@@ -189,6 +189,7 @@ test("a container silent past its due time is kept for its grace (Dec 3), then m
   assert.equal(await runHeartbeatWatchdog(jenv()), 0, "found silent: kept, not marked");
   assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
   const lost = w.clock.t;
+  assert.equal(HEARTBEAT_GRACE_MS, 30 * 60_000, "the ruling's 30 minutes (Dec 3)");
   w.clock.t = lost + HEARTBEAT_GRACE_MS - 1;
   assert.equal(await runHeartbeatWatchdog(jenv()), 0, "within its grace");
   w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
