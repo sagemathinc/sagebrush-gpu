@@ -82,6 +82,14 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "up-then-exits":  # (says its state, then exits at once)
             say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
+        if mode == "up-escapes-then-exits":  # (its state; a descendant leaves the group holding its output; it exits)
+            g = os.fork()
+            if g == 0:
+                os.setsid(); time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/escaped", "w") as f:
+                f.write(str(g))
+            say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").write(str(os.getpid())); sys.exit(0)
         time.sleep(30); sys.exit(0)  # (silent: never says its state)
     fp = a[a.index("--fleet") + 1]
     code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
@@ -1035,9 +1043,41 @@ class RunTest(unittest.TestCase):
             return proc
         with open(os.path.join(self.tmp, "run-mode"), "w") as f:
             f.write("up-then-exits")
-        with self.assertRaises(host.HostError):
+        with self.assertRaises(host.HostError) as caught:
             host.run(member(self.tmp), popen=popen_then_exit, switch=False, agent=self.agent, ready_s=20)
+        # (cx3 at c5dcbf7, 1: it said its state, so it may have served: the failed start hands it to the stop as
+        # served, and its stop's save fails (the host gone), so the pod is held, never "never served")
+        e = caught.exception
+        self.assertIs(e.served, True)
+        result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000, grace=1,
+                                        stop_path=os.path.join(self.tmp, "stop.json"),
+                                        credential_path=os.path.join(self.tmp, "save.json"))
+        self.assertEqual(result, {"state": "failed", "word": "exited"})
         self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_host_whose_output_a_descendant_holds_answers_at_once(self):
+        # (cx3 at c5dcbf7, 2: the host exited, but a descendant that left its group keeps its output open; the stop
+        # gives what it said a bounded drain, then answers "exited" (held), never waiting out the save's ceiling)
+        from sbgpu_agent.lifecycle import Stopping
+        try:
+            with self.assertRaises(Stopping) as caught:
+                self.run_host("up-escapes-then-exits", ready_s=30, stopping=self.exited_stopping())
+            e = caught.exception
+            self.assertIs(e.served, True)
+            t0 = time.monotonic()
+            result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000,
+                                            grace=1, stop_path=os.path.join(self.tmp, "stop.json"),
+                                            credential_path=os.path.join(self.tmp, "save.json"))
+            self.assertEqual(result, {"state": "failed", "word": "exited"})
+            self.assertLess(time.monotonic() - t0, 10)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+        prov.stop(e.proc, grace=2)  # (its output closed now: reaped)
 
     def test_a_failed_start_kills_the_hosts_whole_group(self):
         # (the start's own kill, with no deadline timer involved: the grandchild in the host's group ends too)

@@ -81,6 +81,13 @@ class Lifecycle:
                 elif proc is not None:
                     self.stop_daemon(proc, uid=self.member.uid, processes=self.processes)
                 raise
+            except Exception as e:
+                # (a start that failed after the host said its state (it exited before the start took the line): it
+                # may have served, so the stop is the served one, with its final save, never "never served")
+                proc = getattr(e, "proc", None)
+                if proc is not None and getattr(e, "served", False) is True and self.host_stop is not None:
+                    self.daemon, self.served = proc, True
+                raise
             self.served = True  # (the member service said its state: from here it may have served the member)
             if self.gate.closing:  # (the stop came while the service was coming up)
                 if self.host_stop is not None:  # (the agent host saves as it stops: never ended unsaved)

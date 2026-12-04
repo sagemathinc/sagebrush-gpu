@@ -412,6 +412,42 @@ class HostStopTest(unittest.TestCase):
         self.assertEqual(lc.stop(), {"state": "saved"})
         self.assertEqual(calls, [("daemon", True)])
 
+    def test_a_failed_start_whose_host_said_its_state_takes_the_stop_and_save(self):
+        from sbgpu_agent import main
+        # (cx3 at c5dcbf7, 1: the host said its state, then exited before the start took the line: the start fails,
+        # but it may have served, so the stop is its own, with the final save (failed: held), never "never served")
+        class Failed(Exception):
+            pass
+
+        def said_then_exited(member, fetch_token, report_remote, gate=None, processes=None):
+            e = Failed("host_failed")
+            e.proc, e.served = "host-proc", True
+            raise e
+        order, calls = [], []
+        lc = life([], order, restore=False, provision=said_then_exited)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or \
+            {"state": "failed", "word": "exited", "attempted": True}
+        lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+        lc.restored = {"snapshot": "ab" * 32}
+        with self.assertRaises(Failed):
+            lc.start()
+        out = lc.stop()
+        self.assertEqual(out, {"state": "failed", "word": "exited", "attempted": True})
+        self.assertTrue(main.unsaved(out))
+        self.assertEqual(calls, [("host-proc", True)])
+        # (a failed start that never said its state: never served, as ever)
+        def failed(member, fetch_token, report_remote, gate=None, processes=None):
+            raise Failed("host_failed")
+        order, calls = [], []
+        lc = life([], order, restore=False, provision=failed)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or {"state": "saved"}
+        lc.sweep = lambda uid, processes=None: True
+        lc.restored = {"snapshot": "ab" * 32}
+        with self.assertRaises(Failed):
+            lc.start()
+        self.assertEqual(lc.stop()["state"], "never_served")
+        self.assertEqual(calls, [])
+
     def test_no_save_when_the_final_save_is_already_claimed(self):
         order, calls = [], []
         lc = self.started(order, calls)

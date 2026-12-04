@@ -6574,5 +6574,23 @@
   "old": "        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring) or state_seen.is_set()\n",
   "new": "        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring)\n",
   "note": "host: a live host's state line read after the start ended doesn't count"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if state_seen.is_set():\n        # (it said its state, then exited",
+  "new": "    if False:\n        # (it said its state, then exited",
+  "note": "host: a failed start whose host said its state isn't handed to the stop as served"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "if proc is not None and getattr(e, \"served\", False) is True and self.host_stop is not None:",
+  "new": "if False:",
+  "note": "lifecycle: a failed start that served is answered never served"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:\n",
+  "new": "                if False:\n",
+  "note": "hoststop: an exited host whose output a descendant holds waits out the save's ceiling"
  }
 ]

@@ -399,7 +399,13 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         if _taken_at_stop(lines, on_restoring) or reader.is_alive() or state_seen.is_set():
             e.proc, e.served = proc, True
         raise e
-    raise HostError("host_failed")
+    e = HostError("host_failed")
+    if state_seen.is_set():
+        # (it said its state, then exited before the start took it (or a stop began as the start checked): it may
+        # have served, so its stop is the served one, with its final save (failed, the host gone: held), never
+        # "never served")
+        e.proc, e.served = proc, True
+    raise e
 
 
 def _taken_at_stop(lines, on_restoring):
