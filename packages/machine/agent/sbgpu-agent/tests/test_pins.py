@@ -37,6 +37,7 @@ class PinsTest(unittest.TestCase):
         bad(lambda o: o["agent"].update(version="0.8.19-dev.other"))  # (the URL no longer its version's)
         bad(lambda o: o["engine"].update(sha256="AA" * 32))
         bad(lambda o: o["engine"].update(sha256="aa" * 31))
+        bad(lambda o: o["engine"].update(sha256="aa" * 32 + "\n"))  # (tests4: a trailing newline isn't 64 hex)
         bad(lambda o: o["node"].update(extra="x"))
         bad(lambda o: (o["engine"].update(version="0.8.18"), o["engine"].update(
             url=pins.URLS["engine"].format(v="0.8.18"))))  # (an engine from another release than the agent's)

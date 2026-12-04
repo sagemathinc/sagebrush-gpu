@@ -6922,5 +6922,203 @@
   "old": "agent_version=\"$(/opt/node/bin/node -p 'require(\"/opt/sagebrush-agent/package.json\").version')\"",
   "new": "agent_version=0.8.19-dev.b12156e",
   "note": "smoke: the agent version a literal, not the installed one (Codex auto-review at 9ff82f0, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}\\Z\")",
+  "new": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}$\")",
+  "note": "pins: a sha256 with a trailing newline is accepted (tests4 on #298)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if got != pins[name][\"sha256\"]:\n",
+  "new": "            if False:\n",
+  "note": "hostinstall: a download that doesn't match its pin is installed (B2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            for attempt in range(FETCH_TRIES):\n",
+  "new": "            for attempt in range(1):\n",
+  "note": "hostinstall: a fetch isn't retried under its pin"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:\n            raise InstallError(\"preflight\", \"no_space\")\n",
+  "new": "",
+  "note": "hostinstall: no free-space preflight [re-anchored at #299 r5: the code moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid or st.st_mode & 0o077:\n",
+  "new": "    if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid:\n",
+  "note": "hostinstall: a group/other-accessible work directory is trusted (B2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        shutil.rmtree(work, ignore_errors=True)\n",
+  "new": "        pass\n",
+  "note": "hostinstall: the work directory (the downloads) is left behind"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not url.startswith(\"https://\"):\n        raise ValueError(\"not https\")\n",
+  "new": "",
+  "note": "hostinstall: a non-https URL is fetched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                if n > max_bytes:\n",
+  "new": "                if False:\n",
+  "note": "hostinstall: a download past its size cap is kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if r.returncode != 0:\n            raise InstallError(\"install\", \"install_failed\", _word(r.stderr))\n",
+  "new": "",
+  "note": "hostinstall: the installer's failure is ignored (fail closed)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if len(parts) >= 2 and parts[0] == \"user-install\" and parts[1].strip() in DETAILS:\n",
+  "new": "    if len(parts) >= 2:\n",
+  "note": "hostinstall: free text from the installer reaches control"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),",
+  "new": "urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),",
+  "note": "hostinstall: a proxy from the environment steers a fetch (sec2's note on #299) [re-anchored at #299 r5: the code moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if length is not None and length.isdigit() and n != int(length):\n",
+  "new": "            if False:\n",
+  "note": "hostinstall: a body cut short of its Content-Length counts as complete (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                except (OSError, ValueError, http.client.HTTPException):\n",
+  "new": "                except (OSError, ValueError):\n",
+  "note": "hostinstall: http.client's IncompleteRead isn't retried (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)",
+  "new": "            r = run(argv, env=None, timeout=INSTALL_TIMEOUT_S)",
+  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299) [re-anchored at #299 r5: the code moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": " or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:",
+  "new": ":",
+  "note": "hostinstall: no free-space check under the install prefix's parent (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            os.symlink(launcher, tmp)\n            os.replace(tmp, link)\n",
+  "new": "            os.symlink(launcher, link)\n",
+  "note": "hostinstall: the link made in place, not by an atomic rename (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": " or not os.path.isfile(script) or os.path.islink(script):",
+  "new": " or not os.path.isfile(script):",
+  "note": "hostinstall: a linked user-install.sh in the bundle is run (tests4 on #299)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"realpath\", \"stat\", \"flock\")",
+  "new": "\"realpath\", \"stat\")",
+  "note": "hostinstall: a pod without flock passes the preflight and fails inside user-install.sh (sec2/fleet2/tests4 at #335 87c1cc5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n    ctx.load_default_certs()\n",
+  "new": "    ctx = ssl.create_default_context()\n",
+  "note": "hostinstall: SSLKEYLOGFILE from the env turns on TLS key logging (Codex final round at 3d2eaec, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "with f, opener.open(url, timeout=timeout) as r:",
+  "new": "with opener.open(url, timeout=timeout) as r, f:",
+  "note": "hostinstall: a failed connection leaks its file's descriptor (Codex final round at 3d2eaec, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):",
+  "new": "if False:",
+  "note": "hostinstall: an exit 0 with no launcher links a dangling launcher (Codex final round at 3d2eaec, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):",
+  "new": "if not os.path.exists(launcher) or not os.access(launcher, os.X_OK):",
+  "note": "hostinstall: a directory as the launcher is linked (Codex final round at 3d2eaec, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                    start_new_session=True)",
+  "new": "                    start_new_session=False)",
+  "note": "hostinstall: the installer in the agent's own group, its stalled child never killed (Codex final round at 3d2eaec, 3) [re-anchored at #299 r5: the code moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _signal_group(p.pid, signal.SIGTERM)\n",
+  "new": "",
+  "note": "hostinstall: a stalled installer killed without TERM, its staging never removed (Codex final round at 3d2eaec, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        os.killpg(pgid, sig)\n",
+  "new": "        if sig != signal.SIGKILL:\n            os.killpg(pgid, sig)\n",
+  "note": "hostinstall: a stalled installer's child left running (Codex final round at 3d2eaec, 3) [re-anchored at #299 r5: the code moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    except OSError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
+  "new": "    except FileNotFoundError:\n        raise InstallError(\"preflight\", \"preflight\")\n",
+  "note": "hostinstall: a preflight filesystem error escapes raw (Codex final round at 3d2eaec, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            pipe.close()\n",
+  "new": "            pass\n",
+  "note": "hostinstall: a cut-off installer's pipes left to the GC (CI at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx.load_default_certs()\n",
+  "new": "    ctx.load_default_certs()\n    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE\n",
+  "note": "hostinstall: TLS verification off (sec2's N1 at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN",
+  "new": "    pass",
+  "note": "hostinstall: no strict X.509 (sec2's N1 at a1f600f)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            length = length.strip() if length is not None else None",
+  "new": "            pass",
+  "note": "hostinstall: a Content-Length with trailing whitespace skips the short-body check (Codex at a1f600f, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        except OSError:  # (ENOSPC, EDQUOT, EACCES",
+  "new": "        except FileExistsError:  # (ENOSPC, EDQUOT, EACCES",
+  "note": "hostinstall: a failed extraction mkdir escapes raw (Codex at a1f600f, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    p = owned.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,\n                    start_new_session=True)",
+  "new": "    p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,\n                    start_new_session=True)",
+  "note": "hostinstall: the installer not registered as owned, so PID 1's reaper can take its exit status (Codex at edaf33d, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)\n            _signal_group(p.pid, signal.SIGKILL)\n",
+  "new": "",
+  "note": "hostinstall: a timed-out installer whose leader exited on TERM leaves its stalled child running"
  }
 ]

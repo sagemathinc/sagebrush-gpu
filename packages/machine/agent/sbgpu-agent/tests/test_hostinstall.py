@@ -1,0 +1,491 @@
+"""The host's install at pod boot (hostinstall.py), with a stand-in fetch and a stand-in bundle whose
+scripts/user-install.sh records its argv (fleet2's real installer has its own rows in sagebrush-agent).  Everything
+under a fresh temporary directory; nothing runs as root and nothing is fetched."""
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from sbgpu_agent import hostinstall  # noqa: E402
+
+STAND_IN = """#!/bin/sh
+# (a stand-in user-install.sh: records its argv; exits as $HOME/mode says)
+printf '%s\\n' "$@" > "$RECORD"
+env > "$RECORD.env"
+mode=$(cat "$MODEFILE" 2>/dev/null || echo ok)
+case "$mode" in
+  ok) mkdir -p "$PREFIX_OUT/bin" && : > "$PREFIX_OUT/bin/sagebrush-agent" && chmod 755 "$PREFIX_OUT/bin/sagebrush-agent"
+      echo "user-install: installed"; exit 0 ;;
+  nolauncher) exit 0 ;;
+  dirlauncher) mkdir -p "$PREFIX_OUT/bin/sagebrush-agent"; exit 0 ;;
+  stall) trap ': > "$RECORD.termed"; exit 143' TERM
+         sh -c "trap '' TERM; exec sleep 300" & echo $! > "$RECORD.child"; wait; exit 0 ;;
+  stallquiet) trap ': > "$RECORD.termed"; exit 143' TERM
+         sh -c "trap '' TERM; exec sleep 300" >/dev/null 2>&1 & echo $! > "$RECORD.child"; wait; exit 0 ;;
+  word) echo "user-install: engine_pin: the engine isn't the bundle's" >&2; exit 1 ;;
+  slowfail) sleep 1; echo "user-install: node_broken: node -v failed" >&2; exit 1 ;;
+  free) echo "user-install: a_word_nobody_listed: and its detail" >&2; exit 1 ;;
+  other) echo "something else entirely" >&2; exit 1 ;;
+esac
+"""
+
+
+def alive(pid):
+    """`pid` running (a zombie, or gone, is not)."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class InstallTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sbgpu-hostinstall-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = os.path.join(self.tmp, "run", "sbgpu-install")
+        self.prefix = os.path.join(self.tmp, "opt", "sagebrush")
+        os.makedirs(os.path.dirname(self.prefix))
+        self.link = os.path.join(self.tmp, "usr-local-bin", "sagebrush-agent")
+        os.makedirs(os.path.dirname(self.link))
+        self.record = os.path.join(self.tmp, "argv")
+        self.modefile = os.path.join(self.tmp, "mode")
+        # (a bundle tgz holding the stand-in installer, as the real one holds package/scripts/user-install.sh; the
+        #  stand-in reads where to write from files named in its own text, since the install's env is clean)
+        script = STAND_IN.replace("$RECORD", self.record).replace("$MODEFILE", self.modefile) \
+            .replace("$PREFIX_OUT", self.prefix)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/scripts/user-install.sh")
+            data = script.encode()
+            info.size, info.mode = len(data), 0o755
+            t.addfile(info, io.BytesIO(data))
+        self.blobs = {"node": b"node tarball bytes", "bundle": buf.getvalue(), "engine": b"engine bytes"}
+        self.pins = {k: {"url": "https://example.invalid/%s" % k, "sha256": sha(v)} for k, v in self.blobs.items()}
+        self.gets = []
+
+    def get(self, url, dest, max_bytes):
+        name = url.rsplit("/", 1)[1]
+        self.gets.append(name)
+        b = self.blobs[name]
+        if len(b) > max_bytes:
+            raise ValueError("over the size cap")
+        with open(dest, "wb") as f:
+            f.write(b)
+        return sha(b)
+
+    def install(self, **kw):
+        reports = []
+        args = dict(report=reports.append, prefix=self.prefix, work_parent=self.work, link=self.link, get=self.get,
+                    sleep=lambda s: None, euid=os.geteuid, free=lambda p: 1 << 40)
+        args.update(kw)
+        # (the real check is euid 0: these rows run as the test's user, so root is this user here)
+        return self._install(args), reports
+
+    def _install(self, args):
+        euid = args.pop("euid")
+        uid = euid()
+        orig = hostinstall._private_dir
+
+        def private_dir(path, _):
+            return orig(path, uid)
+        hostinstall._private_dir = private_dir
+        try:
+            return hostinstall.install(self.pins, euid=lambda: 0, **args)
+        finally:
+            hostinstall._private_dir = orig
+
+    def left(self):
+        return os.listdir(self.work) if os.path.isdir(self.work) else []
+
+    def test_an_install_fetches_verifies_runs_the_bundles_installer_and_links(self):
+        timings, reports = self.install()
+        self.assertEqual([r["step"] for r in reports], list(hostinstall.STEPS))
+        self.assertTrue(all(r["state"] == "installing" and r["error"] is None for r in reports))
+        self.assertEqual(list(timings), list(hostinstall.STEPS))
+        self.assertTrue(all(isinstance(v, float) for v in timings.values()))
+        self.assertEqual(self.gets, ["node", "bundle", "engine"])
+        with open(self.record) as f:
+            argv = f.read().split("\n")[:-1]
+        self.assertEqual(argv[0], "--node")
+        self.assertEqual(argv[2], self.pins["node"]["sha256"])
+        self.assertEqual(argv[3:6:2], ["--bundle", self.pins["bundle"]["sha256"]])
+        self.assertEqual(argv[6], "--engine")
+        self.assertEqual(argv[8], self.pins["engine"]["sha256"])
+        self.assertEqual(argv[9:], ["--prefix", self.prefix])
+        for i in (1, 4, 7):  # (each input a file inside the private work directory)
+            self.assertTrue(argv[i].startswith(self.work + "/sbgpu-install-"), argv[i])
+        self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+        self.assertEqual(self.left(), [])  # (the work directory removed)
+        st = os.lstat(self.work)
+        self.assertEqual(stat.S_IMODE(st.st_mode) & 0o077, 0)
+
+    def test_a_hash_mismatch_on_any_piece_fails_closed_before_the_installer_runs(self):
+        for name, step in (("node", "fetch_node"), ("bundle", "fetch_agent"), ("engine", "fetch_engine")):
+            good = self.pins[name]["sha256"]
+            self.pins[name]["sha256"] = "0" * 64
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.pins[name]["sha256"] = good
+            self.assertEqual((caught.exception.step, caught.exception.error), (step, "hash_mismatch"), name)
+            self.assertEqual(caught.exception.setup(), {"state": "failed", "step": step, "error": "hash_mismatch",
+                                                        "detail": None})
+            self.assertFalse(os.path.exists(self.record), name)  # (nothing run)
+            self.assertFalse(os.path.lexists(self.link), name)
+            self.assertEqual(self.left(), [], name)
+
+    def test_a_fetch_is_retried_under_the_same_pin_then_fails(self):
+        tries = []
+
+        def flaky(url, dest, max_bytes):
+            tries.append(url)
+            if len(tries) < 2:
+                raise OSError("reset")
+            return self.get(url, dest, max_bytes)
+        self.install(get=flaky)
+        self.assertEqual(tries[:2], ["https://example.invalid/node"] * 2)
+        os.unlink(self.link)
+
+        def down(url, dest, max_bytes):
+            tries.append(url)
+            raise OSError("down")
+        tries.clear()
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(get=down)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("fetch_node", "fetch_failed"))
+        self.assertEqual(len(tries), hostinstall.FETCH_TRIES)
+        self.assertEqual(self.left(), [])
+
+    def test_a_cut_off_download_is_retried_and_reported_as_a_fetch_failure(self):
+        # (tests4 on #299: a truncated body (OSError, or http.client's IncompleteRead) is retried under the same pin,
+        # and if it never completes it is fetch_failed, never hash_mismatch)
+        import http.client
+        tries = []
+
+        def cut(url, dest, max_bytes):
+            tries.append(url)
+            if len(tries) == 1:
+                raise http.client.IncompleteRead(b"partial", 100)
+            if len(tries) == 2:
+                raise OSError("a body of 100 bytes where 5000 were promised")
+            return self.get(url, dest, max_bytes)
+        self.install(get=cut)
+        self.assertEqual(tries[:3], ["https://example.invalid/node"] * 3)
+        os.unlink(self.link)
+
+        def always(url, dest, max_bytes):
+            raise http.client.IncompleteRead(b"partial", 100)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(get=always)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("fetch_node", "fetch_failed"))
+
+    def test_the_installer_runs_with_a_clean_environment(self):
+        # (tests4's gap on #299: nothing of the agent's environment reaches user-install.sh)
+        os.environ["SBGPU_REHEARSAL_LEAK"] = "leaked"
+        try:
+            self.install()
+        finally:
+            del os.environ["SBGPU_REHEARSAL_LEAK"]
+        with open(self.record + ".env") as f:
+            env = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+        self.assertNotIn("SBGPU_REHEARSAL_LEAK", env)
+        self.assertEqual(env["PATH"], "/usr/bin:/bin")
+        self.assertLessEqual(set(env) - {"PWD", "SHLVL", "_", "OLDPWD"}, {"PATH", "LANG"})
+
+    def test_the_install_parent_needs_room_too_and_an_old_link_is_replaced(self):
+        # (tests4's gaps on #299: the free-space check on PREFIX's parent; the link replaced through a temp name)
+        parent = os.path.dirname(self.prefix)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(free=lambda p: (1 << 20) if p == parent else (1 << 40))
+        self.assertEqual(caught.exception.error, "no_space")
+        with open(self.link, "w") as f:
+            f.write("an old file where the link goes")
+        self.install()
+        self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+
+    def test_an_installer_that_is_a_link_is_not_a_bundle(self):
+        # (tests4's gap on #299: the bundle's user-install.sh must be a regular file, never a link)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/scripts/user-install.sh")
+            info.type, info.linkname = tarfile.SYMTYPE, "/bin/true"
+            t.addfile(info)
+        self.blobs["bundle"] = buf.getvalue()
+        self.pins["bundle"]["sha256"] = sha(self.blobs["bundle"])
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.setup()["detail"], "not_a_bundle")
+
+    def test_the_preflight_refuses_before_any_fetch(self):
+        # (each of user-install.sh's tools, flock among them since its prefix lock: a stock image without one fails
+        #  here with a clear word, never inside the installer)
+        self.assertIn("flock", hostinstall.TOOLS)
+        missing = [(dict(which=lambda x, t=t: None if x == t else "/usr/bin/" + x), "preflight") for t in hostinstall.TOOLS]
+        for kw, error in [(dict(free=lambda p: 1 << 20), "no_space")] + missing:
+            self.gets.clear()
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install(**kw)
+            self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", error))
+            self.assertEqual(self.gets, [])
+
+    def test_not_root_or_an_unsafe_work_directory_is_refused(self):
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            hostinstall.install(self.pins, prefix=self.prefix, work_parent=self.work, link=self.link, get=self.get,
+                                euid=lambda: 1000 if os.geteuid() != 1000 else 1001)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        os.makedirs(self.work, mode=0o700)
+        os.chmod(self.work, 0o770)  # (group access: never trusted)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.error, "preflight")
+        os.chmod(self.work, 0o700)
+        os.rmdir(self.work)
+        os.symlink(self.tmp, self.work)  # (a link in its place)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.error, "preflight")
+        self.assertEqual(self.gets, [])
+
+    def test_the_installers_failure_word_is_kept_only_from_its_closed_list(self):
+        for mode, detail in (("word", "engine_pin"), ("free", None), ("other", None)):
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.assertEqual(caught.exception.setup(), {"state": "failed", "step": "install", "error": "install_failed",
+                                                        "detail": detail}, mode)
+            self.assertFalse(os.path.lexists(self.link), mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_an_exit_0_without_a_usable_launcher_is_a_failure_and_links_nothing(self):
+        # (Codex final round at 3d2eaec, 2: an installer that exits 0 but leaves no executable launcher, or a directory
+        #  in its place, is install_failed; no link is published to it)
+        for mode in ("nolauncher", "dirlauncher"):
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"), mode)
+            self.assertFalse(os.path.lexists(self.link), mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_an_installer_past_its_deadline_is_termed_then_its_whole_group_killed(self):
+        # (Codex final round at 3d2eaec, 3: a stalled install is TERMed (user-install.sh removes its staging), then
+        #  its whole group (a stalled child that ignores TERM too) is killed: install_failed, nothing left running.
+        #  "stall": the child holds the output pipes, so the leader stays unreaped; "stallquiet": the child let them go,
+        #  so the leader, exiting on TERM, is reaped first and only its child keeps the group.  Only this test's own
+        #  group, started in its own session, is signalled)
+        import gc
+        import time
+        import warnings
+        for mode in ("stall", "stallquiet"):
+            for f in (self.record + ".termed", self.record + ".child"):
+                if os.path.exists(f):
+                    os.unlink(f)
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
+            hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
+            fds = len(os.listdir("/proc/self/fd"))
+            try:
+                with warnings.catch_warnings(record=True) as seen:
+                    warnings.simplefilter("always")
+                    with self.assertRaises(hostinstall.InstallError) as caught:
+                        self.install()
+                    gc.collect()
+            finally:
+                hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
+            # (CI at a1f600f: the cut-off run's pipes were left to the GC; they are closed, no ResourceWarning)
+            self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [], mode)
+            # (tests4 at d1af61c: the GC timing varies; the descriptors themselves are closed, while the error lives)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), fds, mode)
+            self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"), mode)
+            self.assertTrue(os.path.exists(self.record + ".termed"), mode)
+            with open(self.record + ".child") as f:
+                child = int(f.read())
+            # (tests4 at a1f600f: killpg only sends the KILL, and the orphan is reaped by init: poll a little)
+            deadline = time.monotonic() + 5
+            while alive(child) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(alive(child), "%s: the stalled child is still running" % mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_the_orphan_reaper_never_takes_the_installers_exit_status(self):
+        # (Codex at edaf33d, 1: in container mode the agent is PID 1 and its reaper runs alongside; an installer that
+        #  exits 1 must read as install_failed, never as 0 because the reaper took its status.  It is started through
+        #  owned.Popen, so it is registered for its whole run: the reaper skips it)
+        import threading
+        import time
+        from sbgpu_agent import owned
+        with open(self.modefile, "w") as f:
+            f.write("slowfail")
+        before, seen, done = set(owned.OWNED), set(), threading.Event()
+
+        def reaper():
+            while not done.is_set():
+                seen.update(set(owned.OWNED) - before)
+                owned.reap()
+                time.sleep(0.005)
+        t = threading.Thread(target=reaper)
+        t.start()
+        try:
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        finally:
+            done.set()
+            t.join()
+        self.assertEqual(caught.exception.setup(), {"state": "failed", "step": "install", "error": "install_failed",
+                                                    "detail": "node_broken"})
+        self.assertTrue(seen, "the installer was never registered as owned")
+        self.assertEqual(set(owned.OWNED) - before, set())  # (released once its status was read)
+        self.assertFalse(os.path.lexists(self.link))
+
+    def test_a_preflight_filesystem_error_is_the_preflight_word(self):
+        # (Codex final round at 3d2eaec, 5: a file where the work directory goes, or a refused mkdtemp, is
+        #  InstallError preflight, never a raw OSError)
+        os.makedirs(os.path.dirname(self.work))
+        open(self.work, "w").close()
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        os.unlink(self.work)
+        from unittest import mock
+
+        def refused(**kw):
+            raise PermissionError("denied")
+        with mock.patch.object(hostinstall.tempfile, "mkdtemp", refused):
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        self.assertEqual(self.gets, [])
+
+    def test_an_extraction_directory_that_cant_be_made_is_install_failed(self):
+        # (Codex at a1f600f, 3: ENOSPC/EDQUOT/EACCES making the extraction directory is install_failed, cleaned up)
+        from unittest import mock
+        import errno
+        real = os.mkdir
+
+        def mkdir(path, *a, **kw):
+            if os.path.basename(path) == "x":
+                raise OSError(errno.ENOSPC, "no space")
+            return real(path, *a, **kw)
+        with mock.patch.object(hostinstall.os, "mkdir", mkdir):
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
+        self.assertEqual(self.left(), [])
+
+    def test_a_bundle_without_the_installer_is_not_a_bundle(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/README")
+            info.size = 0
+            t.addfile(info, io.BytesIO(b""))
+        self.blobs["bundle"] = buf.getvalue()
+        self.pins["bundle"]["sha256"] = sha(self.blobs["bundle"])
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.setup()["detail"], "not_a_bundle")
+
+    def test_fetch_is_https_only_capped_and_never_reuses_a_file(self):
+        from unittest import mock
+        import urllib.request
+        d = os.path.join(self.tmp, "f")
+        os.mkdir(d)
+
+        class Resp(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def __init__(self, body):
+                self.body = body
+
+            def open(self, url, timeout=None):
+                r = Resp(self.body)
+                r.headers = {"Content-Length": str(self.promised)} if self.promised is not None else {}
+                return r
+        Opener.promised = None
+        with self.assertRaises(ValueError):
+            hostinstall.fetch("http://example.invalid/x", os.path.join(d, "a"), 10)
+        self.assertFalse(os.path.exists(os.path.join(d, "a")))
+        handlers = []
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: handlers.extend(h) or Opener(b"x" * 100)):
+            self.assertEqual(hostinstall.fetch("https://e.invalid/ok", os.path.join(d, "ok"), 100), sha(b"x" * 100))
+            with self.assertRaises(ValueError):  # (past the cap: refused, and the partial file removed)
+                hostinstall.fetch("https://e.invalid/big", os.path.join(d, "big"), 99)
+            self.assertFalse(os.path.exists(os.path.join(d, "big")))
+            open(os.path.join(d, "old"), "w").close()
+            with self.assertRaises(OSError):  # (O_EXCL: a file already there is never reused)
+                hostinstall.fetch("https://e.invalid/old", os.path.join(d, "old"), 100)
+            # (tests4 on #299: a body cut short of its Content-Length is a transient OSError, its file removed, never
+            #  a "complete" file with the wrong hash; a full one with its length is fine)
+            Opener.promised = 5000
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/short", os.path.join(d, "short"), 10000)
+            self.assertFalse(os.path.exists(os.path.join(d, "short")))
+            # (Codex at a1f600f, 2: a length with trailing whitespace is still the promised length)
+            Opener.promised = "5000 \t"
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/short2", os.path.join(d, "short2"), 10000)
+            self.assertFalse(os.path.exists(os.path.join(d, "short2")))
+            Opener.promised = 100
+            self.assertEqual(hostinstall.fetch("https://e.invalid/full", os.path.join(d, "full"), 100), sha(b"x" * 100))
+        # (sec2's note on #299: no proxy from the environment steers a fetch)
+        proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
+        self.assertTrue(proxies)
+        self.assertTrue(all(p.proxies == {} for p in proxies))
+        # (Codex final round at 3d2eaec, 4: a connection that fails never leaks its file's descriptor)
+        def refused(*h):
+            class Down:
+                def open(self, url, timeout=None):
+                    raise OSError("connection refused")
+            return Down()
+        with mock.patch.object(urllib.request, "build_opener", refused):
+            before = len(os.listdir("/proc/self/fd"))
+            for i in range(20):
+                with self.assertRaises(OSError):
+                    hostinstall.fetch("https://e.invalid/down", os.path.join(d, "down%d" % i), 100)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+            self.assertEqual([x for x in os.listdir(d) if x.startswith("down")], [])
+        # (Codex final round at 3d2eaec, 1: SSLKEYLOGFILE from the environment never turns on TLS key logging)
+        keylog = os.path.join(self.tmp, "keylog")
+        handlers.clear()
+        with mock.patch.dict(os.environ, {"SSLKEYLOGFILE": keylog}), \
+                mock.patch.object(urllib.request, "build_opener", lambda *h: handlers.extend(h) or Opener(b"x")):
+            Opener.promised = None
+            hostinstall.fetch("https://e.invalid/k", os.path.join(d, "k"), 100)
+        https = [x for x in handlers if isinstance(x, urllib.request.HTTPSHandler)]
+        self.assertTrue(https)
+        self.assertTrue(all(x._context.keylog_filename is None for x in https))
+        # (sec2's N1 at a1f600f: the hand-built context still verifies: hostname, certificate, strict X.509)
+        import ssl
+        for x in https:
+            self.assertIs(x._context.check_hostname, True)
+            self.assertEqual(x._context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(x._context.verify_flags & ssl.VERIFY_X509_STRICT)
+        self.assertFalse(os.path.exists(keylog))
+        h = hostinstall._HttpsOnly()
+        with self.assertRaises(Exception):  # (a redirect away from https)
+            h.redirect_request(urllib.request.Request("https://e.invalid/x"), None, 302, "Found", {}, "http://e.invalid/y")
+
+if __name__ == "__main__":
+    unittest.main()
