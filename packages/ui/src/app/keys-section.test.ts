@@ -690,3 +690,22 @@ test("a removal after a replace names the replaced key's version", async () => {
   assert.match(k.keysLog().filter((l) => l.startsWith("KEYS DELETE"))[0] ?? "", /&version=2$/);
   assert.equal(k.b.credentials.size, 0, "removed");
 });
+
+test("/v1/me answering 401 after a good session check closes an open reauth window, quietly (Codex 4 on #249)", async () => {
+  const k = await keysPage();
+  await settle();
+  assert.equal(k.t.store.keys.windowOpen.value, true);
+  k.t.respondOnce(/GET \/v1\/me$/, () => Response.json({ error: { code: "unauthenticated", message: "ended" } }, { status: 401 }));
+  await k.t.store.loadMe();
+  await settle();
+  assert.deepEqual([k.t.store.keys.windowOpen.value, k.t.store.me.value, k.t.store.error.value], [false, null, null]);
+  // (and any other failure of /me closes it too, reported)
+  const j = await keysPage();
+  await settle();
+  assert.equal(j.t.store.keys.windowOpen.value, true);
+  j.t.respondOnce(/GET \/v1\/me$/, () => Response.json({ error: { code: "internal", message: "down" } }, { status: 500 }));
+  await j.t.store.loadMe();
+  await settle();
+  assert.deepEqual([j.t.store.keys.windowOpen.value, j.t.store.me.value], [false, null]);
+  assert.match(j.t.store.error.value ?? "", /down/);
+});

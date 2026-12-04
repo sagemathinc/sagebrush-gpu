@@ -499,7 +499,13 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
       for (const x of running) t = checkedAdd(t, runningBound(x.m, w0, window));
       // (a capped one: what it can still be charged in the same window, never past its cap: the smaller of the two, so a
       // save just begun counts the window, not the whole hour to its cap; Codex 1 on #248 at e137d5b)
-      for (const x of open) if (!running.includes(x)) t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));
+      // (counted from its own billed boundary, which may lag the running machines' w0 (an accrual that failed): the
+      // minutes it already owes are counted too, never only the window from w0; Codex on #248 at 3f23149, SEC's N5)
+      for (const x of open) {
+        if (running.includes(x)) continue;
+        const own = checkedAdd(window, Math.max(0, Math.ceil((w0 - x.m.billedThroughMs) / 1000)));
+        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));
+      }
       threshold = t;
       stop = unspent < threshold;
     } catch {

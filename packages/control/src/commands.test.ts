@@ -1166,6 +1166,7 @@ test("the hard stop's final-save reserve is the running machines': a fully bille
   assert.equal((await launch(peer.id)).state, "running");
 });
 
+<<<<<<< HEAD
 test("under a hold a save is retried by itself every 10 minutes (Dec 3): not before the hold is 10 minutes old, never while a save is open, never within 10 minutes of the last one asked (by anyone)", async () => {
   const m = await machine({ first: true });
   await fund(m, 100_000_000);
@@ -1214,4 +1215,21 @@ test("the hard stop counts a capped pod's remaining charge: an allocation coveri
   await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT SUM(total) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = ?`, ref.threshold!, pAlloc)]);
   await runContainerHardStop({ db: w.db, now: at, vm: null, elapsedMs: () => 0 });
   assert.deepEqual([(await launch(p.peer.id)).state, (await w.db.all<{ r: string }>(`SELECT reason AS r FROM machine_stops WHERE machine_id = ?`, [p.peer.id])).map((x) => x.r)], ["saving", ["hard-stop"]], "the peer stopped, its final save first");
+=======
+test("the hard stop counts a capped save's minutes not yet billed (its accrual lagging, a write that failed): 20 owed beside a running peer's window, with 28 left, stops (Codex on #248 at 3f23149; SEC's N5)", async () => {
+  const saver = await machine();
+  await fund(saver, 0);
+  const peer = await machine({ sharing: saver });
+  await w.db.batch(openAccrual(peer.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+  await saving(saver);
+  // (the saver's accrual write fails for its 20 minutes: only the peer is billed to T0 + 20 min)
+  const at = T0 + 20 * MIN;
+  const failing: Db = { ...w.db, batch: (ss: Parameters<Db["batch"]>[0]) => (ss.some((x) => x.sql.includes("INSERT INTO ledger_entries") && x.params.includes(saver.id)) ? Promise.reject(new Error("D1 down")) : w.db.batch(ss)) } as Db;
+  assert.deepEqual((await accrueAll(failing, at)).failed, [saver.id]);
+  const alloc = (await w.db.all<{ a: string }>(`SELECT allocation_id AS a FROM machines WHERE id = ?`, [peer.id]))[0]!.a;
+  await w.db.batch([stmt(`UPDATE allocations SET amount = (SELECT COALESCE(SUM(total), 0) FROM ledger_entries WHERE allocation_id = allocations.id) + ? WHERE id = ?`, 28 * PER_MIN, alloc)]);
+  const stop = (await findHardStops(w.db, at, HARD_STOP_PERIODS)).find((x) => x.allocationId === alloc);
+  assert.ok(stop !== undefined, "the 20 minutes the saver owes count: the allocation is stopped");
+  assert.ok(stop.threshold! > 28 * PER_MIN, `threshold ${stop.threshold}`);
+>>>>>>> b17a1349701d09f562d6c2f49e2c1d6df880f331
 });
