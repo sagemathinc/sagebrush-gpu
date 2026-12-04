@@ -175,7 +175,7 @@ export interface MachineActions {
 /** Which buttons a machine shows. The server still decides; these avoid offering what it would refuse. */
 export function machineActions(m: Machine): MachineActions {
   const running = m.state === "running";
-  // (a first save held after its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
+  // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
   // said of the save that failed (a repeat is answered, never queued twice))
   const held = m.state === "saving" && m.saveHeldUntil != null;
   return {

@@ -6,7 +6,7 @@ import { renderToString } from "preact-render-to-string";
 import { createClient } from "../client.ts";
 import { mockFetch } from "../mock/fetch.ts";
 import { seedDemo } from "../mock/seed.ts";
-import { App, GpuRow, html, MeterCard, ProjectPage, type Nav } from "./components.ts";
+import { App, GpuRow, html, MachineCard, MeterCard, ProjectPage, type Nav } from "./components.ts";
 import { GENERIC_LABELS } from "../labels.ts";
 import { Store } from "./store.ts";
 import { signInAs } from "./testkit.ts";
@@ -311,4 +311,16 @@ test("under byok the failed start shows its metered use, and says the provider b
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
   assert.match(t, /The machine didn't start: the provider didn't have it ready in time\. Metered use while starting: \$0\.\d\d\. No further use is being metered for this machine\. Your provider bills your organization separately\./);
   assert.doesNotMatch(t, /was charged/);
+});
+
+test("a held final save tells the member the deadline, the retries, and what is lost (William, Dec 3)", async () => {
+  const { demo, store } = await memberStore();
+  await store.start("L4");
+  demo.backend.advance(90_000);
+  const until = "2027-01-01T00:00:00.000Z";
+  const m0 = store.machines.value[0]!;
+  const m = { ...m0, state: "saving" as const, saveHeldUntil: until as typeof m0.saveHeldUntil };
+  const t = text(renderToString(html`<${MachineCard} store=${store} machine=${m} labels=${GENERIC_LABELS} now=${Date.parse(until) - 3_600_000} />`));
+  assert.ok(t.includes(new Date(until).toLocaleString()), t);
+  assert.match(t, /The final save didn't finish\. The machine is kept running, and billed, until .*\. Its save is retried every 10 minutes, and you can also press Save now\. If no save succeeds by then, the machine is stopped and changes made since its last successful save are lost\./);
 });

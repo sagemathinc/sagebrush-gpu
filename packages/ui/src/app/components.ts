@@ -268,7 +268,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
       ? html`<p class="small">${stopReasonText(m.stopReason, labels)}</p>`
       : null}
     ${m.state === "saving" && m.saveHeldUntil
-      ? html`<p class="warn small">The first save didn't finish. The machine is kept until ${new Date(m.saveHeldUntil).toLocaleString()} so you can try Save now again; after that, unsaved work is lost.</p>`
+      ? html`<p class="warn small">The final save didn't finish. The machine is kept running, and billed, until ${new Date(m.saveHeldUntil).toLocaleString()}. Its save is retried every 10 minutes, and you can also press Save now. If no save succeeds by then, the machine is stopped and changes made since its last successful save are lost.</p>`
       : null}
     ${m.finalSaveIncomplete ? html`<p class="warn small">The final save didn't finish; work after the last save was lost.</p>` : null}
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
