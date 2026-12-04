@@ -332,6 +332,16 @@ class HostStopperTest(unittest.TestCase):
         self.assertEqual(reports[-1], ("idle", None, None, self.SNAP, self.AT))
         self.assertFalse(__import__("sbgpu_agent.main").main.unsaved(out))
 
+    def test_a_key_or_repository_mismatch_save_is_held(self):
+        # (@sagebrush's checkRepo ruling, K2/K3: the host's save_failed for an unproven key or a repository that won't
+        # open is failed "unreadable" and held: never saved, never deleted)
+        from sbgpu_agent import main
+        for word in ("repo_key_unproven", "repo_open_failed"):
+            self.assertEqual(hoststop.save_line(json.dumps({"v": 1, "save_failed": word})), ("failed", word))
+            out, _, _, reports = self.run_stop(True, result={"state": "failed", "word": word})
+            self.assertEqual(out["save"], self.failed("unreadable"), word)
+            self.assertTrue(main.unsaved(out), word)
+
     def test_attempted_only_with_a_credential(self):
         # (sec2 C1: no credential (no claim, or a refusal) is never "attempted", so serve never holds for it)
         failed = {"state": "failed", "word": "storage"}
@@ -346,6 +356,8 @@ class HostStopperTest(unittest.TestCase):
                              ({"state": "failed", "word": "no_key"}, "unreadable"),
                              ({"state": "failed", "word": "error"}, "unreadable"),
                              ({"state": "failed", "word": "exited"}, "unreadable"),
+                             ({"state": "failed", "word": "repo_key_unproven"}, "unreadable"),  # (checkRepo K3)
+                             ({"state": "failed", "word": "repo_open_failed"}, "unreadable"),  # (checkRepo K2)
                              ({"state": "failed", "word": "?"}, "unreadable"),
                              ({"state": "cut", "done_bytes": 1}, "deadline"),
                              ({"state": "nothing"}, "unreadable")):
