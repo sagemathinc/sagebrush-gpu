@@ -2406,5 +2406,11 @@
   "old": "return isId(\"snapshot\", x) || (typeof x === \"string\" && ENGINE_SNAPSHOT_ID.test(x));",
   "new": "return isId(\"snapshot\", x);",
   "note": "no engine ids"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (own.length !== 1) return false;\n  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
+  "new": "  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
+  "note": "a restore point body with extra keys"
  }
 ]

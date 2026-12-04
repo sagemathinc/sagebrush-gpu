@@ -21,10 +21,12 @@ import {
   STORAGE_PURPOSE_ACTIONS,
   STORAGE_PURPOSE_STATES,
   STORAGE_REFRESH_MARGIN_MS,
+  isAgentRestorePointRequest,
   isAgentStorageCredentialsRequest,
   storagePrefix,
   toIso,
   type AgentClaims,
+  type AgentRestorePointResponse,
   type AgentStorageCredentialsResponse,
   type MachineState,
   type StorageAction,
@@ -87,6 +89,29 @@ async function tooSoon(db: Db, machineId: string, incarnation: number, purpose: 
 }
 
 export const STORAGE_HANDLERS: Handlers = {
+  async agentRestorePoint(ctx: Ctx) {
+    const { deps } = ctx;
+    const c = ctx.agent as AgentClaims;
+    if (!isAgentRestorePointRequest(ctx.body)) throw new HttpError("badRequest", "the body is exactly { incarnation }");
+    if (ctx.body.incarnation !== c.inc) throw refused("not this machine's current incarnation");
+    // (only for the machine at its current, enrolled incarnation, running (the restore at its start))
+    const m = (await deps.db.all(
+      `SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
+       WHERE m.id = ? AND m.incarnation = ? AND m.state = 'running'`,
+      [c.mch, c.inc],
+    ))[0];
+    if (!m) throw refused("not in a state for a restore");
+    // (the latest save control recorded done, across the machine's incarnations: the last one closed, ties by the
+    // order written; null when none was ever recorded. Never the repository's newest, which another writer may have made)
+    const r = (await deps.db.all<{ snapshot_id: string }>(
+      `SELECT snapshot_id FROM machine_commands WHERE machine_id = ? AND outcome = 'done' AND snapshot_id IS NOT NULL
+       ORDER BY done_ms DESC, rowid DESC LIMIT 1`,
+      [c.mch],
+    ))[0];
+    const out: AgentRestorePointResponse = { snapshotId: (r?.snapshot_id ?? null) as AgentRestorePointResponse["snapshotId"] };
+    return json(200, out);
+  },
+
   async agentStorageCredentials(ctx: Ctx) {
     const { deps } = ctx;
     const c = ctx.agent as AgentClaims;

@@ -15,7 +15,7 @@ import type { ProviderId } from "./providers.ts";
 import type { CredentialAssuranceRequest, ProviderCredential, ProviderPause, PutCredentialRequest } from "./credentials.ts";
 import type { OrphanReport } from "./orphans.ts";
 import type { ListSnapshotsResponse, NameSnapshotRequest, RestoreSnapshotRequest, SaveMachineRequest, Snapshot } from "./snapshots.ts";
-import type { AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
+import type { AgentRestorePointRequest, AgentRestorePointResponse, AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
 import type { AgentPairingRequest, FleetSetting, SshKeys } from "./host.ts";
 import type {
   AgentAbortRequest,
@@ -197,6 +197,7 @@ export interface Endpoints {
   agentWorkspaceToken: { method: "POST"; path: "/v1/agent/workspace-token"; params: {}; query: {}; body: { incarnation: number }; response: AgentWorkspaceTokenResponse };
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
   agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
+  agentRestorePoint: { method: "POST"; path: "/v1/agent/restore-point"; params: {}; query: {}; body: AgentRestorePointRequest; response: AgentRestorePointResponse };
   agentPairing: { method: "POST"; path: "/v1/agent/pairing"; params: {}; query: {}; body: AgentPairingRequest; response: Ok };
   agentProvision: { method: "POST"; path: "/v1/agent/provision"; params: {}; query: {}; body: AgentProvisionRequest; response: AgentProvisionResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
@@ -335,6 +336,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentHeartbeat: { method: "POST", path: "/v1/agent/heartbeat", access: { auth: "agent" } },
   agentWorkspaceToken: { method: "POST", path: "/v1/agent/workspace-token", access: { auth: "agent" } },
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
+  agentRestorePoint: { method: "POST", path: "/v1/agent/restore-point", access: { auth: "agent" }, note: "storage.ts: the snapshot a start's restore must restore: the machine's latest save control recorded done, or null; never the repository's newest (SEC's P2)" },
   agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore reads and lists; a save or final save also puts, never deletes (forget, the only purpose that deletes, is never minted yet), within the backup engine's layout under the machine's own prefix" },
   agentPairing: { method: "POST", path: "/v1/agent/pairing", access: { auth: "agent" }, note: "host.ts: the host's pairing code (at most an hour) until the agent reports the pod paired; that incarnation only, while starting, running or saving" },
   agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
