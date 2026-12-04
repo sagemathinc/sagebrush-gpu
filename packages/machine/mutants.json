@@ -6547,14 +6547,32 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive():\n            e.proc, e.served = proc, True\n",
+  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive() or state_seen.is_set():\n            e.proc, e.served = proc, True\n",
   "new": "        if False:\n            e.proc, e.served = proc, True\n",
   "note": "host: an exited host that served is answered never-served (Codex auto-review at 35e4c57, 1)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive():\n",
-  "new": "        if _taken_at_stop(lines, on_restoring):\n",
+  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive() or state_seen.is_set():\n",
+  "new": "        if _taken_at_stop(lines, on_restoring) or state_seen.is_set():\n",
   "note": "host: an exited host whose reader isn't done is answered never-served (cx3 at dd2b09e)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive() or state_seen.is_set():\n",
+  "new": "        if _taken_at_stop(lines, on_restoring) or reader.is_alive():\n",
+  "note": "host: a state line read after the start ended doesn't count (cx3 at f9c5315)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    state_seen.set()  # (before any queue",
+  "new": "                    pass  # (before any queue",
+  "note": "host: the reader never records a state line (cx3 at f9c5315)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring) or state_seen.is_set()\n",
+  "new": "        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring)\n",
+  "note": "host: a live host's state line read after the start ended doesn't count"
  }
 ]

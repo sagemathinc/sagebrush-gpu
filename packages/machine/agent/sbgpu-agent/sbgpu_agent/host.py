@@ -316,6 +316,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     proc.save_lines = queue.Queue()  # (after the start: the host's save lines, for its stop; None at the end)
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
+    state_seen = threading.Event()  # (the host said its state, whenever the reader read it: it may have served)
 
     def drain():
         long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
@@ -330,6 +331,8 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                         lines.put((clock(), OVERLONG))  # (a line past the limit during the start fails it)
                     continue
                 proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
+                if run_status(proc.last_line) == "up":
+                    state_seen.set()  # (before any queue: a state line read after the start's end still counts)
                 if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
                     lines.put((clock(), proc.last_line))
                 elif hoststop.save_line(proc.last_line) is not None:  # (then only its save lines, for the stop)
@@ -379,7 +382,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         # stop still count: a restore's end, and its state line (it served))
         from sbgpu_agent.lifecycle import Stopping
         e = Stopping()
-        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring)
+        e.proc, e.served = proc, _taken_at_stop(lines, on_restoring) or state_seen.is_set()
         raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
@@ -393,7 +396,7 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
         e = Stopping()
         # (fail closed: a reader still alive after its join may hold a state line not yet queued, so never-served
         # isn't proven, and the stop is the served one)
-        if _taken_at_stop(lines, on_restoring) or reader.is_alive():
+        if _taken_at_stop(lines, on_restoring) or reader.is_alive() or state_seen.is_set():
             e.proc, e.served = proc, True
         raise e
     raise HostError("host_failed")

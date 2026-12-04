@@ -1235,6 +1235,99 @@ class RunTest(unittest.TestCase):
                 prov.stop(p, grace=2)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
+    def test_a_state_line_read_after_the_start_ended_still_counts(self):
+        # (cx3 at f9c5315: the reader reads the state line only after the start stopped taking lines (during its
+        # join); it still counts: the stop is the served one, never never-served)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+
+        class Pipe:  # (held after the first line, until the start has ended: the state line comes after)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 2:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+        real_kill = host._kill_group
+
+        def kill_then_release(proc):  # (the start has ended: its lines are no longer taken)
+            release.set()
+            return real_kill(proc)
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            with mock.patch.object(host, "_kill_group", kill_then_release), self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen,
+                         stopping=self.exited_stopping())
+            self.assertIs(caught.exception.served, True)
+            self.assertIs(caught.exception.proc, procs[0])
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_live_hosts_state_line_read_after_the_start_ended_counts(self):
+        # (the same for a live host: its state line read only once the start stopped taking lines still counts)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+        mark = os.path.join(self.tmp, "printed")
+
+        class Pipe:  # (held before its first line, the state line, until the start has ended)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 1:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+        real_taken = host._taken_at_stop
+
+        def release_then_take(lines, on_restoring):  # (the start has ended: the reader reads the state line now)
+            release.set()
+            time.sleep(0.5)
+            return real_taken(lines, on_restoring)
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-marked")
+            with mock.patch.object(host, "_taken_at_stop", release_then_take), self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen, stopping=stopping)
+            self.assertIs(caught.exception.served, True)
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
     def test_an_exited_host_that_served_is_the_served_stop_and_held(self):
         # (Codex auto-review at 35e4c57, 1: the host served, took writes and exited before the stop read its state
         # line; the stop is the served one: its save fails (the host gone) and the pod is held, never "never served"
