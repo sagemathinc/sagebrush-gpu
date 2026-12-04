@@ -6517,8 +6517,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                if point and restored_mismatch(line, point[0]):\n                    return False",
-  "new": "                if point and restored_mismatch(line, point[0]):\n                    pass",
+  "old": "                    # the restored one, so no stop can name it)\n                    return False\n",
+  "new": "                    # the restored one, so no stop can name it)\n                    pass\n",
   "note": "host: the launcher never refuses a restore of another snapshot (auto-review at 1a1de10, 2)"
  },
  {

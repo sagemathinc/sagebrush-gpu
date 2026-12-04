@@ -454,11 +454,13 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             def on_restoring(line):
                 if hook is not None:
                     hook(line)
+                if point and restored_mismatch(line, point[0]):
+                    # (the host restored another snapshot than control's point, or none: refused, and never kept as
+                    # the restored one, so no stop can name it)
+                    return False
                 snap = restored_snapshot(line)
                 if snap is not None and restored is not None:
                     restored["snapshot"] = snap
-                if point and restored_mismatch(line, point[0]):
-                    return False  # (the host restored another snapshot than control's point, or none: refused)
                 # (waiting for the student's key has no limit, a credential has: while the key is awaited, one about
                 # to end is written again, so the restore's first read after the key has a live one)
                 if restore_credential is not None and hoststop.restore_save(line)[0] == "awaiting_key" and \

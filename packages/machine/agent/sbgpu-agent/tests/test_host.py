@@ -507,10 +507,25 @@ class LauncherTest(unittest.TestCase):
             seen.append(on_restoring('{"v":1,"restoring":"waiting_for_key"}'))
             seen.append(on_restoring('{"v":1,"restored":null}'))
             return "proc"
+        restored = {}
         start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
-                              do_run=do_run, restore_credential=write)
+                              do_run=do_run, restore_credential=write, restored=restored)
         start(self.m, None, None, gate=prov.MemberGate())
         self.assertEqual(seen, [None, False])  # (the launcher refuses the restore: run breaks on it)
+        # (tests4 at dcf9404: a refused snapshot is never kept, so a never-served stop can't name it)
+        restored.clear()
+        seen.clear()
+
+        def other(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            seen.append(on_restoring('{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("cd" * 32)))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=other, restore_credential=write, restored=restored)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(seen, [False])
+        self.assertEqual(restored, {})
 
     def test_the_restore_point(self):
         # (gpu1's #272, fleet2's protocol (2): the host restores exactly control's recorded snapshot, the engine's
