@@ -313,7 +313,7 @@ test("under byok the failed start shows its metered use, and says the provider b
   assert.doesNotMatch(t, /was charged/);
 });
 
-test("a held final save tells the member the deadline, the retries, and what is lost (William, Dec 3)", async () => {
+test("a held final save tells the member the deadline, that the work is kept and a person will help, and what is lost (William, Dec 3; the coordinator's ruling on #276 until #280)", async () => {
   const { demo, store } = await memberStore();
   await store.start("L4");
   demo.backend.advance(90_000);
@@ -322,5 +322,7 @@ test("a held final save tells the member the deadline, the retries, and what is 
   const m = { ...m0, state: "saving" as const, saveHeldUntil: until as typeof m0.saveHeldUntil };
   const t = text(renderToString(html`<${MachineCard} store=${store} machine=${m} labels=${GENERIC_LABELS} now=${Date.parse(until) - 3_600_000} />`));
   assert.ok(t.includes(new Date(until).toLocaleString()), t);
-  assert.match(t, /The final save didn't finish\. The machine is kept running, and billed, until .*\. Its save is retried every 10 minutes, and you can also press Save now\. If no save succeeds by then, the machine is stopped and changes made since its last successful save are lost\./);
+  assert.match(t, /The final save didn't finish\. Your work is kept: the machine stays running, and billed, until .*, and a person will help save it\. If it can't be saved by then, the machine is stopped and changes made since its last successful save are lost\./);
+  // (no promise of automatic retries, nor of Save now, until a held retry really re-runs the save: #280)
+  assert.doesNotMatch(t, /retried|Save now again/);
 });

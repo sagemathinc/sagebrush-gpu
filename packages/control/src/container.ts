@@ -890,4 +890,3 @@ export const CONTAINER_LIFETIME_SELECT = `SELECT machine_id, incarnation, watchd
        AND EXISTS (SELECT 1 FROM machines m WHERE m.id = launches.machine_id AND m.incarnation = launches.incarnation AND m.state = 'running')
      ORDER BY max_end_ms, machine_id, incarnation
      LIMIT ?`;
-
