@@ -503,7 +503,11 @@ export interface Machine {
   pairing: MachinePairing | null;
   /** True once the agent reports the pod paired, for this incarnation. */
   paired: boolean;
-  /** Where its sshd is reached (the terminal fallback: `ssh -p <port> sagebrush@<host>`), once the provider reports it; null otherwise. */
+  /**
+   * Where its sshd is reached (the terminal fallback: `ssh -p <port> sagebrush@<host>`), once the provider reports it
+   * AND the deployment's pods run sshd; null otherwise. Today it is always null: product pods run no sshd yet (control's
+   * SSH_ENDPOINT_SHOWN is off), though the provider's mapping is recorded.
+   */
   sshEndpoint: SshEndpoint | null;
 }
 

@@ -33,7 +33,9 @@ import signal
 import subprocess
 import sys
 
-TIMEOUT_S = 120
+# (per run, the baseline included: packages/machine's suite takes 130-170 s on a spot VM, so 120 s failed every
+#  baseline there; a mutant that times out still counts as killed)
+TIMEOUT_S = 300
 
 
 def sha(path):
