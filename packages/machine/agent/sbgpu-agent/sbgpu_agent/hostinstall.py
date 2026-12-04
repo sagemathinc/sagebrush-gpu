@@ -23,6 +23,8 @@ import time
 import urllib.error
 import urllib.request
 
+from sbgpu_agent import owned
+
 PREFIX = "/opt/sagebrush"
 WORK_PARENT = "/run/sbgpu-install"  # (root-only, as user-install.sh requires of every directory above its inputs)
 LINK = "/usr/local/bin/sagebrush-agent"  # (host.AGENT: the host's command, the installer's launcher)
@@ -110,11 +112,13 @@ def _private_dir(path, euid):
 
 
 def run_group(argv, env, timeout):
-    """`argv` in its own session (stdin closed, output captured), like subprocess.run.  Past `timeout`, its whole group
-    is sent TERM (user-install.sh removes its staging), then KILL after TERM_GRACE_S, and TimeoutExpired is raised;
-    whatever is left in its group when it exits is killed too.  Never a process outside that group."""
-    p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         start_new_session=True)
+    """`argv` in its own session (stdin closed, output captured), like subprocess.run, started through owned.Popen so
+    PID 1's orphan reaper never takes its exit status (a failure would read as 0: Codex at edaf33d, 1).  Past
+    `timeout`, its whole group is sent TERM (user-install.sh removes its staging), then KILL after TERM_GRACE_S, and
+    TimeoutExpired is raised.  Never a process outside that group, and never a group once its leader is reaped and
+    the group is empty (owned._end's rule: the id may be another's)."""
+    p = owned.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    start_new_session=True)
     try:
         try:
             out, err = p.communicate(timeout=timeout)
@@ -124,10 +128,13 @@ def run_group(argv, env, timeout):
                 p.communicate(timeout=TERM_GRACE_S)
             except subprocess.TimeoutExpired:
                 pass
+            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)
+            _signal_group(p.pid, signal.SIGKILL)
             raise
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
     finally:
-        _signal_group(p.pid, signal.SIGKILL)
+        if p.returncode is None:  # (a raise before its exit: the leader is unreaped, so the group id is still ours)
+            _signal_group(p.pid, signal.SIGKILL)
         if p.poll() is None:
             p.wait()
         for pipe in (p.stdout, p.stderr):  # (closed by communicate unless it was cut off: never left to the GC)

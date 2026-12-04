@@ -6943,9 +6943,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "    if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:\n        raise InstallError(\"preflight\", \"no_space\")\n",
+  "old": "        if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:\n            raise InstallError(\"preflight\", \"no_space\")\n",
   "new": "",
-  "note": "hostinstall: no free-space preflight"
+  "note": "hostinstall: no free-space preflight [re-anchored at #299 r5: the code moved]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -6985,9 +6985,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly())",
-  "new": "urllib.request.build_opener(_HttpsOnly())",
-  "note": "hostinstall: a proxy from the environment steers a fetch (sec2's note on #299)"
+  "old": "urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),",
+  "new": "urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),",
+  "note": "hostinstall: a proxy from the environment steers a fetch (sec2's note on #299) [re-anchored at #299 r5: the code moved]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7003,9 +7003,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "            r = run(argv, env=env, stdin=subprocess.DEVNULL",
-  "new": "            r = run(argv, env=None, stdin=subprocess.DEVNULL",
-  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299)"
+  "old": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)",
+  "new": "            r = run(argv, env=None, timeout=INSTALL_TIMEOUT_S)",
+  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299) [re-anchored at #299 r5: the code moved]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7057,9 +7057,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "                         start_new_session=True)",
-  "new": "                         start_new_session=False)",
-  "note": "hostinstall: the installer in the agent's own group, its stalled child never killed (Codex final round at 3d2eaec, 3)"
+  "old": "                    start_new_session=True)",
+  "new": "                    start_new_session=False)",
+  "note": "hostinstall: the installer in the agent's own group, its stalled child never killed (Codex final round at 3d2eaec, 3) [re-anchored at #299 r5: the code moved]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7069,9 +7069,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "        _signal_group(p.pid, signal.SIGKILL)\n",
-  "new": "",
-  "note": "hostinstall: a stalled installer's child left running (Codex final round at 3d2eaec, 3)"
+  "old": "        os.killpg(pgid, sig)\n",
+  "new": "        if sig != signal.SIGKILL:\n            os.killpg(pgid, sig)\n",
+  "note": "hostinstall: a stalled installer's child left running (Codex final round at 3d2eaec, 3) [re-anchored at #299 r5: the code moved]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7108,5 +7108,17 @@
   "old": "        except OSError:  # (ENOSPC, EDQUOT, EACCES",
   "new": "        except FileExistsError:  # (ENOSPC, EDQUOT, EACCES",
   "note": "hostinstall: a failed extraction mkdir escapes raw (Codex at a1f600f, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    p = owned.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,\n                    start_new_session=True)",
+  "new": "    p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,\n                    start_new_session=True)",
+  "note": "hostinstall: the installer not registered as owned, so PID 1's reaper can take its exit status (Codex at edaf33d, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)\n            _signal_group(p.pid, signal.SIGKILL)\n",
+  "new": "",
+  "note": "hostinstall: a timed-out installer whose leader exited on TERM leaves its stalled child running"
  }
 ]

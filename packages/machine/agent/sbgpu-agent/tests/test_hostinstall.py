@@ -29,7 +29,10 @@ case "$mode" in
   dirlauncher) mkdir -p "$PREFIX_OUT/bin/sagebrush-agent"; exit 0 ;;
   stall) trap ': > "$RECORD.termed"; exit 143' TERM
          sh -c "trap '' TERM; exec sleep 300" & echo $! > "$RECORD.child"; wait; exit 0 ;;
+  stallquiet) trap ': > "$RECORD.termed"; exit 143' TERM
+         sh -c "trap '' TERM; exec sleep 300" >/dev/null 2>&1 & echo $! > "$RECORD.child"; wait; exit 0 ;;
   word) echo "user-install: engine_pin: the engine isn't the bundle's" >&2; exit 1 ;;
+  slowfail) sleep 1; echo "user-install: node_broken: node -v failed" >&2; exit 1 ;;
   free) echo "user-install: a_word_nobody_listed: and its detail" >&2; exit 1 ;;
   other) echo "something else entirely" >&2; exit 1 ;;
 esac
@@ -281,38 +284,74 @@ class InstallTest(unittest.TestCase):
 
     def test_an_installer_past_its_deadline_is_termed_then_its_whole_group_killed(self):
         # (Codex final round at 3d2eaec, 3: a stalled install is TERMed (user-install.sh removes its staging), then
-        #  its whole group (a stalled child that ignores TERM too) is killed: install_failed, nothing left running.  Only this
-        #  test's own group, started in its own session, is signalled)
-        with open(self.modefile, "w") as f:
-            f.write("stall")
-        timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
-        hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
+        #  its whole group (a stalled child that ignores TERM too) is killed: install_failed, nothing left running.
+        #  "stall": the child holds the output pipes, so the leader stays unreaped; "stallquiet": the child let them go,
+        #  so the leader, exiting on TERM, is reaped first and only its child keeps the group.  Only this test's own
+        #  group, started in its own session, is signalled)
         import gc
-        import warnings
-        fds = len(os.listdir("/proc/self/fd"))
-        try:
-            with warnings.catch_warnings(record=True) as seen:
-                warnings.simplefilter("always")
-                with self.assertRaises(hostinstall.InstallError) as caught:
-                    self.install()
-                gc.collect()
-        finally:
-            hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
-        # (CI at a1f600f: the cut-off run's pipes were left to the GC; they are closed, no ResourceWarning)
-        self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [])
-        # (tests4 at d1af61c: the GC timing varies; the descriptors themselves are closed, while the caught error lives)
-        self.assertEqual(len(os.listdir("/proc/self/fd")), fds)
-        self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"))
-        self.assertTrue(os.path.exists(self.record + ".termed"))
-        with open(self.record + ".child") as f:
-            child = int(f.read())
-        # (tests4 at a1f600f: killpg only sends the KILL, and the orphan is reaped by init: poll a little)
         import time
-        deadline = time.monotonic() + 5
-        while alive(child) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertFalse(alive(child), "the stalled child is still running")
-        self.assertEqual(self.left(), [])
+        import warnings
+        for mode in ("stall", "stallquiet"):
+            for f in (self.record + ".termed", self.record + ".child"):
+                if os.path.exists(f):
+                    os.unlink(f)
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
+            hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 2, 2
+            fds = len(os.listdir("/proc/self/fd"))
+            try:
+                with warnings.catch_warnings(record=True) as seen:
+                    warnings.simplefilter("always")
+                    with self.assertRaises(hostinstall.InstallError) as caught:
+                        self.install()
+                    gc.collect()
+            finally:
+                hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
+            # (CI at a1f600f: the cut-off run's pipes were left to the GC; they are closed, no ResourceWarning)
+            self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [], mode)
+            # (tests4 at d1af61c: the GC timing varies; the descriptors themselves are closed, while the error lives)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), fds, mode)
+            self.assertEqual((caught.exception.step, caught.exception.error), ("install", "install_failed"), mode)
+            self.assertTrue(os.path.exists(self.record + ".termed"), mode)
+            with open(self.record + ".child") as f:
+                child = int(f.read())
+            # (tests4 at a1f600f: killpg only sends the KILL, and the orphan is reaped by init: poll a little)
+            deadline = time.monotonic() + 5
+            while alive(child) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(alive(child), "%s: the stalled child is still running" % mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_the_orphan_reaper_never_takes_the_installers_exit_status(self):
+        # (Codex at edaf33d, 1: in container mode the agent is PID 1 and its reaper runs alongside; an installer that
+        #  exits 1 must read as install_failed, never as 0 because the reaper took its status.  It is started through
+        #  owned.Popen, so it is registered for its whole run: the reaper skips it)
+        import threading
+        import time
+        from sbgpu_agent import owned
+        with open(self.modefile, "w") as f:
+            f.write("slowfail")
+        before, seen, done = set(owned.OWNED), set(), threading.Event()
+
+        def reaper():
+            while not done.is_set():
+                seen.update(set(owned.OWNED) - before)
+                owned.reap()
+                time.sleep(0.005)
+        t = threading.Thread(target=reaper)
+        t.start()
+        try:
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+        finally:
+            done.set()
+            t.join()
+        self.assertEqual(caught.exception.setup(), {"state": "failed", "step": "install", "error": "install_failed",
+                                                    "detail": "node_broken"})
+        self.assertTrue(seen, "the installer was never registered as owned")
+        self.assertEqual(set(owned.OWNED) - before, set())  # (released once its status was read)
+        self.assertFalse(os.path.lexists(self.link))
 
     def test_a_preflight_filesystem_error_is_the_preflight_word(self):
         # (Codex final round at 3d2eaec, 5: a file where the work directory goes, or a refused mkdtemp, is
