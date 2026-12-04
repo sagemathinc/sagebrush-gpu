@@ -56,11 +56,11 @@ A = lambda i, kind, **k: {"id": i, "at": "2027-02-01T09:00:00.000Z", "kind": kin
 M = "mch_" + "a" * 20
 
 
-def run(tok_file, state, base=BASE, stdout=None):
+def run(tok_file, state, base=BASE, stdout=None, env=None):
     if stdout is not None:
         r = subprocess.run([sys.executable, "-I", SCRIPT, base, tok_file, state], stdout=stdout, stderr=subprocess.PIPE, text=True)
         return r
-    r = subprocess.run([sys.executable, "-I", SCRIPT, base, tok_file, state], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", SCRIPT, base, tok_file, state], capture_output=True, text=True, env=env)
     return r
 
 
@@ -133,6 +133,15 @@ with tempfile.TemporaryDirectory() as d:
         r = run(tok, state)
         check(f"a {code} redirect: exit 4, never followed, the cursor kept", r.returncode == 4 and stolen == [] and json.load(open(state)) == kept, f"{r.returncode} {stolen}")
     answer.update(location=None)
+
+    # a proxy in the environment: never used, the token never sent to it (Codex r2 3 on #285)
+    answer.update(status=200, body={"alerts": [], "next": kept["next"]})
+    n = len(seen)
+    proxy = f"http://127.0.0.1:{thief.server_port}"
+    penv = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy",)}
+    penv.update(http_proxy=proxy, HTTP_PROXY=proxy, https_proxy=proxy, HTTPS_PROXY=proxy, all_proxy=proxy, ALL_PROXY=proxy)
+    r = run(tok, state, env=penv)
+    check("a proxy configured: never used, the feed read directly", r.returncode == 0 and stolen == [] and len(seen) == n + 1 and seen[-1][1] == f"Bearer {TOKEN}", f"{r.returncode} {stolen} {r.stderr}")
 
     os.chmod(tok, 0o644)
     n = len(seen)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rows for scripts/alerts-reader-token.sh, with a stub wrangler on PATH (no Cloudflare call is ever made)."""
-import hashlib, os, stat, subprocess, sys, tempfile
+import hashlib, json, os, stat, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "alerts-reader-token.sh")
@@ -12,6 +12,8 @@ with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "stdin": data, "cwd": os.getcwd(), "env_token": os.environ.get("TOKEN"), "env_hash": os.environ.get("HASH")}) + "\\n")
 if os.environ.get("STUB_CREATE"):
     open(os.environ["STUB_CREATE"], "w").write("someone else's\\n")
+if os.environ.get("STUB_MKDIR"):
+    os.mkdir(os.environ["STUB_MKDIR"], 0o700)
 sys.exit(int(os.environ.get("STUB_RC", "0")))
 """
 fails = 0
@@ -24,7 +26,7 @@ def check(name, cond, detail=""):
     else:
         print(f"ok   {name}")
 
-def run(args, stub_rc=0, cwd=None, extra_env=None, trace=False):
+def run(args, stub_rc=0, cwd=None, extra_env=None, trace=False, bash_flags=()):
     with tempfile.TemporaryDirectory() as stubdir:
         bin_ = os.path.join(stubdir, "bin")
         os.mkdir(bin_)
@@ -32,7 +34,7 @@ def run(args, stub_rc=0, cwd=None, extra_env=None, trace=False):
         open(p, "w").write(STUB)
         os.chmod(p, 0o755)
         env = {"PATH": bin_ + ":/usr/bin:/bin", "STUB_DIR": stubdir, "STUB_RC": str(stub_rc), "HOME": stubdir, **(extra_env or {})}
-        r = subprocess.run(["bash", *(["-x"] if trace else []), SCRIPT, *args], capture_output=True, text=True, env=env, cwd=cwd)
+        r = subprocess.run(["bash", *(["-x"] if trace else []), *bash_flags, SCRIPT, *args], capture_output=True, text=True, env=env, cwd=cwd)
         calls_path = os.path.join(stubdir, "calls.jsonl")
         import json
         calls = [json.loads(l) for l in open(calls_path)] if os.path.exists(calls_path) else []
@@ -88,6 +90,16 @@ with tempfile.TemporaryDirectory() as root:
     r, calls = run(["dev", otr], trace=True)
     tokt = open(otr).read().strip() if os.path.exists(otr) else "missing"
     check("bash -x: the token never in the trace", r.returncode == 0 and tokt not in r.stderr + r.stdout, r.stderr[-300:])
+    # bash -a (auto-export): neither the token nor its hash reaches a child (Codex r2 1 on #285)
+    oa = os.path.join(d, "allexport.token")
+    r, calls = run(["dev", oa], bash_flags=("-a",))
+    toka = open(oa).read().strip() if os.path.exists(oa) else "missing"
+    check("bash -a: the token and hash not in the child's environment", r.returncode == 0 and calls and calls[0]["env_token"] is None and calls[0]["env_hash"] is None and toka not in json.dumps(calls), str(calls)[-300:])
+    # OUTFILE becoming a directory after the checks: refused, nothing put inside it, with and without --rotate (Codex r2 2)
+    for flags in ([], ["--rotate"]):
+        becomes = os.path.join(d, "becomes-dir" + ("-rotate" if flags else ""))
+        r, calls = run(["dev", becomes, *flags], extra_env={"STUB_MKDIR": becomes})
+        check(f"OUTFILE becomes a directory meanwhile{' (--rotate)' if flags else ''}: nonzero, nothing inside it, nothing left", r.returncode != 0 and os.path.isdir(becomes) and os.listdir(becomes) == [] and not any(n.startswith(".alerts-reader.") for n in os.listdir(d)), f"{r.returncode} {r.stderr} {os.listdir(becomes) if os.path.isdir(becomes) else ''}")
     # an unwritable directory: refused before the secret changes, the old token kept (Codex 3 on #285)
     ro = os.path.join(root, "ro")
     os.mkdir(ro, 0o700)

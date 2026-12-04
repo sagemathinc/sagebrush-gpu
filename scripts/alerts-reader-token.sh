@@ -12,6 +12,7 @@
 # secret then matches the new token.
 set -euo pipefail
 set +x  # (never traced: a trace would print the token; Codex 2 on #285)
+set +a  # (never auto-exported: under bash -a every assignment below would reach the children; Codex r2 1 on #285)
 umask 077
 # (never inherited or exported: an exported TOKEN from the caller would reach every child; Codex 2 on #285)
 unset -v TOKEN HASH
@@ -58,11 +59,12 @@ printf '%s' "$HASH" | (cd "$CONTROL" && "$WRANGLER" secret put ALERTS_READER_SHA
   || die "setting the Worker secret ALERTS_READER_SHA256 ($ENV_NAME); no token file written, the old token still works"
 
 # Installed: replacing the old token with --rotate; without it, never over a file that appeared since the checks
-# (ln refuses an existing name).
+# (ln refuses an existing name). -T: OUTFILE itself, never a name inside it, should it have become a directory since
+# the checks (Codex r2 2 on #285).
 if [ "$ROTATE" = "--rotate" ]; then
-  mv -f -- "$TMPF" "$OUT"
+  mv -fT -- "$TMPF" "$OUT" 2>/dev/null || die "OUTFILE can't be replaced (did it become a directory?); the secret is already new: fix it and run again with --rotate"
 else
-  ln -- "$TMPF" "$OUT" 2>/dev/null || die "OUTFILE appeared meanwhile; the secret is already new: run again with --rotate"
+  ln -T -- "$TMPF" "$OUT" 2>/dev/null || die "OUTFILE appeared meanwhile; the secret is already new: run again with --rotate"
   rm -f -- "$TMPF"
 fi
 trap - EXIT

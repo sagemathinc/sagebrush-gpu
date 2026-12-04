@@ -23,7 +23,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(NoRedirect)
+# No proxy, whatever the environment says: a proxy would get the Authorization header (Codex r2 3 on #285).
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
 
 class Fail(Exception):
