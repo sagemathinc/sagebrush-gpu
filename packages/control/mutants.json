@@ -12816,6 +12816,30 @@
   "note": "a save's answer shows the ssh line (Codex at c4204d6)"
  },
  {
+  "file": "src/app.ts",
+  "old": "      await sessionUser(ctx.deps, ctx.req, false);\n      return json(200, { signedIn: true });",
+  "new": "      await sessionUser(ctx.deps, ctx.req, true);\n      return json(200, { signedIn: true });",
+  "note": "the session check asks WorkOS"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "if (e instanceof HttpError && e.code === \"unauthenticated\") return json(200, { signedIn: false });",
+  "new": "",
+  "note": "signed out is a 401 again"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "      return json(200, { signedIn: true });",
+  "new": "      return json(200, { signedIn: false });",
+  "note": "never signed in"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "if (e instanceof HttpError && e.code === \"unauthenticated\") return json(200, { signedIn: false });",
+  "new": "return json(200, { signedIn: false });",
+  "note": "any error read as signed out"
+ },
+ {
   "file": "src/worker.ts",
   "old": "    container,\n    // (placement lists",
   "new": "    container: null,\n    // (placement lists",

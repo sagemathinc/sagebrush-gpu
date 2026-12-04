@@ -376,6 +376,17 @@ const AUTH_HANDLERS: Handlers = {
     return json(200, body, { "set-cookie": sessionCookie("", 0) });
   },
 
+  async getSession(ctx) {
+    // (the session row alone, as sign-out reads it: no WorkOS revalidation, so this public check never calls out)
+    try {
+      await sessionUser(ctx.deps, ctx.req, false);
+      return json(200, { signedIn: true });
+    } catch (e) {
+      if (e instanceof HttpError && e.code === "unauthenticated") return json(200, { signedIn: false });
+      throw e;
+    }
+  },
+
   async getMe(ctx) {
     const recentAuthForMs = await meRecentAuth(ctx);
     return json(200, { ...(await buildMe(ctx.deps.db, ctx.userId as string)), recentAuthForMs });

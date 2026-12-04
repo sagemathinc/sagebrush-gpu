@@ -108,7 +108,7 @@ test("the choice is disabled while it's being saved; a refusal shows why and the
 test("store.setMemberTeam sends the team (or null), then reloads; it needs a project", async () => {
   const t = await controllable(EMAILS.manager);
   assert.equal(await t.store.setMemberTeam("mbr_x", null), false);
-  assert.deepEqual(t.log, ["GET /v1/me"]);
+  assert.deepEqual(t.log, ["GET /v1/auth/session", "GET /v1/me"]);
   await t.store.openProject(t.demo.projectId);
   const ada = t.store.members.value.find((x) => x.email === EMAILS.member)!;
   const llama = t.store.teams.value.find((x) => x.name === "Team Llama")!;

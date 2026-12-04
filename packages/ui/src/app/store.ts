@@ -153,6 +153,8 @@ export class Store {
   #orgLoad = 0;
   /** Increments when a session starts (sign-in): a 401 answers only the session it was asked in. */
   #sessionGeneration = 0;
+  /** Increments with each /me load and each session's end: only the newest load writes who's signed in. */
+  #meGeneration = 0;
   /** The banner message the last failed poll set, so a later good poll can clear it (and only it). */
   #pollError: string | null = null;
 
@@ -217,6 +219,7 @@ export class Store {
    */
   #endSession(): void {
     this.#generation++;
+    this.#meGeneration++;
     this.startRefusal.value = null;
     this.#staleSaves(); // (a late answer must not show a signed-out person's saves)
     this.keys.endSession();
@@ -247,21 +250,45 @@ export class Store {
   // ---------------------------------------------------------------- session
 
   async loadMe(): Promise<void> {
+    const load = ++this.#meGeneration;
+    // (an answer to an older load, or from before a sign-in or sign-out, changes nothing: Codex 1 on #249)
+    const stale = () => load !== this.#meGeneration;
     try {
+      // (signed out: no /v1/me, so the page load logs no 401)
+      let state: { signedIn: boolean };
+      try {
+        state = await this.client.call("getSession");
+      } catch (err) {
+        // (the check itself never answers 401 by design, so any failure of it, a 401 too, is reported: Codex 2 on #249)
+        if (stale()) return;
+        this.keys.closeWindow();
+        this.error.value = err instanceof Error ? err.message : String(err);
+        this.me.value = null;
+        return;
+      }
+      if (stale()) return;
+      if (!state.signedIn) {
+        this.keys.closeWindow();
+        this.me.value = null;
+        return;
+      }
       const me = await this.client.call("getMe");
+      if (stale()) return;
       this.me.value = me;
       // (the window is per organization: the keys' own read, for the one they show)
       await this.keys.refreshWindow();
     } catch (err) {
+      if (stale()) return;
       this.keys.closeWindow();
       if (!(err instanceof ApiError && err.code === "unauthenticated")) {
         this.error.value = err instanceof Error ? err.message : String(err);
       }
       this.me.value = null;
     } finally {
-      this.meLoaded.value = true;
+      if (!stale()) this.meLoaded.value = true;
     }
   }
+
 
   /**
    * A sign-in that happened outside the store (the demo's accounts; a real one reloads the
