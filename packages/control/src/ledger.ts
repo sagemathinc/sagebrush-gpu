@@ -329,13 +329,14 @@ export function closeAccrual(machineId: string, incarnation: number, endMs: numb
 }
 
 /**
- * The billing cap of a machine incarnation's interval, over its columns (SQL): its stop's hour plus one tick, no
- * earlier than its start, when it was stopped and isn't held (a first save's hold is billed to its own end); NULL
- * otherwise.
+ * The billing cap of a machine incarnation's interval, over its columns (SQL), when it was stopped: its stop's hour
+ * plus one tick, or, held, its hold's end plus one tick (a hold is billed to its own end, never past it, however late
+ * the provider confirms the pod's end: Codex 2 on #276), no earlier than its start; NULL when it wasn't stopped.
  */
 export function stopCapSql(machineCol: string, incCol: string, startCol: string): string {
-  return `(SELECT MAX(${startCol}, s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}) FROM machine_stops s
-    WHERE s.machine_id = ${machineCol} AND s.incarnation = ${incCol} AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;
+  return `(SELECT MAX(${startCol}, COALESCE((SELECT h.until_ms + ${SAVE_DEADLINE_TICK_MS} FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation),
+      s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS})) FROM machine_stops s
+    WHERE s.machine_id = ${machineCol} AND s.incarnation = ${incCol})`;
 }
 
 /** The writes for one machine's plan: its entries and the guarded billed-through move. */

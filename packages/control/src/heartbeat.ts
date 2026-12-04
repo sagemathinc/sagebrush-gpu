@@ -312,12 +312,14 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
       continue;
     }
     if (r.mode === "container" && r.lost_ms === null) {
-      // (a container pod's grace: kept, billed, its due time moved on; once, as the mark rechecks it unset)
+      // (a container pod's grace begins: kept, billed, its loss recorded once (the mark rechecks it unset), its due time
+      // on at the ordinary cadence, so the watchdog looks again each period, and a heartbeat that comes back sets its
+      // own due time from then: a second silence is found at its own due time, Codex 3 on #276)
       const kept = await env.db.batch([
         {
           sql: `UPDATE launches SET heartbeat_lost_ms = ?, heartbeat_due_ms = ?
                 WHERE ${same} AND watchdog_version = ? AND heartbeat_lost_ms IS NULL AND ${running}`,
-          params: [env.now, env.now + HEARTBEAT_GRACE_MS, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
+          params: [env.now, env.now + HEARTBEAT_LOST_MS, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
         },
       ]);
       if (kept[0]?.changes === 1) {
@@ -325,18 +327,31 @@ export async function runHeartbeatWatchdog(env: JobEnv): Promise<number> {
       }
       continue;
     }
+    if (r.mode === "container" && r.lost_ms !== null && env.now < r.lost_ms + HEARTBEAT_GRACE_MS) {
+      // (within its grace, still silent: kept, its due time on a period; its end is reached exactly, Codex 6 on #276)
+      await env.db.batch([
+        {
+          sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE ${same} AND watchdog_version = ? AND heartbeat_lost_ms = ?`,
+          params: [Math.min(env.now + HEARTBEAT_LOST_MS, r.lost_ms + HEARTBEAT_GRACE_MS - 1), r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.lost_ms],
+        },
+      ]);
+      continue;
+    }
     try {
       await env.db.batch([
         {
           sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = 'heartbeat-lost', next_ms = ?, watchdog_version = watchdog_version + 1
-                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`,
-          params: [env.now, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],
+                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms <= ?) AND ${running}`,
+          params: [env.now, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, env.now - HEARTBEAT_GRACE_MS, r.machine_id, r.incarnation],
         },
         TOOK,
         stopMachineStmt(r.machine_id, r.incarnation), // (a container's machine leaves running; a VM's is left)
       ]);
       marked++;
-      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace; the pod is being stopped (any final save can't complete) and the changes since its last save are lost`);
+      // (a container after its grace; a VM has none and is marked at once, without an alert, as before: Codex 8 on #276)
+      if (r.mode === "container") {
+        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace; the pod is being stopped (any final save can't complete) and the changes since its last save are lost`);
+      }
     } catch {
       // (it changed meanwhile: a heartbeat, a stop or another mark came first; nothing written)
     }

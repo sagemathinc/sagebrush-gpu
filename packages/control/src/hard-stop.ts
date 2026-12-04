@@ -85,7 +85,10 @@ export async function runContainerHardStop(env: JobEnv): Promise<number> {
       try {
         await env.db.batch([
           {
-            sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = 'hard-stop', next_ms = ?, watchdog_version = watchdog_version + 1
+            // (a machine already stopped (its hold ended) keeps its stop's reason, as its saving's end would (endSavingStmts):
+            // the time limit's, or a person's; only one with no stop on record is the budget's own (Codex 5 on #276))
+            sql: `UPDATE launches SET outcome = 'terminate', terminate_reason = COALESCE((SELECT COALESCE(s.reason, 'member-stop') FROM machine_stops s
+                    WHERE s.machine_id = launches.machine_id AND s.incarnation = launches.incarnation), 'hard-stop'), next_ms = ?, watchdog_version = watchdog_version + 1
                   WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled') AND watchdog_version = ? AND ${notHeld("launches.machine_id", "launches.incarnation")}`,
             params: [env.now, machineId, live.incarnation, live.watchdog_version, env.now],
           },

@@ -5298,8 +5298,8 @@
  },
  {
   "file": "src/hard-stop.ts",
-  "old": "terminate_reason = 'hard-stop'",
-  "new": "terminate_reason = 'max-session'",
+  "old": "'hard-stop'), next_ms = ?",
+  "new": "'max-session'), next_ms = ?",
   "note": "another reason"
  },
  {
@@ -13200,12 +13200,6 @@
   "note": "billed two ticks past the hour"
  },
  {
-  "file": "src/ledger.ts",
-  "old": "AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;",
-  "new": ")`;",
-  "note": "a hold's billing cut at the hour"
- },
- {
   "file": "src/commands.ts",
   "old": "AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
   "new": "AND 1 = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
@@ -13345,14 +13339,14 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms <= ?) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version >= 0 * ? AND (mode <> 'container' OR heartbeat_lost_ms <= ?) AND ${running}`",
   "note": "version not rechecked"
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND ${running}`",
-  "new": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms IS NOT NULL) AND 0 * ? * ? = 0`",
+  "old": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms <= ?) AND ${running}`",
+  "new": "                WHERE ${same} AND watchdog_version = ? AND (mode <> 'container' OR heartbeat_lost_ms <= ?) AND 0 * ? * ? = 0`",
   "note": "mark doesn't recheck the machine"
  },
  {
@@ -13516,5 +13510,41 @@
   "old": "reason === \"max-session\" ? \" (stopped by its time limit: the pod runs past it while held)\" :",
   "new": "reason === \"max-session\" ? \"\" :",
   "note": "a hold on a time limit's stop alerts without saying so"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "COALESCE((SELECT h.until_ms + ${SAVE_DEADLINE_TICK_MS} FROM save_holds h",
+  "new": "COALESCE((SELECT NULL FROM save_holds h",
+  "note": "a held machine billed past its hold's end (the stop's hour instead)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "          params: [env.now, env.now + HEARTBEAT_LOST_MS, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],",
+  "new": "          params: [env.now, env.now + HEARTBEAT_GRACE_MS, r.machine_id, r.incarnation, r.due_ms, r.watchdog_version, r.machine_id, r.incarnation],",
+  "note": "the grace's due time 30 minutes ahead: a second silence found late"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "r.lost_ms + HEARTBEAT_GRACE_MS - 1), r.machine_id",
+  "new": "r.lost_ms + HEARTBEAT_GRACE_MS), r.machine_id",
+  "note": "the grace's end reached a tick late"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "    if (r.mode === \"container\" && r.lost_ms !== null && env.now < r.lost_ms + HEARTBEAT_GRACE_MS) {",
+  "new": "    if (false) {",
+  "note": "no grace kept after it begins"
+ },
+ {
+  "file": "src/hard-stop.ts",
+  "old": "terminate_reason = COALESCE((SELECT COALESCE(s.reason, 'member-stop') FROM machine_stops s",
+  "new": "terminate_reason = COALESCE((SELECT 'hard-stop' FROM machine_stops s",
+  "note": "the budget's end of a hold overwrites the stop's reason"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      if (r.mode === \"container\") {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
+  "new": "      if (true) {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
+  "note": "a VM gets the containers' grace alert"
  }
 ]

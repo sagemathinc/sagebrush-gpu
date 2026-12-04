@@ -183,7 +183,7 @@ test("a pod accruing before enroll (creating with its accrual open, or issued) i
       done = true;
       await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'max-session', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [T0, raced.machineId]);
     }
-    if (!enrolled && ss.some((s) => /terminate_reason = 'hard-stop'/.test(s.sql) && s.params.includes(enrolling.machineId))) {
+    if (!enrolled && ss.some((s) => /'hard-stop'\), next_ms = \?/.test(s.sql) && s.params.includes(enrolling.machineId))) {
       enrolled = true;
       await batch([
         stmt(`UPDATE boot_tokens SET used_ms = ? WHERE machine_id = ?`, T0 + 2000, enrolling.machineId),
@@ -355,7 +355,7 @@ test("a full batch of saves still running at their stop's hour are all held in t
   }
 });
 
-test("a stop is never billed past its hour plus one tick, however late its pod ends (final saves done just past the hour, 1 s per termination); a held save is billed to its own end (Codex 3 on #248 at 7dd91d1)", async () => {
+test("a stop is never billed past its hour plus one tick, however late its pod ends (final saves done just past the hour, 1 s per termination); a held save is billed to its hold's end plus one tick, however late its pod ends (Codex 3 on #248 at 7dd91d1; Codex 2 on #276)", async () => {
   const stopAt = T0 + 15_000;
   const ms: { machineId: string; pid: string }[] = [];
   for (let i = 0; i <= WATCHDOG_BATCH + 1; i++) {
@@ -382,7 +382,7 @@ test("a stop is never billed past its hour plus one tick, however late its pod e
   for (const c of ms) assert.equal(await machineState(c.machineId), "stopped");
   const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
   assert.equal(ended[0]!.t, stopAt + 3_600_000 + 60_000, "billed to the hour plus one tick, no further");
-  // (the held one, ended at its hold's end and later: billed to when it ended)
+  // (the held one, ended well past its hold's end (the provider slow): billed to its hold's end plus one tick, no further)
   w.clock.t = stopAt + 3_800_000;
   await w.db.batch([
     stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, w.clock.t, held.machineId),
@@ -390,7 +390,7 @@ test("a stop is never billed past its hour plus one tick, however late its pod e
   ]);
   assert.equal(await runContainerWatchdog(cenv()), 1);
   const heldEnd = (await w.db.all<{ t: number }>(`SELECT end_ms AS t FROM machine_accruals WHERE machine_id = ?`, [held.machineId]))[0]!.t;
-  assert.equal(heldEnd, stopAt + 3_800_000 + 1000);
+  assert.equal(heldEnd, stopAt + 3_700_000 + 60_000);
 });
 
 test("the container watchdog: launches still due after their attempt (not yet confirmed gone) never crowd out one behind them in the same run", async () => {

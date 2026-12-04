@@ -1123,7 +1123,12 @@ test("the budget hard stop leaves a held final save to its hold (a spent allocat
   // (a second machine, with an earlier save: held the same, Dec 3)
   const plain = await machine();
   await fund(plain, 0);
-  await saving(plain);
+  // (stopped by its time limit: the reason its launch keeps when the hard stop ends its hold, Codex 5 on #276)
+  await w.db.batch([
+    stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, plain.id),
+    stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms, reason) VALUES (?, 1, 0, 0, ?, 'max-session')`, plain.id, T0),
+  ]);
+  await command(plain.id, "stop-after-save");
   assert.equal(await runSaveDeadlines(w.db, BASE, (l) => alerts.push(l)), 2, "both held");
   assert.deepEqual(await holdOf(m.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
   // the same tick, then each minute of the hold: the hard stop leaves it
@@ -1134,7 +1139,9 @@ test("the budget hard stop leaves a held final save to its hold (a spent allocat
   assert.equal(alerts.length, 2, JSON.stringify(alerts));
   // its hold over (the deadline job not yet run): the hard stop ends it (and the other, held as long), with the alerts
   assert.equal(await job(BASE + SAVE_HOLD_OVERDRAFT_MS), 2);
-  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "hard-stop", state: "stopping" });
+  // (it keeps its stop's reason, a person's here, as its saving's end would: Codex 5 on #276)
+  assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" });
+  assert.deepEqual(await launch(plain.id), { outcome: "terminate", terminate_reason: "max-session", state: "stopping" });
   assert.equal(alerts.length, 4 as number, JSON.stringify(alerts));
   assert.ok(alerts.slice(2).some((a) => a.includes(m.id) && a.includes("changes since its last save are lost")), JSON.stringify(alerts));
   assert.equal((await row(stop)).outcome, null, "its stop-after-save left as it was");
