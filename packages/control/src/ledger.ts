@@ -151,8 +151,10 @@ export function planAccrual(m: LedgerMachine, nowMs: number, maxMinutes = MAX_MI
   if (maxMinutes > MAX_MINUTES_PER_RUN) throw new RangeError(`maxMinutes is capped at ${MAX_MINUTES_PER_RUN}`);
   checkLedgerMachine(m);
   const last = m.intervals[m.intervals.length - 1];
-  // (an open interval past its stop's cap is done at the cap: billed through its minute, no further, until closed)
-  const doneAt = last === undefined ? m.billedThroughMs : last.endMs !== null ? ceilMinute(last.endMs) : last.capMs != null ? ceilMinute(last.capMs) : null;
+  // (an open interval with its stop's cap is billed only through the whole minutes before the cap until closed: the
+  // cap's own minute is billed at the close, to the cap, or in full if a hold lifts the cap meanwhile, so a hold
+  // committed after this read never loses the rest of that minute (Codex 1 on #248 at b17a134))
+  const doneAt = last === undefined ? m.billedThroughMs : last.endMs !== null ? ceilMinute(last.endMs) : last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;
   const entries: PlannedEntry[] = [];
   let b = m.billedThroughMs;
   for (let n = 0; n < maxMinutes; n++) {
@@ -331,7 +333,7 @@ export function closeAccrual(machineId: string, incarnation: number, endMs: numb
  * earlier than its start, when it was stopped and isn't held (a first save's hold is billed to its own end); NULL
  * otherwise.
  */
-function stopCapSql(machineCol: string, incCol: string, startCol: string): string {
+export function stopCapSql(machineCol: string, incCol: string, startCol: string): string {
   return `(SELECT MAX(${startCol}, s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}) FROM machine_stops s
     WHERE s.machine_id = ${machineCol} AND s.incarnation = ${incCol} AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;
 }
@@ -407,7 +409,7 @@ export interface HardStop {
  * the money reckonings it is as if ended there (its exact pending charge), never a running machine (Codex 6 on #248).
  * Others as they are.
  */
-function asOfCap(m: LedgerMachine): LedgerMachine {
+export function asOfCap(m: LedgerMachine): LedgerMachine {
   const last = m.intervals.at(-1);
   if (!last || last.endMs !== null || last.capMs == null) return m;
   return { ...m, intervals: [...m.intervals.slice(0, -1), { ...last, endMs: last.capMs, capMs: null }] };
