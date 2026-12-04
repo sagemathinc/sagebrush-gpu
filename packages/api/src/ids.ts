@@ -44,6 +44,14 @@ export function isId(kind: IdKind, x: unknown): x is string {
   return typeof x === "string" && PATTERNS[kind].test(x);
 }
 
+/** The backup engine's (rustic's) own snapshot id, as the agent reports it: exactly 64 lowercase hex. */
+export const ENGINE_SNAPSHOT_ID = /^[0-9a-f]{64}$/;
+
+/** A snapshot id an agent may report: control's (snp_...) or the backup engine's (64 lowercase hex), nothing else. */
+export function isSnapshotRef(x: unknown): x is SnapshotId {
+  return isId("snapshot", x) || (typeof x === "string" && ENGINE_SNAPSHOT_ID.test(x));
+}
+
 /** The kind of an id, or null if it is not a well-formed id of any kind. */
 export function idKind(x: unknown): IdKind | null {
   if (typeof x !== "string") return null;

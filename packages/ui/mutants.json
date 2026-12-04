@@ -4569,5 +4569,11 @@
   "old": "    this.#generation++;\n    this.#meGeneration++;",
   "new": "    this.#generation++;",
   "note": "a sign-out doesn't outdate a pending /me load"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
+  "new": "  if (p == null || p.bytesTotal == null) return null;",
+  "note": "a restore labelled as a save"
  }
 ]

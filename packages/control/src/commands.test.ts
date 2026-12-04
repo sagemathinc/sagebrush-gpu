@@ -234,29 +234,15 @@ test("delivery: oldest first by creation, whatever the rows' order or ids", asyn
   assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id: stop, op: "stop-after-save" }, { id: save, op: "save" }]);
 });
 
-test("delivery: a command marked by another heartbeat between the read and the mark keeps its mark, and the other is still marked", async () => {
+test("delivery: a command already marked keeps its mark when delivered again, and the other is marked now (read and marked in one statement: Codex on #252 at ce048e1)", async () => {
   const m = await machine();
   const a = await command(m.id, "save", T0);
   const b = await command(m.id, "stop-after-save", T0);
-  const real = w.deps.db;
-  let raced = false;
-  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
-    const out = await real.all<T>(sql, p);
-    if (!raced && sql.includes("FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL")) {
-      raced = true;
-      await real.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
-    }
-    return out;
-  } };
-  try {
-    assert.equal((await heartbeat(m.token)).status, 200);
-  } finally {
-    w.deps.db = real;
-  }
-  assert.ok(raced);
+  await w.db.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
+  // (oldest first, the id breaking a tie)
+  assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id: a, op: "save" }, { id: b, op: "stop-after-save" }].sort((x, y) => (x.id < y.id ? -1 : 1)));
   assert.deepEqual([(await row(a)).delivered_ms, (await row(b)).delivered_ms], [T0 + 5, T0]);
 });
-
 test("save-status: a replay on a closed command after control's clock steps back writes nothing (a failing database is never asked)", async () => {
   const m = await machine();
   const id = await command(m.id);
@@ -277,26 +263,25 @@ test("save-status: a replay on a closed command after control's clock steps back
   }
 });
 
-test("delivery: a failed delivery mark never fails its heartbeat; a later heartbeat marks it", async () => {
+test("delivery: a failed delivery never fails its heartbeat: it answers with no commands, and a later heartbeat delivers and marks them", async () => {
   const m = await machine();
   const id = await command(m.id);
   const real = w.deps.db;
-  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
-    if (ss.some((s) => s.sql.includes("SET delivered_ms"))) throw new Error("injected delivery mark failure");
-    return real.batch(ss);
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (sql.includes("SET delivered_ms")) throw new Error("injected delivery failure");
+    return real.all<T>(sql, p);
   } };
   try {
     const reply = await heartbeat(m.token);
     assert.equal(reply.status, 200, JSON.stringify(reply.json));
-    assert.deepEqual(reply.json.commands, [{ id, op: "save" }]);
+    assert.deepEqual(reply.json.commands, []);
     assert.equal((await row(id)).delivered_ms, null);
   } finally {
     w.deps.db = real;
   }
-  assert.equal((await heartbeat(m.token)).status, 200);
+  assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id, op: "save" }]);
   assert.equal((await row(id)).delivered_ms, T0);
 });
-
 test("schema (0037): one open command per op per incarnation; delivered once and closed once, nothing else changes; never removed; the answer's fields by outcome", async () => {
   const m = await machine();
   const save = await command(m.id, "save");
@@ -929,6 +914,127 @@ test("the hold's cover is reckoned twice and the larger kept; one failed reckoni
   }
 });
 
+test("heartbeat: the restore states (G13r) and the engine's snapshot ids, exactly; a done count with its total unknown; everything else a 400 (a user-owned pod's report is untrusted)", async () => {
+  const m = await machine({ first: true });
+  const hb = (save: Record<string, unknown>) =>
+    post(m.token, "/v1/agent/heartbeat", {
+      incarnation: 1, uptimeS: 10, idleSince: null,
+      activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+      save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0, ...save },
+    });
+  const stored = async () => ({ ...(await w.db.all<Record<string, unknown>>(`SELECT save_state, save_bytes_done, save_bytes_total, save_snapshot_id FROM machine_heartbeats WHERE machine_id = ? AND incarnation = 1`, [m.id]))[0] });
+  const HEX = "0123456789abcdef".repeat(4);
+  const ok: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+    [{ state: "awaiting_key" }, { save_state: "awaiting_key", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: null }],
+    [{ state: "restoring", progress: { bytesDone: 5, bytesTotal: null } }, { save_state: "restoring", save_bytes_done: 5, save_bytes_total: null, save_snapshot_id: null }],
+    [{ state: "restoring", progress: { bytesDone: 50, bytesTotal: 200 } }, { save_state: "restoring", save_bytes_done: 50, save_bytes_total: 200, save_snapshot_id: null }],
+    [{ state: "idle", snapshotId: HEX }, { save_state: "idle", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: HEX }],
+    [{ state: "failed", error: "restoring" }, { save_state: "failed", save_bytes_done: null, save_bytes_total: null, save_snapshot_id: null }],
+  ];
+  for (const [save, row] of ok) {
+    w.clock.t += 1000;
+    const r = await hb(save);
+    assert.equal(r.status, 200, `${JSON.stringify(save)}: ${JSON.stringify(r.json)}`);
+    assert.deepEqual(await stored(), row, JSON.stringify(save));
+  }
+  for (const save of [
+    { state: "awaiting_key", progress: { bytesDone: 0, bytesTotal: null } },
+    { state: "awaiting_key", error: "x" },
+    { state: "restoring", snapshotId: HEX },
+    { state: "restoring", error: "x" },
+    { state: "restoring", progress: { bytesDone: 201, bytesTotal: 200 } },
+    { state: "restoring", progress: { bytesDone: -1, bytesTotal: null } },
+    { state: "restoring", progress: { bytesTotal: null } },
+    { state: "RESTORING" },
+    { state: "idle", snapshotId: HEX.slice(1) },
+    { state: "idle", snapshotId: HEX + "0" },
+    { state: "idle", snapshotId: HEX.toUpperCase() },
+    { state: "idle", snapshotId: "g".repeat(64) },
+  ]) {
+    w.clock.t += 1000;
+    assert.equal((await hb(save)).status, 400, JSON.stringify(save));
+  }
+});
+
+test("a restore's bytes are never a final save's progress: reported while saving before a stop, they don't extend its deadline; a save's own do (Codex 1 on #252)", async () => {
+  for (const state of ["restoring", "saving"] as const) {
+    const m = await machine();
+    await fund(m, 100_000_000);
+    await saving(m);
+    w.clock.t = BASE - 30_000;
+    const r = await post(m.token, "/v1/agent/heartbeat", {
+      incarnation: 1, uptimeS: 10, idleSince: null,
+      activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+      save: { state, lastSavedAt: null, progress: { bytesDone: 5_000_000, bytesTotal: null }, error: null, snapshotId: null, dirtyBytes: 0 },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    // (a restore's report ends the stop at once, with no final save (there is none to make); a save's moving bytes
+    // keep it past its base deadline)
+    assert.equal(await runSaveDeadlines(w.db, BASE), 0, state);
+    assert.equal((await launch(m.id)).state, state === "restoring" ? "stopping" : "saving", state);
+    assert.deepEqual(await progress(m.id), state === "restoring" ? [] : [[1, 5_000_000, BASE - 30_000]], `${state}: only a save's bytes are progress`);
+  }
+});
+
+test("a save queued before the first report isn't delivered while the home is restoring or awaiting its key; once restored, it is (Codex 3 on #252)", async () => {
+  const m = await machine();
+  await queueSave(w.db, m.id, 1, T0, null);
+  const hb = (state: string) => post(m.token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error: state === "failed" ? "restoring" : null, snapshotId: null, dirtyBytes: 0 },
+  });
+  for (const state of ["awaiting_key", "restoring", "failed"]) {
+    w.clock.t += 1000;
+    const r = await hb(state);
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], state);
+  }
+  w.clock.t += 1000;
+  assert.deepEqual(((await hb("idle")).json as { commands: Array<{ op: string }> }).commands.map((c) => c.op), ["save"]);
+});
+
+test("0046 over a populated 0045: kept command rows and heartbeat rows keep their rowids (0033), with their values (Codex 6 on #252)", async () => {
+  const org = newId("org"), P = newId("project"), M = newId("member"), mch = newId("machine");
+  const [c41, c90] = [newId("command"), newId("command")];
+  const u = await world({
+    upgrade: {
+      at: "0046",
+      seed(raw) {
+        raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
+        raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
+        raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
+        raw.prepare(
+          `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 1, 0)`,
+        ).run(mch, P, M);
+        raw.prepare(`INSERT INTO machine_commands (rowid, id, machine_id, incarnation, op, created_ms) VALUES (41, ?, ?, 1, 'save', 5)`).run(c41, mch);
+        raw.prepare(`INSERT INTO machine_commands (rowid, id, machine_id, incarnation, op, created_ms) VALUES (90, ?, ?, 1, 'stop-after-save', 6)`).run(c90, mch);
+        raw.prepare(`INSERT INTO machine_heartbeats (rowid, machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (7, ?, 1, 9, 0, 'idle', 0)`).run(mch);
+      },
+    },
+  });
+  const cmds = await u.db.all<{ r: number; id: string; op: string; created_ms: number }>(`SELECT rowid AS r, id, op, created_ms FROM machine_commands WHERE machine_id = ? ORDER BY rowid`, [mch]);
+  assert.deepEqual(cmds.map((x) => ({ ...x })), [{ r: 41, id: c41, op: "save", created_ms: 5 }, { r: 90, id: c90, op: "stop-after-save", created_ms: 6 }]);
+  const hb = await u.db.all<{ r: number; last_ms: number }>(`SELECT rowid AS r, last_ms FROM machine_heartbeats WHERE machine_id = ?`, [mch]);
+  assert.deepEqual(hb.map((x) => ({ ...x })), [{ r: 7, last_ms: 9 }]);
+});
+
+test("save-status: a save's snapshot may be the engine's id (64 lowercase hex), recorded on its command; a progress with its total unknown is accepted", async () => {
+  const m = await machine();
+  const id = await command(m.id, "save");
+  const HEX = "fedcba9876543210".repeat(4);
+  assert.equal((await status(m.token, id, { state: "saving", progress: { bytesDone: 7, bytesTotal: null } })).status, 200);
+  assert.equal((await status(m.token, id, { snapshotId: HEX.toUpperCase() })).status, 400, "not lowercase hex");
+  assert.equal((await status(m.token, id, { snapshotId: HEX })).status, 200);
+  assert.deepEqual([(await row(id)).outcome, (await row(id)).snapshot_id], ["done", HEX]);
+  // (the CHECK (0046), the same two shapes and nothing else)
+  const set = (v: string) => w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), m.id, T0 - 10, T0 - 5, v)]);
+  for (const bad of [HEX.toUpperCase(), HEX.slice(1), HEX + "0", "g" + HEX.slice(1), "é" + HEX.slice(2), "snp_" + "x".repeat(19), "snp_" + "x".repeat(21)]) {
+    await assert.rejects(set(bad), /CHECK/, bad);
+  }
+  await set(newId("snapshot"));
+});
+
 test("heartbeat: a measured save rate is optional; one out of range, or not a number, is ignored (never a 400)", async () => {
   const m = await machine();
   for (const x of [0, -1, Number.NaN, "fast", 10_000_000_001, 1, 5_000_000, 10_000_000_000]) {
@@ -1217,4 +1323,118 @@ test("the hard stop counts a capped save's minutes not yet billed (its accrual l
   const stop = (await findHardStops(w.db, at, HARD_STOP_PERIODS)).find((x) => x.allocationId === alloc);
   assert.ok(stop !== undefined, "the 20 minutes the saver owes count: the allocation is stopped");
   assert.ok(stop.threshold! > 28 * PER_MIN, `threshold ${stop.threshold}`);
+});
+
+test("a stop asked before the first report, met by one saying the home isn't restored: no final save, no hold; the stop goes ahead at once, its stop-after-save never delivered; a failed 'restoring' report on it never holds (Codex on #252 at 72bc94f)", async () => {
+  const hb = (token: string, state: string) => post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0 },
+  });
+  for (const report of ["restoring", "awaiting_key"]) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const stop = await saving(m);
+    w.clock.t += 1000;
+    const r = await hb(m.token, report);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], `${report}: nothing delivered`);
+    assert.deepEqual([(await row(stop)).outcome, (await row(stop)).error], ["failed", "restoring"], report);
+    assert.deepEqual(await launch(m.id), { outcome: "terminate", terminate_reason: "member-stop", state: "stopping" }, report);
+    assert.deepEqual(await holdOf(m.id), [], `${report}: never held`);
+  }
+  // (the agent refusing the final save itself: failed, error restoring: ended, never held)
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  const stop = await saving(m);
+  assert.equal((await status(m.token, stop, { state: "failed", error: "restoring" })).status, 200);
+  assert.deepEqual([await holdOf(m.id), (await launch(m.id)).state], [[], "stopping"]);
+  // (any other failure of a first save is still held)
+  const n = await machine({ first: true });
+  await fund(n, 100_000_000);
+  const s2 = await saving(n);
+  assert.equal((await status(n.token, s2, { state: "failed", error: "network" })).status, 200);
+  assert.equal((await holdOf(n.id)).length, 1);
+});
+
+test("a delayed, older restoring report never cancels a final save a newer report made real; a first report of a failed restore ends an early stop at once, no hold, nothing delivered (Codex on #252 at 6176c7d)", async () => {
+  const hb = (token: string, state: string, error: string | null = null) => post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error, snapshotId: null, dirtyBytes: 0 },
+  });
+  // (1) the restoring report's write is delayed: meanwhile a newer idle report commits and the stop is asked
+  const m = await machine({ first: true });
+  await fund(m, 100_000_000);
+  let stop = "";
+  const real = w.deps.db;
+  let delayed = false;
+  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
+    if (!delayed && ss.some((x) => x.sql.includes("INSERT INTO machine_heartbeats") && x.params.includes("restoring"))) {
+      delayed = true;
+      await real.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'idle', 0)`, m.id, w.clock.t + 1000)]);
+      stop = await saving(m);
+    }
+    return real.batch(ss);
+  } } as typeof real;
+  try {
+    assert.equal((await hb(m.token, "restoring")).status, 200);
+  } finally {
+    w.deps.db = real;
+  }
+  assert.ok(delayed);
+  assert.deepEqual([(await row(stop)).outcome, (await launch(m.id)).state], [null, "saving"], "the final save stays open");
+  // (2) a first report that the restore failed, after an early stop
+  const n = await machine({ first: true });
+  await fund(n, 100_000_000);
+  const early = await saving(n);
+  w.clock.t += 1000;
+  const r = await hb(n.token, "failed", "restoring");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual((r.json as { commands: unknown[] }).commands, [], "nothing delivered");
+  assert.deepEqual([(await row(early)).outcome, (await row(early)).error, (await launch(n.id)).state, await holdOf(n.id)], ["failed", "restoring", "stopping", []]);
+});
+
+test("a home not restored is never sent a save or a final save: not under a first-save hold, nor by a delayed request after a newer restore report committed (Codex 1 and 2 on #252 at ce048e1)", async () => {
+  const hb = (token: string, state: string, error: string | null = null) => post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error, snapshotId: null, dirtyBytes: 0 },
+  });
+  // (1) a stop before the first report, held at its deadline; then each not-restored report
+  for (const [state, error] of [["restoring", null], ["awaiting_key", null], ["failed", "restoring"]] as const) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const stop = await saving(m);
+    w.clock.t = T0;
+    assert.equal(await runSaveDeadlines(w.db, BASE), 1, `${state}: held`);
+    w.clock.t = BASE + 1000;
+    const r = await hb(m.token, state, error);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual([(r.json as { commands: unknown[] }).commands, (await row(stop)).delivered_ms, (await holdOf(m.id)).length], [[], null, 1], `${state}: nothing delivered, still held`);
+    // (once restored, the final save goes out)
+    w.clock.t = BASE + 2000;
+    assert.deepEqual(((await hb(m.token, "idle")).json as { commands: unknown[] }).commands, [{ id: stop, op: "stop-after-save" }], `${state}: delivered once restored`);
+  }
+  // (2) a Save now queued; an idle request delivering after a newer restoring report committed
+  w.clock.t = T0;
+  const n = await machine();
+  const save = await command(n.id, "save", T0);
+  const real = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (!raced && sql.includes("SET delivered_ms")) {
+      raced = true;
+      await real.batch([stmt(`UPDATE machine_heartbeats SET last_ms = last_ms + 1000, save_state = 'restoring' WHERE machine_id = ? AND incarnation = 1`, n.id)]);
+    }
+    return real.all<T>(sql, p);
+  } } as typeof real;
+  try {
+    const r = await hb(n.token, "idle");
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], "the delayed idle request answers with none");
+  } finally {
+    w.deps.db = real;
+  }
+  assert.ok(raced);
+  assert.equal((await row(save)).delivered_ms, null, "the save stays queued, undelivered");
 });

@@ -1045,16 +1045,17 @@ export class MockBackend {
   /** One second of upload; true when the save is complete. */
   #advanceSave(rec: MachineRec): boolean {
     const progress = rec.m.save.progress;
-    if (progress == null) return true;
-    const bytesDone = Math.min(progress.bytesTotal, progress.bytesDone + SAVE_BYTES_PER_SECOND);
-    if (bytesDone < progress.bytesTotal) {
-      rec.m.save = { ...rec.m.save, progress: { bytesDone, bytesTotal: progress.bytesTotal } };
+    if (progress == null || progress.bytesTotal == null) return true;
+    const total = progress.bytesTotal;
+    const bytesDone = Math.min(total, progress.bytesDone + SAVE_BYTES_PER_SECOND);
+    if (bytesDone < total) {
+      rec.m.save = { ...rec.m.save, progress: { bytesDone, bytesTotal: total } };
       return false;
     }
     // the save commits a snapshot to the machine's own (pinned) member area: a final one while it stops
     const snapshotId = this.#commitSnapshot(rec.memberAreaKey as string, {
       kind: rec.m.state === "saving" ? "final" : "manual",
-      bytes: progress.bytesTotal,
+      bytes: total,
       name: rec.pendingName,
       machineId: rec.m.id,
       restoredFrom: null,
@@ -1714,6 +1715,8 @@ export class MockBackend {
           stopReason: null,
           finalSaveIncomplete: false,
           saveHeldUntil: null,
+          startStage: null,
+          restorePercent: null,
           startFailure: null,
           save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null },
           spent: ZERO,

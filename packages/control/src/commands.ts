@@ -11,7 +11,7 @@
 // - A report with no command (a periodic save, or the best effort on SIGTERM) is accepted and changes
 //   nothing here: the heartbeat's own save field is the machine's record of it.
 
-import { STORAGE_FINAL_TTL_MAX_MS, isId, isIsoTime, newId, reserveSeconds, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
+import { STORAGE_FINAL_TTL_MAX_MS, isId, isIsoTime, isSnapshotRef, newId, reserveSeconds, type AgentClaims, type AgentCommand, type AgentCommandOp, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db, type SqlValue, type Stmt } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -30,29 +30,35 @@ const SAFE = 9007199254740991;
 
 /**
  * The open commands of a machine incarnation, oldest first; each is marked delivered the first time
- * (never before it was created, whatever the clock). The mark is a record only: if it can't be
- * written, the commands are still answered (and marked next time), so a delivery never fails the
+ * (never before it was created, whatever the clock), in the same statement that reads them. If that
+ * statement fails, none are answered and a later heartbeat delivers them, so a delivery never fails the
  * heartbeat that carries it.
  */
 export async function deliverCommands(db: Db, machineId: string, incarnation: number, nowMs: number): Promise<AgentCommand[]> {
-  // (a final save never first delivered at or past its deadline, unless held: nothing STARTS past the hour (the
-  // amended condition 2; Codex 1 on #248). One already delivered keeps being answered, as it may be in flight.)
-  const open = await db.all<{ id: string; op: AgentCommandOp; delivered_ms: number | null }>(
-    `SELECT id, op, delivered_ms FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
-       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}
-         LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
-         WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))
-     ORDER BY created_ms, id`,
-    [machineId, incarnation, nowMs, nowMs],
-  );
-  const first = open.filter((c) => c.delivered_ms === null);
-  if (first.length > 0) {
-    try {
-      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));
-    } catch {
-      // (answered anyway; marked by a later heartbeat)
-    }
+  // (read and marked delivered in one statement, against the stored report as it is then, so a delayed request never
+  // answers with what a newer report held back or closed. A save, and a final save even under a hold, is held back
+  // while the home isn't restored (G13r): it would commit a partial home (Codex 3 on #252; Codex on #252 at ce048e1).
+  // And a final save is never first delivered at or past its deadline, unless held: nothing STARTS past the hour (the
+  // amended condition 2; Codex 1 on #248); one already delivered keeps being answered, as it may be in flight.)
+  let open: { id: string; op: AgentCommandOp; created_ms: number }[];
+  try {
+    open = await db.all(
+      `UPDATE machine_commands SET delivered_ms = COALESCE(delivered_ms, MAX(created_ms, ?))
+       WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
+         AND NOT (op IN ('save', 'stop-after-save') AND EXISTS (SELECT 1 FROM machines m WHERE m.id = machine_commands.machine_id
+           AND m.incarnation = machine_commands.incarnation AND ${notRestoredSql("m")}))
+         AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}
+           LEFT JOIN save_holds h ON h.machine_id = m.id AND h.incarnation = m.incarnation
+           WHERE m.id = machine_commands.machine_id AND m.incarnation = machine_commands.incarnation
+             AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))
+       RETURNING id, op, created_ms`,
+      [nowMs, machineId, incarnation, nowMs, nowMs],
+    );
+  } catch {
+    // (answered with none; delivered by a later heartbeat)
+    return [];
   }
+  open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return open.map((c) => ({ id: c.id as AgentCommand["id"], op: c.op }));
 }
 
@@ -267,6 +273,16 @@ export async function runSaveDeadlines(db: Db, nowMs: number, alert: (line: stri
   return ended;
 }
 
+/**
+ * The machine at that incarnation (`m`, an alias of machines) has its home not yet restored (G13r): its agent's report says
+ * restoring, awaiting the member's key, or that the restore failed. A save then would commit a partial home over the
+ * last good snapshot, so none is asked for: "Save now" is refused, and a stop ends it with no final save.
+ */
+export function notRestoredSql(m: string): string {
+  return `EXISTS (SELECT 1 FROM machine_heartbeats hb WHERE hb.machine_id = ${m}.id AND hb.incarnation = ${m}.incarnation
+    AND (hb.save_state IN ('restoring', 'awaiting_key') OR (hb.save_state = 'failed' AND hb.save_error = 'restoring')))`;
+}
+
 /** How recent a close still answers a "Save now" repeat whose insert found the save open (the requests' overlap). */
 export const RECENT_CLOSE_MS = 60_000;
 
@@ -281,7 +297,7 @@ export async function queueSave(db: Db, machineId: string, incarnation: number, 
   // (the machine at that incarnation, running on an enrolled container launch; or saving under a first-save hold,
   // whose retry this is (save_holds, within its day))
   const eligible = `SELECT 1 FROM machines m JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
-    WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled'
+    WHERE m.id = ? AND m.incarnation = ? AND l.mode = 'container' AND l.outcome = 'enrolled' AND NOT ${notRestoredSql("m")}
       AND (m.state = 'running' OR (m.state = 'saving' AND EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation AND h.until_ms > ${nowMs})))`;
   const open = `SELECT 1 FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND op = 'save' AND done_ms IS NULL`;
   const r = await db.batch([
@@ -300,6 +316,8 @@ export async function queueSave(db: Db, machineId: string, incarnation: number, 
     [machineId, incarnation, machineId, incarnation, nowMs - RECENT_CLOSE_MS],
   );
   if (repeat.length > 0) return;
+  const restoring = await db.all(`SELECT 1 FROM machines m WHERE m.id = ? AND m.incarnation = ? AND ${notRestoredSql("m")}`, [machineId, incarnation]);
+  if (restoring.length > 0) throw new HttpError("invalidState", "this machine's files aren't restored yet, so there's nothing to save");
   throw new HttpError("invalidState", "only a running machine can be saved now");
 }
 
@@ -328,9 +346,9 @@ function parse(b: unknown, inc: number): Report {
   if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();
   if (s.progress !== null) {
     const p = s.progress;
-    if (!exactKeys(p, "bytesDone,bytesTotal") || !int(p.bytesTotal, 0, SAFE) || !int(p.bytesDone, 0, p.bytesTotal as number)) throw BAD();
+    if (!exactKeys(p, "bytesDone,bytesTotal") || !(p.bytesTotal === null || int(p.bytesTotal, 0, SAFE)) || !int(p.bytesDone, 0, (p.bytesTotal as number | null) ?? SAFE)) throw BAD();
   }
-  if (s.snapshotId !== null && !isId("snapshot", s.snapshotId)) throw BAD();
+  if (s.snapshotId !== null && !isSnapshotRef(s.snapshotId)) throw BAD();
   if (s.error !== null && !(SAVE_FAILURES as readonly unknown[]).includes(s.error)) throw BAD();
   // (each state's own fields: done names its snapshot; failed names its word; saving names neither)
   if (s.state === "idle" && (s.error !== null || (b.commandId !== null && s.snapshotId === null))) throw BAD();
@@ -366,7 +384,9 @@ export const COMMAND_HANDLERS: Handlers = {
     const held = { sql: HELD_SQL, params: [c.mch, c.inc, now] as SqlValue[] };
     // (a FIRST save that fails is held, as at its deadline (the ruling, case 2), never ended: reckoned before the batch)
     let hold: { untilMs: number; alert: string } | null = null;
-    if (cmd.op === "stop-after-save" && !done) {
+    // (a stop-after-save refused because the home isn't restored (error "restoring": a stop asked before the first
+    // report) is never held: there's nothing to save, the last good snapshot stands; it ends as below, Codex on #252)
+    if (cmd.op === "stop-after-save" && !done && r.error !== "restoring") {
       const m = (await deps.db.all<{ id: string; incarnation: number; member_id: string; allocation_id: string }>(
         `SELECT id, incarnation, member_id, allocation_id FROM machines WHERE id = ? AND incarnation = ? AND state = 'saving'`, [c.mch, c.inc]))[0];
       if (m) hold = await firstSaveHold(deps.db, m, now, `failed (${r.error})`);
