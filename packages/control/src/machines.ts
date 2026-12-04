@@ -361,7 +361,7 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       if (e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message)) {
         // (a restore report committed after the read (its guard): stopped as it now is, once, so the answer never
         // says stopping with nothing stopped (Codex 2 on #252); otherwise it moved on first, answered as it is)
-        if (retried) return false;
+        if (retried) return lostTwice(db, r);
         const again = await stopRowOf(db, r.id);
         return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
       }
@@ -406,7 +406,8 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
-    if (noSaveUnrestored && !retried) {
+    if (noSaveUnrestored) {
+      if (retried) return lostTwice(db, r);
       const again = await stopRowOf(db, r.id);
       return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
     }
@@ -417,6 +418,20 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
       ? stopOne(db, now, nowMs, byStaff, skipSave)
       : false;
   }
+}
+
+/**
+ * A stop whose retry lost to a restore report too (the report flipped twice, between each read and its write): if the
+ * machine is still running at that incarnation with no stop recorded, nothing was stopped, so it is never answered as
+ * done: a conflict, to try again (Codex on #252 at 8216a85). Otherwise it moved on (another stop, a mark): false.
+ */
+async function lostTwice(db: Db, r: StopRow): Promise<false> {
+  const now = await stopRowOf(db, r.id);
+  if (now !== null && now.incarnation === r.incarnation && now.state === "running" && now.outcome === "enrolled"
+    && (await db.all(`SELECT 1 FROM machine_stops WHERE machine_id = ? AND incarnation = ?`, [r.id, r.incarnation])).length === 0) {
+    throw new HttpError("conflict", "this machine finished restoring its files while it was being stopped; try again");
+  }
+  return false;
 }
 
 /** Whether the caller is the machine's own member (an active member of its project, that member). */
@@ -495,7 +510,12 @@ export const MACHINE_HANDLERS: Handlers = {
     const stopping: string[] = [];
     const t = now();
     for (const r of rows) {
-      if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);
+      try {
+        if (await stopOne(db, r, t, true, skip)) stopping.push(r.id);
+      } catch (e) {
+        // (one whose restore state flipped twice under the stop: not stopping, left for the next stop; the rest go on)
+        if (!(e instanceof HttpError && e.code === "conflict")) throw e;
+      }
     }
     return json(200, { stopping });
   },

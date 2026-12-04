@@ -13222,5 +13222,29 @@
   "old": "    if (noSaveUnrestored && !retried) {",
   "new": "    if (false) {",
   "note": "the guarded no-save stop never retried as a save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    throw new HttpError(\"conflict\", \"this machine finished restoring its files while it was being stopped; try again\");",
+  "new": "    return false;",
+  "note": "a stop that lost twice answered as done with nothing stopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (retried) return lostTwice(db, r);",
+  "new": "        if (retried) return false;",
+  "note": "a save-first retry that lost answered as done"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (noSaveUnrestored) {\n      if (retried) return lostTwice(db, r);\n",
+  "new": "    if (noSaveUnrestored) {\n",
+  "note": "the one-retry bound dropped (no-save path)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "        if (!(e instanceof HttpError && e.code === \"conflict\")) throw e;",
+  "new": "        throw e;",
+  "note": "stop-all aborted by one machine's conflict"
  }
 ]
