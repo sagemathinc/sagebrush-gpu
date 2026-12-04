@@ -66,6 +66,14 @@ export interface SignOutResponse extends Ok {
   logoutUrl?: string;
 }
 
+/**
+ * Whether this browser has a session (unrevoked, unexpired): the page asks this before /v1/me, so a signed-out
+ * page load is a 200, not a 401. A yes can still meet a 401 from /v1/me (WorkOS ended the session meanwhile).
+ */
+export interface SessionState {
+  signedIn: boolean;
+}
+
 // Request bodies that are not objects of their own.
 export interface CreateProjectRequest {
   name: string;
@@ -122,6 +130,7 @@ export interface Endpoints {
   startSignIn: { method: "GET"; path: "/v1/auth/start"; params: {}; query: { return?: string; reauth?: "1" }; body: undefined; response: Redirect };
   signInCallback: { method: "GET"; path: "/v1/auth/callback"; params: {}; query: { code?: string; state?: string; error?: string }; body: undefined; response: Redirect };
   signOut: { method: "POST"; path: "/v1/auth/sign-out"; params: {}; query: {}; body: {}; response: SignOutResponse };
+  getSession: { method: "GET"; path: "/v1/auth/session"; params: {}; query: {}; body: undefined; response: SessionState };
   getMe: { method: "GET"; path: "/v1/me"; params: {}; query: { orgId?: OrgId }; body: undefined; response: Me };
   getMyFleet: { method: "GET"; path: "/v1/me/fleet"; params: {}; query: {}; body: undefined; response: FleetSetting };
   putMyFleet: { method: "PUT"; path: "/v1/me/fleet"; params: {}; query: {}; body: FleetSetting; response: FleetSetting };
@@ -233,6 +242,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   },
   signInCallback: { method: "GET", path: "/v1/auth/callback", access: { auth: "public" }, note: "WorkOS's redirect back: a 302 to the return path with the session cookie, or to /?signin=<SignInOutcome>" },
   signOut: { method: "POST", path: "/v1/auth/sign-out", access: { auth: "session", scope: "none" } },
+  getSession: { method: "GET", path: "/v1/auth/session", access: { auth: "public" }, note: "200 { signedIn } either way: the signed-out page load's check, never a 401" },
   getMe: {
     method: "GET",
     path: "/v1/me",
