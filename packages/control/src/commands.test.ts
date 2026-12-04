@@ -1232,3 +1232,21 @@ test("the hard stop counts a capped save's minutes not yet billed (its accrual l
   assert.ok(stop !== undefined, "the 20 minutes the saver owes count: the allocation is stopped");
   assert.ok(stop.threshold! > 28 * PER_MIN, `threshold ${stop.threshold}`);
 });
+
+test("a fresh home's first final save done with the host's snapshot (#258's fix A: the host always makes one, even of an unchanged tree) ends the stop with no hold; only a failed one is held", async () => {
+  for (const outcome of ["done", "failed"] as const) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const stop = await saving(m);
+    w.clock.t = T0 + 1000;
+    const snap = newId("snapshot");
+    const save = outcome === "done" ? { snapshotId: snap } : { state: "failed", error: "unreadable" };
+    assert.equal((await status(m.token, stop, save)).status, 200);
+    await runSaveDeadlines(w.db, BASE);
+    if (outcome === "done") {
+      assert.deepEqual([(await row(stop)).outcome, (await row(stop)).snapshot_id, (await launch(m.id)).state, (await launch(m.id)).terminate_reason, await heldSince(m.id)], ["done", snap, "stopping", "member-stop", []], "ended, not held, nothing billed past the stop");
+    } else {
+      assert.deepEqual([(await row(stop)).outcome, (await launch(m.id)).state, (await heldSince(m.id)).length], ["failed", "saving", 1], "a failed first save is still held for a retry");
+    }
+  }
+});
