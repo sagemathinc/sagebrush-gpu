@@ -48,7 +48,7 @@ import {
 import { countryAllowed, localityFor } from "@sbgpu/providers";
 import type { Db, SqlValue, Stmt } from "./db.ts";
 import { stmt } from "./db.ts";
-import { pendingCharge, type LedgerMachine } from "./ledger.ts";
+import { asOfCap, pastCap, pastCapSql, pendingCharge, stopCapSql, type LedgerMachine } from "./ledger.ts";
 
 /** How old an offer may be (control's clock) and still be admitted. */
 export const OFFER_FRESH_MS = 60_000;
@@ -200,6 +200,8 @@ export interface MoneyRow {
   start_ms: number | null;
   end_ms: number | null;
   save_estimate_seconds: number | null;
+  /** An open interval's stop's billing cap (ledger.ts stopCapSql), else null. */
+  cap_ms: number | null;
 }
 
 /**
@@ -214,16 +216,17 @@ function moneyQuery(projectId: string, holderKind: "member" | "team", holderId: 
          (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = al.id) AS spent,
          (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = al.id AND e.kind <> 'compute') AS adjusted,
          NULL AS machine_id, NULL AS billed_through_ms, NULL AS incarnation, NULL AS provider, NULL AS provider_cost_per_hour,
-         NULL AS margin_bps, NULL AS start_ms, NULL AS end_ms, NULL AS save_estimate_seconds
+         NULL AS margin_bps, NULL AS start_ms, NULL AS end_ms, NULL AS save_estimate_seconds, NULL AS cap_ms
        FROM allocations al WHERE ${who}
      UNION ALL
      SELECT 'interval', m.allocation_id, NULL, NULL, NULL, NULL, a.machine_id, m.billed_through_ms, a.incarnation, a.provider,
-         a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, m.save_estimate_seconds
+         a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, m.save_estimate_seconds,
+         CASE WHEN a.end_ms IS NULL THEN ${stopCapSql("a.machine_id", "a.incarnation", "a.start_ms")} END
        FROM machine_accruals a JOIN machines m ON m.id = a.machine_id JOIN allocations al ON al.id = m.allocation_id
        WHERE ${who} AND m.billed_through_ms IS NOT NULL AND (a.end_ms IS NULL OR a.end_ms > m.billed_through_ms)
      UNION ALL
      SELECT 'pending', m.allocation_id, NULL, NULL, NULL, NULL, m.id, NULL, m.incarnation, m.provider,
-         m.admitted_cost_per_hour, m.admitted_margin_bps, NULL, NULL, NULL
+         m.admitted_cost_per_hour, m.admitted_margin_bps, NULL, NULL, NULL, NULL
        FROM machines m JOIN allocations al ON al.id = m.allocation_id
        WHERE ${who} AND m.state = 'starting' AND m.admitted_cost_per_hour IS NOT NULL
          AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.incarnation = m.incarnation)`,
@@ -272,14 +275,18 @@ export function money(rows: MoneyRow[], nowMs: number): Money | null {
       m = { id: r.machine_id!, orgId: "", projectId: "", allocationId: r.allocation_id, billedThroughMs: r.billed_through_ms!, intervals: [], saveEstimate: r.save_estimate_seconds ?? 0 };
       machines.set(r.machine_id!, m);
     }
-    m.intervals.push({ incarnation: r.incarnation!, provider: r.provider!, providerCostPerHour: r.provider_cost_per_hour!, marginBps: r.margin_bps!, startMs: r.start_ms!, endMs: r.end_ms });
+    m.intervals.push({ incarnation: r.incarnation!, provider: r.provider!, providerCostPerHour: r.provider_cost_per_hour!, marginBps: r.margin_bps!, startMs: r.start_ms!, endMs: r.end_ms, capMs: r.cap_ms });
   }
   const pendings: number[] = [];
   const commitments: MeteredMachine[] = [];
   let w0 = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
   let saveEstimateSeconds = 0;
-  for (const m of machines.values()) {
-    m.intervals.sort((a, b) => a.startMs - b.startMs);
+  for (const x of machines.values()) {
+    x.intervals.sort((a, b) => a.startMs - b.startMs);
+    // (a stopped machine's open interval past its cap is charged no further: reckoned as ended there, never as running,
+    // however late the provider confirms its end (Codex 2 on #248 at b17a134). Before its cap it still accrues, so it
+    // is a commitment as any running machine, never its whole remaining hour up front (TESTS on #248 at 822b681))
+    const m = pastCap(x, nowMs) ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;
     const open = m.intervals.at(-1)?.endMs === null;
     if (!open) {
       pendings.push(pendingCharge(m));
@@ -403,15 +410,17 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
       // (the CAS binds every input of the money decision that can change under it: the version
       // (another admission), the amount (an allocation change), the non-compute ledger total (an
       // adjustment), and the accruing machines' final-save estimates (a heartbeat's), which may only
-      // have fallen since the read. Accrual's own writes only move money the read already counted:
+      // have fallen since the read; the machines past their cap left out by the same rule as the read (pastCap /
+      // pastCapSql, Codex on #248 at ba57201). A hold written since the read steps the version (commands.ts). Accrual's own writes only move money the read already counted:
       // compute entries for minutes it charged as unbilled, billed-through moving forward, an
       // interval closing into its exact charge.)
       stmt(
         `UPDATE allocations SET start_version = start_version + 1 WHERE id = ? AND start_version = ? AND amount = ?
            AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?
            AND (SELECT COALESCE(MAX(m.save_estimate_seconds), 0) FROM machines m
-                WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,
-        mn.allocationId, mn.startVersion, mn.amount, mn.adjusted, mn.saveEstimateSeconds,
+                WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL
+                  AND NOT ${pastCapSql("a.machine_id", "a.incarnation", "a.start_ms")})) <= ?`,
+        mn.allocationId, mn.startVersion, mn.amount, mn.adjusted, nowMs, mn.saveEstimateSeconds,
       ),
       guard,
       stmt(

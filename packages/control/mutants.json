@@ -6625,14 +6625,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,",
-  "new": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ? + 1000000`,",
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ? + 1000000`,",
   "note": "a raised save estimate accepted"
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) <= ?`,",
-  "new": "WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL)) >= 0 AND ? IS NOT NULL`,",
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) >= 0 AND ? IS NOT NULL`,",
   "note": "the save estimate unbound"
  },
  {
@@ -10407,12 +10407,6 @@
   "note": "the machine left saving after its launch is marked"
  },
  {
-  "file": "src/commands.ts",
-  "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'",
-  "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'",
-  "note": "the deadline reported as another failure"
- },
- {
   "file": "src/machines.ts",
   "old": "  if (!skipSave && r.state === \"running\" && r.outcome === \"enrolled\") {",
   "new": "  if (r.state === \"running\" && r.outcome === \"enrolled\") {",
@@ -11965,21 +11959,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms",
-  "new": "(${EFFECTIVE_DEADLINE_SQL} < ? OR s.at_ms",
-  "note": "the deadline one millisecond late"
- },
- {
-  "file": "src/commands.ts",
   "old": "     WHERE m.state = 'saving' AND ${DUE_AT_SQL} AND",
   "new": "     WHERE m.state IN ('saving', 'running') AND ${DUE_AT_SQL} AND",
   "note": "the deadline job ends a running machine"
- },
- {
-  "file": "src/commands.ts",
-  "old": "(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
-  "new": "(? IS NOT NULL OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
-  "note": "the deadline job ends a save before its deadline"
  },
  {
   "file": "src/commands.ts",
@@ -12103,24 +12085,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due5 }),",
-  "new": "      ...endSavingStmts(r.id, r.incarnation, nowMs),",
-  "note": "the launch's end not re-guarded: a raced save's pod stopped"
- },
- {
-  "file": "src/commands.ts",
-  "old": "           AND ${STILL_DUE_SQL}`,\n        nowMs, r.id, r.incarnation, ...due5,",
-  "new": "           AND EXISTS (SELECT ?, ?, ?, ?, ?)`,\n        nowMs, r.id, r.incarnation, ...due5,",
-  "note": "the command's failure not re-guarded: a raced save closed as failed"
- },
- {
-  "file": "src/commands.ts",
-  "old": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due5 })]);",
-  "new": "      const held = await db.batch([holdStmt(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?, ?)\", params: due5 })]);",
-  "note": "the hold not re-guarded: a raced save held"
- },
- {
-  "file": "src/commands.ts",
   "old": "const untilMs = nowMs + Math.min(SAVE_HOLD_MS, (cover?.coverMs ?? 0) + SAVE_HOLD_OVERDRAFT_MS);",
   "new": "const untilMs = nowMs + SAVE_HOLD_MS;",
   "note": "the hold unbounded by money (SEC's H1)"
@@ -12181,12 +12145,6 @@
  },
  {
   "file": "src/ledger.ts",
-  "old": "  for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));\n  let perMinute = 0;",
-  "new": "  let perMinute = 0;",
-  "note": "an ended interval's pending charge not owed (SEC's R1)"
- },
- {
-  "file": "src/ledger.ts",
   "old": "      perMinute = checkedAdd(perMinute, fullMinuteCharge(x.m.intervals.at(-1)!));",
   "new": "      perMinute = perMinute || fullMinuteCharge(x.m.intervals.at(-1)!);",
   "note": "only one running machine's rate (SEC's R2)"
@@ -12199,33 +12157,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "const DUE_AT_SQL = `(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + ${SAVE_DEADLINE_TICK_MS})`;",
-  "new": "const DUE_AT_SQL = `(${EFFECTIVE_DEADLINE_SQL} <= ? OR s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? + 0)`;",
-  "note": "ended a tick past the hour (Codex 3 on #222)"
- },
- {
-  "file": "src/commands.ts",
-  "old": "export const SAVE_DEADLINE_TICK_MS = 60_000;",
-  "new": "export const SAVE_DEADLINE_TICK_MS = 120_000;",
-  "note": "two ticks early"
- },
- {
-  "file": "src/commands.ts",
   "old": "      ...(cmd.op === \"save\" && done\n",
   "new": "      ...(false\n",
   "note": "a held retry's success leaves the pod running (Codex 5)"
- },
- {
-  "file": "src/commands.ts",
-  "old": "               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL AND ${HELD_SQL}\n",
-  "new": "               WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL AND 0 AND ${HELD_SQL}\n",
-  "note": "the held stop's save left open after its retry"
- },
- {
-  "file": "src/commands.ts",
-  "old": "            ...endSavingStmts(c.mch, c.inc, now, { sql: `${HELD_SQL} AND EXISTS",
-  "new": "            ...endSavingStmts(c.mch, c.inc, now, { sql: `1 AND EXISTS",
-  "note": "any completed save stops a running machine"
  },
  {
   "file": "src/commands.ts",
@@ -13282,5 +13216,239 @@
   "old": "       ORDER BY done_ms DESC, rowid DESC LIMIT 1`,",
   "new": "       ORDER BY rowid DESC LIMIT 1`,",
   "note": "the restore point by row order, not close time"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'deadline'\n         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL",
+  "new": "`UPDATE machine_commands SET done_ms = MAX(created_ms, ?), outcome = 'failed', error = 'network'\n         WHERE machine_id = ? AND incarnation = ? AND op = 'stop-after-save' AND done_ms IS NULL",
+  "note": "the deadline reported as another failure"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} < ?`;",
+  "note": "the deadline one millisecond late"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `? IS NOT NULL`;",
+  "note": "the deadline job ends a save before its deadline"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      ...endSavingStmts(r.id, r.incarnation, nowMs, { sql: STILL_DUE_SQL, params: due4 }),",
+  "new": "      ...endSavingStmts(r.id, r.incarnation, nowMs),",
+  "note": "the launch's end not re-guarded: a raced save's pod stopped"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "           AND ${STILL_DUE_SQL}`,\n        nowMs, r.id, r.incarnation, ...due4,",
+  "new": "           AND EXISTS (SELECT ?, ?, ?, ?)`,\n        nowMs, r.id, r.incarnation, ...due4,",
+  "note": "the command's failure not re-guarded: a raced save closed as failed"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      const held = await db.batch(holdStmts(r.id, r.incarnation, nowMs, hold.untilMs, { sql: STILL_DUE_SQL, params: due4 }));",
+  "new": "      const held = await db.batch(holdStmts(r.id, r.incarnation, nowMs, hold.untilMs, { sql: \"EXISTS (SELECT ?, ?, ?, ?)\", params: due4 }));",
+  "note": "the hold not re-guarded: a raced save held"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "  for (const x of list) if (!isRunning(x.m)) owed = checkedAdd(owed, pendingCharge(x.m));\n  let perMinute = 0;",
+  "new": "  let perMinute = 0;",
+  "note": "an ended interval's pending charge not owed (SEC's R1)"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "export const SAVE_DEADLINE_TICK_MS = 60_000;",
+  "new": "export const SAVE_DEADLINE_TICK_MS = 120_000;",
+  "note": "two ticks early"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND op = 'stop-after-save' AND done_ms IS NULL AND ${HELD_RETRY_SQL}`,",
+  "new": "AND op = 'stop-after-save' AND done_ms IS NULL AND 0 AND ${HELD_RETRY_SQL}`,",
+  "note": "the held stop's save left open after its retry"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "            ...endSavingStmts(c.mch, c.inc, now, { sql: HELD_RETRY_SQL, params: [...held.params, r.commandId] }),",
+  "new": "            ...endSavingStmts(c.mch, c.inc, now, { sql: \"? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL\", params: [...held.params, r.commandId] }),",
+  "note": "any completed save stops a running machine"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ?`;",
+  "new": "const DUE_AT_SQL = `${EFFECTIVE_DEADLINE_SQL} <= ? + 60000`;",
+  "note": "cut a tick early: a save finishing before the hour is lost (the amended condition 2)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  for (let i = 0; i < 2; i++) {\n    try {\n      const c = await allocationCoverMs(",
+  "new": "  for (let i = 0; i < 1; i++) {\n    try {\n      const c = await allocationCoverMs(",
+  "note": "the cover reckoned once (the double-count race)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "if (cover === null || c.coverMs > cover.coverMs) cover = c;",
+  "new": "if (cover === null || c.coverMs < cover.coverMs) cover = c;",
+  "note": "the smaller cover kept"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "op = 'save' AND done_ms IS NULL AND created_ms <= ?",
+  "new": "op = 'save' AND done_ms IS NULL AND created_ms <= ? AND 0",
+  "note": "a hold leaves the pre-stop save open"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "        continue;\n      }\n      // (not held.",
+  "new": "        continue;\n      }\n      continue;\n      // (not held.",
+  "note": "a first save no longer first waits a tick"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}",
+  "new": "${STORAGE_FINAL_TTL_MAX_MS + 2 * SAVE_DEADLINE_TICK_MS}",
+  "note": "billed two ticks past the hour"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;",
+  "new": ")`;",
+  "note": "a hold's billing cut at the hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "new": "AND 1 = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "note": "a racing writer's hold closes saves"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND changes() = 1 AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms = ?)",
+  "new": "AND EXISTS (SELECT 1 FROM save_holds WHERE machine_id = ? AND incarnation = ? AND ? IS NOT NULL AND ? IS NOT NULL)",
+  "note": "any hold closes saves (SEC's survivor)"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": ": last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;",
+  "new": ": null;",
+  "note": "billing runs on past the cap's minute"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "iv.endMs ?? Math.min(nowMs, iv.capMs ?? nowMs)",
+  "new": "iv.endMs ?? nowMs",
+  "note": "open minutes billed past the cap"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "        (SELECT billed_through_ms FROM machines WHERE id = machine_accruals.machine_id))))",
+  "new": "        (SELECT 0 FROM machines WHERE id = machine_accruals.machine_id))))",
+  "note": "a close below the billed minutes"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(",
+  "new": "CASE WHEN 0 THEN ${stopCapSql(",
+  "note": "no cap read for open intervals"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}",
+  "new": "       AND NOT (op = 'stop-after-save' AND delivered_ms IS NULL AND 0 AND EXISTS (SELECT 1 FROM machines m ${DEADLINE_JOINS}",
+  "note": "a final save first delivered past the hour"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "rc.op = 'save' AND rc.outcome = 'done')`;",
+  "new": "rc.op = 'save' AND rc.outcome = 'done' AND rc.created_ms >= h.since_ms)`;",
+  "note": "a retry stamped before the hold isn't the final save"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "    const running = open.filter((x) => asOfCap(x.m) === x.m);",
+  "new": "    const running = open;",
+  "note": "a capped machine reckoned as running"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "    if (stop) stops.push({ allocationId, machineIds: open.map((x) => x.m.id), unspent, threshold });",
+  "new": "    if (stop) stops.push({ allocationId, machineIds: running.map((x) => x.m.id), unspent, threshold });",
+  "note": "a capped machine never hard-stopped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND c.done_ms >= sh.since_ms AND c.done_ms < sh.until_ms)",
+  "new": "AND c.done_ms < sh.until_ms)",
+  "note": "a save done before the hold counted as its retry"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "Math.max(0, ...(running.length > 0 ? running : open).map((x) => x.row.save_estimate_seconds))",
+  "new": "Math.max(0, ...open.map((x) => x.row.save_estimate_seconds))",
+  "note": "a capped pod's estimate widens the reserve"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
+  "new": "        t = checkedAdd(t, Math.min(runningBound(x.m, w0, window), pendingCharge(asOfCap(x.m))));",
+  "note": "a capped save's lagging minutes uncounted"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));",
+  "new": "        t = checkedAdd(t, pendingCharge(asOfCap(x.m)));",
+  "note": "a capped save counted to its cap, not the window"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;",
+  "new": "last.capMs != null ? ceilMinute(last.capMs) : null;",
+  "note": "the cap's own minute billed before the close: a hold committed after the read loses its rest"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    const m = pastCap(x, nowMs) ? { ...asOfCap(x), saveEstimate: x.saveEstimate } : x;",
+  "new": "    const m = x;",
+  "note": "a capped pod awaiting its end reckoned as running at admission"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "         CASE WHEN a.end_ms IS NULL THEN ${stopCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")} END\n",
+  "new": "         NULL\n",
+  "note": "admission never reads the cap"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "m: x.m.id !== runningId && pastCap(x.m, nowMs) ? asOfCap(x.m) : x.m",
+  "new": "m: x.m.id !== runningId ? asOfCap(x.m) : x.m",
+  "note": "the hold's cover reserves a stopping peer's minutes to its future cap"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "             AND s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))",
+  "new": "             AND ${EFFECTIVE_DEADLINE_SQL} <= ? AND (h.until_ms IS NULL OR h.until_ms <= ?)))",
+  "note": "a final save not first delivered past its reserve (before its hour): dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "                  AND NOT (0 AND ? IS NOT NULL))) <= ?`,",
+  "note": "the guarded write counts a pod past its cap the read left out"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "      `UPDATE allocations SET start_version = start_version + 1 WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)",
+  "new": "      `UPDATE allocations SET start_version = start_version WHERE id = (SELECT allocation_id FROM machines WHERE id = ?)",
+  "note": "a hold doesn't step the start version: a racing start goes through"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "last.capMs != null && last.capMs <= nowMs;",
+  "new": "last.capMs != null;",
+  "note": "pastCap ignores whether the cap has passed"
  }
 ]

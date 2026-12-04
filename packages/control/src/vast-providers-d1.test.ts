@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { newId } from "@sbgpu/api";
 import { splitSql, startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { d1Db, stmt, type D1Like } from "./db.ts";
-import { accrueAll } from "./ledger.ts";
+import { accrueBefore0038 } from "./testing/accrue-before-0038.ts";
 import { recordContainerId, recordContainerIntent } from "./container.ts";
 import { MIGRATIONS_DIR, migrationFiles } from "./testing/sqlite.ts";
 
@@ -55,7 +55,7 @@ test("on D1: 0031 over a filled database carries every row and object, and its f
   ]);
   await recordContainerIntent(db, { machineId, incarnation: 1, agentSha256: sha("agent"), credentialKind: "ours", rate: { providerCostPerHour: 590_000, marginBps: 3000 }, createdMs: T0, tokenSha256: sha("token") });
   assert.equal(await recordContainerId(db, machineId, 1, "pod-1"), "recorded");
-  await accrueAll(db, T0 + 5 * 60_000);
+  await accrueBefore0038(db, T0 + 5 * 60_000);
   const credentialId = newId("credential");
   const byokOrgId = newId("org");
   await db.batch([

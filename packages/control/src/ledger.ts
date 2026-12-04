@@ -14,6 +14,7 @@
 
 import {
   LEDGER_MINUTE_SECONDS,
+  STORAGE_FINAL_TTL_MAX_MS,
   checkedAdd,
   checkedMul,
   entrySplit,
@@ -36,6 +37,11 @@ export interface AccrualInterval {
   marginBps: number;
   startMs: number;
   endMs: number | null;
+  /**
+   * Open, its stop's billing cap (stopCapSql): billed to there at most, however late the provider confirms the end.
+   * Absent or null: none.
+   */
+  capMs?: number | null;
 }
 
 export interface LedgerMachine {
@@ -83,6 +89,10 @@ export function checkLedgerMachine(m: LedgerMachine): void {
     if (!isBasisPoints(iv.marginBps)) throw new RangeError(`interval ${i} marginBps is invalid`);
     if (iv.incarnation <= prevInc) throw new RangeError("intervals are not in incarnation order");
     if (iv.startMs < prevEnd) throw new RangeError("intervals overlap");
+    if (iv.capMs != null) {
+      checkMs(`interval ${i} capMs`, iv.capMs);
+      if (iv.endMs !== null || iv.capMs < iv.startMs) throw new RangeError("a cap is for an open interval, after its start");
+    }
     if (iv.endMs === null) {
       if (i !== m.intervals.length - 1) throw new RangeError("only the last interval may be open");
     } else {
@@ -100,7 +110,7 @@ function fragments(intervals: readonly AccrualInterval[], b: number, nowMs: numb
   const e = b + MINUTE_MS;
   for (const iv of intervals) {
     const from = Math.max(b, iv.startMs);
-    const to = Math.min(e, iv.endMs ?? nowMs);
+    const to = Math.min(e, iv.endMs ?? Math.min(nowMs, iv.capMs ?? nowMs));
     if (to > from) out.push({ iv, ms: to - from });
   }
   return out;
@@ -141,7 +151,10 @@ export function planAccrual(m: LedgerMachine, nowMs: number, maxMinutes = MAX_MI
   if (maxMinutes > MAX_MINUTES_PER_RUN) throw new RangeError(`maxMinutes is capped at ${MAX_MINUTES_PER_RUN}`);
   checkLedgerMachine(m);
   const last = m.intervals[m.intervals.length - 1];
-  const doneAt = last === undefined ? m.billedThroughMs : last.endMs === null ? null : ceilMinute(last.endMs);
+  // (an open interval with its stop's cap is billed only through the whole minutes before the cap until closed: the
+  // cap's own minute is billed at the close, to the cap, or in full if a hold lifts the cap meanwhile, so a hold
+  // committed after this read never loses the rest of that minute (Codex 1 on #248 at b17a134))
+  const doneAt = last === undefined ? m.billedThroughMs : last.endMs !== null ? ceilMinute(last.endMs) : last.capMs != null ? Math.max(m.billedThroughMs, floorMinute(last.capMs)) : null;
   const entries: PlannedEntry[] = [];
   let b = m.billedThroughMs;
   for (let n = 0; n < maxMinutes; n++) {
@@ -234,6 +247,7 @@ interface IntervalRow {
   amount: number;
   final_save_reserve_minutes: number;
   save_estimate_seconds: number;
+  cap_ms: number | null;
 }
 
 /** Every machine with unbilled accrual (or only those of one allocation), with its unbilled intervals. */
@@ -241,7 +255,7 @@ async function loadUnbilled(db: Db, allocationId?: string): Promise<Array<{ m: L
   const rows = await db.all<IntervalRow>(
     `SELECT a.machine_id, p.org_id, m.project_id, m.allocation_id, m.billed_through_ms, a.incarnation, a.provider,
        a.provider_cost_per_hour, a.margin_bps, a.start_ms, a.end_ms, al.amount, p.final_save_reserve_minutes,
-       m.save_estimate_seconds
+       m.save_estimate_seconds, CASE WHEN a.end_ms IS NULL THEN ${stopCapSql("a.machine_id", "a.incarnation", "a.start_ms")} END AS cap_ms
      FROM machine_accruals a
      JOIN machines m ON m.id = a.machine_id
      JOIN projects p ON p.id = m.project_id
@@ -267,6 +281,7 @@ async function loadUnbilled(db: Db, allocationId?: string): Promise<Array<{ m: L
       marginBps: r.margin_bps,
       startMs: r.start_ms,
       endMs: r.end_ms,
+      capMs: r.cap_ms,
     });
   }
   return [...byMachine.values()];
@@ -291,9 +306,36 @@ export function openAccrual(
   ];
 }
 
-/** Close the open interval of a placement, when the provider confirms the stop. */
+/** The final-save deadline job's period: it runs every minute (the Worker's cron). */
+export const SAVE_DEADLINE_TICK_MS = 60_000;
+
+/**
+ * Close the open interval of a placement, when the provider confirms the stop: at that time, but never billed past
+ * its stop's hour plus one tick (the amended condition 2, Dec 3: a final save in flight at the hour runs at most one
+ * tick over), however long the cut and the pod's end then take (a backlog of due machines, the provider's latency).
+ * A first save's hold is its own regime (billed to its end, bounded by firstSaveHold), so held, the time stands.
+ */
 export function closeAccrual(machineId: string, incarnation: number, endMs: number): Stmt[] {
-  return [stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND incarnation = ? AND end_ms IS NULL`, endMs, machineId, incarnation)];
+  // (never before the minutes already billed (the minute-ledger stops at the cap's minute, planAccrual), which the
+  // close-once trigger requires: else the whole termination batch would fail (TESTS' P1 on #248))
+  return [
+    stmt(
+      `UPDATE machine_accruals SET end_ms = MAX(start_ms, MIN(?, MAX(COALESCE(${stopCapSql("machine_accruals.machine_id", "machine_accruals.incarnation", "machine_accruals.start_ms")}, ?),
+         (SELECT billed_through_ms FROM machines WHERE id = machine_accruals.machine_id))))
+       WHERE machine_id = ? AND incarnation = ? AND end_ms IS NULL`,
+      endMs, endMs, machineId, incarnation,
+    ),
+  ];
+}
+
+/**
+ * The billing cap of a machine incarnation's interval, over its columns (SQL): its stop's hour plus one tick, no
+ * earlier than its start, when it was stopped and isn't held (a first save's hold is billed to its own end); NULL
+ * otherwise.
+ */
+export function stopCapSql(machineCol: string, incCol: string, startCol: string): string {
+  return `(SELECT MAX(${startCol}, s.at_ms + ${STORAGE_FINAL_TTL_MAX_MS + SAVE_DEADLINE_TICK_MS}) FROM machine_stops s
+    WHERE s.machine_id = ${machineCol} AND s.incarnation = ${incCol} AND NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = s.machine_id AND h.incarnation = s.incarnation))`;
 }
 
 /** The writes for one machine's plan: its entries and the guarded billed-through move. */
@@ -363,6 +405,33 @@ export interface HardStop {
 }
 
 /**
+ * A machine whose open interval has its stop's billing cap (stopCapSql) can be charged no further than the cap: for
+ * the money reckonings it is as if ended there (its exact pending charge), never a running machine (Codex 6 on #248).
+ * Others as they are.
+ */
+export function asOfCap(m: LedgerMachine): LedgerMachine {
+  const last = m.intervals.at(-1);
+  if (!last || last.endMs !== null || last.capMs == null) return m;
+  return { ...m, intervals: [...m.intervals.slice(0, -1), { ...last, endMs: last.capMs, capMs: null }] };
+}
+
+/**
+ * Whether a machine is reckoned as ended at its stop's billing cap for money at `nowMs`: its open interval has a cap
+ * and the cap has passed. Before the cap it still accrues, so it is running (as on main). The ONE rule the reads
+ * (admission's money, the hold's cover) and admission's guarded write share (Codex on #248 at ba57201).
+ */
+export function pastCap(m: LedgerMachine, nowMs: number): boolean {
+  const last = m.intervals.at(-1);
+  return last !== undefined && last.endMs === null && last.capMs != null && last.capMs <= nowMs;
+}
+
+/** pastCap in SQL, over an open interval's columns (one param: now): 1 when its cap has passed, else 0. */
+export function pastCapSql(machineCol: string, incCol: string, startCol: string): string {
+  return `COALESCE(${stopCapSql(machineCol, incCol, startCol)} <= ?, 0)`;
+}
+const isRunning = (m: LedgerMachine) => m.intervals.at(-1)?.endMs === null;
+
+/**
  * How long from `nowMs` what an allocation has left covers its running machines, at their open placements' rates,
  * in whole minutes (ms; 0 when nothing is left), with what they cost an hour together, reckoned as findHardStops does: its amount less what's billed,
  * every ended interval's pending charge and the running machines' unbilled time to now (each minute in full).
@@ -370,14 +439,17 @@ export interface HardStop {
  * fails closed. (The first-save hold's money bound, commands.ts.)
  */
 export async function allocationCoverMs(db: Db, allocationId: string, nowMs: number, runningId?: string): Promise<{ coverMs: number; perHour: number }> {
-  const list = await loadUnbilled(db, allocationId);
+  // (the machine about to be held is reckoned running: its hold, written next, lifts its cap. Another stopped one is
+  // reckoned as ended at its cap only once the cap has passed; before it, it still accrues, so it is running, as on
+  // main, never its whole remaining hour reserved up front (Codex on #248 at 7542ab7; as admission, TESTS at 822b681))
+  const list = (await loadUnbilled(db, allocationId)).map((x) => ({ ...x, m: x.m.id !== runningId && pastCap(x.m, nowMs) ? asOfCap(x.m) : x.m }));
   const amount = list[0]?.row.amount ?? (await db.all<{ amount: number }>(`SELECT amount FROM allocations WHERE id = ?`, [allocationId]))[0]?.amount;
   if (amount === undefined) throw new RangeError("no such allocation");
   const spent = (await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]))[0]?.spent ?? 0;
-  const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);
+  const running = list.filter((x) => isRunning(x.m));
   if (runningId !== undefined && !running.some((x) => x.m.id === runningId)) throw new RangeError("the machine isn't accruing");
   let owed = spent;
-  for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) owed = checkedAdd(owed, pendingCharge(x.m));
+  for (const x of list) if (!isRunning(x.m)) owed = checkedAdd(owed, pendingCharge(x.m));
   let perMinute = 0;
   if (running.length > 0) {
     const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));
@@ -415,22 +487,28 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
   }
   const stops: HardStop[] = [];
   for (const [allocationId, list] of byAllocation) {
-    const running = list.filter((x) => x.m.intervals.at(-1)?.endMs === null);
-    if (running.length === 0) continue;
+    // (every open interval may be stopped; one past its stop's cap counts only what's left to the cap, Codex 6 on #248)
+    const open = list.filter((x) => isRunning(x.m));
+    if (open.length === 0) continue;
+    const running = open.filter((x) => asOfCap(x.m) === x.m);
     let unspent: number | null = null;
     let threshold: number | null = null;
     let stop = true;
     try {
       const spentRows = await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]);
       let pending = 0;
-      for (const x of list) if (x.m.intervals.at(-1)?.endMs !== null) pending = checkedAdd(pending, pendingCharge(x.m));
+      for (const x of list) if (!isRunning(x.m)) pending = checkedAdd(pending, pendingCharge(x.m));
       const amount = list[0]!.row.amount;
       // refunds can make spent negative, so the subtraction is checked too: a result past
       // the safe range lands in the fail-closed path below
       unspent = checkedAdd(amount, -checkedAdd(spentRows[0]?.spent ?? 0, pending));
-      const w0 = Math.min(...running.map((x) => x.m.billedThroughMs));
+      // (the window from the running machines' oldest billed boundary: a capped one's own is behind theirs, and its
+      // charge is counted to its cap below)
+      const w0 = Math.min(...(running.length > 0 ? running : open).map((x) => x.m.billedThroughMs));
       const unbilled = Math.ceil((nowMs - w0) / 1000);
-      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(...running.map((x) => x.row.save_estimate_seconds)));
+      // (the final-save reserve is the running machines': a capped one's own save is already under way, its charge
+      // counted below; its estimate never widens another's window, Codex 3 on #248 at e137d5b)
+      const reserve = reserveSeconds(list[0]!.row.final_save_reserve_minutes, Math.max(0, ...(running.length > 0 ? running : open).map((x) => x.row.save_estimate_seconds)));
       let window = 0;
       for (const [name, v] of [["unbilled", unbilled], ["check", opts.checkIntervalSeconds], ["safety", opts.safetySeconds], ["reserve", reserve]] as const) {
         checkMs(name, v);
@@ -438,12 +516,21 @@ export async function findHardStops(db: Db, nowMs: number, opts: HardStopOptions
       }
       let t = 0;
       for (const x of running) t = checkedAdd(t, runningBound(x.m, w0, window));
+      // (a capped one: what it can still be charged in the same window, never past its cap: the smaller of the two, so a
+      // save just begun counts the window, not the whole hour to its cap; Codex 1 on #248 at e137d5b)
+      // (counted from its own billed boundary, which may lag the running machines' w0 (an accrual that failed): the
+      // minutes it already owes are counted too, never only the window from w0; Codex on #248 at 3f23149, SEC's N5)
+      for (const x of open) {
+        if (running.includes(x)) continue;
+        const own = checkedAdd(window, Math.max(0, Math.ceil((w0 - x.m.billedThroughMs) / 1000)));
+        t = checkedAdd(t, Math.min(runningBound(x.m, x.m.billedThroughMs, own), pendingCharge(asOfCap(x.m))));
+      }
       threshold = t;
       stop = unspent < threshold;
     } catch {
       stop = true;
     }
-    if (stop) stops.push({ allocationId, machineIds: running.map((x) => x.m.id), unspent, threshold });
+    if (stop) stops.push({ allocationId, machineIds: open.map((x) => x.m.id), unspent, threshold });
   }
   return stops;
 }

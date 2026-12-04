@@ -307,7 +307,7 @@ test("the hard stop is scheduled", () => {
   assert.equal(containerHardStop.run, runContainerHardStop);
 });
 
-test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end by the hour, none a minute late (Codex 2 on #222 at 653ad5b)", async () => {
+test("a full batch of saves at their stop's hour all end in the run that marks them: 21 stopped 15 s after a tick end at the first tick at or after the hour, billed at most one tick past it (Codex 2 on #222 at 653ad5b; the amended condition 2)", async () => {
   assert.equal(WATCHDOG_BATCH, 20);
   const stopAt = T0 + 15_000;
   const ms: { machineId: string; pid: string }[] = [];
@@ -323,14 +323,51 @@ test("a full batch of saves at their stop's hour all end in the run that marks t
     ]);
     ms.push(c);
   }
-  // (the cron's last run before the hour: 15 s before it; the deadline job, then the watchdog, as the Worker runs them)
-  w.clock.t = stopAt + 3_585_000;
+  // (the cron's first run at or after the hour: 45 s past it; the deadline job, then the watchdog, as the Worker runs them)
+  w.clock.t = stopAt + 3_645_000;
   assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
   assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
   assert.deepEqual(new Set(rp.terminated), new Set(ms.map((c) => c.pid)));
   for (const c of ms) assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["terminated", "stopped"]);
   const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
-  assert.ok(ended[0]!.t <= stopAt + 3_600_000, `billed to ${ended[0]!.t - stopAt} ms after the stop`);
+  assert.ok(ended[0]!.t <= stopAt + 3_600_000 + 60_000, `billed to ${ended[0]!.t - stopAt} ms after the stop: at most one tick past the hour`);
+});
+
+test("a cut final save is never billed past its stop's hour plus one tick, however late its pod ends (1 s per termination, and one ended a tick later still); a held first save is billed to its own end (Codex 3 on #248 at 7dd91d1)", async () => {
+  const stopAt = T0 + 15_000;
+  const ms: { machineId: string; pid: string }[] = [];
+  for (let i = 0; i <= WATCHDOG_BATCH + 1; i++) {
+    const c = await container(10_000_000);
+    await w.db.batch([
+      stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, c.machineId),
+      stmt(`INSERT INTO machine_stops (machine_id, incarnation, by_staff, skip_save, at_ms) VALUES (?, 1, 0, 0, ?)`, c.machineId, stopAt),
+      stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'stop-after-save', ?)`, newId("command"), c.machineId, stopAt),
+      stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, save_last_ms, dirty_bytes) VALUES (?, 0, ?, 0, 'idle', ?, 0)`, c.machineId, T0, T0),
+      stmt(`INSERT INTO save_progress (machine_id, incarnation, bytes_done, moved_ms, window_ms) VALUES (?, 1, ?, ?, ?)`, c.machineId, 10 ** 9, stopAt + 3_590_000, stopAt + 3_590_000),
+    ]);
+    ms.push(c);
+  }
+  // (the last one held (a first save's hold, written then): its time stands)
+  const held = ms.pop()!;
+  await w.db.batch([stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, held.machineId, stopAt + 3_600_000, stopAt + 3_700_000)]);
+  // (each termination takes a second)
+  rp.onTerminate = async () => void (w.clock.t += 1000);
+  w.clock.t = stopAt + 3_645_000;
+  assert.equal(await runSaveDeadlines(w.db, w.clock.t), WATCHDOG_BATCH + 1);
+  assert.equal(await runContainerWatchdog(cenv()), WATCHDOG_BATCH + 1);
+  assert.ok(w.clock.t > stopAt + 3_660_000, "the pods ended past the hour plus a tick");
+  for (const c of ms) assert.equal(await machineState(c.machineId), "stopped");
+  const ended = await w.db.all<{ t: number }>(`SELECT MAX(end_ms) AS t FROM machine_accruals WHERE machine_id IN (${ms.map(() => "?").join(", ")})`, ms.map((c) => c.machineId));
+  assert.equal(ended[0]!.t, stopAt + 3_600_000 + 60_000, "billed to the hour plus one tick, no further");
+  // (the held one, ended at its hold's end and later: billed to when it ended)
+  w.clock.t = stopAt + 3_800_000;
+  await w.db.batch([
+    stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, w.clock.t, held.machineId),
+    stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, held.machineId),
+  ]);
+  assert.equal(await runContainerWatchdog(cenv()), 1);
+  const heldEnd = (await w.db.all<{ t: number }>(`SELECT end_ms AS t FROM machine_accruals WHERE machine_id = ?`, [held.machineId]))[0]!.t;
+  assert.equal(heldEnd, stopAt + 3_800_000 + 1000);
 });
 
 test("the container watchdog: launches still due after their attempt (not yet confirmed gone) never crowd out one behind them in the same run", async () => {

@@ -944,8 +944,8 @@ test("the deadline job caps a long save estimate at an hour (ended by the last r
   const id = await machine(a.memberId);
   await w.db.batch([stmt(`UPDATE machines SET save_estimate_seconds = 7200 WHERE id = ?`, id)]);
   await stop(a.cookie, id);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS - 1), 0);
-  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - SAVE_DEADLINE_TICK_MS), 1);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000 - 1), 0);
+  assert.equal(await runSaveDeadlines(w.db, T0 + 3_600_000), 1);
 });
 
 test("view: a first save held after its deadline shows until when its pod is kept; once it has ended, null (finalSaveIncomplete says the rest)", async () => {
@@ -963,12 +963,21 @@ test("view: a first save held after its deadline shows until when its pod is kep
   assert.equal((await view()).saveHeldUntil, null);
 });
 
-test("view: a held first save whose retry completed within its hold is complete, though its stop-after-save failed; one completed only after the hold's end isn't (Codex 3 on #222 at 653ad5b)", async () => {
+test("view: a held first save whose retry completed within its hold is complete, though its stop-after-save failed; one completed only after the hold's end, or asked for before the stop, isn't (Codex 3 on #222 at 653ad5b; Codex 2 at 0139043)", async () => {
   const a = await person(w, "a@example.com", "member");
   const since = T0 + 600_000;
   const until = since + 3_600_000;
-  const cases: Array<[string, number | null, boolean]> = [["retried within", since + 60_000, false], ["retried after", until, true], ["never retried", null, true]];
-  for (const [why, doneMs, incomplete] of cases) {
+  // (when the save was asked for, when it was done, and whether the final save is incomplete)
+  const cases: Array<[string, number, number | null, boolean]> = [
+    ["retried within", since + 1000, since + 60_000, false],
+    ["retried after", since + 1000, until, true],
+    ["never retried", since + 1000, null, true],
+    // (a save done before the hold isn't its retry. One asked for before the stop can't report during the hold: the
+    // hold closed it when written (Codex 1 on #248). Any save done within the hold is its retry (Codex 3 on #248))
+    ["done before the hold", T0 - 10_000, since - 1, true],
+    ["asked a moment before the hold, done within", since - 1, since + 60_000, false],
+  ];
+  for (const [why, createdMs, doneMs, incomplete] of cases) {
     const id = await machine(a.memberId, "enrolled", { first: true });
     await w.db.batch([
       stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, id),
@@ -976,7 +985,7 @@ test("view: a held first save whose retry completed within its hold is complete,
       // (the agent reported the first save failed: closed failed, and held)
       stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, error) VALUES (?, ?, 1, 'stop-after-save', ?, ?, 'failed', 'network')`, newId("command"), id, T0, since),
       stmt(`INSERT INTO save_holds (machine_id, incarnation, since_ms, until_ms) VALUES (?, 1, ?, ?)`, id, since, until),
-      ...(doneMs === null ? [] : [stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, since + 1000, doneMs, newId("snapshot"))]),
+      ...(doneMs === null ? [] : [stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id) VALUES (?, ?, 1, 'save', ?, ?, 'done', ?)`, newId("command"), id, createdMs, doneMs, newId("snapshot"))]),
       ...endSavingStmts(id, 1, doneMs ?? until),
     ]);
     await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ?`, until + 60_000, id), stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id)]);
