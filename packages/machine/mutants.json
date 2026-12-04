@@ -6085,7 +6085,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
-  "old": "get(timeout=min(LINE_WAIT_S, max(0.0, sc.ceiling - clock())))",
+  "old": "get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,\n                                                       max(0.0, sc.ceiling - clock())))",
   "new": "get(timeout=LINE_WAIT_S)",
   "note": "hoststop: the line wait passes the ceiling (Codex 6)"
  },
@@ -6421,8 +6421,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        while on_restoring is not None:\n            try:\n                _, line = lines.get_nowait()",
-  "new": "        while False:\n            try:\n                _, line = lines.get_nowait()",
+  "old": "        if on_restoring is not None and hoststop.restore_save(line) is not None:\n            on_restoring(line)\n\n\ndef _exited",
+  "new": "        pass\n\n\ndef _exited",
   "note": "host: a restore line read before a stop is lost (Codex auto-review at dd427ef, 3)"
  },
  {
@@ -6433,13 +6433,13 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "            if run_status(line) == \"up\":\n                served = True\n",
-  "new": "            if run_status(line) == \"up\":\n                pass\n",
+  "old": "        if run_status(line) == \"up\":\n            state = True\n",
+  "new": "        if run_status(line) == \"up\":\n            pass\n",
   "note": "host: a state line read before the stop doesn't count as served (Codex at 7338d16)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "                    self.daemon, self.served = proc, bool(getattr(e, \"served\", False))\n",
+  "old": "                    self.daemon, self.served = proc, getattr(e, \"served\", None) is True\n",
   "new": "                    pass\n",
   "note": "lifecycle: a host stopped mid-start isn't the stop's (killed, never saved)"
  },
@@ -6457,8 +6457,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "result.get(\"state\") == \"nothing\" and \\\n                    result.get(\"attempted\") is True:\n",
-  "new": "result.get(\"state\") == \"nothing\":\n",
+  "old": "result.get(\"state\") == \"nothing\" and \\\n                    result.get(\"attempted\") is True and self.never_served",
+  "new": "result.get(\"state\") == \"nothing\" and \\\n                    self.never_served",
   "note": "lifecycle: an unread state line with no credential is answered never-served (cx3 at c349885)"
  },
  {
@@ -6544,5 +6544,83 @@
   "old": "\"error\", \"repo_key_unproven\", \"repo_open_failed\")",
   "new": "\"error\")",
   "note": "hoststop: checkRepo's words aren't the host's own (read as error)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if not proven():\n",
+  "new": "    if False:\n",
+  "note": "host: an exited host that served is answered never-served (Codex auto-review at 35e4c57, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued\n",
+  "new": "    return not state_seen.is_set() and not state_queued\n",
+  "note": "host: an exited host whose reader isn't done or didn't reach its output's end is answered never-served (re-anchored: is_alive alone is now implied by eof)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued\n",
+  "new": "    return not reader.is_alive() and eof.is_set() and not state_queued\n",
+  "note": "host: a state line read after the start ended doesn't count (cx3 at f9c5315)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    state_seen.set()  # (before any queue",
+  "new": "                    pass  # (before any queue",
+  "note": "host: the reader never records a state line (cx3 at f9c5315)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": " and self.never_served is not None and self.never_served():",
+  "new": ":",
+  "note": "lifecycle: a stopped host's saved:null is answered never-served without never_served_proven (re-anchored: was the live branch's flag)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    else:\n        e = HostError(\"host_failed\")\n    if not proven():",
+  "new": "    else:\n        raise HostError(\"host_failed\")\n    if not proven():",
+  "note": "host: a failed start whose host said its state isn't handed to the stop as served"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "if proc is not None and self.host_stop is not None:\n                    self.daemon",
+  "new": "if proc is not None and isinstance(e, Stopping) and self.host_stop is not None:\n                    self.daemon",
+  "note": "lifecycle: a failed start that served is answered never served"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:\n",
+  "new": "                if False:\n",
+  "note": "hoststop: an exited host whose output a descendant holds waits out the save's ceiling"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return not reader.is_alive() and eof.is_set() and not state_seen.is_set()",
+  "new": "    return not reader.is_alive() and not state_seen.is_set()",
+  "note": "host: a reader ended by a read error counts as drained (cx3 at 010f9ff)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            eof.set()  # (only a read that reached",
+  "new": "            pass  # (only a read that reached",
+  "note": "host: a clean end of the host's output is never recorded (no never-served proof at all)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    proven_later = lambda: never_served_proven(reader, lines, state_seen, eof)  # noqa: E731\n",
+  "new": "    proven_later = proven\n",
+  "note": "host: the proof asked after the stop sends a queued restore line to the heartbeat (Codex auto-review at 010f9ff, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "            if gone_at is not None:\n                gone_at = clock()  # (a line still coming: the drain restarts)\n",
+  "new": "",
+  "note": "hoststop: an exited host's lines still coming don't restart the drain"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hoststop.py",
+  "old": "EXITED_DRAIN_S = 10.0  #",
+  "new": "EXITED_DRAIN_S = 1.0  #",
+  "note": "hoststop: the exited drain is too short for a slow reader (Codex auto-review at 010f9ff, 1)"
  }
 ]

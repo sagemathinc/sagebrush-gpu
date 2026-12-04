@@ -8,13 +8,14 @@ import stat
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from sbgpu_agent import host, owned  # noqa: E402
+from sbgpu_agent import host, hoststop, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
 
@@ -48,6 +49,11 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "restore-fails":
             say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode in ("restored-then-exits", "up-then-exits"):  # (a restore's end, or its state too, then it exits;
+            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))  # its pid marked first)
+            if mode == "up-then-exits":
+                say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").write(str(os.getpid())); sys.exit(0)
         if mode == "up-then-marked":  # (its state (it serves from here), then a mark the test waits for)
             say('{"v":1,"state":"PAIRED","serving":true}')
             open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
@@ -76,6 +82,21 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "up-then-exits":  # (says its state, then exits at once)
             say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
+        if mode == "silent-escapes":  # (a descendant leaves the group holding its output; it never says its state)
+            g = os.fork()
+            if g == 0:
+                os.setsid(); time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/escaped", "w") as f:
+                f.write(str(g))
+            time.sleep(30); sys.exit(0)
+        if mode == "up-escapes-then-exits":  # (its state; a descendant leaves the group holding its output; it exits)
+            g = os.fork()
+            if g == 0:
+                os.setsid(); time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/escaped", "w") as f:
+                f.write(str(g))
+            say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").write(str(os.getpid())); sys.exit(0)
         time.sleep(30); sys.exit(0)  # (silent: never says its state)
     fp = a[a.index("--fleet") + 1]
     code = '{"v":1,"pairing":{"code":"ABCD-EF12","host_fingerprint":"aadq-4fi4-emvd-cob7-izgv","expires_ms":%%d}}' %% %d
@@ -1029,9 +1050,116 @@ class RunTest(unittest.TestCase):
             return proc
         with open(os.path.join(self.tmp, "run-mode"), "w") as f:
             f.write("up-then-exits")
-        with self.assertRaises(host.HostError):
+        with self.assertRaises(host.HostError) as caught:
             host.run(member(self.tmp), popen=popen_then_exit, switch=False, agent=self.agent, ready_s=20)
+        # (cx3 at c5dcbf7, 1: it said its state, so it may have served: the failed start hands it to the stop as
+        # served, and its stop's save fails (the host gone), so the pod is held, never "never served")
+        e = caught.exception
+        self.assertIs(e.served, True)
+        result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000, grace=1,
+                                        stop_path=os.path.join(self.tmp, "stop.json"),
+                                        credential_path=os.path.join(self.tmp, "save.json"))
+        self.assertEqual(result, {"state": "failed", "word": "exited"})
         self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_read_error_before_the_state_line_is_the_served_stop(self):
+        # (cx3 at 010f9ff: a read error ends the reader before it sees the host's state line (restored, then served,
+        # then exited); a finished reader isn't a drained one, so never-served isn't proven: the served stop, held)
+        for err in (OSError, ValueError):
+            class Pipe:
+                def __init__(self, raw):
+                    self.raw, self.n = raw, 0
+
+                def readline(self, n=-1):
+                    self.n += 1
+                    if self.n == 2:  # (the state line, unread)
+                        raise err("injected")
+                    return self.raw.readline(n)
+
+                def __getattr__(self, k):
+                    return getattr(self.raw, k)
+            procs = []
+
+            def popen(*a, **kw):
+                p = owned.Popen(*a, **kw)
+                p.stdout = Pipe(p.stdout)
+                procs.append(p)
+                return p
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            try:
+                with self.assertRaises(host.HostError, msg=err) as caught:
+                    host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=20, popen=popen)
+                self.assertIs(caught.exception.served, True, err)
+                self.assertIs(caught.exception.never_served(), False, err)
+            finally:
+                for p in procs:
+                    prov.stop(p, grace=2)
+            os.unlink(os.path.join(self.tmp, "printed"))
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_restore_line_left_in_the_queue_never_reaches_the_heartbeat_after_the_stop(self):
+        # (Codex auto-review at 010f9ff, 2: a waiting_for_key line still queued when the proof is asked after the
+        # stop is the stopped host's past: no "awaiting_key" heartbeat, no restore credential refresh)
+        from sbgpu_agent.lifecycle import Stopping
+        seen = []
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restoring-then-silent")
+        def stopping():  # (from its first look, once the host has said its line: nothing is taken in the start)
+            time.sleep(1.0)
+            return True
+        with mock.patch.object(host, "_take_queued", lambda lines, on_restoring: False), \
+                self.assertRaises(Stopping) as caught:  # (the line left queued at the stop, as in the race)
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, on_restoring=seen.append,
+                     stopping=stopping)
+        prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)
+        self.assertEqual(seen, [])  # (asked after the stop: the queued line never reaches on_restoring)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_failed_start_whose_reader_is_still_reading_is_the_served_stop(self):
+        # (cx3 at 6907fb1: the start times out, but its reader is still alive after its join (a descendant holds the
+        # output), so a state line may be in its hands, unread: never-served isn't proven, and the failed start hands
+        # the host to the stop as served (held), never "never served")
+        try:
+            with self.assertRaises(host.HostError) as caught:
+                self.run_host("silent-escapes", ready_s=0.5)
+            e = caught.exception
+            self.assertIs(e.served, True)
+            self.assertIsNotNone(e.proc)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+        prov.stop(e.proc, grace=2)  # (its output closed now: reaped)
+
+    def test_an_exited_host_whose_output_a_descendant_holds_answers_at_once(self):
+        # (cx3 at c5dcbf7, 2: the host exited, but a descendant that left its group keeps its output open; the stop
+        # gives what it said a bounded drain, then answers "exited" (held), never waiting out the save's ceiling)
+        from sbgpu_agent.lifecycle import Stopping
+        try:
+            with self.assertRaises(Stopping) as caught:
+                self.run_host("up-escapes-then-exits", ready_s=30, stopping=self.exited_stopping())
+            e = caught.exception
+            self.assertIs(e.served, True)
+            t0 = time.monotonic()
+            with mock.patch.object(hoststop, "EXITED_DRAIN_S", 1.0):  # (the drain's length is hoststop's row's)
+                result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000,
+                                                grace=1, stop_path=os.path.join(self.tmp, "stop.json"),
+                                                credential_path=os.path.join(self.tmp, "save.json"))
+            self.assertEqual(result, {"state": "failed", "word": "exited"})
+            self.assertLess(time.monotonic() - t0, 10)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+        prov.stop(e.proc, grace=2)  # (its output closed now: reaped)
 
     def test_a_failed_start_kills_the_hosts_whole_group(self):
         # (the start's own kill, with no deadline timer involved: the grandchild in the host's group ends too)
@@ -1154,9 +1282,191 @@ class RunTest(unittest.TestCase):
         try:
             self.assertEqual(restored, {"snapshot": "ef" * 32})
             self.assertEqual(len(seen), 1)
-            self.assertIs(caught.exception.served, False)  # (no state line: the host decides, at its stop)
+            self.assertIsNone(caught.exception.served)  # (no state line: decided at its stop's end)
         finally:
             prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)
+        self.assertEqual(len(seen), 1)  # (each restore line once)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def exited_stopping(self):
+        """A stopping() that says yes once the stand-in has exited (a zombie: its pid, from its mark, unreaped)."""
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                try:
+                    with open(mark) as f:
+                        pid = int(f.read())
+                    with open("/proc/%d/stat" % pid) as f:
+                        if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                            break
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.02)
+            time.sleep(0.2)  # (and its reader has queued what it said)
+            return True
+        return stopping
+
+    def test_an_exited_hosts_restore_line_read_before_the_stop_still_counts(self):
+        # (#275's campaign: the host has exited by the stop; the restore line it read before still reaches
+        # on_restoring, so its snapshot is kept; it never said its state, so nothing is handed to the stop)
+        from sbgpu_agent.lifecycle import Stopping
+        seen = []
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("restored-then-exits", ready_s=30, stopping=self.exited_stopping(), on_restoring=seen.append)
+        self.assertIsNone(getattr(caught.exception, "proc", None))
+        self.assertEqual([json.loads(x) for x in seen], [{"v": 1, "restored": {"snapshot": "ef" * 32, "bytes": 9}}])
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_host_whose_lines_arent_all_read_is_the_served_stop(self):
+        # (cx3 at dd2b09e: the host exited, but its reader hasn't queued all it said (its state line may be among
+        # them) when the stop comes: never-served isn't proven, so the stop is the served one, fail closed)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+
+        class Pipe:  # (the reader held after the first line: whatever follows is unread at the stop)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 2:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            with self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen,
+                         stopping=self.exited_stopping())
+            self.assertIs(caught.exception.served, True)
+            self.assertIs(caught.exception.proc, procs[0])
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_state_line_read_after_the_start_ended_still_counts(self):
+        # (cx3 at f9c5315: the reader reads the state line only after the start stopped taking lines (during its
+        # join); it still counts: the stop is the served one, never never-served)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+
+        class Pipe:  # (held after the first line, until the start has ended: the state line comes after)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 2:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+        real_kill = host._kill_group
+
+        def kill_then_release(proc):  # (the start has ended: its lines are no longer taken)
+            release.set()
+            return real_kill(proc)
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-exits")
+            with mock.patch.object(host, "_kill_group", kill_then_release), self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen,
+                         stopping=self.exited_stopping())
+            self.assertIs(caught.exception.served, True)
+            self.assertIs(caught.exception.proc, procs[0])
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_live_hosts_state_line_read_after_the_start_ended_counts(self):
+        # (the same for a live host: its state line read only once the start stopped taking lines still counts)
+        from sbgpu_agent.lifecycle import Stopping
+        release = threading.Event()
+        mark = os.path.join(self.tmp, "printed")
+
+        class Pipe:  # (held before its first line, the state line, until the start has ended)
+            def __init__(self, raw):
+                self.raw, self.n = raw, 0
+
+            def readline(self, n):
+                self.n += 1
+                if self.n == 1:
+                    release.wait(10)
+                return self.raw.readline(n)
+
+            def __getattr__(self, k):
+                return getattr(self.raw, k)
+        procs = []
+
+        def popen(*a, **kw):
+            p = owned.Popen(*a, **kw)
+            p.stdout = Pipe(p.stdout)
+            procs.append(p)
+            return p
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True
+        try:
+            with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+                f.write("up-then-marked")
+            with self.assertRaises(Stopping) as caught:
+                host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen, stopping=stopping)
+            self.assertIsNone(caught.exception.served)  # (alive: decided only at its stop's end)
+            release.set()  # (the start has ended: the reader reads the state line now)
+            time.sleep(0.5)
+        finally:
+            release.set()
+            for p in procs:
+                prov.stop(p, grace=2)
+        # (its stop has ended and its reader finished: the state line it read after the start still counts)
+        self.assertIs(caught.exception.never_served(), False)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_an_exited_host_that_served_is_the_served_stop_and_held(self):
+        # (Codex auto-review at 35e4c57, 1: the host served, took writes and exited before the stop read its state
+        # line; the stop is the served one: its save fails (the host gone) and the pod is held, never "never served"
+        # with the old snapshot)
+        from sbgpu_agent import main
+        from sbgpu_agent.lifecycle import Stopping
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("up-then-exits", ready_s=30, stopping=self.exited_stopping())
+        e = caught.exception
+        self.assertIs(e.served, True)
+        result = hoststop.stop_and_save(e.proc, member(self.tmp), None, int(time.time() * 1000) + 60_000, grace=1,
+                                        stop_path=os.path.join(self.tmp, "stop.json"),
+                                        credential_path=os.path.join(self.tmp, "save.json"))
+        prov.stop(e.proc, grace=2)
+        self.assertEqual(result, {"state": "failed", "word": "exited"})
+        out = dict(result, attempted=True, save=host.final_save(dict(result, attempted=True), True, 0))
+        self.assertTrue(main.unsaved(out))
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_host_that_said_its_state_before_the_stop_has_served(self):
@@ -1174,10 +1484,11 @@ class RunTest(unittest.TestCase):
             self.run_host("up-then-marked", ready_s=30, stopping=stopping)
         proc = caught.exception.proc
         try:
-            self.assertIs(caught.exception.served, True)
+            self.assertIsNone(caught.exception.served)  # (alive: decided only at its stop's end)
             self.assertIsNone(proc.poll())  # (alive: its own stop saves)
         finally:
             prov.stop(proc, grace=2)
+        self.assertIs(caught.exception.never_served(), False)  # (it said its state: it served)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_stop_ends_the_wait_for_a_restore(self):
@@ -1193,9 +1504,10 @@ class RunTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 5)
         try:  # (the host is left alive for its own stop, which says it never served)
             self.assertIsNone(caught.exception.proc.poll())
-            self.assertIs(caught.exception.served, False)
+            self.assertIsNone(caught.exception.served)  # (decided only at its stop's end)
         finally:
             prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)  # (its reader finished, no state line: proven)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_missing_command_fails_the_start(self):

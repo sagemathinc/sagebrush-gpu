@@ -169,6 +169,8 @@ class SaveClock:
 
 
 LINE_WAIT_S = 1.0  # (how long the stop waits for a save line before looking at its clock again)
+EXITED_DRAIN_S = 10.0  # (once the host's leader has exited: this long with no line before its output counts as ended;
+#  each line read restarts it, so a slow reader still delivers what the host said)
 
 
 def _unlink(path):
@@ -205,13 +207,23 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
             except ProcessLookupError:
                 pass
         result = None
+        gone_at = None  # (when the host's leader was first seen exited)
         while result is None and sc.may_continue(clock()):
             try:  # (never waiting past the ceiling, and a line read at or after it is too late)
-                line = proc.save_lines.get(timeout=min(LINE_WAIT_S, max(0.0, sc.ceiling - clock())))
+                line = proc.save_lines.get(timeout=min(LINE_WAIT_S, EXITED_DRAIN_S,
+                                                       max(0.0, sc.ceiling - clock())))
             except queue.Empty:
+                # (an exited host says nothing more: once its lines have had their drain, a pipe some descendant
+                # still holds open is no reason to wait out the ceiling; its output ended with no result)
+                if gone_at is None and _leader_exited(proc):
+                    gone_at = clock()
+                if gone_at is not None and clock() - gone_at >= EXITED_DRAIN_S:
+                    result = {"state": "failed", "word": "exited"}
                 continue
             if not sc.may_continue(clock()):
                 break
+            if gone_at is not None:
+                gone_at = clock()  # (a line still coming: the drain restarts)
             if line is None:
                 result = {"state": "failed", "word": "exited"}  # (its output ended with no result)
                 break
@@ -237,6 +249,16 @@ def stop_and_save(proc, member, credential, deadline_at_ms, now_ms=None, clock=t
         return result
     finally:
         _unlink(credential_path)  # (read once by the host; never left behind, whatever happened)
+
+
+def _leader_exited(proc):
+    """Whether the host's leader has ended, without reaping it (its group id stays the host's for the kill)."""
+    if proc.returncode is not None:
+        return True
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
 
 
 # (how the host's restore reaches the heartbeat's save field, @sbgpu/api G13r: one table, so a change of the

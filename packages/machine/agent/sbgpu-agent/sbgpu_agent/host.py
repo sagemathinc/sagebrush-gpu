@@ -316,6 +316,8 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
     proc.save_lines = queue.Queue()  # (after the start: the host's save lines, for its stop; None at the end)
     lines, starting = queue.Queue(), threading.Event()
     starting.set()
+    state_seen = threading.Event()  # (the host said its state, whenever the reader read it: it may have served)
+    eof = threading.Event()  # (the reader read the host's output to its end: a read error leaves it unset)
 
     def drain():
         long = False  # (inside a line past LINE_MAX: the rest of it is never a record of its own)
@@ -330,10 +332,13 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                         lines.put((clock(), OVERLONG))  # (a line past the limit during the start fails it)
                     continue
                 proc.last_line = raw.decode("utf-8", "replace").rstrip("\n")
+                if run_status(proc.last_line) == "up":
+                    state_seen.set()  # (before any queue: a state line read after the start's end still counts)
                 if starting.is_set():  # (only the start's lines are queued, each with the time it was read)
                     lines.put((clock(), proc.last_line))
                 elif hoststop.save_line(proc.last_line) is not None:  # (then only its save lines, for the stop)
                     proc.save_lines.put(proc.last_line)
+            eof.set()  # (only a read that reached the output's end: after an error, what was unread is unknown)
         except (OSError, ValueError):
             pass
         finally:
@@ -372,44 +377,63 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 end = read_at + ready_s                        #  so, every 5 to 60 s; a malformed line says nothing)
     finally:
         starting.clear()
+    proven = lambda: never_served_proven(reader, lines, state_seen, eof, on_restoring)  # noqa: E731
+    # (the proof asked later, once the host's stop has ended: a restore line left in the queue then is the stopped
+    # host's past, never the heartbeat's present (no "awaiting_key", no credential refresh after the stop))
+    proven_later = lambda: never_served_proven(reader, lines, state_seen, eof)  # noqa: E731
     if stopped and not _exited(proc):
         # (a stop during the start never kills a live host: it may have served already, its state line still on its
         # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
-        # save, and the host says whether it served (saved:null only if it never did).  The lines read before the
-        # stop still count: a restore's end, and its state line (it served))
-        served = False
-        while True:
-            try:
-                _, line = lines.get_nowait()
-            except queue.Empty:
-                break
-            if not isinstance(line, str):
-                continue
-            if run_status(line) == "up":
-                served = True
-            if on_restoring is not None and hoststop.restore_save(line) is not None:
-                on_restoring(line)
+        # save; whether it never served is decided only by `proven`, asked once its stop has ended)
         from sbgpu_agent.lifecycle import Stopping
-        e = Stopping()
-        e.proc, e.served = proc, served
+        _take_queued(lines, on_restoring)  # (a restore's end read before the stop reaches the heartbeat now; a state
+        e = Stopping()                     #  line taken here was flagged as it was read, so it still counts)
+        e.proc, e.served, e.never_served = proc, None, proven_later
         raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
     if not reader.is_alive():
         proc.stdout.close()
     if stopped:
-        # (a restore line read before the stop but not yet taken still counts: its end, and the snapshot it names,
-        # reach the heartbeat and the never-served stop's answer)
-        while on_restoring is not None:
-            try:
-                _, line = lines.get_nowait()
-            except queue.Empty:
-                break
-            if isinstance(line, str) and hoststop.restore_save(line) is not None:
-                on_restoring(line)
         from sbgpu_agent.lifecycle import Stopping
-        raise Stopping()
-    raise HostError("host_failed")
+        e = Stopping()
+    else:
+        e = HostError("host_failed")
+    if not proven():
+        # (the host has exited, by the stop or as the start failed, and never-served isn't proven: it said its state,
+        # or its reader may still hold a line.  Its stop is the served one, with its final save (failed, the host
+        # gone: held), never "never served")
+        e.proc, e.served, e.never_served = proc, True, proven_later
+    raise e
+
+
+def never_served_proven(reader, lines, state_seen, eof, on_restoring=None):
+    """THE never-served decision (@sagebrush's ruling: every path that may answer "never served" asks this, and
+    nothing else may): true only once the host's output reader has finished (a bounded join first), the sticky
+    state flag was never set, and no state line is left in the start's queue; and `eof`: the reader read the output
+    to its end (a read error leaves a state line possibly unread: unknown).  Anything else is served or unknown:
+    saved, or held.  The queue's lines are taken here: a restore's line still goes to `on_restoring` (its snapshot is
+    the never-served answer's), a state line means it served."""
+    reader.join(owned.DRAIN_S)
+    state_queued = _take_queued(lines, on_restoring)
+    return not reader.is_alive() and eof.is_set() and not state_seen.is_set() and not state_queued
+
+
+def _take_queued(lines, on_restoring):
+    """The start's lines read but not yet taken: each restore line goes to `on_restoring`; returns whether one was
+    the host's state line."""
+    state = False
+    while True:
+        try:
+            _, line = lines.get_nowait()
+        except queue.Empty:
+            return state
+        if not isinstance(line, str):
+            continue
+        if run_status(line) == "up":
+            state = True
+        if on_restoring is not None and hoststop.restore_save(line) is not None:
+            on_restoring(line)
 
 
 def _exited(proc):
