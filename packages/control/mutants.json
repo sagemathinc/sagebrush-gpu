@@ -4662,12 +4662,6 @@
  },
  {
   "file": "src/worker.ts",
-  "old": "        container: (() => {\n          const d = containerDeps(config, env.RUNPOD_API_KEY, fetch);\n          return \"deps\" in d ? d.deps : null;\n        })(),",
-  "new": "        container: null,",
-  "note": "requests never get the container dependencies"
- },
- {
-  "file": "src/worker.ts",
   "old": "            const n = await runContainerWatchdog({\n              db,\n              installation: config.installation,",
   "new": "            const n = await runContainerWatchdog({\n              db,\n              installation: null,",
   "note": "the scheduled watchdog without the installation"
@@ -12844,6 +12838,120 @@
   "old": "if (e instanceof HttpError && e.code === \"unauthenticated\") return json(200, { signedIn: false });",
   "new": "return json(200, { signedIn: false });",
   "note": "any error read as signed out"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    container,\n    // (placement lists",
+  "new": "    container: null,\n    // (placement lists",
+  "note": "requests never get the container dependencies"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!Object.keys(o).every((k) => k === \"gpuType\" || k === \"gpuCount\" || k === \"chargeTo\" || k === \"maxPricePerHour\")) throw bad();",
+  "new": "",
+  "note": "extra body keys accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "(gpuCount as number) > MAX_GPUS",
+  "new": "(gpuCount as number) > MAX_GPUS + 1",
+  "note": "nine GPUs accepted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount === undefined ? 2 : o.gpuCount;",
+  "note": "the default GPU count"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo === undefined ? \"team\" : o.chargeTo;",
+  "note": "the default payer"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (!container || !launch || deps.config.installation === null || !deps.placement) throw",
+  "new": "if (!container || !launch || !deps.placement) throw",
+  "note": "started without an installation"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const best = placement.offers[0];",
+  "new": "const best = placement.offers.at(-1);",
+  "note": "the worst offer admitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
+  "new": "\n    });",
+  "note": "the price ceiling ignored"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "if (outcome === \"next-offer\") throw new HttpError(\"noCapacity\",",
+  "new": "if (outcome === \"abandoned\") throw new HttpError(\"noCapacity\",",
+  "note": "a refused offer answered as the machine"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps)",
+  "new": "placementPolicy(policy, p.org_margin_bps)",
+  "note": "the project margin override ignored in listing"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "container !== null && container.provider instanceof RunPodAdapter ? { listers: { runpod: container.provider }, clock } : null;",
+  "new": "container !== null && container.provider instanceof RunPodAdapter ? { listers: {}, clock } : null;",
+  "note": "placement wired with no lister"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    placement: placementOf(container, now),",
+  "new": "    placement: null,",
+  "note": "the Worker never wires placement: every start unavailable"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "the start route not wired"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const gpuCount = o.gpuCount === undefined ? 1 : o.gpuCount;",
+  "new": "const gpuCount = o.gpuCount ?? 1;",
+  "note": "a null GPU count taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "const chargeTo = o.chargeTo === undefined ? \"member\" : o.chargeTo;",
+  "new": "const chargeTo = o.chargeTo ?? \"member\";",
+  "note": "a null payer taken as omitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "return { gpuType: o.gpuType, gpuCount: gpuCount as number,",
+  "new": "return { gpuType: o.gpuType, gpuCount: 1,",
+  "note": "a start for two GPUs placed and launched for one"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(a.credentialKind === \"org\" ? { credential: a.credential } : {}),",
+  "new": "",
+  "note": "a byok start launched without its pinned key"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      orgProvider: container.orgProvider,",
+  "new": "",
+  "note": "the start route can't open an organization's key"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      credentialSecrets: credentialSecretsOf(deps.config),",
+  "new": "",
+  "note": "the start route has no credential secrets"
  },
  {
   "file": "src/heartbeat.ts",
