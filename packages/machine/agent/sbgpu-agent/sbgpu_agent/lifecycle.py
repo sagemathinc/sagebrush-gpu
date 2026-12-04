@@ -118,11 +118,19 @@ class Lifecycle:
             # (the agent host saves the home itself, as it stops: it may save only with the one final save claimed and
             # the terminals drained; then whatever of the member's is left is ended, as for any member service)
             may_save = drained and self.gate.claim_final_save()
+            result = None
             try:
-                return self.host_stop(self.daemon, self.member, may_save)
+                result = self.host_stop(self.daemon, self.member, may_save)
             finally:
-                self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
-                self.sweep(self.member.uid, processes=self.processes)
+                try:
+                    self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
+                    self.sweep(self.member.uid, processes=self.processes)
+                except Exception:
+                    if not isinstance(result, dict):
+                        raise
+                    # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
+                    result = dict(result, cleanup_failed=True)
+            return result
         if self.daemon is not None and self.member is not None:
             self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)
         if self.member is not None and not self.sweep(self.member.uid, processes=self.processes):

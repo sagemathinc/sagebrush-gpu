@@ -5977,8 +5977,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "                self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)\n                self.sweep(self.member.uid, processes=self.processes)",
-  "new": "                pass",
+  "old": "                    self.stop_daemon(self.daemon, uid=self.member.uid, processes=self.processes)\n                    self.sweep(self.member.uid, processes=self.processes)\n                except Exception:",
+  "new": "                    pass\n                except Exception:",
   "note": "lifecycle: what's left of the member's isn't ended after the host's stop"
  },
  {
@@ -6145,8 +6145,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "ENGINE_SNAPSHOT.fullmatch(snap)",
-  "new": "ENGINE_SNAPSHOT.match(snap)",
+  "old": "        if isinstance(snap, str) and ENGINE_SNAPSHOT.fullmatch(snap):",
+  "new": "        if isinstance(snap, str) and ENGINE_SNAPSHOT.match(snap):",
   "note": "host: a snapshot id with more after it is reported (Codex 2)"
  },
  {
@@ -6304,5 +6304,17 @@
   "old": "        save = final_save(result, may_save, now_ms(), (restored or {}).get(\"snapshot\"))",
   "new": "        save = final_save(result, may_save, now_ms())",
   "note": "host: the stopper never has the restored snapshot"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                    if not isinstance(result, dict):\n                        raise\n",
+  "new": "                    raise\n",
+  "note": "lifecycle: a cleanup error after the host's stop loses the save's outcome (cx3 round 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                    result = dict(result, cleanup_failed=True)\n",
+  "new": "                    result = None\n",
+  "note": "lifecycle: a cleanup error after the host's stop drops the save's outcome (cx3 round 2)"
  }
 ]

@@ -283,6 +283,32 @@ class HostStopTest(unittest.TestCase):
         self.assertEqual(calls, [("daemon", True)])
         self.assertEqual(order, ["host-stop", "daemon-stopped", "sweep"])
 
+    def test_a_cleanup_error_keeps_the_saves_outcome(self):
+        # (cx3 round 2 on #253: the daemon's stop or the sweep raising after an unfinished save never loses it, so
+        # serve still holds the pod)
+        import asyncio
+        from sbgpu_agent import main
+
+        def boom(*a, **k):
+            raise OSError("cleanup")
+        for name in ("stop_daemon", "sweep"):
+            order, calls = [], []
+            lc = self.started(order, calls)
+            lc.host_stop = lambda daemon, member, may_save: {"state": "cut", "attempted": True}
+            setattr(lc, name, boom)
+            result = asyncio.run(main.stop_member(lc, lambda s: None, True))
+            self.assertEqual(result, {"state": "cut", "attempted": True, "cleanup_failed": True}, name)
+            self.assertTrue(main.unsaved(result), name)
+        order, calls = [], []
+        lc = self.started(order, calls)  # (with no outcome at all, the cleanup's error goes on)
+
+        def raising(daemon, member, may_save):
+            raise RuntimeError("stop")
+        lc.host_stop = raising
+        lc.sweep = boom
+        with self.assertRaises(OSError):
+            lc.stop()
+
     def test_no_save_when_the_terminals_didnt_drain(self):
         order, calls = [], []
         lc = self.started(order, calls)
