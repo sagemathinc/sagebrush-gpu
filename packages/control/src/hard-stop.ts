@@ -143,8 +143,9 @@ export async function runContainerLifetime(env: JobEnv): Promise<number> {
       if (row && row.incarnation === r.incarnation && (await stopOne(env.db, row, env.now, false, false, "max-session"))) stopped++;
     } catch (e) {
       // (a machine that merely moved on is answered false, never thrown; a throw is a stop not made (a restore report
-      // flipping twice under it, a database error): alerted, and the next run reads it again (SEC's N2 on #276))
-      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made (${e instanceof Error ? e.message : String(e)}); retried next run`);
+      // flipping twice under it, a database error): alerted by the error's name only (never its message, which could carry
+      // data into the kept logs: SEC on #283), and the next run reads it again (SEC's N2 on #276))
+      env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its time limit's stop wasn't made (${e instanceof Error ? e.name : typeof e}); retried next run`);
     }
   }
   return stopped;

@@ -9,6 +9,7 @@
 // (101) is passed on as is. Nothing here logs a URL (a sign-in callback's carries a
 // one-time code).
 
+import { recordingAlert } from "./staff-alerts.ts";
 import { BOOT_TOKEN_ENV, renderBootCommand } from "@sbgpu/machine";
 import { relayRoute, type RelayRouteEnv } from "@sbgpu/machine/relay/routes";
 import { RUNPOD_CONTAINER_PORTS, RunPodAdapter } from "@sbgpu/providers";
@@ -180,7 +181,8 @@ export function apiDeps(
     waitUntil,
     agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
     agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
-    alert: (line) => log(`control: alert: ${line}`),
+    // (each alert logged, and recorded for staff as ids only: staff-alerts.ts)
+    alert: recordingAlert(log, d1Db(env.DB), now, waitUntil),
   };
 }
 
@@ -292,8 +294,11 @@ export function createWorker(o: WorkerOptions = {}) {
       }
       // (no VM provider is wired yet: VM mode stays unreachable until its adapter and gate land; the key re-check
       // runs only with a usable config, which carries the credential store's secrets)
+      // (each alert logged and recorded for staff (staff-alerts.ts); the recordings are awaited before the run ends)
+      const recordings: Promise<unknown>[] = [];
+      const alert = recordingAlert(log, db, now, (work) => void recordings.push(work));
       const jobEnv = {
-        db, now: t, vm: null, elapsedMs: () => Date.now() - began, alert: log,
+        db, now: t, vm: null, elapsedMs: () => Date.now() - began, alert,
         ...(config !== null ? { credentialCheck: providerCredentialCheck(fetch), credentialSecrets: credentialSecretsOf(config) } : {}),
       };
       const failed: string[] = [];
@@ -340,7 +345,7 @@ export function createWorker(o: WorkerOptions = {}) {
               elapsedMs: () => Date.now() - began,
               orgProvider: live.orgProvider,
               credentialSecrets: credentialSecretsOf(config),
-              alert: log,
+              alert,
             });
             if (n > 0) log(`control: container watchdog: ${n}`);
           } catch (e) {
@@ -365,7 +370,7 @@ export function createWorker(o: WorkerOptions = {}) {
               expect: sweepDeps.expect,
               randomBytes: (k) => crypto.getRandomValues(new Uint8Array(k)),
               elapsedMs: () => Date.now() - began,
-              alert: (line) => log(`control: alert: ${line}`),
+              alert,
               // (each organization's own account too, with its key: #204)
               orgProvider: sweepDeps.orgProvider,
               credentialSecrets: credentialSecretsOf(config),
@@ -406,6 +411,7 @@ export function createWorker(o: WorkerOptions = {}) {
           log(`control: scheduled job ${job.name} failed (${e instanceof Error ? e.name : typeof e})`);
         }
       }
+      await Promise.allSettled(recordings);
       if (failed.length) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
     },
   };

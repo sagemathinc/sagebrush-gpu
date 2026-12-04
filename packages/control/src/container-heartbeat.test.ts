@@ -311,7 +311,9 @@ test("the time limit alerts a stop it couldn't make (thrown), and makes it on it
   const failing = { ...real, batch: async () => { throw new Error("D1 down"); } } as typeof real;
   assert.equal(await runContainerLifetime({ ...jenv(), db: failing, alert: (l) => alerts.push(l) }), 0);
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0]!, /time limit's stop wasn't made \(D1 down\)/);
+  // (by the error's name only: never its message, which could carry data into the kept logs)
+  assert.match(alerts[0]!, /time limit's stop wasn't made \(Error\); retried next run$/);
+  assert.doesNotMatch(alerts[0]!, /D1 down/);
   assert.equal(await machineState(c.machineId), "running");
   assert.equal(await runContainerLifetime(jenv()), 1, "the next run makes it");
   assert.equal(await machineState(c.machineId), "saving");
