@@ -48,6 +48,9 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "restore-fails":
             say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode == "up-then-marked":  # (its state (it serves from here), then a mark the test waits for)
+            say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
         if mode == "restored-then-marked":  # (its restore's end, then a mark the test waits for; no state line)
             say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))
             open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
@@ -1031,10 +1034,35 @@ class RunTest(unittest.TestCase):
             snap = host.restored_snapshot(line)
             if snap:
                 restored["snapshot"] = snap
-        with self.assertRaises(Stopping):
+        with self.assertRaises(Stopping) as caught:
             self.run_host("restored-then-marked", ready_s=30, stopping=stopping, on_restoring=on_restoring)
-        self.assertEqual(restored, {"snapshot": "ef" * 32})
-        self.assertEqual(len(seen), 1)
+        try:
+            self.assertEqual(restored, {"snapshot": "ef" * 32})
+            self.assertEqual(len(seen), 1)
+            self.assertIs(caught.exception.served, False)  # (no state line: the host decides, at its stop)
+        finally:
+            prov.stop(caught.exception.proc, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_host_that_said_its_state_before_the_stop_has_served(self):
+        # (Codex auto-review at 7338d16: the host says its state (it may serve, and take writes) and the stop comes
+        # before the start takes the line: the host is never killed, it is the stop's, as served)
+        from sbgpu_agent.lifecycle import Stopping
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("up-then-marked", ready_s=30, stopping=stopping)
+        proc = caught.exception.proc
+        try:
+            self.assertIs(caught.exception.served, True)
+            self.assertIsNone(proc.poll())  # (alive: its own stop saves)
+        finally:
+            prov.stop(proc, grace=2)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_stop_ends_the_wait_for_a_restore(self):
@@ -1044,10 +1072,15 @@ class RunTest(unittest.TestCase):
             f.write("restoring-then-silent")
         t0 = time.monotonic()
         stop_at = t0 + 0.5
-        with self.assertRaises(Stopping):
+        with self.assertRaises(Stopping) as caught:
             host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30,
                      stopping=lambda: time.monotonic() >= stop_at)
         self.assertLess(time.monotonic() - t0, 5)
+        try:  # (the host is left alive for its own stop, which says it never served)
+            self.assertIsNone(caught.exception.proc.poll())
+            self.assertIs(caught.exception.served, False)
+        finally:
+            prov.stop(caught.exception.proc, grace=2)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_missing_command_fails_the_start(self):

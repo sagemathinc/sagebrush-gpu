@@ -362,6 +362,47 @@ class HostStopTest(unittest.TestCase):
         self.assertEqual(lc.stop(), {"state": "saved"})
         self.assertEqual(calls, [("daemon", True)])
 
+    def test_a_host_stopped_during_its_start_takes_the_stop_and_save(self):
+        # (Codex auto-review at 7338d16, @sagebrush: once the home may have served, the stop takes the same
+        # save-or-hold path as a registered host: never killed unsaved, never answered with an old snapshot)
+        for served, says, expect in ((True, {"state": "nothing"}, {"state": "nothing"}),  # (served: held, #258)
+                                     (True, {"state": "saved"}, {"state": "saved"}),
+                                     (False, {"state": "saved"}, {"state": "saved"}),  # (it wrote a snapshot)
+                                     (False, {"state": "nothing"}, {"state": "never_served", "attempted": False,
+                                                                    "snapshot": "ab" * 32})):
+            def stopped_mid_start(member, fetch_token, report_remote, gate=None, processes=None):
+                e = Stopping()
+                e.proc, e.served = "host-proc", served
+                raise e
+            order, calls = [], []
+            lc = life([], order, restore=False, provision=stopped_mid_start)
+            lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or dict(says)
+            lc.sweep = lambda uid, processes=None: order.append("sweep") or True
+            lc.restored = {"snapshot": "ab" * 32}
+            with self.assertRaises(Stopping):
+                lc.start()
+            self.assertEqual(lc.stop(), expect, (served, says))
+            self.assertEqual(calls, [("host-proc", True)])  # (its own stop and save, the final one claimed)
+            self.assertEqual(order[-2:], ["daemon-stopped", "sweep"])
+        # (the host said its state, then the stop came before the start registered it: the same)
+        order, calls = [], []
+        lc = life([(200, {"kind": "token", "token": "tok", "handoff": 1}), (200, {"kind": "enrolled", "remoteId": "rA_9"})],
+                  order)
+        lc.host_stop = lambda daemon, member, may_save: calls.append((daemon, may_save)) or {"state": "saved"}
+        lc.sweep = lambda uid, processes=None: True
+        real = lc.provision
+
+        def then_stop(*a, **k):
+            out = real(*a, **k)
+            lc.gate.begin_stop()
+            return out
+        lc.provision = then_stop
+        with self.assertRaises(Stopping):
+            lc.start()
+        self.assertNotIn("daemon-stopped", order)  # (not ended unsaved at the start)
+        self.assertEqual(lc.stop(), {"state": "saved"})
+        self.assertEqual(calls, [("daemon", True)])
+
     def test_no_save_when_the_final_save_is_already_claimed(self):
         order, calls = [], []
         lc = self.started(order, calls)

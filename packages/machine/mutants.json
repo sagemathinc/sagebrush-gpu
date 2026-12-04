@@ -5005,8 +5005,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
-  "old": "            if self.gate.closing:  # (the stop came while the service was coming up: it never serves)\n                self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)\n                raise Stopping()\n",
-  "new": "",
+  "old": "                self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)\n                raise Stopping()\n            self.daemon, self.remote_id = daemon, remote_id\n",
+  "new": "                raise Stopping()\n            self.daemon, self.remote_id = daemon, remote_id\n",
   "note": "lifecycle: a service that came up during the stop left running"
  },
  {
@@ -6424,5 +6424,35 @@
   "old": "        while on_restoring is not None:\n            try:\n                _, line = lines.get_nowait()",
   "new": "        while False:\n            try:\n                _, line = lines.get_nowait()",
   "note": "host: a restore line read before a stop is lost (Codex auto-review at dd427ef, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if stopped and not _exited(proc):\n",
+  "new": "    if False:\n",
+  "note": "host: a live host stopped mid-start is killed unsaved (Codex auto-review at 7338d16)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if run_status(line) == \"up\":\n                served = True\n",
+  "new": "            if run_status(line) == \"up\":\n                pass\n",
+  "note": "host: a state line read before the stop doesn't count as served (Codex at 7338d16)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                    self.daemon, self.served = proc, bool(getattr(e, \"served\", False))\n",
+  "new": "                    pass\n",
+  "note": "lifecycle: a host stopped mid-start isn't the stop's (killed, never saved)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "                if self.host_stop is not None:  # (the agent host saves as it stops",
+  "new": "                if False:  # (the agent host saves as it stops",
+  "note": "lifecycle: a host up as the stop came is ended unsaved"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/lifecycle.py",
+  "old": "            if not self.served and isinstance(result, dict) and result.get(\"state\") == \"nothing\":\n",
+  "new": "            if False:\n",
+  "note": "lifecycle: a host stopped mid-start that never served is held as unsaved"
  }
 ]

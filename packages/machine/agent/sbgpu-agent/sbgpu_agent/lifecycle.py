@@ -69,10 +69,23 @@ class Lifecycle:
                 raise Stopping()
             if self.provision is None:
                 return  # (no member service configured: the member and the restore only)
-            daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
-                                               processes=self.processes)
+            try:
+                daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
+                                                   processes=self.processes)
+            except Stopping as e:
+                # (the agent host, stopped during its start but alive: it may have served, so it is the stop's to
+                # end, with its final save; it says itself whether it served)
+                proc = getattr(e, "proc", None)
+                if proc is not None and self.host_stop is not None:
+                    self.daemon, self.served = proc, bool(getattr(e, "served", False))
+                elif proc is not None:
+                    self.stop_daemon(proc, uid=self.member.uid, processes=self.processes)
+                raise
             self.served = True  # (the member service said its state: from here it may have served the member)
-            if self.gate.closing:  # (the stop came while the service was coming up: it never serves)
+            if self.gate.closing:  # (the stop came while the service was coming up)
+                if self.host_stop is not None:  # (the agent host saves as it stops: never ended unsaved)
+                    self.daemon, self.remote_id = daemon, remote_id
+                    raise Stopping()
                 self.stop_daemon(daemon, uid=self.member.uid, processes=self.processes)
                 raise Stopping()
             self.daemon, self.remote_id = daemon, remote_id
@@ -136,6 +149,9 @@ class Lifecycle:
                         raise
                     # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
                     result = dict(result, cleanup_failed=True)
+            if not self.served and isinstance(result, dict) and result.get("state") == "nothing":
+                # (stopped during its start, and the host says it had nothing to save with: it never served)
+                result = dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
             return result
         if self.host_stop is not None and not self.served:
             # (#258's ruling: the agent host never served in this start (stopped before the key, a restore that didn't

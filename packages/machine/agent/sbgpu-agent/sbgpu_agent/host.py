@@ -372,6 +372,27 @@ def run(member, popen=owned.Popen, switch=True, agent=AGENT, ready_s=RUN_READY_S
                 end = read_at + ready_s                        #  so, every 5 to 60 s; a malformed line says nothing)
     finally:
         starting.clear()
+    if stopped and not _exited(proc):
+        # (a stop during the start never kills a live host: it may have served already, its state line still on its
+        # way.  The start is Stopping with the host attached, which the life cycle's stop gives its stop and final
+        # save, and the host says whether it served (saved:null only if it never did).  The lines read before the
+        # stop still count: a restore's end, and its state line (it served))
+        served = False
+        while True:
+            try:
+                _, line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if not isinstance(line, str):
+                continue
+            if run_status(line) == "up":
+                served = True
+            if on_restoring is not None and hoststop.restore_save(line) is not None:
+                on_restoring(line)
+        from sbgpu_agent.lifecycle import Stopping
+        e = Stopping()
+        e.proc, e.served = proc, served
+        raise e
     _kill_group(proc)
     reader.join(owned.DRAIN_S)  # (the group killed, its output ends; one that escaped the group is left to its reader)
     if not reader.is_alive():
