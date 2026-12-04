@@ -6229,8 +6229,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        if req[\"save\"] == self.sent_save:\n            return",
-  "new": "        return",
+  "old": "            if req[\"save\"] == self.sent_save:\n                return",
+  "new": "            return",
   "note": "main: the flush never sends (Codex 4)"
  },
  {
@@ -6259,8 +6259,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            commands = self.control.heartbeat(req)\n        except ControlError:\n            return None\n",
-  "new": "            commands = []\n        except ControlError:\n            return None\n",
+  "old": "                commands = self.control.heartbeat(req)\n            except ControlError:\n                return None\n",
+  "new": "                commands = []\n            except ControlError:\n                return None\n",
   "note": "main: no last heartbeat before the end (Codex 4)"
  },
  {
@@ -6385,8 +6385,8 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        except ControlError:\n            return None\n        self.sent_save = req[\"save\"]\n        return commands",
-  "new": "        except ControlError:\n            return []\n        self.sent_save = req[\"save\"]\n        return commands",
+  "old": "            except ControlError:\n                return None\n            self.sent_save = req[\"save\"]\n            return commands",
+  "new": "            except ControlError:\n                return []\n            self.sent_save = req[\"save\"]\n            return commands",
   "note": "main: a final heartbeat control didn't take counts as sent (cx3 at 2155a1f, a)"
  },
  {
@@ -6754,5 +6754,17 @@
   "old": "                await asyncio.to_thread(agent.end_retry, RETRY_END_S)",
   "new": "                pass",
   "note": "main: the agent's exit doesn't wait for a running held save (sec2 N3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                with self.beat_lock:\n                    req = self.heartbeat_request()",
+  "new": "                if True:\n                    req = self.heartbeat_request()",
+  "note": "main: the ordinary heartbeat isn't serialized with a held save's (cx3 round 2 at 88d685c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        with self.beat_lock:\n            req = self.heartbeat_request()",
+  "new": "        if True:\n            req = self.heartbeat_request()",
+  "note": "main: a held save's heartbeat (flush) isn't serialized with one in flight (cx3 round 2 at 88d685c)"
  }
 ]

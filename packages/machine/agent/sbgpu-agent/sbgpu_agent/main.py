@@ -231,6 +231,9 @@ class Agent:
         self.retrying = None  # (the ids a held save running now will answer; None while none runs)
         self.retried = {}  # (each save command id a held save has answered, with that answer: a repeat gets it)
         self.retry_lock = threading.Lock()
+        # (one heartbeat at a time, from its state's capture to its delivery: a later one never reaches control before an
+        #  earlier, older one, whose state would then overwrite it (#289, cx3's round 2))
+        self.beat_lock = threading.Lock()
         self.retry_thread = None  # (the held save running now, if any: the agent's exit waits a little for it)
         self.closed = False  # (the hold has ended (a stop, a revoke, a SIGTERM): no held save starts from now)
         self.pending_ops = {}  # (the op of each command waiting for the final save: a save one may save again)
@@ -399,15 +402,16 @@ class Agent:
         """One more heartbeat if the save state has changed since control last took one (a failed restore, the final
         save's end), so the last word reaches control before the agent ends.  Returns its commands ([] when nothing
         needed sending), or None when control didn't take it."""
-        req = self.heartbeat_request()
-        if req["save"] == self.sent_save:
-            return []
-        try:
-            commands = self.control.heartbeat(req)
-        except ControlError:
-            return None
-        self.sent_save = req["save"]
-        return commands
+        with self.beat_lock:
+            req = self.heartbeat_request()
+            if req["save"] == self.sent_save:
+                return []
+            try:
+                commands = self.control.heartbeat(req)
+            except ControlError:
+                return None
+            self.sent_save = req["save"]
+            return commands
 
     def run(self, max_beats=None):
         beats = 0
@@ -417,9 +421,10 @@ class Agent:
             if self.stop_requested:
                 return EXIT_STOPPED
             try:
-                req = self.heartbeat_request()
-                commands = self.control.heartbeat(req)
-                self.sent_save = req["save"]
+                with self.beat_lock:
+                    req = self.heartbeat_request()
+                    commands = self.control.heartbeat(req)
+                    self.sent_save = req["save"]
                 backoff = 1
             except ControlError as e:
                 if e.refused:

@@ -665,6 +665,40 @@ class StartTest(unittest.TestCase):
         self.assertLess(last_beat, answer)
         self.assertEqual(sent[last_beat][1]["save"]["snapshotId"], "ab" * 32)
 
+    def test_a_held_saves_heartbeat_never_lands_before_an_older_one_in_flight(self):
+        # (cx3 round 2 at 88d685c, 8: an ordinary heartbeat captured "saving" and is still on its way when the held
+        # save ends; the held save's heartbeat (idle, its snapshot) must reach control after it, never before, or
+        # the older one overwrites it)
+        done = dict(main.idle_save(), snapshotId="ab" * 32)
+        order, in_flight, release = [], threading.Event(), threading.Event()
+
+        def transport(method, url, headers, body, timeout):
+            b = json.loads(body)
+            if url.endswith("/agent/heartbeat"):
+                if b["save"]["state"] == "saving" and not in_flight.is_set():
+                    in_flight.set()
+                    release.wait(5)  # (the ordinary heartbeat, delayed on its way)
+                order.append(b["save"]["state"])
+                return 200, b'{"commands": []}'
+            return 200, b"{}"
+        agent = main.Agent(Control("https://control.example.com", transport), ENROLLED, sleep=lambda s: None)
+        agent.control.token = "agent-tok"
+        agent.finish(main.failed_save("deadline"))
+        agent.report_save("saving", {"bytesDone": 1, "bytesTotal": None})
+        beat = threading.Thread(target=agent.run, kwargs={"max_beats": 1})
+        beat.start()
+        in_flight.wait(5)
+
+        def retry():
+            agent.report_save("idle", None, None, "ab" * 32, None)
+            threading.Timer(0.3, release.set).start()
+            return done
+        agent.retry = retry
+        agent.handle({"id": "s1", "op": "save"})
+        agent.retry_thread.join(5)
+        beat.join(5)
+        self.assertEqual(order[-2:], ["saving", "idle"])  # (the older one first; the held save's last)
+
     def test_a_save_command_waiting_for_the_final_save_is_the_holds_first_retry(self):
         # (Codex auto-review at 62667a9, 2: a save command that came during the final save, or with its last
         # heartbeat, runs a held save once the final save failed, never answered with that failure)
