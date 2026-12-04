@@ -823,6 +823,20 @@ test("the hold's money bound on a shared allocation (SEC's R1, R2): another mach
   assert.deepEqual(await holdOf(n.id), [BASE + SAVE_HOLD_OVERDRAFT_MS]);
 });
 
+test("the hold's money bound with a peer whose final save is done but its end not yet confirmed (stopping, before its cap): reckoned running, as on main, never its remaining minutes to the cap reserved up front (Codex on #248 at 7542ab7)", async () => {
+  const a = await machine({ first: true });
+  const b = await machine({ sharing: a });
+  await fund(a, 10 * PER_MIN + 240 * PER_MIN);
+  await w.db.batch(openAccrual(b.id, { incarnation: 1, provider: "runpod", providerCostPerHour: 1_000_000, marginBps: 3000, startMs: T0 }));
+  // (b stopped at T0 and its final save done a minute later: stopping, its interval open, capped at T0 + 1 h + 60 s)
+  await saving(b, T0);
+  await w.db.batch(endSavingStmts(b.id, 1, T0 + MIN));
+  assert.equal((await launch(b.id)).state, "stopping");
+  await saving(a);
+  assert.equal(await runSaveDeadlines(w.db, BASE), 1);
+  assert.deepEqual(await holdOf(a.id), [BASE + 120 * MIN + SAVE_HOLD_OVERDRAFT_MS], "as with both running (main's reckoning)");
+});
+
 test("the deadline job's writes re-read that the machine is still due: progress committed after its read keeps the save (no end, no hold) (TESTS' race on #222)", async () => {
   for (const first of [false, true]) {
     const m = await machine({ first });

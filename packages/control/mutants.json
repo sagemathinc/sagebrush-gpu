@@ -13102,5 +13102,11 @@
   "old": "cap != null && cap <= nowMs ? { ...asOfCap(x)",
   "new": "cap != null ? { ...asOfCap(x)",
   "note": "a pod before its cap reckoned as ended at it: its whole remaining hour up front"
+ },
+ {
+  "file": "src/ledger.ts",
+  "old": "m: x.m.id !== runningId && cap != null && cap <= nowMs ? asOfCap(x.m) : x.m",
+  "new": "m: x.m.id !== runningId ? asOfCap(x.m) : x.m",
+  "note": "the hold's cover reserves a stopping peer's minutes to its future cap"
  }
 ]

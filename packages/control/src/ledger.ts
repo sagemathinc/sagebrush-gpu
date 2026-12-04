@@ -424,8 +424,13 @@ const isRunning = (m: LedgerMachine) => m.intervals.at(-1)?.endMs === null;
  * fails closed. (The first-save hold's money bound, commands.ts.)
  */
 export async function allocationCoverMs(db: Db, allocationId: string, nowMs: number, runningId?: string): Promise<{ coverMs: number; perHour: number }> {
-  // (the machine about to be held is reckoned running: its hold, written next, lifts its cap)
-  const list = (await loadUnbilled(db, allocationId)).map((x) => ({ ...x, m: x.m.id === runningId ? x.m : asOfCap(x.m) }));
+  // (the machine about to be held is reckoned running: its hold, written next, lifts its cap. Another stopped one is
+  // reckoned as ended at its cap only once the cap has passed; before it, it still accrues, so it is running, as on
+  // main, never its whole remaining hour reserved up front (Codex on #248 at 7542ab7; as admission, TESTS at 822b681))
+  const list = (await loadUnbilled(db, allocationId)).map((x) => {
+    const cap = x.m.intervals.at(-1)?.capMs;
+    return { ...x, m: x.m.id !== runningId && cap != null && cap <= nowMs ? asOfCap(x.m) : x.m };
+  });
   const amount = list[0]?.row.amount ?? (await db.all<{ amount: number }>(`SELECT amount FROM allocations WHERE id = ?`, [allocationId]))[0]?.amount;
   if (amount === undefined) throw new RangeError("no such allocation");
   const spent = (await db.all<{ spent: number | null }>(`SELECT SUM(total) AS spent FROM ledger_entries WHERE allocation_id = ?`, [allocationId]))[0]?.spent ?? 0;
