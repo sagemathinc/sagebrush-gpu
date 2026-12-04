@@ -4541,6 +4541,36 @@
   "note": "the card explains only the two older start failures"
  },
  {
+  "file": "src/app/store.ts",
+  "old": "      if (!(await this.client.call(\"getSession\")).signedIn) {",
+  "new": "      if (!(await this.client.call(\"getSession\")).signedIn && false) {",
+  "note": "signed out still asks /v1/me"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    getSession: ({ user }) => ({ signedIn: user != null }),",
+  "new": "    getSession: () => ({ signedIn: true }),",
+  "note": "the mock always signed in"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "    const stale = () => load !== this.#meGeneration;",
+  "new": "    const stale = () => load !== load;",
+  "note": "a late session check overwrites a newer session"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "        if (stale()) return;\n        this.keys.closeWindow();\n        this.error.value = err instanceof Error ? err.message : String(err);",
+  "new": "        if (stale()) return;\n        this.keys.closeWindow();",
+  "note": "a failed session check isn't reported"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "    this.#generation++;\n    this.#meGeneration++;",
+  "new": "    this.#generation++;",
+  "note": "a sign-out doesn't outdate a pending /me load"
+ },
+ {
   "file": "src/view.ts",
   "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
   "new": "  if (p == null || p.bytesTotal == null) return null;",

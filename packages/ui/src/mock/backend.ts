@@ -1340,6 +1340,8 @@ export class MockBackend {
   // ---------------------------------------------------------------- handlers
 
   readonly #handlers: { [N in EndpointName]?: Handler<N> } = {
+    getSession: ({ user }) => ({ signedIn: user != null }),
+
     signOut: () => {
       this.currentUserId = null;
       this.authenticatedAt = null;
