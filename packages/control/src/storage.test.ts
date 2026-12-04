@@ -547,6 +547,10 @@ test("restore point (SEC's P2): the machine's latest save control recorded done,
     cmd("stop-after-save", T0 + 70, null, null, null),
   ]);
   assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: recorded } });
+  // (the backup engine's own id (#252), recorded done later: returned exactly)
+  const engine = "0123456789abcdef".repeat(4);
+  await w.db.batch([cmd("save", T0 + 80, T0 + 90, "done", engine)]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: engine } });
   for (const body of [{}, { incarnation: 0 }, { incarnation: 1, purpose: "restore" }, [], { incarnation: "1" }]) {
     assert.equal((await restorePoint(m.token, body)).status, 400, JSON.stringify(body));
   }
