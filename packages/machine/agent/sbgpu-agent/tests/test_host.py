@@ -82,6 +82,13 @@ STAND_IN = textwrap.dedent('''\
             time.sleep(30); sys.exit(0)
         if mode == "up-then-exits":  # (says its state, then exits at once)
             say('{"v":1,"state":"PAIRED","serving":true}'); sys.exit(17)
+        if mode == "silent-escapes":  # (a descendant leaves the group holding its output; it never says its state)
+            g = os.fork()
+            if g == 0:
+                os.setsid(); time.sleep(60); os._exit(0)
+            with open(os.environ["HOME"] + "/escaped", "w") as f:
+                f.write(str(g))
+            time.sleep(30); sys.exit(0)
         if mode == "up-escapes-then-exits":  # (its state; a descendant leaves the group holding its output; it exits)
             g = os.fork()
             if g == 0:
@@ -1055,6 +1062,25 @@ class RunTest(unittest.TestCase):
         self.assertEqual(result, {"state": "failed", "word": "exited"})
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
+    def test_a_failed_start_whose_reader_is_still_reading_is_the_served_stop(self):
+        # (cx3 at 6907fb1: the start times out, but its reader is still alive after its join (a descendant holds the
+        # output), so a state line may be in its hands, unread: never-served isn't proven, and the failed start hands
+        # the host to the stop as served (held), never "never served")
+        try:
+            with self.assertRaises(host.HostError) as caught:
+                self.run_host("silent-escapes", ready_s=0.5)
+            e = caught.exception
+            self.assertIs(e.served, True)
+            self.assertIsNotNone(e.proc)
+        finally:
+            with open(os.path.join(self.tmp, "escaped")) as f:
+                escaped = int(f.read())
+            try:
+                os.kill(escaped, 9)  # (this test's own descendant, by its recorded pid)
+            except ProcessLookupError:
+                pass
+        prov.stop(e.proc, grace=2)  # (its output closed now: reaped)
+
     def test_an_exited_host_whose_output_a_descendant_holds_answers_at_once(self):
         # (cx3 at c5dcbf7, 2: the host exited, but a descendant that left its group keeps its output open; the stop
         # gives what it said a bounded drain, then answers "exited" (held), never waiting out the save's ceiling)
@@ -1200,9 +1226,11 @@ class RunTest(unittest.TestCase):
         try:
             self.assertEqual(restored, {"snapshot": "ef" * 32})
             self.assertEqual(len(seen), 1)
-            self.assertIs(caught.exception.served, False)  # (no state line: the host decides, at its stop)
+            self.assertIsNone(caught.exception.served)  # (no state line: decided at its stop's end)
         finally:
             prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)
+        self.assertEqual(len(seen), 1)  # (each restore line once)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def exited_stopping(self):
@@ -1344,12 +1372,6 @@ class RunTest(unittest.TestCase):
             p.stdout = Pipe(p.stdout)
             procs.append(p)
             return p
-        real_taken = host._taken_at_stop
-
-        def release_then_take(lines, on_restoring):  # (the start has ended: the reader reads the state line now)
-            release.set()
-            time.sleep(0.5)
-            return real_taken(lines, on_restoring)
 
         def stopping():
             end = time.monotonic() + 10
@@ -1359,13 +1381,17 @@ class RunTest(unittest.TestCase):
         try:
             with open(os.path.join(self.tmp, "run-mode"), "w") as f:
                 f.write("up-then-marked")
-            with mock.patch.object(host, "_taken_at_stop", release_then_take), self.assertRaises(Stopping) as caught:
+            with self.assertRaises(Stopping) as caught:
                 host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30, popen=popen, stopping=stopping)
-            self.assertIs(caught.exception.served, True)
+            self.assertIsNone(caught.exception.served)  # (alive: decided only at its stop's end)
+            release.set()  # (the start has ended: the reader reads the state line now)
+            time.sleep(0.5)
         finally:
             release.set()
             for p in procs:
                 prov.stop(p, grace=2)
+        # (its stop has ended and its reader finished: the state line it read after the start still counts)
+        self.assertIs(caught.exception.never_served(), False)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_an_exited_host_that_served_is_the_served_stop_and_held(self):
@@ -1402,10 +1428,11 @@ class RunTest(unittest.TestCase):
             self.run_host("up-then-marked", ready_s=30, stopping=stopping)
         proc = caught.exception.proc
         try:
-            self.assertIs(caught.exception.served, True)
+            self.assertIsNone(caught.exception.served)  # (alive: decided only at its stop's end)
             self.assertIsNone(proc.poll())  # (alive: its own stop saves)
         finally:
             prov.stop(proc, grace=2)
+        self.assertIs(caught.exception.never_served(), False)  # (it said its state: it served)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_stop_ends_the_wait_for_a_restore(self):
@@ -1421,9 +1448,10 @@ class RunTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 5)
         try:  # (the host is left alive for its own stop, which says it never served)
             self.assertIsNone(caught.exception.proc.poll())
-            self.assertIs(caught.exception.served, False)
+            self.assertIsNone(caught.exception.served)  # (decided only at its stop's end)
         finally:
             prov.stop(caught.exception.proc, grace=2)
+        self.assertIs(caught.exception.never_served(), True)  # (its reader finished, no state line: proven)
         self.assertEqual(set(owned.OWNED) - self.before, set())
 
     def test_a_missing_command_fails_the_start(self):

@@ -378,7 +378,7 @@ class HostStopTest(unittest.TestCase):
                                       {"state": "nothing", "attempted": False})):
             def stopped_mid_start(member, fetch_token, report_remote, gate=None, processes=None):
                 e = Stopping()
-                e.proc, e.served = "host-proc", served
+                e.proc, e.served, e.never_served = "host-proc", None, (lambda: not served)
                 raise e
             order, calls = [], []
             lc = life([], order, restore=False, provision=stopped_mid_start)
@@ -421,7 +421,7 @@ class HostStopTest(unittest.TestCase):
 
         def said_then_exited(member, fetch_token, report_remote, gate=None, processes=None):
             e = Failed("host_failed")
-            e.proc, e.served = "host-proc", True
+            e.proc, e.served, e.never_served = "host-proc", True, (lambda: False)
             raise e
         order, calls = [], []
         lc = life([], order, restore=False, provision=said_then_exited)

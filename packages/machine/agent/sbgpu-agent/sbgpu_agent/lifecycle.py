@@ -49,6 +49,7 @@ class Lifecycle:
         self._stopped = False
         self._stop_result = None
         self.served = False
+        self.never_served = None  # (an attached host's never-served proof: host.never_served_proven, or None)
         self.restored = None  # (a dict: "snapshot", the one the host's restore named, if any; host.host_lifecycle's)
 
     # ---- the start
@@ -72,21 +73,16 @@ class Lifecycle:
             try:
                 daemon, remote_id = self.provision(self.member, self.fetch_token, self.report_remote, gate=self.gate,
                                                    processes=self.processes)
-            except Stopping as e:
-                # (the agent host, stopped during its start but alive: it may have served, so it is the stop's to
-                # end, with its final save; it says itself whether it served)
+            except Exception as e:
+                # (the agent host, attached to a stop during its start or to a failed start: it may have served, so it
+                # is the stop's to end, with its final save.  Only its `never_served` (host.never_served_proven) may
+                # later make the answer "never served")
                 proc = getattr(e, "proc", None)
                 if proc is not None and self.host_stop is not None:
-                    self.daemon, self.served = proc, bool(getattr(e, "served", False))
-                elif proc is not None:
+                    self.daemon, self.served = proc, getattr(e, "served", None) is True
+                    self.never_served = getattr(e, "never_served", None)
+                elif proc is not None and isinstance(e, Stopping):
                     self.stop_daemon(proc, uid=self.member.uid, processes=self.processes)
-                raise
-            except Exception as e:
-                # (a start that failed after the host said its state (it exited before the start took the line): it
-                # may have served, so the stop is the served one, with its final save, never "never served")
-                proc = getattr(e, "proc", None)
-                if proc is not None and getattr(e, "served", False) is True and self.host_stop is not None:
-                    self.daemon, self.served = proc, True
                 raise
             self.served = True  # (the member service said its state: from here it may have served the member)
             if self.gate.closing:  # (the stop came while the service was coming up)
@@ -157,15 +153,17 @@ class Lifecycle:
                     # (the save's outcome outlives a cleanup error: an attempted, unfinished save still holds the pod)
                     result = dict(result, cleanup_failed=True)
             if not self.served and isinstance(result, dict) and result.get("state") == "nothing" and \
-                    result.get("attempted") is True:
-                # (stopped during its start, and the host, given its final credential, says it had nothing to save
-                # with: no key, so it never served (fleet2's protocol).  Without the credential its saved:null says
-                # nothing of that (its state line may be unread yet), and the stop stays unsaved: held)
+                    result.get("attempted") is True and self.never_served is not None and self.never_served():
+                # (stopped during its start, the host, given its final credential, says it had nothing to save with
+                # (no key: fleet2's protocol), AND host.never_served_proven says so too, now that its stop has ended:
+                # its reader finished, no state line ever read.  Anything less (no credential, a reader still alive, a
+                # state line) stays unsaved: held)
                 result = dict(NEVER_SERVED, snapshot=(self.restored or {}).get("snapshot"))
             return result
         if self.host_stop is not None and not self.served:
-            # (#258's ruling: the agent host never served in this start (stopped before the key, a restore that didn't
-            # finish, no state line): no member code ran, so there is nothing to save, and the stop is never held)
+            # (#258's ruling: the agent host never served in this start: no host process is attached, so either none
+            # was started, or host.run's never_served_proven held when it ended (the only way a started host is left
+            # unattached).  No member code ran, so there is nothing to save, and the stop is never held)
             if self.member is not None:
                 self.sweep(self.member.uid, processes=self.processes)
             self.gate.claim_final_save()
