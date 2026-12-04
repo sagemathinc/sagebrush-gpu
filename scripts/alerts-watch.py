@@ -7,7 +7,7 @@ Prints one line per new alert of a watched kind (a final-save hold, a hold ended
 at its grace's end), ids only, oldest first, and moves the cursor in STATE_FILE (0600) past what it read. The token is
 read from TOKEN_FILE (written by scripts/alerts-reader-token.sh) and sent only in the Authorization header; it is never
 printed, logged or passed as an argument. Exit codes: 0 read (lines or none), 2 refused (401: a wrong or unset
-token), 3 rate-limited (429), 4 any other failure. Run it every minute (a cron, or an agent's watcher) and pass its
+token), 3 rate-limited (429), 4 any other failure (a redirect included: never followed, as it would carry the token). Run it every minute (a cron, or an agent's watcher) and pass its
 lines on to a person.
 """
 import json, os, stat, sys, urllib.error, urllib.request
@@ -15,8 +15,23 @@ import json, os, stat, sys, urllib.error, urllib.request
 WATCHED = ("hold", "hold-ended", "agent-silent", "heartbeat-lost")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect: urllib would copy the Authorization header to the Location host (any host, even plain
+    http), so a 3xx is an error here, never followed (SEC's C1 on #285)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def read_token(path):
-    st = os.stat(path)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise SystemExit("alerts-watch: the token file is a symlink or not a regular file: refused")
+    if st.st_uid != os.getuid():
+        raise SystemExit("alerts-watch: the token file belongs to another user: refused")
     if stat.S_IMODE(st.st_mode) & 0o077:
         raise SystemExit("alerts-watch: the token file is readable by others: refused (chmod 600 it)")
     tok = open(path).read().strip()
@@ -37,7 +52,11 @@ def read_since(path):
 
 def write_since(path, n):
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.unlink(tmp)  # (a leftover of an interrupted write: ours to replace)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"next": n}, f)
     os.replace(tmp, path)
@@ -66,7 +85,7 @@ def main(argv):
     since = read_since(state_file)
     req = urllib.request.Request(f"{base.rstrip('/')}/v1/staff/alerts?since={since}", headers={"authorization": f"Bearer {tok}"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with OPENER.open(req, timeout=30) as r:
             body = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code == 401:

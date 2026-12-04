@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { newId, type StaffAlertsResponse } from "@sbgpu/api";
 import { stmt, type Db } from "./db.ts";
-import { ALERT_PREFIX, READER_POLLS_PER_MINUTE, STAFF_ALERTS_PAGE, normalizeAlert, parseAlert, recordingAlert } from "./staff-alerts.ts";
+import { ALERT_PREFIX, READER_POLLS_PER_MINUTE, STAFF_ALERTS_KEPT_MS, STAFF_ALERTS_PAGE, STAFF_ALERTS_PRUNE_BATCH, normalizeAlert, parseAlert, pruneStaffAlerts, recordingAlert } from "./staff-alerts.ts";
 import { ORIGIN, T0, addMember, person, signIn, world, type World } from "./testing/world.ts";
 
 let w: World;
@@ -191,4 +191,70 @@ test("the reader's hash is taken only as 64 lowercase hex; anything else leaves 
     assert.equal(configFromEnv({ ...base, ALERTS_READER_SHA256: v }).alertsReaderSha256, undefined, String(v));
   }
   assert.equal(configFromEnv(base).alertsReaderSha256, undefined);
+});
+
+test("SEC's N4 on #285: a removed assistant's session sees nothing; the session's answer is no-store too; the three refusals are one and the same 401; poll windows older than an hour are pruned", async () => {
+  // (a removed assistant of this project, signed in: none)
+  const student = await person(w, "s2@example.com", "member");
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [student.memberId]))[0]!.id;
+  const ours = newId("machine");
+  await w.db.batch([
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+       VALUES (?, ?, ?, ?, ?, 'runpod', 'L4', 1, 'EU-SE-1', 'stopped', 1, ?)`,
+      `m:${w.projectId}:${student.memberId}`, ours, w.projectId, alloc, student.memberId, T0,
+    ),
+  ]);
+  await seed("hold", ours);
+  await addMember(w, "gone@example.com", "assistant", { status: "removed" });
+  const gone = await signIn(w, "gone@example.com");
+  assert.deepEqual((await read({ cookie: gone })).json.alerts, []);
+  const staff = await person(w, "st2@example.com", "assistant");
+  const s = await read({ cookie: staff.cookie });
+  assert.deepEqual([s.json.alerts.length, s.cache], [1, "no-store"]);
+  // (unset, wrong and malformed: the same answer, so none tells them apart)
+  const bodies: string[] = [];
+  bodies.push(JSON.stringify((await read({ auth: `Bearer ${TOKEN}` })).json));
+  w.deps.config.alertsReaderSha256 = sha(TOKEN);
+  bodies.push(JSON.stringify((await read({ auth: `Bearer ${"u".repeat(43)}` })).json));
+  bodies.push(JSON.stringify((await read({ auth: "Bearer short" })).json));
+  assert.equal(new Set(bodies).size, 1, bodies.join("\n"));
+  // (a window older than an hour is pruned at the next read)
+  w.clock.t = T0;
+  assert.equal((await read({ auth: `Bearer ${TOKEN}` })).status, 200);
+  w.clock.t = T0 + 2 * 3_600_000;
+  assert.equal((await read({ auth: `Bearer ${TOKEN}` })).status, 200);
+  const windows = (await w.db.all<{ w: number }>(`SELECT window_ms AS w FROM alerts_feed_polls ORDER BY window_ms`)).map((r) => r.w);
+  assert.deepEqual(windows, [T0 + 2 * 3_600_000 - ((T0 + 2 * 3_600_000) % 60_000)]);
+});
+
+test("SEC's N1 on #285: alerts older than 90 days are pruned, a batch a run, the newer kept; an other alert with no machine is recorded at most once a minute (every one still logged)", async () => {
+  const at = (ms: number) => stmt(`INSERT INTO staff_alerts (at_ms, kind, machine_id) VALUES (?, 'hold', ?)`, ms, MCH);
+  const now = T0 + STAFF_ALERTS_KEPT_MS + 10_000;
+  await w.db.batch([at(T0), at(T0 + 5_000), at(T0 + 20_000)]);
+  const job = { db: w.db, now, vm: null, elapsedMs: () => 0 };
+  assert.equal(await pruneStaffAlerts.run(job), 2);
+  assert.deepEqual((await w.db.all<{ a: number }>(`SELECT at_ms AS a FROM staff_alerts`)).map((r) => r.a), [T0 + 20_000]);
+  assert.ok(STAFF_ALERTS_PRUNE_BATCH >= 1);
+  // (the throttle: an other alert with no machine, then a second within the minute: one row, two log lines)
+  await w.db.batch([stmt(`DELETE FROM staff_alerts`)]);
+  const logs: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  let t = T0;
+  const sink = recordingAlert((l) => logs.push(l), w.db, () => t, (p) => void pending.push(p));
+  sink(LINES.other);
+  await Promise.all(pending);
+  t = T0 + 59_000;
+  sink(LINES.other);
+  await Promise.all(pending);
+  assert.equal(logs.length, 2);
+  assert.equal((await w.db.all(`SELECT 1 FROM staff_alerts`)).length, 1, "once a minute");
+  // (a minute on: recorded again; and an alert with a machine is never throttled)
+  t = T0 + 61_000;
+  sink(LINES.other);
+  sink(LINES.lost);
+  sink(LINES.lost);
+  await Promise.all(pending);
+  assert.equal((await w.db.all(`SELECT 1 FROM staff_alerts WHERE kind = 'other'`)).length, 2);
+  assert.equal((await w.db.all(`SELECT 1 FROM staff_alerts WHERE kind = 'heartbeat-lost'`)).length, 2);
 });

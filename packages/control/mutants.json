@@ -13624,5 +13624,17 @@
   "old": "/^[0-9a-f]{64}$/.test(env.ALERTS_READER_SHA256)",
   "new": "/^[0-9a-f]*$/.test(env.ALERTS_READER_SHA256)",
   "note": "a malformed reader hash accepted"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "     WHERE NOT (? = 'other' AND ? IS NULL AND EXISTS",
+  "new": "     WHERE NOT (? = 'nothing' AND ? IS NULL AND EXISTS",
+  "note": "unauthenticated-triggered alerts never throttled"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "      [now - STAFF_ALERTS_KEPT_MS, STAFF_ALERTS_PRUNE_BATCH],",
+  "new": "      [now, STAFF_ALERTS_PRUNE_BATCH],",
+  "note": "every alert pruned, however new"
  }
 ]

@@ -8,10 +8,13 @@
 #   symlink, and never over an existing file unless --rotate (rotation: run it again; the old token stops working).
 # The token never reaches argv, stdout, stderr or any log. Only the watcher process reads OUTFILE.
 # Run by William in his session (DEV now; PROD in the first-deploy packet), with wrangler signed in to that account.
+# If writing the file fails after the secret was set, just run it again (with --rotate if a file was left): the
+# secret then matches the new token.
 set -euo pipefail
 umask 077
 die() { echo "alerts-reader-token: $*" >&2; exit 1; }
 
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || die "usage: $0 dev|prod OUTFILE [--rotate]"
 ENV_NAME=${1:-}; OUT=${2:-}; ROTATE=${3:-}
 case "$ENV_NAME" in dev|prod) ;; *) die "usage: $0 dev|prod OUTFILE [--rotate]" ;; esac
 [ -n "$OUT" ] || die "usage: $0 dev|prod OUTFILE [--rotate]"
@@ -19,8 +22,11 @@ case "$ENV_NAME" in dev|prod) ;; *) die "usage: $0 dev|prod OUTFILE [--rotate]" 
 case "$OUT" in /*) ;; *) die "OUTFILE must be an absolute path" ;; esac
 DIR=$(dirname -- "$OUT")
 [ -d "$DIR" ] || die "OUTFILE's directory doesn't exist: $DIR"
+[ ! -L "$DIR" ] || die "OUTFILE's directory is a symlink: refused"
 [ ! -L "$OUT" ] || die "OUTFILE is a symlink: refused"
+[ ! -d "$OUT" ] || die "OUTFILE is a directory: refused"
 [ ! -e "$OUT" ] || [ "$ROTATE" = "--rotate" ] || die "OUTFILE exists: pass --rotate to replace it (the old token then stops working)"
+command -v git >/dev/null || die "git is needed (to refuse a path inside a work tree)"
 if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then die "OUTFILE is inside a git work tree: refused (a token must never be committed)"; fi
 # (the directory must not let others read or list it)
 PERM=$(stat -c %a -- "$DIR")

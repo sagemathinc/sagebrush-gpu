@@ -6,6 +6,7 @@
 
 import { toIso, type StaffAlert, type StaffAlertKind, type StaffAlertsResponse } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
+import type { ScheduledJob } from "./jobs.ts";
 import { stmt, type Db, type Stmt } from "./db.ts";
 import { HttpError, json, sha256Hex } from "./http.ts";
 
@@ -60,12 +61,34 @@ export function parseAlert(line: string): AlertRecord {
   };
 }
 
+/** How long an alert is kept (then pruned, STAFF_ALERTS_PRUNE_BATCH a run). */
+export const STAFF_ALERTS_KEPT_MS = 90 * 86_400_000;
+export const STAFF_ALERTS_PRUNE_BATCH = 1000;
+
+/**
+ * The row. An "other" alert with no machine (some come from requests nobody authenticated, e.g. an agent route while
+ * its keys aren't ready) is recorded at most once a minute, so such requests can't fill the table (SEC's N1 on #285);
+ * every alert is still logged.
+ */
 export function recordAlertStmt(atMs: number, r: AlertRecord): Stmt {
   return stmt(
-    `INSERT INTO staff_alerts (at_ms, kind, machine_id, incarnation, member_id, until_ms) VALUES (?, ?, ?, ?, ?, ?)`,
-    atMs, r.kind, r.machineId, r.incarnation, r.memberId, r.untilMs,
+    `INSERT INTO staff_alerts (at_ms, kind, machine_id, incarnation, member_id, until_ms) SELECT ?, ?, ?, ?, ?, ?
+     WHERE NOT (? = 'other' AND ? IS NULL AND EXISTS (SELECT 1 FROM staff_alerts WHERE kind = 'other' AND machine_id IS NULL AND at_ms > ?))`,
+    atMs, r.kind, r.machineId, r.incarnation, r.memberId, r.untilMs, r.kind, r.machineId, atMs - 60_000,
   );
 }
+
+/** The scheduled prune: alerts older than STAFF_ALERTS_KEPT_MS, oldest first, a batch a run. */
+export const pruneStaffAlerts: ScheduledJob = {
+  name: "prune staff alerts",
+  async run({ db, now }) {
+    const r = await db.run(
+      `DELETE FROM staff_alerts WHERE id IN (SELECT id FROM staff_alerts WHERE at_ms < ? ORDER BY id LIMIT ?)`,
+      [now - STAFF_ALERTS_KEPT_MS, STAFF_ALERTS_PRUNE_BATCH],
+    );
+    return r.changes;
+  },
+};
 
 /**
  * The alert sink: the line logged (with one prefix), and its row recorded through `defer` (the Worker's waitUntil, or

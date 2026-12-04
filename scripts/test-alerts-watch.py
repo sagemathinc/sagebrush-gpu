@@ -7,7 +7,8 @@ SCRIPT = os.path.join(HERE, "alerts-watch.py")
 TOKEN = "t" * 43
 fails = 0
 seen = []  # (path, authorization)
-answer = {"status": 200, "body": {}}
+answer = {"status": 200, "body": {}, "location": None}
+stolen = []  # requests the redirect's target received
 
 
 def check(name, cond, detail=""):
@@ -21,6 +22,8 @@ class H(http.server.BaseHTTPRequestHandler):
         seen.append((self.path, self.headers.get("authorization")))
         b = json.dumps(answer["body"]).encode()
         self.send_response(answer["status"])
+        if answer["location"]:
+            self.send_header("location", answer["location"])
         self.send_header("content-type", "application/json")
         self.end_headers()
         self.wfile.write(b)
@@ -31,6 +34,21 @@ class H(http.server.BaseHTTPRequestHandler):
 
 srv = http.server.HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+class Thief(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        stolen.append((self.path, self.headers.get("authorization")))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *a):
+        pass
+
+
+thief = http.server.HTTPServer(("127.0.0.1", 0), Thief)
+threading.Thread(target=thief.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{srv.server_port}"
 
 A = lambda i, kind, **k: {"id": i, "at": "2027-02-01T09:00:00.000Z", "kind": kind, "machineId": k.get("m"), "incarnation": k.get("inc"), "memberId": k.get("mbr"), "until": k.get("until")}
@@ -75,14 +93,27 @@ with tempfile.TemporaryDirectory() as d:
     r = run(tok, state)
     check("a cursor going back: refused, kept", r.returncode == 4 and json.load(open(state)) == {"next": 3})
 
+    # a redirect, wherever to: never followed, the token never sent there (SEC's C1 on #285)
+    for code in (301, 302, 303, 307, 308):
+        answer.update(status=code, body={}, location=f"http://localhost:{thief.server_port}/stolen")
+        r = run(tok, state)
+        check(f"a {code} redirect: exit 4, never followed, the cursor kept", r.returncode == 4 and stolen == [] and json.load(open(state)) == {"next": 3}, f"{r.returncode} {stolen}")
+    answer.update(location=None)
+
     os.chmod(tok, 0o644)
     n = len(seen)
     r = run(tok, state)
     check("a token file others can read: refused before any request", r.returncode != 0 and len(seen) == n, r.stderr)
     os.chmod(tok, 0o600)
-    r = run(tok, state, base="http://example.com")
-    check("a plain-http base (not loopback): refused", r.returncode == 4 and len(seen) == n)
+    # (a real plain-http server, reachable as localhost: refused before any request, SEC's N3)
+    r = run(tok, state, base=f"http://localhost:{srv.server_port}")
+    check("a plain-http base (not the loopback literal): refused before any request", r.returncode == 4 and len(seen) == n, r.stderr)
+    link = os.path.join(d, "link.token")
+    os.symlink(tok, link)
+    r = run(link, state)
+    check("a symlinked token file: refused before any request", r.returncode != 0 and len(seen) == n, r.stderr)
 
 srv.shutdown()
+thief.shutdown()
 print(f"test-alerts-watch: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

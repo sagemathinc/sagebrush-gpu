@@ -83,6 +83,8 @@ with tempfile.TemporaryDirectory() as root:
     open_dir = os.path.join(root, "open")
     os.mkdir(open_dir, 0o755)
     os.chmod(open_dir, 0o755)
+    linkdir = os.path.join(root, "linkdir")
+    os.symlink(d, linkdir)
     repo = os.path.join(root, "repo")
     os.mkdir(repo, 0o700)
     subprocess.run(["git", "init", "-q", repo], check=True)
@@ -94,6 +96,9 @@ with tempfile.TemporaryDirectory() as root:
         ("a missing directory", ["dev", os.path.join(root, "nope", "t")]),
         ("an unknown environment", ["staging", os.path.join(d, "s.token")]),
         ("no OUTFILE", ["dev"]),
+        ("extra arguments", ["dev", os.path.join(d, "x.token"), "--rotate", "more"]),
+        ("--rotate onto a directory", ["dev", d, "--rotate"]),
+        ("a symlinked directory", ["dev", os.path.join(linkdir, "t")]),
     ]:
         r, calls = run(args, cwd=root)
         check(f"refused: {name}", r.returncode != 0 and calls == [], r.stderr)

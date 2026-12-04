@@ -2,6 +2,7 @@
 // bounded per run, so a backlog is worked off over several runs instead of in one long
 // one. The ledger's accrual and the hard stops join this list with the scheduler.
 
+import { pruneStaffAlerts } from "./staff-alerts.ts";
 import { runVmWatchdog, type JobEnv } from "./vm.ts";
 import { runHeartbeatWatchdog } from "./heartbeat.ts";
 import { runContainerHardStop, runContainerLifetime } from "./hard-stop.ts";
@@ -69,7 +70,7 @@ export const credentialRecheck: ScheduledJob = {
     credentialCheck && credentialSecrets ? runCredentialRecheck({ db, now, credentialCheck, credentialSecrets, alert }) : Promise.resolve(0),
 };
 
-export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
+export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, pruneStaffAlerts, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
 
 /** Jobs the Worker runs last, after the container watchdog, the sweep and the top-ups: their provider calls never take the cleanup's time. */
 export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([credentialRecheck]);
