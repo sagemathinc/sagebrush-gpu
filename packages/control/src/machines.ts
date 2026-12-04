@@ -378,12 +378,15 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
   }
   // (the mark holds only while the machine is in the state read: one that moved on meanwhile, enrolled (now
   // running) or a member's stop (now saving), is stopped as it now is, re-read; a mark that came first ends it already)
+  // (a stop with no save because the home wasn't restored holds only while the stored report still says so: one that
+  // became ready meanwhile is saved first, re-read (Codex 3 on #252 at ce048e1))
+  const noSaveUnrestored = !skipSave && unrestored && r.outcome === "enrolled";
   try {
     await db.batch([
       stmt(
         `UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', next_ms = ?, watchdog_version = watchdog_version + 1
          WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome IN ('creating', 'issued', 'enrolled')
-           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,
+           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql("machines")}` : ""})`,
         nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,
       ),
       stopMachineStmt(r.id, r.incarnation),
@@ -403,6 +406,10 @@ export async function stopOne(db: Db, r: StopRow, nowMs: number, byStaff: boolea
     return true;
   } catch (e) {
     if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
+    if (noSaveUnrestored && !retried) {
+      const again = await stopRowOf(db, r.id);
+      return again !== null && again.incarnation === r.incarnation ? stopOne(db, again, nowMs, byStaff, skipSave, true) : false;
+    }
     // (re-read: a machine that moved on is stopped as it now is; a start whose launch began ending meanwhile had
     // its stop recorded by the batch above)
     const now = await stopRowOf(db, r.id);

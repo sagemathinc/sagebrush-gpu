@@ -234,29 +234,15 @@ test("delivery: oldest first by creation, whatever the rows' order or ids", asyn
   assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id: stop, op: "stop-after-save" }, { id: save, op: "save" }]);
 });
 
-test("delivery: a command marked by another heartbeat between the read and the mark keeps its mark, and the other is still marked", async () => {
+test("delivery: a command already marked keeps its mark when delivered again, and the other is marked now (read and marked in one statement: Codex on #252 at ce048e1)", async () => {
   const m = await machine();
   const a = await command(m.id, "save", T0);
   const b = await command(m.id, "stop-after-save", T0);
-  const real = w.deps.db;
-  let raced = false;
-  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
-    const out = await real.all<T>(sql, p);
-    if (!raced && sql.includes("FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL")) {
-      raced = true;
-      await real.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
-    }
-    return out;
-  } };
-  try {
-    assert.equal((await heartbeat(m.token)).status, 200);
-  } finally {
-    w.deps.db = real;
-  }
-  assert.ok(raced);
+  await w.db.batch([stmt(`UPDATE machine_commands SET delivered_ms = ? WHERE id = ?`, T0 + 5, a)]);
+  // (oldest first, the id breaking a tie)
+  assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id: a, op: "save" }, { id: b, op: "stop-after-save" }].sort((x, y) => (x.id < y.id ? -1 : 1)));
   assert.deepEqual([(await row(a)).delivered_ms, (await row(b)).delivered_ms], [T0 + 5, T0]);
 });
-
 test("save-status: a replay on a closed command after control's clock steps back writes nothing (a failing database is never asked)", async () => {
   const m = await machine();
   const id = await command(m.id);
@@ -277,26 +263,25 @@ test("save-status: a replay on a closed command after control's clock steps back
   }
 });
 
-test("delivery: a failed delivery mark never fails its heartbeat; a later heartbeat marks it", async () => {
+test("delivery: a failed delivery never fails its heartbeat: it answers with no commands, and a later heartbeat delivers and marks them", async () => {
   const m = await machine();
   const id = await command(m.id);
   const real = w.deps.db;
-  w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
-    if (ss.some((s) => s.sql.includes("SET delivered_ms"))) throw new Error("injected delivery mark failure");
-    return real.batch(ss);
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (sql.includes("SET delivered_ms")) throw new Error("injected delivery failure");
+    return real.all<T>(sql, p);
   } };
   try {
     const reply = await heartbeat(m.token);
     assert.equal(reply.status, 200, JSON.stringify(reply.json));
-    assert.deepEqual(reply.json.commands, [{ id, op: "save" }]);
+    assert.deepEqual(reply.json.commands, []);
     assert.equal((await row(id)).delivered_ms, null);
   } finally {
     w.deps.db = real;
   }
-  assert.equal((await heartbeat(m.token)).status, 200);
+  assert.deepEqual((await heartbeat(m.token)).json.commands, [{ id, op: "save" }]);
   assert.equal((await row(id)).delivered_ms, T0);
 });
-
 test("schema (0037): one open command per op per incarnation; delivered once and closed once, nothing else changes; never removed; the answer's fields by outcome", async () => {
   const m = await machine();
   const save = await command(m.id, "save");
@@ -1030,4 +1015,48 @@ test("a delayed, older restoring report never cancels a final save a newer repor
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.deepEqual((r.json as { commands: unknown[] }).commands, [], "nothing delivered");
   assert.deepEqual([(await row(early)).outcome, (await row(early)).error, (await launch(n.id)).state, await holdOf(n.id)], ["failed", "restoring", "stopping", []]);
+});
+
+test("a home not restored is never sent a save or a final save: not under a first-save hold, nor by a delayed request after a newer restore report committed (Codex 1 and 2 on #252 at ce048e1)", async () => {
+  const hb = (token: string, state: string, error: string | null = null) => post(token, "/v1/agent/heartbeat", {
+    incarnation: 1, uptimeS: 10, idleSince: null,
+    activity: { lastTerminalInputAt: null, lastJupyterActivityAt: null, gpuUtilPct: null, gpuMemUsedMiB: null },
+    save: { state, lastSavedAt: null, progress: null, error, snapshotId: null, dirtyBytes: 0 },
+  });
+  // (1) a stop before the first report, held at its deadline; then each not-restored report
+  for (const [state, error] of [["restoring", null], ["awaiting_key", null], ["failed", "restoring"]] as const) {
+    const m = await machine({ first: true });
+    await fund(m, 100_000_000);
+    const stop = await saving(m);
+    w.clock.t = T0;
+    assert.equal(await runSaveDeadlines(w.db, BASE), 1, `${state}: held`);
+    w.clock.t = BASE + 1000;
+    const r = await hb(m.token, state, error);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual([(r.json as { commands: unknown[] }).commands, (await row(stop)).delivered_ms, (await holdOf(m.id)).length], [[], null, 1], `${state}: nothing delivered, still held`);
+    // (once restored, the final save goes out)
+    w.clock.t = BASE + 2000;
+    assert.deepEqual(((await hb(m.token, "idle")).json as { commands: unknown[] }).commands, [{ id: stop, op: "stop-after-save" }], `${state}: delivered once restored`);
+  }
+  // (2) a Save now queued; an idle request delivering after a newer restoring report committed
+  w.clock.t = T0;
+  const n = await machine();
+  const save = await command(n.id, "save", T0);
+  const real = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...real, async all<T>(sql: string, p?: (string | number | null)[]) {
+    if (!raced && sql.includes("SET delivered_ms")) {
+      raced = true;
+      await real.batch([stmt(`UPDATE machine_heartbeats SET last_ms = last_ms + 1000, save_state = 'restoring' WHERE machine_id = ? AND incarnation = 1`, n.id)]);
+    }
+    return real.all<T>(sql, p);
+  } } as typeof real;
+  try {
+    const r = await hb(n.token, "idle");
+    assert.deepEqual((r.json as { commands: unknown[] }).commands, [], "the delayed idle request answers with none");
+  } finally {
+    w.deps.db = real;
+  }
+  assert.ok(raced);
+  assert.equal((await row(save)).delivered_ms, null, "the save stays queued, undelivered");
 });

@@ -33,21 +33,24 @@ const SAFE = 9007199254740991;
  * heartbeat that carries it.
  */
 export async function deliverCommands(db: Db, machineId: string, incarnation: number, nowMs: number): Promise<AgentCommand[]> {
-  const open = await db.all<{ id: string; op: AgentCommandOp; delivered_ms: number | null }>(
-    // (a save is held back while the home isn't restored (G13r): it would commit a partial home, Codex 3 on #252)
-    `SELECT id, op, delivered_ms FROM machine_commands c WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
-       AND NOT (op = 'save' AND EXISTS (SELECT 1 FROM machines m WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${notRestoredSql("m")}))
-     ORDER BY created_ms, id`,
-    [machineId, incarnation],
-  );
-  const first = open.filter((c) => c.delivered_ms === null);
-  if (first.length > 0) {
-    try {
-      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));
-    } catch {
-      // (answered anyway; marked by a later heartbeat)
-    }
+  // (read and marked delivered in one statement, against the stored report as it is then, so a delayed request never
+  // answers with what a newer report held back or closed. A save, and a final save even under a hold, is held back
+  // while the home isn't restored (G13r): it would commit a partial home (Codex 3 on #252; Codex on #252 at ce048e1))
+  let open: { id: string; op: AgentCommandOp; created_ms: number }[];
+  try {
+    open = await db.all(
+      `UPDATE machine_commands SET delivered_ms = COALESCE(delivered_ms, MAX(created_ms, ?))
+       WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL
+         AND NOT (op IN ('save', 'stop-after-save') AND EXISTS (SELECT 1 FROM machines m WHERE m.id = machine_commands.machine_id
+           AND m.incarnation = machine_commands.incarnation AND ${notRestoredSql("m")}))
+       RETURNING id, op, created_ms`,
+      [nowMs, machineId, incarnation],
+    );
+  } catch {
+    // (answered with none; delivered by a later heartbeat)
+    return [];
   }
+  open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return open.map((c) => ({ id: c.id as AgentCommand["id"], op: c.op }));
 }
 

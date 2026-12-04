@@ -1104,3 +1104,28 @@ test("a stop whose read says restored, losing to a restore report committed befo
   assert.deepEqual((await w.db.all(`SELECT op FROM machine_commands WHERE machine_id = ?`, [id])).length, 0, "no final save");
   assert.equal((await stops(id)).length, 1);
 });
+
+test("a stop whose read says not restored, losing to a ready report committed before its write, saves first: never a stop with no final save of a ready home (Codex 3 on #252 at ce048e1)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "enrolled", { first: true });
+  await w.db.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'restoring', 0)`, id, T0 + 1000)]);
+  const db = w.deps.db;
+  let raced = false;
+  w.deps.db = { ...db, batch: async (ss) => {
+    if (!raced && ss.some((x) => x.sql.includes("terminate_reason = 'member-stop'"))) {
+      raced = true;
+      await db.batch([stmt(`UPDATE machine_heartbeats SET last_ms = ?, save_state = 'idle' WHERE machine_id = ? AND incarnation = 1`, T0 + 2000, id)]);
+    }
+    return db.batch(ss);
+  } } as typeof db;
+  try {
+    assert.equal((await stop(a.cookie, id)).res.status, 200);
+  } finally {
+    w.deps.db = db;
+  }
+  assert.ok(raced);
+  const st = (await w.db.all<{ s: string; o: string }>(`SELECT m.state AS s, l.outcome AS o FROM machines m JOIN launches l ON l.machine_id = m.id WHERE m.id = ?`, [id]))[0]!;
+  assert.deepEqual({ ...st }, { s: "saving", o: "enrolled" });
+  assert.deepEqual((await w.db.all<{ op: string }>(`SELECT op FROM machine_commands WHERE machine_id = ?`, [id])).map((x) => x.op), ["stop-after-save"]);
+  assert.equal((await stops(id)).length, 1);
+});

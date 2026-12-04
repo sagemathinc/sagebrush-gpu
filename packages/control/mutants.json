@@ -9474,26 +9474,26 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? ORDER BY created_ms, id",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n         AND NOT (op IN",
+  "new": "WHERE machine_id = ? AND incarnation = ?\n         AND NOT (op IN",
   "note": "closed commands delivered"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms DESC, id",
+  "old": "open.sort((a, b) => a.created_ms - b.created_ms ||",
+  "new": "open.sort((a, b) => b.created_ms - a.created_ms ||",
   "note": "newest first"
  },
  {
   "file": "src/commands.ts",
-  "old": "FROM machine_commands WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL ORDER BY created_ms, id",
-  "new": "FROM machine_commands WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL ORDER BY created_ms, id",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND done_ms IS NULL\n         AND NOT (op IN",
+  "new": "WHERE machine_id = ? AND ? IS NOT NULL AND done_ms IS NULL\n         AND NOT (op IN",
   "note": "another incarnation's commands delivered"
  },
  {
   "file": "src/commands.ts",
-  "old": "SET delivered_ms = MAX(created_ms, ?) WHERE",
-  "new": "SET delivered_ms = ? WHERE",
+  "old": "COALESCE(delivered_ms, MAX(created_ms, ?))",
+  "new": "COALESCE(delivered_ms, ?)",
   "note": "a delivery marked before its command was created"
  },
  {
@@ -9576,12 +9576,6 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "    try {\n      await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n    } catch {\n      // (answered anyway; marked by a later heartbeat)\n    }\n",
-  "new": "    await db.batch(first.map((c) => stmt(`UPDATE machine_commands SET delivered_ms = MAX(created_ms, ?) WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)));\n",
-  "note": "a failed delivery mark fails the heartbeat (the catch dropped)"
- },
- {
-  "file": "src/commands.ts",
   "old": "  if (s.lastSavedAt !== null && !isIsoTime(s.lastSavedAt)) throw BAD();",
   "new": "  if (s.lastSavedAt !== null && typeof s.lastSavedAt !== \"string\") throw BAD();",
   "note": "lastSavedAt in any format"
@@ -9618,15 +9612,9 @@
  },
  {
   "file": "src/commands.ts",
-  "old": "AND done_ms IS NULL ORDER BY created_ms, id`,",
-  "new": "AND done_ms IS NULL ORDER BY id`,",
+  "old": "open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));",
+  "new": "open.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));",
   "note": "delivered in id order, not by creation"
- },
- {
-  "file": "src/commands.ts",
-  "old": "WHERE id = ? AND delivered_ms IS NULL AND done_ms IS NULL`, nowMs, c.id)",
-  "new": "WHERE id = ? AND done_ms IS NULL`, nowMs, c.id)",
-  "note": "a racing mark fails the other's"
  },
  {
   "file": "src/commands.ts",
@@ -10510,7 +10498,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?)`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
+  "old": "\n           AND EXISTS (SELECT 1 FROM machines WHERE id = ? AND incarnation = ? AND state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})`,\n        nowMs, r.id, r.incarnation, r.id, r.incarnation, r.state,",
   "new": "`,\n        nowMs, r.id, r.incarnation,",
   "note": "a skip's mark isn't tied to the state read: a member's stop committed meanwhile fails it (internal)"
  },
@@ -13140,12 +13128,6 @@
   "note": "a restore's bytes extend a final save"
  },
  {
-  "file": "src/commands.ts",
-  "old": "       AND NOT (op = 'save' AND EXISTS (SELECT 1 FROM machines m WHERE m.id = c.machine_id AND m.incarnation = c.incarnation AND ${notRestoredSql(\"m\")}))",
-  "new": "       AND NOT (op = 'save' AND 0)",
-  "note": "a save delivered mid-restore"
- },
- {
   "file": "src/machines.ts",
   "old": "Number((BigInt(r.save_bytes_done) * 100n) / BigInt(r.save_bytes_total))",
   "new": "Math.floor((r.save_bytes_done * 100) / r.save_bytes_total)",
@@ -13198,5 +13180,47 @@
   "old": " || (r.saveState === \"failed\" && r.saveError === \"restoring\")\n        ? [",
   "new": "\n        ? [",
   "note": "a failed restore's first report leaves the early stop's final save asked for"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "op IN ('save', 'stop-after-save') AND EXISTS",
+  "new": "op IN ('save') AND EXISTS",
+  "note": "a final save sent to a home not restored (under a hold)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "         AND NOT (op IN ('save', 'stop-after-save') AND EXISTS",
+  "new": "         AND NOT (0 AND EXISTS",
+  "note": "any save sent to a home not restored"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "SET delivered_ms = COALESCE(delivered_ms, MAX(created_ms, ?))",
+  "new": "SET delivered_ms = MAX(created_ms, ?)",
+  "note": "a redelivered command's mark moved"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "  open.sort((a, b) => a.created_ms - b.created_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));\n",
+  "new": "",
+  "note": "commands not oldest first"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    // (answered with none; delivered by a later heartbeat)\n    return [];",
+  "new": "    throw new Error(\"x\");",
+  "note": "a failed delivery fails the heartbeat"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "state = ?${noSaveUnrestored ? ` AND ${notRestoredSql(\"machines\")}` : \"\"})",
+  "new": "state = ?)",
+  "note": "a no-save stop of a home that became ready meanwhile"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (noSaveUnrestored && !retried) {",
+  "new": "    if (false) {",
+  "note": "the guarded no-save stop never retried as a save"
  }
 ]
