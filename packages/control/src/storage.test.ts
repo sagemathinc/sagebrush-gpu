@@ -522,3 +522,37 @@ test("final: a record written so slowly that the ceiling has passed (stop or hol
     w.deps.db = real;
   }
 });
+
+async function restorePoint(token: string, body: unknown) {
+  const res = await w.app.fetch(new Request(`${ORIGIN}/v1/agent/restore-point`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  return { status: res.status, json: JSON.parse(await res.text()) as Record<string, unknown> & { error?: { code: string } } };
+}
+
+test("restore point (SEC's P2): the machine's latest save control recorded done, never a newer one not recorded done; null for a fresh machine; refused while not running, for another incarnation, or a bad body", async () => {
+  const fresh = await machine();
+  assert.deepEqual(await restorePoint(fresh.token, { incarnation: 1 }), { status: 200, json: { snapshotId: null } }, "never saved: nothing to restore");
+  const m = await machine();
+  const [older, recorded] = [newId("snapshot"), newId("snapshot")];
+  const cmd = (op: string, created: number, done: number | null, outcome: string | null, snap: string | null, error: string | null = null) =>
+    stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms, done_ms, outcome, snapshot_id, error) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`, newId("command"), m.id, op, created, done, outcome, snap, error);
+  await w.db.batch([
+    cmd("save", T0 + 10, T0 + 20, "done", older),
+    // (the latest recorded done: the restore point)
+    cmd("save", T0 + 30, T0 + 40, "done", recorded),
+    // (newer, but not recorded done: a failed one, and one still open; another host's newer snapshot in the repository
+    // is never seen here at all)
+    cmd("save", T0 + 50, T0 + 60, "failed", null, "network"),
+    cmd("stop-after-save", T0 + 70, null, null, null),
+  ]);
+  assert.deepEqual(await restorePoint(m.token, { incarnation: 1 }), { status: 200, json: { snapshotId: recorded } });
+  for (const body of [{}, { incarnation: 0 }, { incarnation: 1, purpose: "restore" }, [], { incarnation: "1" }]) {
+    assert.equal((await restorePoint(m.token, body)).status, 400, JSON.stringify(body));
+  }
+  const other = await restorePoint(m.token, { incarnation: 2 });
+  assert.deepEqual([other.status, other.json.error?.code], [409, "invalidState"], "another incarnation");
+  const saving = await machine("saving");
+  const s = await restorePoint(saving.token, { incarnation: 1 });
+  assert.deepEqual([s.status, s.json.error?.code], [409, "invalidState"], "not running");
+});

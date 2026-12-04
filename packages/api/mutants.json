@@ -2382,5 +2382,11 @@
   "old": "  if (!isStoragePrefix(prefix)) throw new RangeError(\"a storage layout needs a machine's prefix\");",
   "new": "",
   "note": "a layout under any prefix"
+ },
+ {
+  "file": "src/storage.ts",
+  "old": "  if (own.length !== 1) return false;\n  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
+  "new": "  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
+  "note": "a restore point body with extra keys"
  }
 ]
