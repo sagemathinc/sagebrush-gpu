@@ -910,6 +910,7 @@ class TestStatusAndDrain(Base):
 
     def test_the_reserve_matches_the_ledgers(self):
         self.assertEqual(P.final_save_reserve_seconds(0), 60)
+        self.assertEqual(P.final_save_reserve_seconds(0, 0.3), 60)  # (nothing dirty at a fractional rate: #170 item 10)
         self.assertEqual(P.final_save_reserve_seconds(1), 61)
         self.assertEqual(P.final_save_reserve_seconds(10_000_000), 61)
         self.assertEqual(P.final_save_reserve_seconds(10_000_001), 62)

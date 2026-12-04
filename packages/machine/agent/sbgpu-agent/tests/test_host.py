@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from sbgpu_agent import host, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
-from sbgpu_agent.control import Control  # noqa: E402
+from sbgpu_agent.control import Control, ControlError  # noqa: E402
 
 NOW_MS = 1_796_000_000_000  # (a fixed "now" for the code lines' expiry)
 
@@ -40,6 +40,26 @@ STAND_IN = textwrap.dedent('''\
             say('{"v":1,"containment":"unproven"}'); say("not json"); say('{"v":1,"refused":"busy"}'); sys.exit(3)
         if mode == "exits":
             sys.exit(17)
+        if mode == "restores":  # (waits for its key, then restores, each line within the 1 s limit; 2 s in all)
+            say('{"v":1,"restoring":"waiting_for_key"}')
+            for i in range(5):
+                time.sleep(0.4); say('{"v":1,"restoring":{"done_bytes":%%d,"total_bytes":null}}' %% i)
+            say('{"v":1,"restored":{"snapshot":"s1","bytes":9}}'); say('{"v":1,"state":"PAIRED","serving":true}')
+            time.sleep(30); sys.exit(0)
+        if mode == "restore-fails":
+            say('{"v":1,"restoring":"waiting_for_key"}'); say('{"v":1,"restore_failed":"storage"}'); sys.exit(4)
+        if mode == "up-then-marked":  # (its state (it serves from here), then a mark the test waits for)
+            say('{"v":1,"state":"PAIRED","serving":true}')
+            open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
+        if mode == "restored-then-marked":  # (its restore's end, then a mark the test waits for; no state line)
+            say('{"v":1,"restored":{"snapshot":"%%s","bytes":9}}' %% ("ef" * 32))
+            open(os.environ["HOME"] + "/printed", "w").close(); time.sleep(30); sys.exit(0)
+        if mode == "malformed-restoring":  # (restoring lines the table rejects, for 3 s, then its state)
+            for i in range(10):
+                say('{"v":1,"restoring":"unknown"}'); time.sleep(0.3)
+            say('{"v":1,"state":"PAIRED","serving":true}'); time.sleep(30); sys.exit(0)
+        if mode == "restoring-then-silent":
+            say('{"v":1,"restoring":"waiting_for_key"}'); time.sleep(30); sys.exit(0)
         if mode == "long-then-state":  # (one line: 4,097 x's, then a state record as its tail)
             say("x" * 4097 + '{"v":1,"state":"PAIRED"}'); time.sleep(30); sys.exit(0)
         if mode == "at-limit-then-state":  # (a line of exactly 4,096 bytes, then a state record on its own line)
@@ -113,7 +133,7 @@ STAND_IN = textwrap.dedent('''\
 
 def fake_run(record, value=None):
     """A stand-in for host.run: the start, under the launcher's guard, is `record(member)`."""
-    def do_run(m, guard):
+    def do_run(m, guard, **kw):
         with guard():
             record(m)
         return value
@@ -337,6 +357,213 @@ class LauncherTest(unittest.TestCase):
         with self.assertRaises(prov.ProvisionError):
             self.gate.admit()  # (the handoff failed: nothing of the member's is admitted)
 
+    def test_the_restore_credential_is_written_before_the_host_and_never_left_behind(self):
+        order, path = [], os.path.join(tempfile.mkdtemp(), "restore.json")
+        with open(path, "w") as f:
+            f.write("{}")  # (as if the host never read it)
+
+        def write(m):
+            order.append("credential")
+        with mock.patch.object(host.hoststop, "RESTORE_CREDENTIAL", path):
+            start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_run=fake_run(lambda m: order.append("run"), "proc"), restore_credential=write)
+            self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(order, ["credential", "run"])
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_restore_credential_is_written_again_while_the_key_is_awaited(self):
+        # (Codex 5 on #253: the key may come after the credential's end; while the host waits for it, one about to
+        # end is written again, so the restore's first read after the key has a live one)
+        writes, seen, wall = [], [], [1000.0]
+
+        def write(m):
+            writes.append(wall[0])
+            return wall[0] + 900  # (a restore credential: 15 minutes)
+
+        def do_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            for t, line in ((1100, '{"v":1,"restoring":"waiting_for_key"}'),  # (14 min left: not yet)
+                            (1600, '{"v":1,"restoring":"waiting_for_key"}'),  # (5 min left: written again)
+                            (1700, '{"v":1,"restoring":"waiting_for_key"}'),  # (the new one: 13 min left)
+                            (2200, '{"v":1,"restoring":{"done_bytes":1,"total_bytes":null}}'),  # (the key came)
+                            (2300, '{"v":1,"restored":null}')):
+                wall[0] = t
+                on_restoring(line)
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, hooks={"restore": seen.append},
+                              wall=lambda: wall[0])
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(writes, [1000.0, 1600])
+        self.assertEqual(len(seen), 5)  # (the heartbeat's hook still has every line)
+
+        def refused(m):
+            if writes:
+                raise host.HostError("restore_credential")
+            writes.append(wall[0])
+            return wall[0] + 900
+        del writes[:]
+        wall[0] = 1000.0
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=refused, wall=lambda: wall[0])
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))  # (the host decides)
+
+    def test_the_restored_snapshot_is_kept(self):
+        # (#258 as amended: a stop before the host served answers with the snapshot its restore named)
+        restored = {}
+
+        def do_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring('{"v":1,"restoring":"waiting_for_key"}')
+            on_restoring('{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("ef" * 32))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restored=restored)
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(restored, {"snapshot": "ef" * 32})
+        for line in ('{"v":1,"restored":null}', '{"v":1,"restored":{"snapshot":"s1"}}',
+                     '{"v":2,"restored":{"snapshot":"%s"}}' % ("ef" * 32),
+                     '{"v":1,"restored":{"snapshot":"%s"}}' % ("EF" * 32), "x"):
+            self.assertIsNone(host.restored_snapshot(line), line)
+        life = host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                   {"incarnation": 3, "machineId": "mch_1", "fleet": None})
+        self.assertEqual(life.restored, {})  # (the life cycle's, given to the launcher too)
+
+    def test_the_restore_credential_writer(self):
+        from sbgpu_agent import hoststop
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "shm", "restore.json")
+        cred = {"accessKeyId": "A", "secretAccessKey": "S", "sessionToken": "T", "endpoint": "https://r2.example.com",
+                "bucket": "b", "prefix": "p/", "purpose": "restore", "actions": ["get", "head", "list"],
+                "expiresAt": "2026-12-03T10:00:00.000Z"}
+        asked = []
+
+        class C:
+            point = {"snapshotId": "cd" * 32}
+
+            def restore_point(self, incarnation):
+                asked.append((incarnation, "restore-point"))
+                return self.point
+
+            def storage_credentials(self, incarnation, purpose):
+                asked.append((incarnation, purpose))
+                return cred
+        write = host.restore_credential_writer(C(), 7, path=path, check=lambda a, p: None)
+        self.assertIsNone(write(member(d)))
+        self.assertEqual(asked, [(7, "restore-point"), (7, "restore")])
+        with open(path) as f:
+            self.assertEqual(json.load(f)["snapshot"], "cd" * 32)  # (control's restore point, exactly)
+        del asked[:]
+        write(member(d))  # (written again while the key is awaited: the same snapshot, the point not asked again)
+        self.assertEqual(asked, [(7, "restore")])
+        with open(path) as f:
+            self.assertEqual(json.load(f)["snapshot"], "cd" * 32)
+
+        class Checked:
+            expires_at = 1_800_000_900
+        self.assertEqual(host.restore_credential_writer(C(), 7, path=path, check=lambda a, p: Checked())(member(d)),
+                         1_800_000_900)  # (its end, for the refresh while the key is awaited)
+        with open(path) as f:
+            self.assertEqual(json.load(f)["session_token"], "T")
+        hoststop._unlink(path)
+
+        class Refused:
+            def storage_credentials(self, incarnation, purpose):
+                raise ControlError(409, "invalidState")
+
+        def bad_check(a, p):
+            raise ValueError("malformed")
+        class RefusedCredential(C):
+            def storage_credentials(self, incarnation, purpose):
+                raise ControlError(409, "invalidState")
+        for control, check in ((Refused(), lambda a, p: None), (RefusedCredential(), lambda a, p: None),
+                               (C(), bad_check)):
+            with self.assertRaises(host.HostError):
+                host.restore_credential_writer(control, 7, path=path, check=check)(member(d))
+            self.assertFalse(os.path.exists(path))
+
+    def test_a_restore_that_isnt_the_recorded_snapshot_fails_the_start(self):
+        # (Codex auto-review at 1a1de10, 2: the host restored nothing, or another snapshot, while control recorded
+        # one (or one where control recorded none): the start fails before the host serves, the host's group killed)
+        for point, line in (("ab" * 32, '{"v":1,"restored":null}'),
+                            ("ab" * 32, '{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("cd" * 32)),
+                            (None, '{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("cd" * 32))):
+            self.assertTrue(host.restored_mismatch(line, point), (point, line))
+        for point, line in (("ab" * 32, '{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("ab" * 32)),
+                            (None, '{"v":1,"restored":null}'), (None, '{"v":1,"restored":{"snapshot":null,"bytes":0}}'),
+                            ("ab" * 32, '{"v":1,"restoring":"waiting_for_key"}'), ("ab" * 32, "x")):
+            self.assertFalse(host.restored_mismatch(line, point), (point, line))
+        seen = []
+
+        def write(m):
+            return None
+        write.point = ["ab" * 32]
+
+        def do_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            seen.append(on_restoring('{"v":1,"restoring":"waiting_for_key"}'))
+            seen.append(on_restoring('{"v":1,"restored":null}'))
+            return "proc"
+        restored = {}
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, restored=restored)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(seen, [None, False])  # (the launcher refuses the restore: run breaks on it)
+        # (tests4 at dcf9404: a refused snapshot is never kept, so a never-served stop can't name it)
+        restored.clear()
+        seen.clear()
+
+        def other(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            seen.append(on_restoring('{"v":1,"restored":{"snapshot":"%s","bytes":9}}' % ("cd" * 32)))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=other, restore_credential=write, restored=restored)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(seen, [False])
+        self.assertEqual(restored, {})
+        from sbgpu_agent import main  # (then a stop: never served, nothing named, failed "restoring", not done B)
+        never = {"state": "never_served", "attempted": False, "snapshot": restored.get("snapshot")}
+        self.assertEqual(main.command_save(never), main.failed_save("restoring"))
+        self.assertFalse(main.unsaved(never))
+
+    def test_the_restore_point(self):
+        # (gpu1's #272, fleet2's protocol (2): the host restores exactly control's recorded snapshot, the engine's
+        # 64-hex id, or a never-saved home's null; anything else fails the start, never the newest snapshot)
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "shm", "restore.json")
+        cred = {"accessKeyId": "A", "secretAccessKey": "S", "sessionToken": "T", "endpoint": "https://r2.example.com",
+                "bucket": "b", "prefix": "p/", "purpose": "restore", "actions": ["get", "head", "list"],
+                "expiresAt": "2026-12-03T10:00:00.000Z"}
+
+        def control(point):
+            class C:
+                def restore_point(self, incarnation):
+                    if isinstance(point, Exception):
+                        raise point
+                    return point
+
+                def storage_credentials(self, incarnation, purpose):
+                    return cred
+            return C()
+        host.restore_credential_writer(control({"snapshotId": None}), 7, path=path, check=lambda a, p: None)(member(d))
+        with open(path) as f:
+            body = json.load(f)
+        self.assertIn("snapshot", body)  # (required, always present: null for a home never saved)
+        self.assertIsNone(body["snapshot"])
+        os.unlink(path)
+        for bad in ({"snapshotId": "snp_0123456789abcdefghjk"}, {"snapshotId": "CD" * 32}, {"snapshotId": "cd" * 31},
+                    {"snapshotId": "cd" * 33}, {"snapshotId": 7}, {"snapshotId": "cd" * 32, "x": 1}, {}, None, [],
+                    ControlError(409, "invalidState")):
+            with self.assertRaises(host.HostError, msg=bad) as caught:
+                host.restore_credential_writer(control(bad), 7, path=path, check=lambda a, p: None)(member(d))
+            self.assertEqual(str(caught.exception), "restore_point", bad)
+            self.assertFalse(os.path.exists(path), bad)
+
     def test_paired_is_reported_as_its_own_shape(self):
         sent = self.setup_control()
         self.control.pairing(7, paired=True)
@@ -384,8 +611,8 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None},
                                                 lifecycle=life), "life")
         self.assertEqual(made["incarnation"], 3)
-        self.assertEqual(sorted(made), ["ensure_member", "incarnation", "provision"])
-        with mock.patch.object(host, "launcher", lambda *a: a):  # (the machine's own id, for its stable machine-id)
+        self.assertEqual(sorted(made), ["ensure_member", "host_stop", "incarnation", "provision"])  # (the host saves)
+        with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
 
@@ -765,10 +992,10 @@ class RunTest(unittest.TestCase):
         os.chmod(self.agent, 0o755)
         self.before = set(owned.OWNED)
 
-    def run_host(self, mode, ready_s=20):
+    def run_host(self, mode, ready_s=20, **kw):
         with open(os.path.join(self.tmp, "run-mode"), "w") as f:
             f.write(mode)
-        return host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=ready_s)
+        return host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=ready_s, **kw)
 
     def test_up_once_it_says_its_state(self):
         proc = self.run_host("up")
@@ -855,6 +1082,115 @@ class RunTest(unittest.TestCase):
         finally:
             prov.stop(proc, grace=2)
 
+    def test_a_refused_restore_fails_the_start_before_the_host_serves(self):
+        # (Codex auto-review at 1a1de10, 2: on_restoring refusing the restore line ends the start: the host's
+        # group killed, its state line never taken)
+        t0 = time.monotonic()
+        with self.assertRaises(host.HostError):
+            self.run_host("restores", ready_s=1.0,
+                          on_restoring=lambda line: False if '"restored"' in line else None)
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_restore_keeps_the_start_alive_until_the_host_is_up(self):
+        # (fleet2, Dec 3: no state line until the restore has finished; its lines count as alive, every 5 to 60 s)
+        seen = []
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restores")
+        t0 = time.monotonic()
+        proc = host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=1.0, on_restoring=seen.append)
+        try:
+            self.assertGreater(time.monotonic() - t0, 1.5)  # (past one ready_s, kept alive by the restore)
+            self.assertEqual(len(seen), 7)  # (the wait, five progress lines, then restored: every restore line)
+            self.assertEqual(json.loads(seen[0]), {"v": 1, "restoring": "waiting_for_key"})
+            self.assertEqual(json.loads(seen[-1]), {"v": 1, "restored": {"snapshot": "s1", "bytes": 9}})
+        finally:
+            prov.stop(proc, grace=2)
+
+    def test_a_failed_restore_or_a_silent_one_fails_the_start(self):
+        for mode in ("restore-fails", "restoring-then-silent"):
+            t0 = time.monotonic()
+            with self.assertRaises(host.HostError, msg=mode):
+                self.run_host(mode, ready_s=1.0)
+            self.assertLess(time.monotonic() - t0, 5, mode)
+            self.assertEqual(set(owned.OWNED) - self.before, set(), mode)
+
+    def test_only_a_valid_restore_line_keeps_the_start_alive(self):
+        # (Codex 7 on #253: a restoring line the table rejects is neither reported nor a sign of life)
+        seen = []
+        t0 = time.monotonic()
+        with self.assertRaises(host.HostError):
+            self.run_host("malformed-restoring", ready_s=1.0, on_restoring=seen.append)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual(seen, [])
+
+    def test_a_restore_line_read_before_a_stop_still_counts(self):
+        # (Codex auto-review at dd427ef, 3: the stop comes with the restore's end already read but not yet taken;
+        # it still reaches on_restoring, so the never-served answer names the restored snapshot)
+        from sbgpu_agent.lifecycle import Stopping
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True  # (from its first look: nothing is taken in the start loop)
+        seen, restored = [], {}
+
+        def on_restoring(line):
+            seen.append(line)
+            snap = host.restored_snapshot(line)
+            if snap:
+                restored["snapshot"] = snap
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("restored-then-marked", ready_s=30, stopping=stopping, on_restoring=on_restoring)
+        try:
+            self.assertEqual(restored, {"snapshot": "ef" * 32})
+            self.assertEqual(len(seen), 1)
+            self.assertIs(caught.exception.served, False)  # (no state line: the host decides, at its stop)
+        finally:
+            prov.stop(caught.exception.proc, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_host_that_said_its_state_before_the_stop_has_served(self):
+        # (Codex auto-review at 7338d16: the host says its state (it may serve, and take writes) and the stop comes
+        # before the start takes the line: the host is never killed, it is the stop's, as served)
+        from sbgpu_agent.lifecycle import Stopping
+        mark = os.path.join(self.tmp, "printed")
+
+        def stopping():
+            end = time.monotonic() + 10
+            while not os.path.exists(mark) and time.monotonic() < end:
+                time.sleep(0.02)
+            return True
+        with self.assertRaises(Stopping) as caught:
+            self.run_host("up-then-marked", ready_s=30, stopping=stopping)
+        proc = caught.exception.proc
+        try:
+            self.assertIs(caught.exception.served, True)
+            self.assertIsNone(proc.poll())  # (alive: its own stop saves)
+        finally:
+            prov.stop(proc, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
+    def test_a_stop_ends_the_wait_for_a_restore(self):
+        # (a restore waiting for a key that never comes can't hold the machine's stop: the start is Stopping at once)
+        from sbgpu_agent.lifecycle import Stopping
+        with open(os.path.join(self.tmp, "run-mode"), "w") as f:
+            f.write("restoring-then-silent")
+        t0 = time.monotonic()
+        stop_at = t0 + 0.5
+        with self.assertRaises(Stopping) as caught:
+            host.run(member(self.tmp), switch=False, agent=self.agent, ready_s=30,
+                     stopping=lambda: time.monotonic() >= stop_at)
+        self.assertLess(time.monotonic() - t0, 5)
+        try:  # (the host is left alive for its own stop, which says it never served)
+            self.assertIsNone(caught.exception.proc.poll())
+            self.assertIs(caught.exception.served, False)
+        finally:
+            prov.stop(caught.exception.proc, grace=2)
+        self.assertEqual(set(owned.OWNED) - self.before, set())
+
     def test_a_missing_command_fails_the_start(self):
         with self.assertRaises(host.HostError):
             host.run(member(self.tmp), switch=False, agent=os.path.join(self.tmp, "nonexistent"))
@@ -864,5 +1200,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(host.run_status('{"v":1,"state":"PAIRED","serving":true}'), "up")
         for failed in ('{"v":1,"refused":"busy"}', '{"v":1,"failed":"error"}', '{"v":1,"state":"X","refused":"y"}'):
             self.assertEqual(host.run_status(failed), "failed")
+        self.assertEqual(host.run_status('{"v":1,"restore_failed":"storage"}'), "failed")
+        self.assertEqual(host.run_status('{"v":1,"restoring":"waiting_for_key"}'), "restoring")
+        self.assertEqual(host.run_status('{"v":1,"restoring":{"done_bytes":1,"total_bytes":null}}'), "restoring")
         for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
             self.assertIsNone(host.run_status(other))

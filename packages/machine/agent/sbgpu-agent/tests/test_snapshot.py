@@ -146,7 +146,7 @@ class AgainstTheStub(unittest.TestCase):
 
     def make(self):
         a = {"accessKeyId": AKID, "secretAccessKey": SECRET, "sessionToken": "session-x", "endpoint": self.stub.endpoint,
-             "bucket": "sbgpu-local", "prefix": PREFIX, "purpose": "save", "actions": ["get", "head", "list", "put", "delete"],
+             "bucket": "sbgpu-local", "prefix": PREFIX, "purpose": "save", "actions": ["get", "head", "list", "put"],
              "expiresAt": "2027-01-15T08:15:00.000Z"}
         return s3.S3(s3.credentials(a, "save", now=NOW, local=True), now=lambda: NOW)
 

@@ -25,6 +25,7 @@ function simulate(total: number, rate: number, opts: { stallAt?: number; measure
 
 test("the reserve is 60 s plus the upload time at 10 MB/s, rounded up", () => {
   assert.equal(finalSaveReserveSeconds(0), 60);
+  assert.equal(finalSaveReserveSeconds(0, 0.3), 60); // nothing dirty at a fractional rate: the floor's 1 B/s, 60 s (#170 item 10)
   assert.equal(finalSaveReserveSeconds(1), 61);
   assert.equal(finalSaveReserveSeconds(10_000_000), 61);
   assert.equal(finalSaveReserveSeconds(10_000_001), 62);
