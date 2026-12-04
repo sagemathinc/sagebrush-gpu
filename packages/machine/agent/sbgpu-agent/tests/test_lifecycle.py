@@ -171,6 +171,16 @@ class StopTest(unittest.TestCase):
         self.assertEqual(len(saved), 1)
         self.assertEqual(order, [])
 
+    def test_a_final_save_already_claimed_on_the_gate_is_never_made_again(self):
+        # (the gate's one final save is the gate's, not only this stop's: one claimed already means no save)
+        order, saved = [], []
+        lc = self.started(order, lambda member, record: saved.append(record) or "saved")
+        lc.sweep = lambda uid, processes=None: True
+        lc.gate.begin_stop()
+        self.assertTrue(lc.gate.claim_final_save())
+        self.assertIsNone(lc.stop())
+        self.assertEqual(saved, [])
+
     def test_a_drain_that_left_a_terminal_process_means_no_save(self):
         # (Codex auto-review at ad81b30, 2: the stop goes on, and the one final save is used up without saving)
         order, saved = [], []
@@ -308,6 +318,14 @@ class HostStopTest(unittest.TestCase):
         lc.sweep = boom
         with self.assertRaises(OSError):
             lc.stop()
+
+    def test_no_save_when_the_final_save_is_already_claimed(self):
+        order, calls = [], []
+        lc = self.started(order, calls)
+        lc.gate.begin_stop()
+        self.assertTrue(lc.gate.claim_final_save())
+        lc.stop()
+        self.assertEqual(calls, [("daemon", False)])
 
     def test_no_save_when_the_terminals_didnt_drain(self):
         order, calls = [], []
