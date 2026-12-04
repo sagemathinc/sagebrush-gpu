@@ -303,6 +303,11 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.path.exists(self.record + ".termed"))
         with open(self.record + ".child") as f:
             child = int(f.read())
+        # (tests4 at a1f600f: killpg only sends the KILL, and the orphan is reaped by init: poll a little)
+        import time
+        deadline = time.monotonic() + 5
+        while alive(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertFalse(alive(child), "the stalled child is still running")
         self.assertEqual(self.left(), [])
 
