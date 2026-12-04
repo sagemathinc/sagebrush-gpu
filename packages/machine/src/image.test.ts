@@ -228,6 +228,33 @@ test("the smoke test's Python fails on any version other than the pinned one", (
   }
 });
 
+test("the agent's release is fetched from exactly the pinned release's URLs, each hash check fatal (#296)", () => {
+  // (Codex auto-review at 3aa67cd: a reverted or missing URL, or a checksum made to tolerate failure, passed the pins)
+  const AGENT = "0.8.19-dev.b12156e";
+  const BASE = `https://github.com/sagemathinc/sagebrush-agent/releases/download/v${AGENT}/`;
+  const text = DOCKERFILE.replace(/\\\n/g, " ");
+  const urls = [...text.matchAll(/curl -fsSLo (\S+) (https:\/\/github\.com\/sagemathinc\/sagebrush-agent\/\S+)/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(urls, [["agent.tgz", `${BASE}sagebrush-agent-${AGENT}.tgz`], ["backup", `${BASE}sagebrush-agent-backup`]]);
+  // (every sha256 check in the Dockerfile is a step of its && chain: nothing after it can swallow its failure)
+  const checks = [...text.matchAll(/\| sha256sum -c -([^&]*?)(&&|$)/g)];
+  assert.equal(checks.length, 4);
+  for (const c of checks) assert.equal(c[1]!.trim(), "", `a sha256 check followed by "${c[1]!.trim()}"`);
+  assert.doesNotMatch(DOCKERFILE, /\|\|\s*true/);
+});
+
+test("the smoke's agent version guard fails the smoke on a mismatch (#296)", () => {
+  // (Codex auto-review at 3aa67cd: a guard whose failure branch exits 0 passed the pin row; run it as written)
+  const smoke = read("smoke.sh");
+  const guard = /^\[ "\$agent_version" = [^\n]+$/m.exec(smoke)![0];
+  const sh = (v: string) => spawnSync("sh", ["-c", `agent_version=${v}; ${guard}; echo reached`], { encoding: "utf8" });
+  const ok = sh("0.8.19-dev.b12156e");
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /reached/);
+  const bad = sh("0.8.19-dev.81185d7");
+  assert.notEqual(bad.status, 0);
+  assert.doesNotMatch(bad.stdout, /reached/);
+});
+
 test("the agent host's pieces are each checked against a pin written in the Dockerfile, never a build argument", () => {
   const text = instructions.join("\n");
   // (no ARG carries a pin: a build argument could replace it)
@@ -240,7 +267,7 @@ test("the agent host's pieces are each checked against a pin written in the Dock
   assert.match(text, /echo "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node\.tar\.xz" \| sha256sum -c -/);
   assert.match(text, /echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun\.zip" \| sha256sum -c -/);
   assert.ok(text.includes(`= "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ]`));
-  assert.match(text, /echo "76d3f0a0c6e665c4b2dba5b859e3e2ce339b20640551ed958d13544e47dba341  agent\.tgz" \| sha256sum -c -/);
+  assert.match(text, /echo "aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517  agent\.tgz" \| sha256sum -c -/);
   // (the host's backup engine: its own sha256, which must also be the agent's pin, before it is installed root's 0755)
   assert.match(text, /echo "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae  backup" \| sha256sum -c -/);
   assert.match(text, /\[ "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \]/);
@@ -272,7 +299,7 @@ test("the image has the user sagebrush (1000) with sudo, the host's state direct
   const smoke = read("smoke.sh");
   assert.match(smoke, /ls \/etc\/ssh\/ssh_host_\* >\/dev\/null 2>&1; then echo "a host key is baked into the image"/);
   assert.match(smoke, /\[ "\$node_version" = v22\.23\.5 \]/);
-  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.81185d7 \]/);
+  assert.match(smoke, /\[ "\$agent_version" = 0\.8\.19-dev\.b12156e \]/);
 });
 
 test("the smoke test runs sagebrush-agent from the path the Dockerfile installs it at, with node on its PATH", () => {
@@ -293,7 +320,7 @@ test("the smoke test requires every agent-host version and the host's usage, exi
     /^\[ "\$node_version" = v22\.23\.5 \]/m,
     /^\[ "\$bun_version" = 1\.4\.5 \]/m,
     /^\[ "\$engine_version" = 0\.10\.4 \]/m,
-    /^\[ "\$agent_version" = 0\.8\.19-dev\.81185d7 \]/m,
+    /^\[ "\$agent_version" = 0\.8\.19-dev\.b12156e \]/m,
     /^backup=\/opt\/sagebrush-agent\/bin\/sagebrush-agent-backup$/m,
     /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = "\$\(cut -d' ' -f1 \/opt\/sagebrush-agent\/lib\/fleet\/host\/backup\.sha256\)" \] \|\|$/m,
     /^\[ "\$\(sha256sum "\$backup" \| cut -d' ' -f1\)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae \] \|\|$/m,

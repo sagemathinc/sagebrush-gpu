@@ -6790,5 +6790,29 @@
   "old": "      [ \"$n\" -lt 4 ] || { echo \"the apt snapshot is unreachable: 4 attempts failed\" >&2; exit 1; }; \\",
   "new": "      :; \\",
   "note": "image: a snapshot still down after 4 attempts doesn't fail the build (#292)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz",
+  "new": "download/v0.8.19-dev.81185d7/sagebrush-agent-0.8.19-dev.81185d7.tgz",
+  "note": "image: the agent tarball's URL is an older release's (Codex auto-review at 3aa67cd, 1)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "download/v0.8.19-dev.b12156e/sagebrush-agent-backup",
+  "new": "download/v0.8.19-dev.b12156e/sagebrush-agent-backup-missing",
+  "note": "image: the backup engine's URL names a missing asset (Codex auto-review at 3aa67cd, 1)"
+ },
+ {
+  "file": "image/Dockerfile",
+  "old": "  agent.tgz\" | sha256sum -c - \\",
+  "new": "  agent.tgz\" | sha256sum -c - || true \\",
+  "note": "image: the agent tarball's checksum failure is swallowed (Codex auto-review at 3aa67cd, 2)"
+ },
+ {
+  "file": "image/smoke.sh",
+  "old": "echo \"sagebrush-agent version\" >&2; exit 1; }",
+  "new": "echo \"sagebrush-agent version\" >&2; exit 0; }",
+  "note": "smoke: a wrong agent version passes the smoke (Codex auto-review at 3aa67cd, 3)"
  }
 ]

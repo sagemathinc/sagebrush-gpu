@@ -84,9 +84,9 @@ RUN d="$(mktemp -d)" && cd "$d" \
  && [ "$(python3 -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' sagebrush.tgz)" \
       = "P3HTV+yteRYLcLK4G1rnof2PqF6vKGNvQp3t4lYC1SNQLsZwPGOpS54/010+FwOZeKEG2NROv8RmDwEMgSKYPQ==" ] \
  && PATH=/opt/node/bin:$PATH npm install -g --ignore-scripts --no-audit --no-fund ./sagebrush.tgz \
- && curl -fsSLo agent.tgz https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.81185d7/sagebrush-agent-0.8.19-dev.81185d7.tgz \
- && echo "76d3f0a0c6e665c4b2dba5b859e3e2ce339b20640551ed958d13544e47dba341  agent.tgz" | sha256sum -c - \
- && curl -fsSLo backup https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.81185d7/sagebrush-agent-backup \
+ && curl -fsSLo agent.tgz https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz \
+ && echo "aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517  agent.tgz" | sha256sum -c - \
+ && curl -fsSLo backup https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.b12156e/sagebrush-agent-backup \
  && echo "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae  backup" | sha256sum -c - \
  && mkdir /opt/sagebrush-agent && tar -xzf agent.tgz -C /opt/sagebrush-agent --strip-components=1 --no-same-owner \
  && [ "$(cut -d' ' -f1 /opt/sagebrush-agent/lib/fleet/host/backup.sha256)" = 01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae ] \
