@@ -1,0 +1,239 @@
+"""The host's install at pod boot (hostinstall.py), with a stand-in fetch and a stand-in bundle whose
+scripts/user-install.sh records its argv (fleet2's real installer has its own rows in sagebrush-agent).  Everything
+under a fresh temporary directory; nothing runs as root and nothing is fetched."""
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from sbgpu_agent import hostinstall  # noqa: E402
+
+STAND_IN = """#!/bin/sh
+# (a stand-in user-install.sh: records its argv; exits as $HOME/mode says)
+printf '%s\\n' "$@" > "$RECORD"
+mode=$(cat "$MODEFILE" 2>/dev/null || echo ok)
+case "$mode" in
+  ok) mkdir -p "$PREFIX_OUT/bin" && : > "$PREFIX_OUT/bin/sagebrush-agent"; echo "user-install: installed"; exit 0 ;;
+  word) echo "user-install: engine_pin: the engine isn't the bundle's" >&2; exit 1 ;;
+  free) echo "user-install: a_word_nobody_listed: and its detail" >&2; exit 1 ;;
+  other) echo "something else entirely" >&2; exit 1 ;;
+esac
+"""
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class InstallTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sbgpu-hostinstall-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = os.path.join(self.tmp, "run", "sbgpu-install")
+        self.prefix = os.path.join(self.tmp, "opt", "sagebrush")
+        os.makedirs(os.path.dirname(self.prefix))
+        self.link = os.path.join(self.tmp, "usr-local-bin", "sagebrush-agent")
+        os.makedirs(os.path.dirname(self.link))
+        self.record = os.path.join(self.tmp, "argv")
+        self.modefile = os.path.join(self.tmp, "mode")
+        # (a bundle tgz holding the stand-in installer, as the real one holds package/scripts/user-install.sh; the
+        #  stand-in reads where to write from files named in its own text, since the install's env is clean)
+        script = STAND_IN.replace("$RECORD", self.record).replace("$MODEFILE", self.modefile) \
+            .replace("$PREFIX_OUT", self.prefix)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/scripts/user-install.sh")
+            data = script.encode()
+            info.size, info.mode = len(data), 0o755
+            t.addfile(info, io.BytesIO(data))
+        self.blobs = {"node": b"node tarball bytes", "bundle": buf.getvalue(), "engine": b"engine bytes"}
+        self.pins = {k: {"url": "https://example.invalid/%s" % k, "sha256": sha(v)} for k, v in self.blobs.items()}
+        self.gets = []
+
+    def get(self, url, dest, max_bytes):
+        name = url.rsplit("/", 1)[1]
+        self.gets.append(name)
+        b = self.blobs[name]
+        if len(b) > max_bytes:
+            raise ValueError("over the size cap")
+        with open(dest, "wb") as f:
+            f.write(b)
+        return sha(b)
+
+    def install(self, **kw):
+        reports = []
+        args = dict(report=reports.append, prefix=self.prefix, work_parent=self.work, link=self.link, get=self.get,
+                    sleep=lambda s: None, euid=os.geteuid, free=lambda p: 1 << 40)
+        args.update(kw)
+        # (the real check is euid 0: these rows run as the test's user, so root is this user here)
+        return self._install(args), reports
+
+    def _install(self, args):
+        euid = args.pop("euid")
+        uid = euid()
+        orig = hostinstall._private_dir
+
+        def private_dir(path, _):
+            return orig(path, uid)
+        hostinstall._private_dir = private_dir
+        try:
+            return hostinstall.install(self.pins, euid=lambda: 0, **args)
+        finally:
+            hostinstall._private_dir = orig
+
+    def left(self):
+        return os.listdir(self.work) if os.path.isdir(self.work) else []
+
+    def test_an_install_fetches_verifies_runs_the_bundles_installer_and_links(self):
+        timings, reports = self.install()
+        self.assertEqual([r["step"] for r in reports], list(hostinstall.STEPS))
+        self.assertTrue(all(r["state"] == "installing" and r["error"] is None for r in reports))
+        self.assertEqual(list(timings), list(hostinstall.STEPS))
+        self.assertTrue(all(isinstance(v, float) for v in timings.values()))
+        self.assertEqual(self.gets, ["node", "bundle", "engine"])
+        with open(self.record) as f:
+            argv = f.read().split("\n")[:-1]
+        self.assertEqual(argv[0], "--node")
+        self.assertEqual(argv[2], self.pins["node"]["sha256"])
+        self.assertEqual(argv[3:6:2], ["--bundle", self.pins["bundle"]["sha256"]])
+        self.assertEqual(argv[6], "--engine")
+        self.assertEqual(argv[8], self.pins["engine"]["sha256"])
+        self.assertEqual(argv[9:], ["--prefix", self.prefix])
+        for i in (1, 4, 7):  # (each input a file inside the private work directory)
+            self.assertTrue(argv[i].startswith(self.work + "/sbgpu-install-"), argv[i])
+        self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+        self.assertEqual(self.left(), [])  # (the work directory removed)
+        st = os.lstat(self.work)
+        self.assertEqual(stat.S_IMODE(st.st_mode) & 0o077, 0)
+
+    def test_a_hash_mismatch_on_any_piece_fails_closed_before_the_installer_runs(self):
+        for name, step in (("node", "fetch_node"), ("bundle", "fetch_agent"), ("engine", "fetch_engine")):
+            good = self.pins[name]["sha256"]
+            self.pins[name]["sha256"] = "0" * 64
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.pins[name]["sha256"] = good
+            self.assertEqual((caught.exception.step, caught.exception.error), (step, "hash_mismatch"), name)
+            self.assertEqual(caught.exception.setup(), {"state": "failed", "step": step, "error": "hash_mismatch",
+                                                        "detail": None})
+            self.assertFalse(os.path.exists(self.record), name)  # (nothing run)
+            self.assertFalse(os.path.lexists(self.link), name)
+            self.assertEqual(self.left(), [], name)
+
+    def test_a_fetch_is_retried_under_the_same_pin_then_fails(self):
+        tries = []
+
+        def flaky(url, dest, max_bytes):
+            tries.append(url)
+            if len(tries) < 2:
+                raise OSError("reset")
+            return self.get(url, dest, max_bytes)
+        self.install(get=flaky)
+        self.assertEqual(tries[:2], ["https://example.invalid/node"] * 2)
+        os.unlink(self.link)
+
+        def down(url, dest, max_bytes):
+            tries.append(url)
+            raise OSError("down")
+        tries.clear()
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install(get=down)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("fetch_node", "fetch_failed"))
+        self.assertEqual(len(tries), hostinstall.FETCH_TRIES)
+        self.assertEqual(self.left(), [])
+
+    def test_the_preflight_refuses_before_any_fetch(self):
+        for kw, error in ((dict(free=lambda p: 1 << 20), "no_space"),
+                          (dict(which=lambda x: None if x == "xz" else "/usr/bin/" + x), "preflight")):
+            self.gets.clear()
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install(**kw)
+            self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", error))
+            self.assertEqual(self.gets, [])
+
+    def test_not_root_or_an_unsafe_work_directory_is_refused(self):
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            hostinstall.install(self.pins, prefix=self.prefix, work_parent=self.work, link=self.link, get=self.get,
+                                euid=lambda: 1000 if os.geteuid() != 1000 else 1001)
+        self.assertEqual((caught.exception.step, caught.exception.error), ("preflight", "preflight"))
+        os.makedirs(self.work, mode=0o700)
+        os.chmod(self.work, 0o770)  # (group access: never trusted)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.error, "preflight")
+        os.chmod(self.work, 0o700)
+        os.rmdir(self.work)
+        os.symlink(self.tmp, self.work)  # (a link in its place)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.error, "preflight")
+        self.assertEqual(self.gets, [])
+
+    def test_the_installers_failure_word_is_kept_only_from_its_closed_list(self):
+        for mode, detail in (("word", "engine_pin"), ("free", None), ("other", None)):
+            with open(self.modefile, "w") as f:
+                f.write(mode)
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.install()
+            self.assertEqual(caught.exception.setup(), {"state": "failed", "step": "install", "error": "install_failed",
+                                                        "detail": detail}, mode)
+            self.assertFalse(os.path.lexists(self.link), mode)
+            self.assertEqual(self.left(), [], mode)
+
+    def test_a_bundle_without_the_installer_is_not_a_bundle(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/README")
+            info.size = 0
+            t.addfile(info, io.BytesIO(b""))
+        self.blobs["bundle"] = buf.getvalue()
+        self.pins["bundle"]["sha256"] = sha(self.blobs["bundle"])
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.install()
+        self.assertEqual(caught.exception.setup()["detail"], "not_a_bundle")
+
+    def test_fetch_is_https_only_capped_and_never_reuses_a_file(self):
+        from unittest import mock
+        import urllib.request
+        d = os.path.join(self.tmp, "f")
+        os.mkdir(d)
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def __init__(self, body):
+                self.body = body
+
+            def open(self, url, timeout=None):
+                return Resp(self.body)
+        with self.assertRaises(ValueError):
+            hostinstall.fetch("http://example.invalid/x", os.path.join(d, "a"), 10)
+        self.assertFalse(os.path.exists(os.path.join(d, "a")))
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: Opener(b"x" * 100)):
+            self.assertEqual(hostinstall.fetch("https://e.invalid/ok", os.path.join(d, "ok"), 100), sha(b"x" * 100))
+            with self.assertRaises(ValueError):  # (past the cap: refused, and the partial file removed)
+                hostinstall.fetch("https://e.invalid/big", os.path.join(d, "big"), 99)
+            self.assertFalse(os.path.exists(os.path.join(d, "big")))
+            open(os.path.join(d, "old"), "w").close()
+            with self.assertRaises(OSError):  # (O_EXCL: a file already there is never reused)
+                hostinstall.fetch("https://e.invalid/old", os.path.join(d, "old"), 100)
+        h = hostinstall._HttpsOnly()
+        with self.assertRaises(Exception):  # (a redirect away from https)
+            h.redirect_request(urllib.request.Request("https://e.invalid/x"), None, 302, "Found", {}, "http://e.invalid/y")
+
+if __name__ == "__main__":
+    unittest.main()

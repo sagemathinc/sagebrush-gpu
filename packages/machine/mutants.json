@@ -6844,5 +6844,65 @@
   "old": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517\"",
   "new": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce518\"",
   "note": "pins.json: the agent's pin drifts from the image fixture's (B8)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}\\Z\")",
+  "new": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}$\")",
+  "note": "pins: a sha256 with a trailing newline is accepted (tests4 on #298)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if got != pins[name][\"sha256\"]:\n",
+  "new": "            if False:\n",
+  "note": "hostinstall: a download that doesn't match its pin is installed (B2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            for attempt in range(FETCH_TRIES):\n",
+  "new": "            for attempt in range(1):\n",
+  "note": "hostinstall: a fetch isn't retried under its pin"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip(\"/\")) or \"/\") < NEED_BYTES:\n        raise InstallError(\"preflight\", \"no_space\")\n",
+  "new": "",
+  "note": "hostinstall: no free-space preflight"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid or st.st_mode & 0o077:\n",
+  "new": "    if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid:\n",
+  "note": "hostinstall: a group/other-accessible work directory is trusted (B2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        shutil.rmtree(work, ignore_errors=True)\n",
+  "new": "        pass\n",
+  "note": "hostinstall: the work directory (the downloads) is left behind"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not url.startswith(\"https://\"):\n        raise ValueError(\"not https\")\n",
+  "new": "",
+  "note": "hostinstall: a non-https URL is fetched"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                if n > max_bytes:\n",
+  "new": "                if False:\n",
+  "note": "hostinstall: a download past its size cap is kept"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if r.returncode != 0:\n            raise InstallError(\"install\", \"install_failed\", _word(r.stderr))\n",
+  "new": "",
+  "note": "hostinstall: the installer's failure is ignored (fail closed)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if len(parts) >= 2 and parts[0] == \"user-install\" and parts[1].strip() in DETAILS:\n",
+  "new": "    if len(parts) >= 2:\n",
+  "note": "hostinstall: free text from the installer reaches control"
  }
 ]

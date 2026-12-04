@@ -1,0 +1,186 @@
+"""The agent host's install at pod boot (William, Dec 4: a provider's stock image, the host installed at boot by the
+same path a user installs it with; sec2's B1-B8).  Runs as root after enroll and before the member exists (B4).
+
+Node, the self-contained agent bundle and the backup engine are each fetched over https into a root-only private
+directory, hashed while they stream, and checked against the pins (pins.json: reviewed literals inside the pod-agent
+tarball, B1) before anything is unpacked or run (B2).  Then sagebrush-agent's own installer, scripts/user-install.sh
+from inside the verified bundle (the one a user runs on their own machine, B3), re-checks each hash and installs them
+root-owned under PREFIX; the host's command is linked at LINK.  Nothing is fetched beside its artifact, and nothing
+from the environment steers what is fetched or run.
+
+Each step is reported as it starts (the heartbeat's `setup`), and a failure is one fixed word: the start then fails
+closed, and no host serves.  The steps' timings are returned for the boot log (versions, hashes, timings only: B7)."""
+import hashlib
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+PREFIX = "/opt/sagebrush"
+WORK_PARENT = "/run/sbgpu-install"  # (root-only, as user-install.sh requires of every directory above its inputs)
+LINK = "/usr/local/bin/sagebrush-agent"  # (host.AGENT: the host's command, the installer's launcher)
+STEPS = ("preflight", "fetch_node", "fetch_agent", "fetch_engine", "install")
+ERRORS = ("no_space", "preflight", "fetch_failed", "hash_mismatch", "install_failed")
+# (user-install.sh's own failure words, kept for staff with install_failed: fleet2's closed list)
+DETAILS = ("usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_member", "extract_failed",
+           "not_a_bundle", "engine_pin", "node_broken", "io")
+PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bundle.tgz"),
+          ("engine", "fetch_engine", "engine"))
+MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20}  # (each well above its size today)
+NEED_BYTES = 2 << 30  # (free space under PREFIX's parent and the work directory before anything is fetched)
+TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat")  # (user-install.sh's)
+FETCH_TRIES = 3
+FETCH_TIMEOUT_S = 300
+INSTALL_TIMEOUT_S = 600
+CHUNK = 1 << 20
+
+
+class InstallError(Exception):
+    def __init__(self, step, error, detail=None):
+        super().__init__("%s: %s" % (step, error))
+        self.step, self.error, self.detail = step, error, detail
+
+    def setup(self):
+        return {"state": "failed", "step": self.step, "error": self.error,
+                "detail": self.detail if self.error == "install_failed" else None}
+
+
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Redirects followed only to https (a release download goes to the release host's https object store)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise urllib.error.URLError("a redirect away from https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
+    """`url` (https only) into a new file `dest` (0600, never one already there), at most `max_bytes`; returns its
+    sha256.  Raises OSError or ValueError on any failure."""
+    if not url.startswith("https://"):
+        raise ValueError("not https")
+    opener = urllib.request.build_opener(_HttpsOnly())
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    h, n = hashlib.sha256(), 0
+    try:
+        with opener.open(url, timeout=timeout) as r, os.fdopen(fd, "wb") as f:
+            while True:
+                b = r.read(CHUNK)
+                if not b:
+                    break
+                n += len(b)
+                if n > max_bytes:
+                    raise ValueError("over the size cap")
+                h.update(b)
+                f.write(b)
+    except BaseException:
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        raise
+    return h.hexdigest()
+
+
+def _private_dir(path, euid):
+    """`path` made if absent, then proven a real directory, owned by `euid`, with no group or other access."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid or st.st_mode & 0o077:
+        raise InstallError("preflight", "preflight")
+
+
+def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PARENT, link=LINK, get=fetch,
+            run=subprocess.run, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
+            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid):
+    """The host installed from `pins` ({"node"|"bundle"|"engine": {"url", "sha256"}}).  `report(setup)` hears each step
+    as it starts ({"state": "installing", "step", "error": None, "detail": None}).  Returns {step: seconds}.  A failure
+    is InstallError (its .setup() the heartbeat's failed `setup`); the work directory is removed in every case."""
+    timings = {}
+    t = [clock()]
+
+    def begin(step):
+        now = clock()
+        if timings:
+            timings[list(timings)[-1]] = round(now - t[0], 3)
+        t[0] = now
+        timings[step] = None
+        report({"state": "installing", "step": step, "error": None, "detail": None})
+
+    begin("preflight")
+    if euid() != 0:
+        raise InstallError("preflight", "preflight")
+    if any(which(x) is None for x in TOOLS):
+        raise InstallError("preflight", "preflight")
+    _private_dir(work_parent, euid())
+    if free(work_parent) < NEED_BYTES or free(os.path.dirname(prefix.rstrip("/")) or "/") < NEED_BYTES:
+        raise InstallError("preflight", "no_space")
+    work = tempfile.mkdtemp(prefix="sbgpu-install-", dir=work_parent)
+    try:
+        if not work.startswith(work_parent.rstrip("/") + "/sbgpu-install-"):
+            raise InstallError("preflight", "preflight")
+        paths = {}
+        for name, step, file in PIECES:
+            begin(step)
+            dest = os.path.join(work, file)
+            for attempt in range(FETCH_TRIES):
+                if attempt:
+                    sleep(2 ** attempt)
+                try:
+                    got = get(pins[name]["url"], dest, MAX_BYTES[name])
+                    break
+                except (OSError, ValueError):
+                    got = None
+            if got is None:
+                raise InstallError(step, "fetch_failed")
+            if got != pins[name]["sha256"]:
+                raise InstallError(step, "hash_mismatch")
+            paths[name] = dest
+        begin("install")
+        x = os.path.join(work, "x")
+        os.mkdir(x, 0o700)
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+        try:
+            r = run(["tar", "-xzf", paths["bundle"], "-C", x, "package/scripts/user-install.sh"], env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=INSTALL_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            raise InstallError("install", "install_failed")
+        script = os.path.join(x, "package", "scripts", "user-install.sh")
+        if r.returncode != 0 or not os.path.isfile(script) or os.path.islink(script):
+            raise InstallError("install", "install_failed", "not_a_bundle")
+        argv = ["/bin/sh", script, "--node", paths["node"], pins["node"]["sha256"],
+                "--bundle", paths["bundle"], pins["bundle"]["sha256"],
+                "--engine", paths["engine"], pins["engine"]["sha256"], "--prefix", prefix]
+        try:
+            r = run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=INSTALL_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            raise InstallError("install", "install_failed")
+        if r.returncode != 0:
+            raise InstallError("install", "install_failed", _word(r.stderr))
+        launcher = os.path.join(prefix, "bin", "sagebrush-agent")
+        tmp = "%s.%d.tmp" % (link, os.getpid())
+        try:
+            os.symlink(launcher, tmp)
+            os.replace(tmp, link)
+        except OSError:
+            raise InstallError("install", "install_failed")
+        timings["install"] = round(clock() - t[0], 3)
+        return timings
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _word(stderr):
+    """user-install.sh's one failure line, "user-install: <word>: <detail>", as its word if it is one of the closed
+    list; anything else is None (never free text toward control)."""
+    try:
+        line = (stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1]
+    except IndexError:
+        return None
+    parts = line.split(":", 2)
+    if len(parts) >= 2 and parts[0] == "user-install" and parts[1].strip() in DETAILS:
+        return parts[1].strip()
+    return None
