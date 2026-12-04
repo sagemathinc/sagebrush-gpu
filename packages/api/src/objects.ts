@@ -489,11 +489,12 @@ export interface Machine {
   saveHeldUntil: IsoTime | null;
   /**
    * Where a start is (G13r): provisioning (the pod not yet running), booting (running, its agent not yet enrolled),
-   * awaiting_key (enrolled, waiting for the member's device to unlock the home), restoring (enrolled, restoring the
-   * home). Null once it's ready, or not starting. The machine isn't ready while awaiting_key or restoring, whatever
-   * its state (the restore runs after enroll, so usually running).
+   * installing (enrolled, installing the agent host at boot, before the home), awaiting_key (enrolled, waiting for the
+   * member's device to unlock the home), restoring (enrolled, restoring the home). Null once it's ready, or not
+   * starting. The machine isn't ready while installing, awaiting_key or restoring, whatever its state (these run after
+   * enroll, so usually running).
    */
-  startStage: "provisioning" | "booting" | "awaiting_key" | "restoring" | null;
+  startStage: "provisioning" | "booting" | "installing" | "awaiting_key" | "restoring" | null;
   /** Only while restoring: whole percent 0..100 of the restore, or null when its total isn't known yet. */
   restorePercent: number | null;
   /** Set when it never started (state failed); null otherwise. */

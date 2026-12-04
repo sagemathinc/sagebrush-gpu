@@ -480,6 +480,13 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
         sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate'`,
         params: [at, r.machine_id, r.incarnation],
       },
+      // (a host install that failed ended it (0049): its start failed, as one that never enrolled; heartbeat.ts setupStmts)
+      {
+        sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'stopping'
+                AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND terminate_reason = 'gate-failed')
+                AND EXISTS (SELECT 1 FROM machine_setup WHERE machine_id = ? AND incarnation = ? AND state = 'failed')`,
+        params: [r.machine_id, r.incarnation, r.machine_id, r.incarnation, r.machine_id, r.incarnation],
+      },
       { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },
       // (a launch that ended before it enrolled: its machine, still starting, fails, releasing its liability)
       ...failStartStmts(r.machine_id, r.incarnation),

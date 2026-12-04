@@ -13546,5 +13546,113 @@
   "old": "      if (r.mode === \"container\") {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
   "new": "      if (true) {\n        env.alert?.(`control: alert: machine ${r.machine_id}/${r.incarnation}: its agent stayed silent past its grace",
   "note": "a VM gets the containers' grace alert"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "|| exactKeys(b, \"activity,idleSince,incarnation,save,setup,uptimeS\")) || b.incarnation",
+  "new": ") || b.incarnation",
+  "note": "setup: a heartbeat carrying setup refused (400)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (x.state === \"installing\" && x.error === null && x.detail === null) return",
+  "new": "if (x.state === \"installing\" && x.detail === null) return",
+  "note": "setup: installing with an error taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (x.detail !== null && !(x.error === \"install_failed\" && among(SETUP_DETAILS, x.detail))) throw BAD();",
+  "new": "if (x.detail !== null && !among(SETUP_DETAILS, x.detail)) throw BAD();",
+  "note": "setup: a detail without install_failed taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const late = s !== null && s.state === \"installing\" && nowMs >= enrolledMs + SETUP_DEADLINE_MS;",
+  "new": "const late = s !== null && s.state === \"installing\" && nowMs > enrolledMs + SETUP_DEADLINE_MS;",
+  "note": "setup: the deadline a millisecond late"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "export const SETUP_DEADLINE_MS = 10 * 60_000;",
+  "new": "export const SETUP_DEADLINE_MS = 20 * 60_000;",
+  "note": "setup: the deadline at 20 minutes, not the ruling's 10"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND state = 'installing' AND uptime_s < ?`,",
+  "new": "WHERE machine_id = ? AND incarnation = ? AND state = 'installing'`,",
+  "note": "setup: a delayed older report without setup ends the install"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const later = `machine_setup.state = 'installing' AND excluded.uptime_s >= machine_setup.uptime_s`;",
+  "new": "const later = `machine_setup.state = 'installing'`;",
+  "note": "setup: a delayed older report moves the step back"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled' AND changes() = 1`,",
+  "new": "WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled'`,",
+  "note": "setup: the launch mark not tied to this report having failed the row (a repeat failure re-marks)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND outcome = 'terminate' AND terminate_reason = 'gate-failed')`,\n      mch, inc, mch, inc,",
+  "new": "AND outcome = 'terminate')`,\n      mch, inc, mch, inc,",
+  "note": "setup: the machine stopped for a launch another reason ends"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (setup.length > SETUP_MARK_AT && results[stmts.length + SETUP_MARK_AT]?.changes === 1) {",
+  "new": "if (setup.length > SETUP_MARK_AT) {",
+  "note": "setup: alert on every failed report, not once"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.enrolled === 1 && r.setup_state === \"installing\") return \"installing\";\n",
+  "new": "",
+  "note": "setup: installing not shown (ready too early)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const ready = startStage !== \"installing\" && startStage !== \"awaiting_key\"",
+  "new": "const ready = startStage !== \"awaiting_key\"",
+  "note": "setup: ready (terminal shown) while installing"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.state === \"failed\" && r.terminate_reason === \"gate-failed\" && r.setup_state === \"failed\") return \"setupFailed\";",
+  "new": "if (r.state === \"failed\" && r.setup_state === \"failed\") return \"setupFailed\";",
+  "note": "setup: setupFailed for a launch another reason ended"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && startFailureOf(r) !== \"setupFailed\",",
+  "new": ",",
+  "note": "setup: a failed install shows a final save incomplete"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "AND EXISTS (SELECT 1 FROM machine_setup WHERE machine_id = ? AND incarnation = ? AND state = 'failed')`,",
+  "new": "AND 1`,",
+  "note": "setup: any gate-failed end fails the machine"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'stopping'\n",
+  "new": "        sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'\n",
+  "note": "setup: a failed install's end is stopped, not failed"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "    OR EXISTS (SELECT 1 FROM machine_setup su WHERE su.machine_id = ${m}.id AND su.incarnation = ${m}.incarnation AND su.state IN ('installing', 'failed')))`;",
+  "new": "    OR 0)`;",
+  "note": "setup: a stop during the install asks for a final save"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;\n  if (r.enrolled === 1 && r.setup_state === \"installing\") return \"installing\";",
+  "new": "  if (r.enrolled === 1 && r.setup_state === \"installing\") return \"installing\";\n  if (r.enrolled === 1 && (r.save_state === \"awaiting_key\" || r.save_state === \"restoring\")) return r.save_state;",
+  "note": "setup: installing hides the member's key prompt and the restore's percent (the parallel order)"
  }
 ]
