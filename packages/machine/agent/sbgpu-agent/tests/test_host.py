@@ -659,6 +659,12 @@ class LauncherTest(unittest.TestCase):
                      '{"v":1,"restored":{"local_saved":"local.saved-2026-12-06\\n"}}', '{"v":2,"restored":{"local_saved":'
                      '"local.saved-2026-12-06"}}', '{"v":1,"restored":{"local_saved":7}}', '{"v":1,"restored":null}', "x"):
             self.assertIsNone(host.restored_local_saved(line), line)
+        # (tests4 at 1b4a1bd: the regex is the only gate into NOTICE, so every malformed suffix is refused)
+        for name in ("local.saved-2026-12-06-1234", "local.saved-2026-12-06-0a1b2c3", "local.saved-2026-12-06-0A1B2C3D",
+                     "local.saved-2026-12-06-../x", "local.saved-2026-12-06-2\nx", "local.saved-2026-12-06-\x1b[31m",
+                     "local.saved-2026-12-6", "local.saved-26-12-06", "local.saved-2026-12-06-", "local.saved-2026-12-06-0a1b2c3d4"):
+            line = json.dumps({"v": 1, "restored": {"local_saved": name}})
+            self.assertIsNone(host.restored_local_saved(line), repr(name))
         notices = []
 
         def write(m):
@@ -675,6 +681,17 @@ class LauncherTest(unittest.TestCase):
                               do_run=do_run, restore_credential=write, local_notice=notices.append)
         self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
         self.assertEqual(notices, ["local.saved-2026-12-06"])
+        notices.clear()
+
+        def bad_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32, "local_saved": "local.saved-2026-12-06-../x"}}))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=bad_run, restore_credential=write, local_notice=notices.append)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(notices, [])  # (a malformed name never reaches NOTICE)
 
         def broken(name):
             raise OSError("no /etc")
