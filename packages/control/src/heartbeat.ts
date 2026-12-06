@@ -38,6 +38,17 @@ const SAFE = 9007199254740991;
 /** SaveStatus["state"]. */
 // (restoring and awaiting_key: the restore at start (G13r); a failed restore is failed with error "restoring")
 const SAVE_STATES = ["idle", "saving", "failed", "restoring", "awaiting_key"] as const;
+/** The host install's report (`setup`, 0049; the agent side's contract, Dec 4-6): closed lists, exact keys. */
+export const SETUP_STEPS = ["preflight", "fetch_node", "fetch_agent", "fetch_engine", "install"] as const;
+export const SETUP_ERRORS = ["no_space", "preflight", "fetch_failed", "hash_mismatch", "install_failed"] as const;
+/** The installer's own words (fleet2's user-install.sh), only with install_failed. */
+export const SETUP_DETAILS = ["usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_member", "extract_failed", "not_a_bundle", "engine_pin", "node_broken", "io"] as const;
+/**
+ * A launch whose install isn't done this long after its enroll fails its start (error 'deadline'): the agent's own step
+ * bounds end a hung step long before, so this is the backstop for one that keeps heartbeating but never ends (the
+ * coordinator's ruling, Dec 4: fleet2 measured the whole install at 21 s; to be revised from the rehearsal's timings).
+ */
+export const SETUP_DEADLINE_MS = 10 * 60_000;
 
 const BAD = () => new HttpError("badRequest", "not a heartbeat");
 
@@ -48,8 +59,17 @@ function int(x: unknown, lo: number, hi: number): x is number {
   return Number.isSafeInteger(x) && (x as number) >= lo && (x as number) <= hi;
 }
 
+interface Setup {
+  state: "installing" | "done" | "failed";
+  step: (typeof SETUP_STEPS)[number];
+  error: (typeof SETUP_ERRORS)[number] | null;
+  detail: (typeof SETUP_DETAILS)[number] | null;
+}
+
 interface Report {
   uptimeS: number;
+  /** The host install's report, when the agent sent one (absent: none, or the install is done). */
+  setup: Setup | null;
   lastTerminalInputMs: number | null;
   lastJupyterActivityMs: number | null;
   gpuUtilPct: number | null;
@@ -72,7 +92,7 @@ const measured = (x: unknown): number | null => (typeof x === "number" && Number
 
 /** The request in its exact shape, its times between `floorMs` and now (plus skew), else a 400. */
 function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, nowMs: number): Report {
-  if (!exactKeys(b, "activity,idleSince,incarnation,save,uptimeS") || b.incarnation !== inc || !int(b.uptimeS, 0, MAX_UPTIME_S)) throw BAD();
+  if (!(exactKeys(b, "activity,idleSince,incarnation,save,uptimeS") || exactKeys(b, "activity,idleSince,incarnation,save,setup,uptimeS")) || b.incarnation !== inc || !int(b.uptimeS, 0, MAX_UPTIME_S)) throw BAD();
   const time = (x: unknown): number | null => {
     if (x === null) return null;
     if (typeof x !== "string" || x.length > 40) throw BAD();
@@ -105,6 +125,7 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   if (s.state === "awaiting_key" && s.progress !== null) throw BAD();
   return {
     uptimeS: b.uptimeS,
+    setup: b.setup === undefined ? null : parseSetup(b.setup),
     lastTerminalInputMs: time(a.lastTerminalInputAt),
     lastJupyterActivityMs: time(a.lastJupyterActivityAt),
     gpuUtilPct: a.gpuUtilPct as number | null,
@@ -121,22 +142,109 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   };
 }
 
+const among = <T extends string>(list: readonly T[], x: unknown): x is T => typeof x === "string" && (list as readonly string[]).includes(x);
+
+/** `setup` in its exact shape: installing or done (no error, no detail), or failed (an error; a detail only with install_failed). */
+function parseSetup(x: unknown): Setup {
+  if (!exactKeys(x, "detail,error,state,step") || !among(SETUP_STEPS, x.step)) throw BAD();
+  if ((x.state === "installing" || x.state === "done") && x.error === null && x.detail === null) return { state: x.state, step: x.step, error: null, detail: null };
+  if (x.state !== "failed" || !among(SETUP_ERRORS, x.error)) throw BAD();
+  if (x.detail !== null && !(x.error === "install_failed" && among(SETUP_DETAILS, x.detail))) throw BAD();
+  return { state: "failed", step: x.step, error: x.error, detail: x.detail as Setup["detail"] };
+}
+
+/** The launch requires the install's report and is still enrolled (params: machine, incarnation): nothing is written once it's ending. */
+const SETUP_LAUNCH = `EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled' AND setup_required = 1)`;
+
+/** setupStmts' statements, and where its launch mark is (its result says whether this heartbeat ended the start). */
+export interface SetupWrite {
+  stmts: Stmt[];
+  markAt: number | null;
+}
+
 /**
- * When a machine incarnation enrolled, or nothing if it never did. A VM's enroll wrote its gate
+ * The host install's statements for one heartbeat (0049), after the report's own: only for a launch that requires the
+ * report (launches.setup_required, the release's) and is still enrolled, so a heartbeat that commits after a stop
+ * writes nothing. A launch that doesn't require it ignores `setup` (a VM's is refused before this). The row moves only
+ * forward (installing -> done | failed; its trigger), and from a report only when it's at least as late in the agent's
+ * uptime as the one that last moved it, so a delayed older report never moves it back.
+ * - Before SETUP_DEADLINE_MS after enroll: the report's state (installing, done or failed, with its words). A heartbeat
+ *   without `setup` changes nothing: only an explicit done ends the install.
+ * - From then on, any heartbeat of a launch not yet done fails it: with the report's own words if it reports a failure,
+ *   else 'deadline' with the last step reported (none if it never reported). A done reported at or after the deadline is
+ *   too late.
+ * A row that became failed here ends the start: the launch is marked to terminate ('gate-failed': the pod's own install
+ * check failed, as a VM's gate does), and its machine leaves running or saving for stopping. No final save: until the
+ * install is done the home counts as not restored (notRestoredSql), so there's nothing of the member's to save. Its
+ * confirmed end then fails the machine (container.ts), and the view says setupFailed.
+ */
+export function setupStmts(mch: string, inc: number, r: Pick<Report, "setup" | "uptimeS">, enrolledMs: number, nowMs: number): SetupWrite {
+  const s = r.setup;
+  const overdue = nowMs >= enrolledMs + SETUP_DEADLINE_MS;
+  if (s === null && !overdue) return { stmts: [], markAt: null };
+  // (past the deadline it fails as 'deadline' whatever the report says, at the last step accepted in uptime order: a
+  // delayed older report never replaces it, Codex final 3 on #300)
+  const ownFailure = !overdue && s !== null && s.state === "failed";
+  const state = overdue || ownFailure ? "failed" : (s as Setup).state;
+  const step = s?.step ?? null;
+  const error = ownFailure ? (s as Setup).error : overdue ? "deadline" : null;
+  const detail = ownFailure ? (s as Setup).detail : null;
+  const upsert = stmt(
+    `INSERT INTO machine_setup (machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${SETUP_LAUNCH}
+     ON CONFLICT (machine_id, incarnation) DO UPDATE SET state = excluded.state,
+       step = CASE WHEN excluded.uptime_s >= machine_setup.uptime_s THEN COALESCE(excluded.step, machine_setup.step) ELSE machine_setup.step END,
+       error = excluded.error, detail = excluded.detail, uptime_s = MAX(excluded.uptime_s, machine_setup.uptime_s), updated_ms = excluded.updated_ms
+     WHERE machine_setup.state = 'installing' AND ${overdue ? "1" : "excluded.uptime_s >= machine_setup.uptime_s"}`,
+    mch, inc, state, step, error, detail, r.uptimeS, nowMs, nowMs, mch, inc,
+  );
+  if (state !== "failed") return { stmts: [upsert], markAt: null };
+  return {
+    stmts: [
+      upsert,
+      // (only when this heartbeat failed it: changes() is the upsert's)
+      stmt(
+        `UPDATE launches SET outcome = 'terminate', terminate_reason = 'gate-failed', next_ms = ?, watchdog_version = watchdog_version + 1
+         WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'enrolled' AND setup_required = 1 AND changes() = 1`,
+        nowMs, mch, inc,
+      ),
+      // (its machine leaves running or saving, only for this mark: never for a launch another reason ends)
+      stmt(
+        `UPDATE machines SET state = 'stopping' WHERE id = ? AND incarnation = ? AND state IN ('running', 'saving')
+           AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate' AND terminate_reason = 'gate-failed')`,
+        mch, inc, mch, inc,
+      ),
+    ],
+    markAt: 1,
+  };
+}
+
+/** Fails the batch (enroll_guard's CHECK) unless the launch is still enrolled. */
+const STILL_ENROLLED = (mch: string, inc: number): Stmt => ({
+  sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled')`,
+  params: [mch, inc],
+});
+async function stillEnrolled(ctx: Ctx, mch: string, inc: number): Promise<boolean> {
+  return (await ctx.deps.db.all(`SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled'`, [mch, inc])).length > 0;
+}
+
+/**
+ * When a machine incarnation enrolled, and its mode, or nothing if it never did. A VM's enroll wrote its gate
  * report; a container's used its boot token and set the launch's hard lifetime (max_end_ms is
  * set only by enroll), so the token's use is the enroll time.
  */
-async function enrolledAt(ctx: Ctx, mch: string, inc: number): Promise<{ at_ms: number } | undefined> {
+async function enrolledAt(ctx: Ctx, mch: string, inc: number): Promise<{ at_ms: number; mode: "vm" | "container" } | undefined> {
   const db = ctx.deps.db;
   const vm = (await db.all<{ at_ms: number }>(`SELECT at_ms FROM gate_reports WHERE machine_id = ? AND incarnation = ?`, [mch, inc]))[0];
-  if (vm) return vm;
-  return (
+  if (vm) return { at_ms: vm.at_ms, mode: "vm" };
+  const c = (
     await db.all<{ at_ms: number }>(
       `SELECT b.used_ms AS at_ms FROM launches v JOIN boot_tokens b ON b.machine_id = v.machine_id AND b.incarnation = v.incarnation AND b.mode = 'container'
          WHERE v.machine_id = ? AND v.incarnation = ? AND v.mode = 'container' AND v.max_end_ms IS NOT NULL AND b.used_ms IS NOT NULL`,
       [mch, inc],
     )
   )[0];
+  return c ? { at_ms: c.at_ms, mode: "container" } : undefined;
 }
 
 /**
@@ -183,6 +291,8 @@ export const HEARTBEAT_HANDLERS: Handlers = {
     const enrolled = await enrolledAt(ctx, c.mch, c.inc);
     if (!enrolled) throw new HttpError("unauthenticated", "refused");
     const r = parseReport(ctx.body, c.inc, enrolled.at_ms, now);
+    // (a VM installs nothing at boot: its setup is never taken, Codex 10 on #300)
+    if (r.setup !== null && enrolled.mode === "vm") throw BAD();
     // (in order: the report, only over an older one; the save estimate, only when that report
     // was written: changes() is the statement just before; the due time, only later)
     const stmts: Stmt[] = [
@@ -196,7 +306,7 @@ export const HEARTBEAT_HANDLERS: Handlers = {
                 save_state = excluded.save_state, save_last_ms = excluded.save_last_ms, save_bytes_done = excluded.save_bytes_done,
                 save_bytes_total = excluded.save_bytes_total, save_error = excluded.save_error, save_snapshot_id = excluded.save_snapshot_id,
                 dirty_bytes = excluded.dirty_bytes
-              WHERE excluded.last_ms > machine_heartbeats.last_ms`,
+              WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`,
         params: [c.mch, c.inc, now, r.uptimeS, r.lastTerminalInputMs, r.lastJupyterActivityMs, r.gpuUtilPct, r.gpuMemUsedMiB, r.idleSinceMs,
           r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes],
       },
@@ -234,7 +344,23 @@ export const HEARTBEAT_HANDLERS: Handlers = {
         params: [c.mch, c.inc],
       },
     ];
-    await deps.db.batch(stmts);
+    // (the install's last: its launch mark reads the upsert's changes())
+    const setup = setupStmts(c.mch, c.inc, r, enrolled.at_ms, now);
+    // (first, the launch still enrolled, or the whole batch fails and nothing is written: a heartbeat that authenticated
+    // before a stop and commits after it is refused like one that arrives after, Codex final 2 on #300)
+    let results: { changes: number }[];
+    try {
+      results = await deps.db.batch([STILL_ENROLLED(c.mch, c.inc), ...stmts, ...setup.stmts]);
+    } catch (e) {
+      if (!(await stillEnrolled(ctx, c.mch, c.inc))) throw new HttpError("unauthenticated", "refused");
+      throw e;
+    }
+    if (setup.markAt !== null && results[1 + stmts.length + setup.markAt]?.changes === 1) {
+      // (the alert names what was stored, never the request's own words)
+      const w = (await deps.db.all<{ step: string | null; error: string; detail: string | null }>(
+        `SELECT step, error, detail FROM machine_setup WHERE machine_id = ? AND incarnation = ?`, [c.mch, c.inc]))[0];
+      if (w) deps.alert(`control: alert: machine ${c.mch}/${c.inc}: its host install failed${w.step ? ` at step ${w.step}` : " before any report"} (${w.error}${w.detail ? `, ${w.detail}` : ""}); the start failed and the pod is being stopped`);
+    }
     // (the incarnation's open commands, oldest first, until the agent closes them: commands.ts)
     const out: AgentHeartbeatResponse = { commands: await deliverCommands(deps.db, c.mch, c.inc, now) };
     // the refresh: exactly when 15 minutes or less are left; never without a ready signer

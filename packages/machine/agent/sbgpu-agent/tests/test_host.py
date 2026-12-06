@@ -599,6 +599,55 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(order, ["credential", "run"])
         self.assertFalse(os.path.exists(path))
 
+    def test_the_default_agents_md_only_when_control_records_no_snapshot(self):
+        # (layout C, sec2's F1: the default ~/AGENTS.md on the machine's FIRST start only, known from control's own
+        #  restore point (None: no snapshot), before the host starts; a saved home, no point, or a refused point
+        #  writes nothing)
+        def launch(point, write_ok=True):
+            order = []
+
+            def write(m):
+                if not write_ok:
+                    raise host.HostError("restore_point")
+                order.append("credential")
+            if point is not False:
+                write.point = [point]
+            start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_run=fake_run(lambda m: order.append("run"), "proc"), restore_credential=write,
+                                  first_docs=lambda m: order.append(("docs", m)))
+            try:
+                start(self.m, None, None, gate=prov.MemberGate())
+            except host.HostError:
+                order.append("refused")
+            return order
+        self.assertEqual(launch(None), ["credential", ("docs", self.m), "run"])
+        self.assertEqual(launch("ab" * 32), ["credential", "run"])  # (a saved home: its own copy is restored)
+        self.assertEqual(launch(False), ["credential", "run"])  # (no point known: never inferred)
+        self.assertEqual(launch(None, write_ok=False), ["refused"])  # (control refused: nothing written, no host)
+        # (Codex at 6332a2a, 1: a first-start doc that fails still removes the restore credential, and no host runs)
+        path = os.path.join(tempfile.mkdtemp(), "restore.json")
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+
+        def write(m):
+            with open(path, "w") as f:
+                f.write("{}")
+        write.point = [None]
+
+        def docs(m):
+            raise prov.ProvisionError("home")
+        ran = []
+        with mock.patch.object(host.hoststop, "RESTORE_CREDENTIAL", path):
+            start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_run=fake_run(lambda m: ran.append("run"), "proc"), restore_credential=write,
+                                  first_docs=docs)
+            with self.assertRaises(prov.ProvisionError):
+                start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(ran, [])
+        self.assertFalse(os.path.exists(path))
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=fake_run(lambda m: None, "proc"), first_docs=lambda m: self.fail("docs"))
+        start(self.m, None, None, gate=prov.MemberGate())  # (no restore credential at all: nothing written)
+
     def test_the_restore_credential_is_written_again_while_the_key_is_awaited(self):
         # (Codex 5 on #253: the key may come after the credential's end; while the host waits for it, one about to
         # end is written again, so the restore's first read after the key has a live one)
@@ -850,6 +899,12 @@ class LauncherTest(unittest.TestCase):
         with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
+        # (layout C: the member, then their home's local directories and links, before the host starts)
+        calls = []
+        with mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
+                mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m):
+            self.assertEqual(made["ensure_member"](), "m")
+        self.assertEqual(calls, [("member", host.MEMBER), ("prepare", "m")])
 
 
 if __name__ == "__main__":

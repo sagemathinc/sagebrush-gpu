@@ -36,6 +36,8 @@ export function machineStateLabel(m: Machine): string {
 const START_STAGE_LABELS: { readonly [K in NonNullable<Machine["startStage"]> | "none"]: string | null } = {
   provisioning: "Starting: finding a GPU",
   booting: "Starting up",
+  // (the agent host installing at boot, alongside the restore: 0049, Codex 8 on #300)
+  installing: "Installing",
   awaiting_key: "Waiting for your device",
   restoring: "Restoring your files",
   none: null,
@@ -221,9 +223,9 @@ export function machineActions(m: Machine): MachineActions {
   // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
   // said of the save that failed (a repeat is answered, never queued twice))
   const held = m.state === "saving" && m.saveHeldUntil != null;
-  // (not ready while the home is restoring, awaits the device, or its restore failed: no terminal, no Jupyter, and
+  // (not ready while the host installs, the home is restoring, awaits the device, or its restore failed: no terminal, no Jupyter, and
   // no Save now, which would save a partial home over the member's last good snapshot)
-  const ready = running && !restoreInProgress(m) && !restoreFailed(m);
+  const ready = running && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
   return {
     openTerminal: ready && m.terminalAvailable,
     openJupyter: ready && m.jupyterAvailable,
