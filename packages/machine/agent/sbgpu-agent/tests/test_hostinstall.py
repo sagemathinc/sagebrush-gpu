@@ -323,6 +323,73 @@ class InstallTest(unittest.TestCase):
             self.assertFalse(alive(child), "%s: the stalled child is still running" % mode)
             self.assertEqual(self.left(), [], mode)
 
+    def test_a_stop_ends_the_extraction_and_the_installer_at_once(self):
+        # (Codex final round at 253a1f2, 4: the bundle's extraction and its installer hear the stop, not only the
+        #  downloads: a stalled installer is TERMed, its group killed, and the install ends Stopped, its work directory
+        #  removed, long before its own deadline)
+        import time
+        seen = []
+
+        def run(argv, env, timeout, stopping=None):
+            seen.append(stopping)
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        stop = lambda: True  # noqa: E731
+        with self.assertRaises(hostinstall.InstallError):
+            self.install(run=run, stopping=stop)
+        self.assertEqual(seen, [stop])  # (the extraction's run is handed the stop)
+        with open(self.modefile, "w") as f:
+            f.write("stall")
+        timeout, grace = hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S
+        hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = 5, 2  # (a deadline instead of the stop: InstallError)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(hostinstall.Stopped):
+                self.install(stopping=lambda: time.monotonic() - t0 > 0.5)
+        finally:
+            hostinstall.INSTALL_TIMEOUT_S, hostinstall.TERM_GRACE_S = timeout, grace
+        self.assertLess(time.monotonic() - t0, 4)  # (TERMed at once on the stop, not at the deadline)
+        self.assertTrue(os.path.exists(self.record + ".termed"))
+        with open(self.record + ".child") as f:
+            child = int(f.read())
+        deadline = time.monotonic() + 5
+        while alive(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(alive(child))
+        self.assertEqual(self.left(), [])
+
+    def test_a_stop_after_the_extraction_runs_no_installer_and_links_nothing(self):
+        # (Codex final round at 150f023, 3: the stop lands between the bundle's extraction and its installer)
+        stopped = [False]
+
+        def run(argv, env, timeout, stopping=None):
+            r = hostinstall.run_group(argv, env, timeout, stopping=stopping)
+            stopped[0] = stopped[0] or argv[0] == "tar"
+            return r
+        with self.assertRaises(hostinstall.Stopped):
+            self.install(run=run, stopping=lambda: stopped[0])
+        self.assertFalse(os.path.exists(self.record))  # (the installer never ran)
+        self.assertFalse(os.path.lexists(self.link))
+        self.assertEqual(self.left(), [])
+        stopped[0] = False
+
+        def run_then_stop(argv, env, timeout, stopping=None):  # (the stop lands as the installer exits)
+            r = hostinstall.run_group(argv, env, timeout, stopping=stopping)
+            stopped[0] = stopped[0] or argv[0] == "/bin/sh"
+            return r
+        with self.assertRaises(hostinstall.Stopped):
+            self.install(run=run_then_stop, stopping=lambda: stopped[0])
+        self.assertTrue(os.path.exists(self.record))
+        self.assertFalse(os.path.lexists(self.link))  # (no link published after the stop)
+        self.assertEqual(self.left(), [])
+
+    def test_an_installer_that_exits_past_its_deadline_is_a_timeout(self):
+        # (Codex final round at 150f023, 2: the last poll slice never runs past the deadline, so an exit 0 after it is
+        #  TimeoutExpired, as before the slices)
+        env = {"PATH": "/usr/bin:/bin"}
+        with self.assertRaises(subprocess.TimeoutExpired):
+            hostinstall.run_group(["sh", "-c", "sleep 0.32; exit 0"], env, 0.25, poll=0.2)
+        self.assertEqual(hostinstall.run_group(["sh", "-c", "exit 0"], env, 5, poll=0.2).returncode, 0)
+
     def test_the_orphan_reaper_never_takes_the_installers_exit_status(self):
         # (Codex at edaf33d, 1: in container mode the agent is PID 1 and its reaper runs alongside; an installer that
         #  exits 1 must read as install_failed, never as 0 because the reaper took its status.  It is started through
@@ -449,6 +516,126 @@ class InstallTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "short2")))
             Opener.promised = 100
             self.assertEqual(hostinstall.fetch("https://e.invalid/full", os.path.join(d, "full"), 100), sha(b"x" * 100))
+            # (Codex at b82343e, 2: the whole fetch is bounded, not each read: a trickle past the deadline is OSError,
+            #  its file removed; a stop between chunks is Stopped)
+            class Trickle(io.BytesIO):
+                headers = {}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self, n=-1):
+                    return super().read(1)
+            t = [0.0]
+
+            def clock():
+                t[0] += 0.02
+                return t[0]
+            with mock.patch.object(urllib.request, "build_opener", lambda *h: type("O", (), {
+                    "open": lambda self, url, timeout=None: Trickle(b"abcdefgh")})()):
+                with self.assertRaises(OSError):
+                    hostinstall.fetch("https://e.invalid/slow", os.path.join(d, "slow"), 100, timeout=0.05, clock=clock)
+                self.assertFalse(os.path.exists(os.path.join(d, "slow")))
+                with self.assertRaises(hostinstall.Stopped):
+                    hostinstall.fetch("https://e.invalid/stop", os.path.join(d, "stop"), 100, stopping=lambda: True)
+                self.assertFalse(os.path.exists(os.path.join(d, "stop")))
+        # (Codex final round at 7e43e92, 1 and 2: whatever the download is blocked in, the caller's deadline and stop
+        #  win on time; an abandoned worker never touches a later attempt's file)
+        import threading
+        import time as _time
+        release = threading.Event()
+
+        class Blocked:
+            def open(self, url, timeout=None):
+                release.wait(5)  # (a name lookup that hangs)
+                raise OSError("lookup failed, late")
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: Blocked()):
+            t0 = _time.monotonic()
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/dns", os.path.join(d, "dns"), 100, timeout=0.2, poll=0.02)
+            self.assertLess(_time.monotonic() - t0, 2)
+            self.assertFalse(os.path.exists(os.path.join(d, "dns")))
+            t0 = _time.monotonic()
+            with self.assertRaises(hostinstall.Stopped):
+                hostinstall.fetch("https://e.invalid/dns2", os.path.join(d, "dns2"), 100, timeout=30, poll=0.02,
+                                  stopping=lambda: _time.monotonic() - t0 > 0.1)
+            self.assertLess(_time.monotonic() - t0, 2)
+            open(os.path.join(d, "dns"), "w").close()  # (a retry now owns the name)
+            release.set()
+            _time.sleep(0.2)
+            self.assertTrue(os.path.exists(os.path.join(d, "dns")))  # (the abandoned worker left it alone)
+        # (Codex final round at 253a1f2, 1 and 2: a file already there is refused before anything starts, its bytes
+        #  kept, however long the download would have blocked; and a worker abandoned before it got anywhere never
+        #  makes the name afterwards, so the retry that follows succeeds)
+        release2 = threading.Event()
+
+        def slow_build(*h):
+            release2.wait(5)  # (the opener's setup held)
+            return Opener(b"y" * 10)
+        Opener.promised = None
+        with mock.patch.object(urllib.request, "build_opener", slow_build):
+            with open(os.path.join(d, "keep"), "w") as f:
+                f.write("keep")
+            with self.assertRaises(FileExistsError):
+                hostinstall.fetch("https://e.invalid/keep", os.path.join(d, "keep"), 100, timeout=0.04, poll=0.01)
+            with open(os.path.join(d, "keep")) as f:
+                self.assertEqual(f.read(), "keep")
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/again", os.path.join(d, "again"), 100, timeout=0.05, poll=0.01)
+            self.assertFalse(os.path.exists(os.path.join(d, "again")))
+            release2.set()
+            _time.sleep(0.2)  # (the abandoned worker runs on, to its end)
+            self.assertFalse(os.path.exists(os.path.join(d, "again")))  # (it never made the name)
+            self.assertEqual(hostinstall.fetch("https://e.invalid/again", os.path.join(d, "again"), 100),
+                             sha(b"y" * 10))
+
+        class LateEOF(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                b = super().read(n)
+                if not b:
+                    _time.sleep(0.5)  # (the body is complete, but its EOF comes after the deadline)
+                return b
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: type("O", (), {
+                "open": lambda self, url, timeout=None: LateEOF(b"x" * 10)})()):
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/eof", os.path.join(d, "eof"), 100, timeout=0.2, poll=0.02)
+            self.assertFalse(os.path.exists(os.path.join(d, "eof")))
+
+        class LateEOF2(LateEOF):
+            def read(self, n=-1):
+                b = io.BytesIO.read(self, n)
+                if not b:
+                    _time.sleep(0.07)
+                return b
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: type("O", (), {
+                "open": lambda self, url, timeout=None: LateEOF2(b"x" * 10)})()):
+            # (Codex final round at 253a1f2, 3: an EOF past the deadline but before the caller's next look, at the
+            #  default poll, is still OSError, its file removed)
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/eof2", os.path.join(d, "eof2"), 100, timeout=0.03)
+            self.assertFalse(os.path.exists(os.path.join(d, "eof2")))
+        for t in threading.enumerate():  # (the abandoned workers ended, so none holds a descriptor below)
+            if t is not threading.main_thread():
+                t.join(5)
+        # (tests4 at 150f023: a worker that can't start leaves no file and no descriptor)
+        from unittest import mock as _mock
+        fds = len(os.listdir("/proc/self/fd"))
+        with _mock.patch.object(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no"))):
+            with self.assertRaises(RuntimeError):
+                hostinstall.fetch("https://e.invalid/nothread", os.path.join(d, "nothread"), 100)
+        self.assertFalse(os.path.exists(os.path.join(d, "nothread")))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), fds)
         # (sec2's note on #299: no proxy from the environment steers a fetch)
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)
@@ -459,12 +646,19 @@ class InstallTest(unittest.TestCase):
                 def open(self, url, timeout=None):
                     raise OSError("connection refused")
             return Down()
-        with mock.patch.object(urllib.request, "build_opener", refused):
+        import gc
+        import warnings
+        with mock.patch.object(urllib.request, "build_opener", refused), \
+                warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
             before = len(os.listdir("/proc/self/fd"))
             for i in range(20):
                 with self.assertRaises(OSError):
                     hostinstall.fetch("https://e.invalid/down", os.path.join(d, "down%d" % i), 100)
+            gc.collect()
             self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+            # (closed by the worker itself, never left to the GC)
+            self.assertEqual([w for w in warned if issubclass(w.category, ResourceWarning)], [])
             self.assertEqual([x for x in os.listdir(d) if x.startswith("down")], [])
         # (Codex final round at 3d2eaec, 1: SSLKEYLOGFILE from the environment never turns on TLS key logging)
         keylog = os.path.join(self.tmp, "keylog")

@@ -30,10 +30,11 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 
-from sbgpu_agent import homeprep, hoststop, owned
+from sbgpu_agent import homeprep, hostinstall, hoststop, owned, pins
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -906,6 +907,74 @@ def fleet_of(f):
     raise HostError("fleet")
 
 
+DONE = {"state": "done", "step": "install", "error": None, "detail": None}
+PINS_BAD = {"state": "failed", "step": "preflight", "error": "preflight", "detail": None}
+
+
+def _usable(path):
+    """A host command that can run: a regular file (through any link) the agent may execute.  Anything else is no host,
+    and the install runs (Codex backlog at b82343e)."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False):
+    """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
+    first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
+    CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
+    engine from pins.json, each step reported as the heartbeat's `setup` (hooks["setup"]); the end is reported as
+    done, or as failed with its closed words, which is flushed to control (hooks["setup_flush"]) before the start
+    fails.  A stop (`stopping()`) ends the install at its next step or downloaded chunk, and no member is made after
+    it: Stopping (Codex at b82343e, 1).  Returns the steps' timings, or None when nothing was installed."""
+    from sbgpu_agent.lifecycle import Stopping
+    if exists(AGENT):
+        return None
+    to_control = hooks.get("setup") or (lambda setup: None)
+    flush = hooks.get("setup_flush") or (lambda: None)
+
+    def report(setup):
+        if stopping():
+            raise Stopping()
+        to_control(setup)
+    try:
+        p = (load or pins.load)()
+    except (pins.PinError, OSError):  # (unreadable or absent too, not only malformed: Codex at b82343e, 3)
+        to_control(dict(PINS_BAD))
+        flush()
+        raise hostinstall.InstallError("preflight", "preflight")
+    get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
+    try:
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine")}, report=report,
+                                                   get=get, stopping=stopping)
+    except hostinstall.InstallError as e:
+        to_control(e.setup())
+        flush()
+        raise
+    except hostinstall.Stopped:
+        raise Stopping()
+    if stopping():
+        raise Stopping()
+    to_control(dict(DONE))
+    if err is not None:  # (B7/B8: the steps' timings, numbers only)
+        err("Host install: %s\n" % " ".join("%s=%.3fs" % (k, v) for k, v in timings.items() if v is not None))
+    return timings
+
+
+def member_after_install(hooks, gate):
+    """The life cycle's first step: the host installed if the image lacks it, then the member and layout C's home,
+    each only while no stop has begun (Codex final round at 7e43e92, 3).  The gate's lock is never held across them:
+    begin_stop() runs on the event loop and never waits for useradd or the home's walk (Codex final round at 253a1f2,
+    5, and at 150f023, 1).  A stop that begins during either is the start's to notice next (Lifecycle.start), as
+    before the install."""
+    from sbgpu_agent.lifecycle import Stopping
+    boot_install(hooks, err=sys.stderr.write, stopping=lambda: gate().closing)
+    if gate().closing:
+        raise Stopping()
+    member = prov.ensure_member(name=MEMBER)
+    if gate().closing:
+        raise Stopping()
+    return homeprep.prepare(member)
+
+
 def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
@@ -913,9 +982,10 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     last_final = {}  # (the live final credential, the stop's or a held save's: a held save reuses it (#280))
     restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
-    # (the member, then layout C's local directories and links in their home, before the host starts: DESIGN.md 5.0)
+    # (the host installed if the image lacks it, then the member, then layout C's local directories and links in their
+    #  home, all before the host starts: DESIGN.md 5.0)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
-                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),
+                                    ensure_member=lambda: member_after_install(hooks, lambda: life.gate),
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],

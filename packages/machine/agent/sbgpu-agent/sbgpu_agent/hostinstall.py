@@ -19,6 +19,7 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -63,27 +64,91 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
+class Stopped(Exception):
+    """A stop arrived during the install (`stopping()` said so): never retried, the install ends at once."""
+
+
+FETCH_POLL_S = 0.1  # (how often a fetch's caller looks at the stop and the deadline while the download runs)
+
+
+def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, stopping=None, poll=FETCH_POLL_S):
     """`url` (https only) into a new file `dest` (0600, never one already there), at most `max_bytes`; returns its
     sha256.  A body cut short of its Content-Length is OSError (a transient failure, retried), never a complete
-    file with the wrong hash.  Raises OSError, ValueError or http.client.HTTPException on any failure."""
+    file with the wrong hash.  The download runs in a daemon worker while the caller watches the clock and
+    `stopping()`: a whole fetch longer than `timeout` is OSError and a stop is Stopped, both at once, whatever the
+    worker is blocked in (a name lookup, a trickle: Codex final round at 7e43e92, 1 and 2), and a fetch that ends
+    past `timeout` is OSError too (a late EOF: Codex final round at 253a1f2, 3).  `dest` is made here, before the
+    worker starts, and the worker writes only through that descriptor and never names `dest`: an abandoned worker
+    can neither remove a file that was already there nor make one a retry would collide with (Codex final round at
+    253a1f2, 1 and 2); it dies with the process.  Raises OSError, ValueError or http.client.HTTPException on any
+    other failure; `dest` is removed on every failure but the first (a file already there)."""
     if not url.startswith("https://"):
         raise ValueError("not https")
-    # (create_default_context's settings, built by hand: it would also take SSLKEYLOGFILE from the env and write TLS
-    #  session secrets there.  TLS_CLIENT: hostname checked, certificate required)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.load_default_certs()
-    ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN  # (as create_default_context on 3.13+)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),
-                                         _HttpsOnly())  # (no *_proxy from the env)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    f = os.fdopen(fd, "wb")  # (owned from here, so a failed connection closes it too)
-    h, n = hashlib.sha256(), 0
+    abandoned = threading.Event()
+    box = {}
+
+    def work():
+        try:
+            f = os.fdopen(fd, "wb")  # (owned from here: closed however the download ends)
+            box["sum"] = _fetch_body(url, f, max_bytes, timeout, clock,
+                                     lambda: abandoned.is_set() or (stopping is not None and stopping()))
+        except BaseException as e:
+            box["err"] = e
+    t0 = clock()
     try:
-        with f, opener.open(url, timeout=timeout) as r:
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+    except BaseException:
+        os.close(fd)
+        _unlink(dest)
+        raise
+    while True:
+        worker.join(poll)
+        done = not worker.is_alive()
+        late = clock() - t0 > timeout
+        if done and not late:
+            break
+        stop = not done and stopping is not None and stopping()
+        if late or stop:
+            abandoned.set()
+            _unlink(dest)
+            if stop:
+                raise Stopped()
+            raise OSError("the fetch took longer than %ds" % timeout)
+    if "err" in box:
+        _unlink(dest)
+        raise box["err"]
+    return box["sum"]
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _fetch_body(url, f, max_bytes, timeout, clock, should_stop):
+    """fetch's download proper (in its worker), into the open file `f`, which it closes."""
+    t0 = clock()
+    with f:
+        # (create_default_context's settings, built by hand: it would also take SSLKEYLOGFILE from the env and write
+        #  TLS session secrets there.  TLS_CLIENT: hostname checked, certificate required)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_default_certs()
+        ctx.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN  # (as create_default_context, 3.13+)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),
+                                             _HttpsOnly())  # (no *_proxy from the env)
+        h, n = hashlib.sha256(), 0
+        with opener.open(url, timeout=timeout) as r:
             length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
             length = length.strip() if length is not None else None  # (http.client takes "500000 \t" too)
             while True:
+                if should_stop():
+                    raise Stopped()
+                if clock() - t0 > timeout:
+                    raise OSError("the fetch took longer than %ds" % timeout)
                 b = r.read(CHUNK)
                 if not b:
                     break
@@ -94,12 +159,6 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
                 f.write(b)
             if length is not None and length.isdigit() and n != int(length):
                 raise OSError("a body of %d bytes where %s were promised" % (n, length))
-    except BaseException:
-        try:
-            os.unlink(dest)
-        except OSError:
-            pass
-        raise
     return h.hexdigest()
 
 
@@ -111,26 +170,36 @@ def _private_dir(path, euid):
         raise InstallError("preflight", "preflight")
 
 
-def run_group(argv, env, timeout):
+def run_group(argv, env, timeout, stopping=None, clock=time.monotonic, poll=FETCH_POLL_S):
     """`argv` in its own session (stdin closed, output captured), like subprocess.run, started through owned.Popen so
     PID 1's orphan reaper never takes its exit status (a failure would read as 0: Codex at edaf33d, 1).  Past
     `timeout`, its whole group is sent TERM (user-install.sh removes its staging), then KILL after TERM_GRACE_S, and
-    TimeoutExpired is raised.  Never a process outside that group, and never a group once its leader is reaped and
-    the group is empty (owned._end's rule: the id may be another's)."""
+    TimeoutExpired is raised; on a stop (`stopping()`, looked at every `poll` seconds) the same, and Stopped is raised
+    (Codex final round at 253a1f2, 4).  Never a process outside that group, and never a group once its leader is
+    reaped and the group is empty (owned._end's rule: the id may be another's)."""
     p = owned.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True)
     try:
-        try:
-            out, err = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _signal_group(p.pid, signal.SIGTERM)
+        t0 = clock()
+        while True:
             try:
-                p.communicate(timeout=TERM_GRACE_S)
+                # (never a slice past the deadline: an exit after it is a timeout (Codex final round at 150f023, 2))
+                out, err = p.communicate(timeout=max(0.0, min(poll, timeout - (clock() - t0))))
+                break
             except subprocess.TimeoutExpired:
-                pass
-            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)
-            _signal_group(p.pid, signal.SIGKILL)
-            raise
+                stop = stopping is not None and stopping()
+                if not stop and clock() - t0 <= timeout:
+                    continue  # (communicate may be called again after its timeout: nothing read is lost)
+                _signal_group(p.pid, signal.SIGTERM)
+                try:
+                    p.communicate(timeout=TERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    pass
+                # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)
+                _signal_group(p.pid, signal.SIGKILL)
+                if stop:
+                    raise Stopped()
+                raise
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
     finally:
         if p.returncode is None:  # (a raise before its exit: the leader is unreaped, so the group id is still ours)
@@ -150,10 +219,11 @@ def _signal_group(pgid, sig):
 
 def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PARENT, link=LINK, get=fetch,
             run=run_group, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
-            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid):
+            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid, stopping=None):
     """The host installed from `pins` ({"node"|"bundle"|"engine": {"url", "sha256"}}).  `report(setup)` hears each step
     as it starts ({"state": "installing", "step", "error": None, "detail": None}).  Returns {step: seconds}.  A failure
-    is InstallError (its .setup() the heartbeat's failed `setup`); the work directory is removed in every case."""
+    is InstallError (its .setup() the heartbeat's failed `setup`); the work directory is removed in every case.  A stop
+    (`stopping()`) ends the bundle's extraction or its installer at once: Stopped."""
     timings = {}
     t = [clock()]
 
@@ -206,17 +276,20 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         try:
             r = run(["tar", "-xzf", paths["bundle"], "-C", x, "package/scripts/user-install.sh"], env=env,
-                    timeout=INSTALL_TIMEOUT_S)
+                    timeout=INSTALL_TIMEOUT_S, stopping=stopping)
         except (OSError, subprocess.SubprocessError):
             raise InstallError("install", "install_failed")
         script = os.path.join(x, "package", "scripts", "user-install.sh")
         if r.returncode != 0 or not os.path.isfile(script) or os.path.islink(script):
             raise InstallError("install", "install_failed", "not_a_bundle")
+        # (a stop after the extraction: no installer, and no link after it (Codex final round at 150f023, 3))
+        if stopping is not None and stopping():
+            raise Stopped()
         argv = ["/bin/sh", script, "--node", paths["node"], pins["node"]["sha256"],
                 "--bundle", paths["bundle"], pins["bundle"]["sha256"],
                 "--engine", paths["engine"], pins["engine"]["sha256"], "--prefix", prefix]
         try:
-            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)
+            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S, stopping=stopping)
         except (OSError, subprocess.SubprocessError):
             raise InstallError("install", "install_failed")
         if r.returncode != 0:
@@ -224,6 +297,8 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         launcher = os.path.join(prefix, "bin", "sagebrush-agent")
         if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):  # (an exit 0 with no usable launcher)
             raise InstallError("install", "install_failed")
+        if stopping is not None and stopping():
+            raise Stopped()
         tmp = "%s.%d.tmp" % (link, os.getpid())
         try:
             os.symlink(launcher, tmp)

@@ -222,6 +222,7 @@ class Agent:
         self.stop_requested = False
         self.save_now = None  # ((state, progress, error) the member service reports, e.g. the host's restore)
         self.saved = (None, None)  # ((snapshotId, lastSavedAt) of the last save the member service made)
+        self.setup = None  # (the host install's `setup` for the heartbeat, once boot_install reports one)
         self.sent_save = None  # (the save field of the last heartbeat control took)
         self.wake = None  # (set by start: a report wakes the heartbeat at once)
         self.saving = False  # (the final save is running: its heartbeats go on, and a stop waits for its result)
@@ -247,6 +248,26 @@ class Agent:
         if self.wake is not None:
             self.wake.set()
 
+    def report_setup(self, setup):
+        """The host install's state (host.boot_install) for the heartbeat's `setup` (control #300: installing, then
+        done or failed; done is sticky there), sent at once and in every heartbeat from then on."""
+        self.setup = dict(setup)
+        if self.wake is not None:
+            self.wake.set()
+
+    def beat_now(self, tries=3):
+        """One heartbeat now, retried a little: the failed install's `setup` reaches control before the start ends."""
+        for i in range(tries):
+            try:
+                with self.beat_lock:
+                    self.control.heartbeat(self.heartbeat_request())
+                return True
+            except ControlError as e:
+                if e.refused:
+                    return False
+                self.sleep(min(2 ** i, self.heartbeat_s))
+        return False
+
     def save_field(self):
         save = idle_save()
         if self.save_now is not None:
@@ -264,6 +285,7 @@ class Agent:
             "activity": {"lastTerminalInputAt": None, "lastJupyterActivityAt": None, "gpuUtilPct": None, "gpuMemUsedMiB": None},
             "idleSince": None,
             "save": self.save_field(),
+            **({"setup": self.setup} if self.setup is not None else {}),
         }
 
     def answer(self, command_id, save):
@@ -785,6 +807,8 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     if isinstance(hooks, dict):  # (the host's restore, as the heartbeat's save state)
         hooks["restore"] = lambda line: agent.report_save(*hoststop.restore_save(line))
         hooks["save"] = agent.report_save  # (the host's final save at the stop)
+        hooks["setup"] = agent.report_setup  # (the host install at boot, as the heartbeat's setup)
+        hooks["setup_flush"] = agent.beat_now
     return asyncio.run(serve(agent, enrolled["relayUrl"], container, stop_everything=stop_everything,
                              cwd=cwd, relay_sleep=relay_sleep, heartbeat_wake=wake, lifecycle=life))
 

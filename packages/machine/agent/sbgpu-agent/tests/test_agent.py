@@ -417,6 +417,35 @@ class StartTest(unittest.TestCase):
                        stop_everything=lambda: [], lifecycle=Life)
         self.assertEqual(seen, {"closing": True})
 
+    def test_the_host_installs_setup_rides_every_heartbeat_once_reported(self):
+        # (control #300: no `setup` key until the boot install reports; then in every heartbeat, done sticky there)
+        agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b"{}")), ENROLLED)
+        agent.wake = threading.Event()
+        self.assertNotIn("setup", agent.heartbeat_request())
+        agent.report_setup({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
+        self.assertTrue(agent.wake.is_set())
+        self.assertEqual(agent.heartbeat_request()["setup"]["step"], "fetch_node")
+        agent.report_setup({"state": "done", "step": "install", "error": None, "detail": None})
+        self.assertEqual([agent.heartbeat_request()["setup"]["state"] for _ in range(3)], ["done"] * 3)
+
+    def test_beat_now_retries_a_lost_heartbeat_but_never_a_refused_one(self):
+        calls = []
+
+        def transport(status_seq):
+            def t(*a):
+                calls.append(1)
+                status = status_seq.pop(0) if status_seq else 200
+                return (503 if status is None else status), b"{}"  # (503: not delivered, never a refusal)
+            return t
+        for seq, want, n in (([None, None], True, 3), ([None, None, None], False, 3), ([403], False, 1)):
+            calls.clear()
+            agent = main.Agent(Control("https://control.example.com", transport(list(seq))), ENROLLED,
+                               sleep=lambda s: None)
+            agent.control.token = "t"
+            agent.report_setup({"state": "failed", "step": "install", "error": "install_failed", "detail": None})
+            self.assertIs(agent.beat_now(), want, seq)
+            self.assertEqual(len(calls), n, seq)
+
     def test_the_hosts_restore_reaches_the_heartbeat_at_once(self):
         # (G13r: the restore's state rides the heartbeat's save; each report wakes the heartbeat)
         agent = main.Agent(Control("https://control.example.com", lambda *a: (200, b"{}")), ENROLLED)
@@ -1097,7 +1126,7 @@ class StartTest(unittest.TestCase):
         main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
                    sleep=lambda s: time.sleep(0.01), cwd=self.fs.root, relay_sleep=self.no_sleep, max_beats=1,
                    stop_everything=lambda: [], lifecycle=Life)
-        self.assertEqual(sorted(lives[0].hooks), ["restore", "save"])
+        self.assertEqual(sorted(lives[0].hooks), ["restore", "save", "setup", "setup_flush"])
         lives[0].hooks["save"]("saving", {"bytesDone": 3, "bytesTotal": None}, None)  # (reaches the agent's beat)
 
     def test_unsaved(self):
