@@ -63,3 +63,22 @@ test("a failed restore: the card says the files couldn't be restored and the mac
   assert.notEqual(page.button("Stop"), null);
   page.unmount();
 });
+
+test("Start again after a failed restore: the new start shows its own stage, not the old failure (cx3 on #304)", async () => {
+  const t = await controllable(undefined, {}, { restoreSeconds: RESTORE_SECONDS });
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  const id = t.store.machines.value[0]?.id;
+  assert.ok(id);
+  t.demo.backend.advance(90_000 + 5_000);
+  t.demo.backend.failRestore(id);
+  await t.store.stop(id);
+  t.demo.backend.advance(21_000);
+  await t.store.restart(id);
+  const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.match(page.text(), /Starting: finding a GPU/);
+  assert.doesNotMatch(page.text(), /couldn't be restored/);
+  assert.doesNotMatch(page.text(), /Not ready/);
+  page.unmount();
+});

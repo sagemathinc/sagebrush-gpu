@@ -371,3 +371,14 @@ test("G13r: a failed restore says the files couldn't be restored and the machine
   // (once stopped, the card no longer claims a restore)
   assert.equal(restoreView({ ...failed, state: "stopped" }), null);
 });
+
+test("G13r (cx3 on #304): a new incarnation that is starting never shows the previous incarnation's restore failure", () => {
+  const stale = { ...machine().save, state: "failed" as const, error: "restoring" };
+  // (the server's response for incarnation 2: starting, finding a GPU, with the old save status still attached)
+  const starting = machine({ state: "starting", startStage: "provisioning", incarnation: 2, terminalAvailable: false, jupyterAvailable: false, save: stale });
+  assert.equal(restoreView(starting), null);
+  assert.equal(machineStateLabel(starting), "Starting: finding a GPU");
+  assert.equal(restoreView({ ...starting, startStage: null }), null);
+  // (running and restoring again: the new restore shows, not the old failure)
+  assert.equal(restoreView({ ...starting, state: "running", startStage: "restoring", restorePercent: 10 })?.warn, false);
+});

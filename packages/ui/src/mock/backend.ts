@@ -1844,6 +1844,8 @@ export class MockBackend {
       if (!quote.canStart || offer == null) throw new ApiFail(quote.reason ?? "policy", `cannot start: ${quote.reason}`, quote.reasonProvider);
       this.#pinAreas(rec, member); // (from stopped: re-pinned from membership now)
       this.#setState(rec, "starting");
+      // (a new incarnation doesn't inherit the last one's restore failure: its own restore decides)
+      if (rec.m.save.state === "failed" && rec.m.save.error === "restoring") rec.m.save = { ...rec.m.save, state: "idle", error: null, progress: null };
       Object.assign(rec.m, {
         incarnation: rec.m.incarnation + 1,
         stopReason: null,

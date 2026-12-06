@@ -1268,3 +1268,15 @@ test("G13r (tests4 H1 on #304): a failed restore is not restored: a stop saves n
   const snaps = await c.call("listSnapshots", { params: { projectId: demo.projectId }, query: { area: "member" } });
   assert.equal(snaps.items.length, 0);
 });
+
+test("G13r (cx3 on #304): Start again after a failed restore begins a new incarnation without the old restore failure", async () => {
+  const demo = setup(RESTORE_SECONDS);
+  const c = await demo.as(demo.emails.member);
+  let m = await startL4(c, demo.projectId);
+  demo.backend.advance(90_000 + 1_000);
+  demo.backend.failRestore(m.id);
+  await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  demo.backend.advance(60_000);
+  m = await c.call("restartMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([m.state, m.incarnation, m.startStage, m.save.state, m.save.error], ["starting", 2, "provisioning", "idle", null]);
+});

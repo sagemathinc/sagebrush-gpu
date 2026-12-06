@@ -48,7 +48,9 @@ export function restoreInProgress(m: Machine): boolean {
 
 /** The restore at start failed (save.state failed, error "restoring"): the machine never became ready. */
 export function restoreFailed(m: Machine): boolean {
-  return m.save.state === "failed" && m.save.error === "restoring" && (m.state === "starting" || m.state === "running");
+  // (running only, and not while a start stage is set: the restore runs after enroll, so a starting machine, or a
+  //  new incarnation still finding a GPU, can only be showing the previous incarnation's failure (cx3 on #304))
+  return m.save.state === "failed" && m.save.error === "restoring" && m.state === "running" && m.startStage == null;
 }
 
 /**
