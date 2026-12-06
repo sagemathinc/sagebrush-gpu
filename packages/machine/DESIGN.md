@@ -362,15 +362,18 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 
 | Path | Saved | Quota | What it is for |
 |---|---|---|---|
-| `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`) |
+| `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
 | `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
 | `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder (its own filesystem) |
-| `~/project` | no (read-only) | none | the instructor's course files (its own filesystem) |
+| `~/project` | no (read-only) | none | the instructor's course files (its own read-only filesystem) |
+| `~/AGENTS.md`, `~/CLAUDE.md` | no | no | machine-managed, rewritten at every start (see below) |
 
 How it is enforced:
-- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. They are the LITERAL in-home paths, not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
-- **The mounts (control and pod image).** `~/team` and `~/project` are separate filesystems. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team`, `~/project`, `~/AGENTS.md` and `~/CLAUDE.md` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
+  - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
+  - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
+- **The mounts (control and pod image).** `~/team` and `~/project` are separate filesystems. `~/project` is mounted read-only from a source that no pod can write, because file modes alone don't stop a member who has root in the pod. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
 - **The local directories (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
   - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk;
   - create the `~/local -> /local/<member>` link (owned by the member) and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
@@ -378,7 +381,9 @@ How it is enforced:
   The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
 - **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
   - From about 80% of the quota, the machine card and a terminal line name the biggest folders ("~/data is 18 GB; move it to ~/local").
-  - The same check runs at stop, before the save. A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
+  - The same check runs at stop, before the save. The heartbeat estimate is only a hint, because the agent runs in the member's pod. `over_quota` is decided server side, from the snapshot's bytes where the save is checked.
+  - A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
+  - The hold is bounded as 5.6 says: at most 24 hours, and never past what the allocation covers. At its end the machine stops without the final save, with notice, and the member keeps their previous snapshot. Budget, max-session and project-end stops still end billing.
   - The held-for-quota card says: "Your files are over the storage limit, so this machine is still running (and billing). Move big files to ~/local or delete them, then Save now."
 
 The login banner (`/etc/motd`), with the quota and auto-stop filled in per machine:
@@ -390,14 +395,17 @@ The login banner (`/etc/motd`), with the quota and auto-stop filled in per machi
       ~/project    course files from your instructor (read-only)
     Auto save & stop in 6 h. Details: ~/AGENTS.md
 
-`~/AGENTS.md` (with `~/CLAUDE.md` linked to it) is written at boot and says the same for agents:
+`~/AGENTS.md` (with `~/CLAUDE.md` linked to it) says the same for agents. It is machine-managed: written at every start and left out of the save. If it were saved, each restore would set aside the fresh copy and leave a staging directory behind. Its first line says that edits aren't kept, and it points the member's own notes to their project's `AGENTS.md`:
 
+> *This file is managed by Sagebrush and rewritten at every start; edits here are not kept. Put your own notes in your project's AGENTS.md.*
+>
 > This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
 > - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
 > - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
 > - `~/.cache` (pip, Hugging Face and other tool caches) is **not saved** either, and doesn't count toward your quota.
 > - `~/team` is your team's shared folder. It is saved, and your teammates see what you put there.
 > - `~/project` holds your instructor's course files. It is read-only.
+> - Coding agents' state, including their sign-in tokens (`~/.codex`, `~/.claude`), is saved with your home, encrypted, so conversations continue after a restart.
 
 Why C: fresh Codex agents placed every file correctly in all three candidate layouts when they had this AGENTS.md. With no docs at all, wrong placements were C 2/25, A (home plus `$SCRATCH`) 4/25 and B (only `~/sagebrush` saved) 11/25. B's misses lose work at stop; C's only hit the quota, which the warning above catches.
 
