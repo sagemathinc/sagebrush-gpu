@@ -7453,6 +7453,12 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(?:-[0-9]{1,3}|-[0-9a-f]{8})?\\Z\")",
+  "new": "(?:-.*)?\\Z\")",
+  "note": "host: any suffix after the date taken into NOTICE (tests4 at 1b4a1bd)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
   "old": "    if exists(AGENT):\n        return None\n",
   "new": "",
   "note": "host: the host reinstalled over an image that already holds it (the boot install wired, plan step c)"
