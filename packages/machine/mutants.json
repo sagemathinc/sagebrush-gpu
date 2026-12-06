@@ -5299,9 +5299,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "json.dumps({\"listen\": LISTEN}).encode(), 0o600,",
-  "new": "json.dumps({\"listen\": LISTEN}).encode(), 0o644,",
-  "note": "host: host.json group/other readable"
+  "old": "\"local_link\": LOCAL_LINK % member.name}).encode(), 0o600,",
+  "new": "\"local_link\": LOCAL_LINK % member.name}).encode(), 0o644,",
+  "note": "host: host.json group/other readable [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -6793,15 +6793,15 @@
  },
  {
   "file": "image/Dockerfile",
-  "old": "download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz",
-  "new": "download/v0.8.19-dev.81185d7/sagebrush-agent-0.8.19-dev.81185d7.tgz",
-  "note": "image: the agent tarball's URL is an older release's (Codex auto-review at 3aa67cd, 1)"
+  "old": "download/v0.8.19-dev.1795212/sagebrush-agent-0.8.19-dev.1795212.tgz",
+  "new": "download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz",
+  "note": "image: the agent tarball's URL is an older release's (Codex auto-review at 3aa67cd, 1) [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
  },
  {
   "file": "image/Dockerfile",
-  "old": "download/v0.8.19-dev.b12156e/sagebrush-agent-backup",
-  "new": "download/v0.8.19-dev.b12156e/sagebrush-agent-backup-missing",
-  "note": "image: the backup engine's URL names a missing asset (Codex auto-review at 3aa67cd, 1)"
+  "old": "download/v0.8.19-dev.1795212/sagebrush-agent-backup",
+  "new": "download/v0.8.19-dev.1795212/sagebrush-agent-backup-missing",
+  "note": "image: the backup engine's URL names a missing asset (Codex auto-review at 3aa67cd, 1) [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
  },
  {
   "file": "image/Dockerfile",
@@ -6859,21 +6859,21 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
-  "old": "    if out[\"engine\"][\"version\"] != out[\"agent\"][\"version\"]:\n",
+  "old": "    if not out[\"engine\"][\"version\"] == out[\"bundle\"][\"version\"] == out[\"agent\"][\"version\"]:\n",
   "new": "    if False:\n",
-  "note": "pins: an engine from another release than the agent's is accepted"
+  "note": "pins: an engine from another release than the agent's is accepted [re-anchored: pin bump to v0.8.19-dev.e4fbe48, pins v2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
-  "old": "    if not isinstance(o, dict) or set(o) != {\"v\", \"node\", \"agent\", \"engine\"} or o.get(\"v\") != 1 or type(o[\"v\"]) is not int:",
-  "new": "    if not isinstance(o, dict) or o.get(\"v\") != 1:",
-  "note": "pins: extra or missing pieces are accepted"
+  "old": "    if not isinstance(o, dict) or set(o) != {\"v\", \"node\", \"agent\", \"bundle\", \"engine\"} or o.get(\"v\") != 2 or \\\n            type(o[\"v\"]) is not int:",
+  "new": "    if not isinstance(o, dict) or o.get(\"v\") != 2:",
+  "note": "pins: extra or missing pieces are accepted [re-anchored: pin bump to v0.8.19-dev.e4fbe48, pins v2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.json",
-  "old": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517\"",
-  "new": "\"sha256\": \"aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce518\"",
-  "note": "pins.json: the agent's pin drifts from the image fixture's (B8)"
+  "old": "\"sha256\": \"94cf9d6e605c68ef8120d772afd39a66e9f30ca09a255d185fcbebdeddf173df\"",
+  "new": "\"sha256\": \"94cf9d6e605c68ef8120d772afd39a66e9f30ca09a255d185fcbebdeddf173de\"",
+  "note": "pins.json: the agent's pin drifts from the image fixture's (B8) [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
@@ -7396,5 +7396,65 @@
   "old": "                    partial = True  # (gone or unreadable since its lstat: can't tell ours from theirs (Codex at 743f1c2))\n",
   "new": "                    pass\n",
   "note": "homeprep walk: an unreadable ~/project link reported complete (Codex at 743f1c2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "/sagebrush-agent-pod-bundle-linux-x64.tgz\",",
+  "new": "/sagebrush-agent-bundle-linux-x64.tgz\",",
+  "note": "pins: the pod gets the full (SDK) bundle, not the pod bundle (sec2 W1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "    if not out[\"engine\"][\"version\"] == out[\"bundle\"][\"version\"] == out[\"agent\"][\"version\"]:",
+  "new": "    if not out[\"engine\"][\"version\"] == out[\"agent\"][\"version\"]:",
+  "note": "pins: a bundle from another release than the agent's is accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "BACKUP_EXCLUDE = [\"~/local\", \"~/.cache\"]",
+  "new": "BACKUP_EXCLUDE = [\"~/local\"]",
+  "note": "host: ~/.cache saved into the member's snapshot (layout C)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "BACKUP_EXCLUDE = [\"~/local\", \"~/.cache\"]",
+  "new": "BACKUP_EXCLUDE = [\"~/local\", \"~/.cache\", \"~/team\"]",
+  "note": "host: ~/team excluded before the team save exists: the member's team files lost (Codex final round on #354)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "BACKUP_EXCLUDE = [\"~/local\", \"~/.cache\"]",
+  "new": "BACKUP_EXCLUDE = [\"~/local\", \"~/.cache\", \"~/project\"]",
+  "note": "host: a member's own real ~/project excluded from the save (sec2's P1, ruled Dec 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "LOCAL_LINK = homeprep.LOCAL_ROOT + \"/%s\"\n",
+  "new": "LOCAL_LINK = homeprep.LOCAL_ROOT + \"/other-%s\"\n",
+  "note": "host: host.json's local_link names another target than homeprep's /local/<member> (sagebrush-agent #405)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "LOCAL_SAVED = re.compile(r\"\\Alocal\\.saved-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{1,3}|-[0-9a-f]{8})?\\Z\")",
+  "new": "LOCAL_SAVED = re.compile(r\"local\\.saved-.*\")",
+  "note": "host: any local_saved string taken into the banner notice (sagebrush-agent #405)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                        (local_notice or write_local_notice)(saved)\n",
+  "new": "                        pass\n",
+  "note": "host: the host's local_saved goes unannounced (sagebrush-agent #405)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                    try:\n                        (local_notice or write_local_notice)(saved)\n                    except Exception:\n                        pass",
+  "new": "                    (local_notice or write_local_notice)(saved)",
+  "note": "host: an unwritable notice fails the start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(?:-[0-9]{1,3}|-[0-9a-f]{8})?\\Z\")",
+  "new": "(?:-.*)?\\Z\")",
+  "note": "host: any suffix after the date taken into NOTICE (tests4 at 1b4a1bd)"
  }
 ]

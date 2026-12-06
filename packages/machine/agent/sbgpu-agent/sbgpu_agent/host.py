@@ -108,14 +108,28 @@ def write_machine_id(machine_id, path=MACHINE_ID):
     return mid
 
 
+# (layout C, DESIGN.md 5.0, ruled Dec 6: the home's entries the save leaves out, by their literal in-home paths
+#  (sagebrush-agent #394/#400: anchored, never canonicalised, never able to fail a save; a host from
+#  v0.8.19-dev.1795212 on).  ONLY these two: an exclude drops whatever real directory sits at its path.  Not ~/project
+#  (our link is stored as a link anyway, and a member's own real ~/project must be saved: sec2's P1), and not ~/team
+#  until control's team save exists (until then it is an ordinary saved folder))
+BACKUP_EXCLUDE = ["~/local", "~/.cache"]
+# (the ~/local link's target, which the host's restore puts back after moving a real ~/local from an old snapshot to
+#  ~/local.saved-<date> (sagebrush-agent #405); homeprep makes the same link before the host starts)
+LOCAL_LINK = homeprep.LOCAL_ROOT + "/%s"
+# (the name the host's restore gave a real ~/local from an old snapshot (#405's local_saved), exactly as it names them)
+LOCAL_SAVED = re.compile(r"\Alocal\.saved-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{1,3}|-[0-9a-f]{8})?\Z")
+
+
 def write_host_json(member, state_dir=STATE_DIR):
     """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
     state directory the member's, 0700."""
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chown(state_dir, member.uid, member.gid)
     os.chmod(state_dir, 0o700)
-    _write_atomic(os.path.join(state_dir, "host.json"), json.dumps({"listen": LISTEN}).encode(), 0o600,
-                  member.uid, member.gid)
+    _write_atomic(os.path.join(state_dir, "host.json"),
+                  json.dumps({"listen": LISTEN, "backup_exclude": BACKUP_EXCLUDE,
+                              "local_link": LOCAL_LINK % member.name}).encode(), 0o600, member.uid, member.gid)
 
 
 def iso_ms(ms):
@@ -451,7 +465,7 @@ RESTORE_REFRESH_S = 300  # (the restore credential is written again while the ke
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
              do_run=run, hooks=None, restore_credential=None, wall=time.time, restored=None,
-             first_docs=homeprep.first_start_docs):
+             first_docs=homeprep.first_start_docs, local_notice=None):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
@@ -486,6 +500,14 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
                 snap = restored_snapshot(line)
                 if snap is not None and restored is not None:
                     restored["snapshot"] = snap
+                saved = restored_local_saved(line)
+                if saved is not None:
+                    # (the restore moved a real ~/local aside: the banner says where it went.  A notice that can't be
+                    #  written never fails the start: the folder itself is safe and saved)
+                    try:
+                        (local_notice or write_local_notice)(saved)
+                    except Exception:
+                        pass
                 # (waiting for the student's key has no limit, a credential has: while the key is awaited, one about
                 # to end is written again, so the restore's first read after the key has a live one)
                 if restore_credential is not None and hoststop.restore_save(line)[0] == "awaiting_key" and \
@@ -511,6 +533,23 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
 
 
 ENGINE_SNAPSHOT = hoststop.ENGINE_SNAPSHOT
+
+
+def restored_local_saved(line):
+    """The name a {"v":1,"restored":{...,"local_saved":NAME}} line gives the member's old ~/local (sagebrush-agent
+    #405: a real ~/local in the restored snapshot, moved aside so the save's exclude can't drop it), or None."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    r = o.get("restored") if _v1(o) else None
+    name = r.get("local_saved") if isinstance(r, dict) else None
+    return name if isinstance(name, str) and LOCAL_SAVED.fullmatch(name) else None
+
+
+def write_local_notice(name):
+    """/etc/sagebrush/NOTICE: the banner's line for a ~/local the host's restore moved aside."""
+    homeprep.write_notice(homeprep.ETC_ROOT, homeprep.LOCAL_RENAMED % name)
 
 
 def restored_snapshot(line):

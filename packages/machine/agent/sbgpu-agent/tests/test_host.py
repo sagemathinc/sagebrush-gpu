@@ -479,7 +479,10 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
         path = os.path.join(state, "host.json")
         with open(path) as f:
-            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"]})
+            # (layout C: the save's literal in-home excludes, sagebrush-agent #394/#400: only ~/local and ~/.cache.
+            #  A member's real ~/project or ~/team is theirs and is saved (sec2's P1; ~/team until the team save))
+            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"], "backup_exclude": ["~/local", "~/.cache"],
+                                            "local_link": "/local/%s" % member(self.tmp).name})
         st = os.stat(path)
         self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
         self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)
@@ -644,6 +647,58 @@ class LauncherTest(unittest.TestCase):
         start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
                               do_run=fake_run(lambda m: None, "proc"), first_docs=lambda m: self.fail("docs"))
         start(self.m, None, None, gate=prov.MemberGate())  # (no restore credential at all: nothing written)
+
+    def test_a_local_saved_restore_line_writes_the_banner_notice(self):
+        # (sagebrush-agent #405: the host's restore moved a real ~/local from an old snapshot aside; the banner says
+        #  where it went.  Only the host's exact names are taken, and a notice that can't be written never fails)
+        for name in ("local.saved-2026-12-06", "local.saved-2026-12-06-2", "local.saved-2026-12-06-16",
+                     "local.saved-2026-12-06-0a1b2c3d"):
+            self.assertEqual(host.restored_local_saved(json.dumps({"v": 1, "restored": {"snapshot": None,
+                                                                                         "local_saved": name}})), name)
+        for line in ('{"v":1,"restored":{"local_saved":"../etc"}}', '{"v":1,"restored":{"local_saved":"local.saved-x"}}',
+                     '{"v":1,"restored":{"local_saved":"local.saved-2026-12-06\\n"}}', '{"v":2,"restored":{"local_saved":'
+                     '"local.saved-2026-12-06"}}', '{"v":1,"restored":{"local_saved":7}}', '{"v":1,"restored":null}', "x"):
+            self.assertIsNone(host.restored_local_saved(line), line)
+        # (tests4 at 1b4a1bd: the regex is the only gate into NOTICE, so every malformed suffix is refused)
+        for name in ("local.saved-2026-12-06-1234", "local.saved-2026-12-06-0a1b2c3", "local.saved-2026-12-06-0A1B2C3D",
+                     "local.saved-2026-12-06-../x", "local.saved-2026-12-06-2\nx", "local.saved-2026-12-06-\x1b[31m",
+                     "local.saved-2026-12-6", "local.saved-26-12-06", "local.saved-2026-12-06-", "local.saved-2026-12-06-0a1b2c3d4"):
+            line = json.dumps({"v": 1, "restored": {"local_saved": name}})
+            self.assertIsNone(host.restored_local_saved(line), repr(name))
+        notices = []
+
+        def write(m):
+            return None
+        write.point = ["ab" * 32]
+
+        def do_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32, "local_saved": "local.saved-2026-12-06"}}))
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32}}))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, local_notice=notices.append)
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(notices, ["local.saved-2026-12-06"])
+        notices.clear()
+
+        def bad_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32, "local_saved": "local.saved-2026-12-06-../x"}}))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=bad_run, restore_credential=write, local_notice=notices.append)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(notices, [])  # (a malformed name never reaches NOTICE)
+
+        def broken(name):
+            raise OSError("no /etc")
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, local_notice=broken)
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))  # (never fails the start)
+        self.assertEqual(host.LOCAL_LINK, "/local/%s")
 
     def test_the_restore_credential_is_written_again_while_the_key_is_awaited(self):
         # (Codex 5 on #253: the key may come after the credential's end; while the host waits for it, one about to

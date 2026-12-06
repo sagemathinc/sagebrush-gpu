@@ -1,18 +1,23 @@
 {
-  "v": 1,
+  "v": 2,
   "node": {
     "version": "22.23.5",
     "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
     "sha256": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
   },
   "agent": {
-    "version": "0.8.19-dev.b12156e",
-    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz",
-    "sha256": "aa4dfd944552af11f21a26cd2c9f2833a41e8ef20f1279548787c0ede05ce517"
+    "version": "0.8.19-dev.1795212",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.1795212/sagebrush-agent-0.8.19-dev.1795212.tgz",
+    "sha256": "94cf9d6e605c68ef8120d772afd39a66e9f30ca09a255d185fcbebdeddf173df"
+  },
+  "bundle": {
+    "version": "0.8.19-dev.1795212",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.1795212/sagebrush-agent-pod-bundle-linux-x64.tgz",
+    "sha256": "0cb54c036fb85c44dad263e7e9bc88a6eee37e21ed7d292ad67b8bdba949774b"
   },
   "engine": {
-    "version": "0.8.19-dev.b12156e",
-    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.b12156e/sagebrush-agent-backup",
+    "version": "0.8.19-dev.1795212",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.1795212/sagebrush-agent-backup",
     "sha256": "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae"
   }
 }
