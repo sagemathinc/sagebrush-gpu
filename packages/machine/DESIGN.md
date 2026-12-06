@@ -365,22 +365,22 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
 | `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
-| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder. How several teammates write to it is open (section 9, Q1) |
-| `~/project` | no (read-only) | none | the instructor's course files (its own read-only filesystem) |
+| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder: a link to `/sagebrush/team` outside the home. How several teammates write to it is open (section 9, Q1) |
+| `~/project` | no (read-only) | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only |
 | `~/AGENTS.md`, `~/CLAUDE.md` | no | no | machine-managed, rewritten at every start (see below) |
 
 How it is enforced:
 - **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team`, `~/project`, `~/AGENTS.md` and `~/CLAUDE.md` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
   - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
   - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
-- **The mounts (control and pod image).** Where the pod allows it, `~/team` and `~/project` are separate filesystems, and `~/project` is mounted read-only from a source that no pod can write: file modes alone don't stop a member who has root in the pod. Whether an unprivileged RunPod container can mount them is open (section 9, Q2). If it can't, the anchored literal excludes are what keep both out of the member's snapshot and out of the size walk. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
-- **The local directories (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
-  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk;
-  - create the `~/local -> /local/<member>` link (owned by the member) and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
+- **Team and project (agent, control).** `~/team` and `~/project` are links to directories outside the home (`/sagebrush/team`, `/sagebrush/project`). The engine stores a link and never follows it, so neither ever lands in the member's snapshot or the size walk, whatever filesystem it is on, and no mount privilege is needed (an unprivileged RunPod container can't mount). The team's restore and save work on `/sagebrush/team` directly, under the team's own credentials. The course files are fetched read-only. A member with root in the pod could still change their local copy, but nothing from it is ever saved back to the course. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **The local directories and links (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
+  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the targets `/sagebrush/team` and `/sagebrush/project` with their own owners and modes;
+  - create the links `~/local`, `~/team` and `~/project` (owned by the member), and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
   - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
   The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
 - **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
-  - From about 80% of the quota, the machine card and a terminal line name the biggest folders ("~/data is 18 GB; move it to ~/local").
+  - From about 80% of the quota (a partial count: once its "at least" figure passes 80%), the machine card warns with numbers only ("41 GB of 50 GB used; see the terminal for what's big"). On the machine itself, the agent writes a terminal line naming the biggest folders ("~/data is 18 GB; move it to ~/local"), when the usage crosses 80% and again at stop. The member's folder names never leave the pod: the heartbeat's `home` field carries numbers only.
   - The same check runs at stop, before the save. The heartbeat estimate is only a hint, because the agent runs in the member's pod. `over_quota` is decided server side, from the snapshot's bytes where the save is checked.
   - A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
   - The hold is bounded as 5.6 says: at most 24 hours, and never past what the allocation covers. At its end the machine stops without the final save, with notice, and the member keeps their previous snapshot. Budget, max-session and project-end stops still end billing.
@@ -498,7 +498,7 @@ A repository per team, served behind the same gateway and token scheme, cloned a
   - (b) per-member subfolders `~/team/<member>`;
   - (c) real sync.
   gpu1 and gpu4 recommend (a) for the pilot. It needs a ruling.
-- **Q2 (layout C, mounts).** Can an unprivileged RunPod container mount `~/team` and `~/project` as separate filesystems, with `~/project` read-only? gpu3 checks on a real pod.
+- **Q2 (layout C, mounts): resolved.** No mounts are needed: `~/team` and `~/project` are links to directories outside the home, which the engine stores and never follows (gpu3).
 
 1. SEC: is a hash pinned per launch enough, or do you also want Ed25519 checked on the machine (section 1.2)?
 2. VM mode: which provider offers verifiable instance identity, or a way to inject a fresh credential when cloud-init is ready, so the boot credential stays within 2 minutes (section 2). Until then VM mode is refused.
