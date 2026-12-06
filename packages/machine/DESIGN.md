@@ -365,7 +365,7 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
 | `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
-| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder (its own filesystem) |
+| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder. How several teammates write to it is open (section 9, Q1) |
 | `~/project` | no (read-only) | none | the instructor's course files (its own read-only filesystem) |
 | `~/AGENTS.md`, `~/CLAUDE.md` | no | no | machine-managed, rewritten at every start (see below) |
 
@@ -373,7 +373,7 @@ How it is enforced:
 - **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team`, `~/project`, `~/AGENTS.md` and `~/CLAUDE.md` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
   - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
   - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
-- **The mounts (control and pod image).** `~/team` and `~/project` are separate filesystems. `~/project` is mounted read-only from a source that no pod can write, because file modes alone don't stop a member who has root in the pod. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **The mounts (control and pod image).** Where the pod allows it, `~/team` and `~/project` are separate filesystems, and `~/project` is mounted read-only from a source that no pod can write: file modes alone don't stop a member who has root in the pod. Whether an unprivileged RunPod container can mount them is open (section 9, Q2). If it can't, the anchored literal excludes are what keep both out of the member's snapshot and out of the size walk. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
 - **The local directories (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
   - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk;
   - create the `~/local -> /local/<member>` link (owned by the member) and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
@@ -492,6 +492,13 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 6. Team git.
 
 ## 9. Open questions
+
+- **Q1 (layout C, ~/team with several writers).** A snapshot is a whole tree with no merge. If two teammates' machines both restore `~/team` and save it at stop, the later save silently replaces the other's changes. Options:
+  - (a) one writer at a time: control leases `~/team` to one machine of the team, and the others get it read-only, with the card naming who holds it;
+  - (b) per-member subfolders `~/team/<member>`;
+  - (c) real sync.
+  gpu1 and gpu4 recommend (a) for the pilot. It needs a ruling.
+- **Q2 (layout C, mounts).** Can an unprivileged RunPod container mount `~/team` and `~/project` as separate filesystems, with `~/project` read-only? gpu3 checks on a real pod.
 
 1. SEC: is a hash pinned per launch enough, or do you also want Ed25519 checked on the machine (section 1.2)?
 2. VM mode: which provider offers verifiable instance identity, or a way to inject a fresh credential when cloud-init is ready, so the boot credential stays within 2 minutes (section 2). Until then VM mode is refused.
