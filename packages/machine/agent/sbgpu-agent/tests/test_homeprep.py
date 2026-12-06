@@ -36,7 +36,6 @@ class PrepareTest(unittest.TestCase):
     def test_a_fresh_home_gets_its_links_targets_and_cache(self):
         self.assertIs(self.prepare(), self.member)
         for name, target, mode in (("local", os.path.join(self.local, "user"), 0o700),
-                                   ("team", os.path.join(self.shared, "team"), 0o700),
                                    ("project", os.path.join(self.shared, "project"), 0o755)):
             link = os.path.join(self.home, name)
             self.assertTrue(os.path.islink(link), name)
@@ -46,24 +45,64 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(os.lstat(link).st_uid, self.uid, name)
         for top in (self.local, self.shared):
             self.assertEqual(self.mode(top), 0o755)
+        # (Codex final round at e997a95, 1: no ~/team link, and no /sagebrush/team, until control's team save exists:
+        #  the member's team folder is an ordinary, saved one meanwhile)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, "team")))
+        self.assertFalse(os.path.lexists(os.path.join(self.shared, "team")))
         cache = os.path.join(self.home, ".cache")
         self.assertTrue(stat.S_ISDIR(os.lstat(cache).st_mode))
         self.assertEqual(self.mode(cache), 0o700)
 
     def test_a_second_start_changes_nothing_and_the_members_own_entries_are_left(self):
         self.prepare()
-        os.unlink(os.path.join(self.home, "local"))
-        os.mkdir(os.path.join(self.home, "local"))  # (a real directory of the member's own)
-        open(os.path.join(self.home, "local", "keep"), "w").close()
-        os.unlink(os.path.join(self.home, "team"))
-        os.symlink("/elsewhere", os.path.join(self.home, "team"))  # (a link of their own)
+        os.unlink(os.path.join(self.home, "project"))
+        os.symlink("/elsewhere", os.path.join(self.home, "project"))  # (a link of their own)
         shutil.rmtree(os.path.join(self.home, ".cache"))
         open(os.path.join(self.home, ".cache"), "w").close()  # (even a file)
         self.prepare()
-        self.assertTrue(os.path.isfile(os.path.join(self.home, "local", "keep")))
-        self.assertEqual(os.readlink(os.path.join(self.home, "team")), "/elsewhere")
+        self.assertEqual(os.readlink(os.path.join(self.home, "project")), "/elsewhere")
         self.assertTrue(os.path.isfile(os.path.join(self.home, ".cache")))
-        self.assertEqual(os.readlink(os.path.join(self.home, "project")), os.path.join(self.shared, "project"))
+
+    def test_a_real_local_is_renamed_saved_never_onto_an_existing_entry(self):
+        # (ruled Dec 6, sec2's P2: the save excludes ~/local by its literal path, so a real ~/local (a home saved
+        #  before layout C) would be dropped at the next stop: it is renamed to ~/local.saved-<date>, which is saved,
+        #  and the link made; never deleted, never merged, never onto an existing entry (sec2's note on #313))
+        notice = os.path.join(self.etc, "NOTICE")
+        os.mkdir(os.path.join(self.home, "local"))  # (a real one, with the member's work)
+        os.mkdir(os.path.join(self.home, "local.saved-2026-12-06-2"))  # (an empty one already there: never replaced)
+        with open(os.path.join(self.home, "local", "keep"), "w") as f:
+            f.write("work")
+        homeprep.prepare(self.member, local_root=self.local, shared_root=self.shared, etc_root=self.etc,
+                         root_uid=self.uid, root_gid=self.gid, today=lambda: "2026-12-06")
+        self.assertEqual(os.readlink(os.path.join(self.home, "local")), os.path.join(self.local, "user"))
+        with open(os.path.join(self.home, "local.saved-2026-12-06", "keep")) as f:
+            self.assertEqual(f.read(), "work")
+        with open(notice) as f:
+            self.assertEqual(f.read(), homeprep.LOCAL_RENAMED % "local.saved-2026-12-06")
+        # (a second start on the same date, with a new real ~/local: both folders kept, the next free name)
+        os.unlink(os.path.join(self.home, "local"))
+        os.mkdir(os.path.join(self.home, "local"))
+        with open(os.path.join(self.home, "local", "keep2"), "w") as f:
+            f.write("more")
+        homeprep.prepare(self.member, local_root=self.local, shared_root=self.shared, etc_root=self.etc,
+                         root_uid=self.uid, root_gid=self.gid, today=lambda: "2026-12-06")
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "local.saved-2026-12-06", "keep")))
+        self.assertEqual(os.listdir(os.path.join(self.home, "local.saved-2026-12-06-2")), [])  # (untouched)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "local.saved-2026-12-06-3", "keep2")))
+        # (a start with nothing to move says nothing)
+        self.prepare()
+        self.assertFalse(os.path.exists(notice))
+
+    def test_without_a_no_replace_rename_the_start_fails_closed(self):
+        os.mkdir(os.path.join(self.home, "local"))
+
+        class NoRenameat2:
+            pass
+        from unittest import mock
+        with mock.patch.object(homeprep.ctypes, "CDLL", lambda *a, **k: NoRenameat2()):
+            with self.assertRaises(prov.ProvisionError):
+                self.prepare()
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "local")))  # (left as it was)
 
     def test_machine_md_is_written_afresh_at_every_start(self):
         doc = os.path.join(self.etc, "MACHINE.md")
@@ -99,11 +138,12 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(f.read(), "my agents")
 
     def test_a_target_found_with_loose_modes_is_given_its_own(self):
-        os.makedirs(os.path.join(self.shared, "team"), mode=0o777)
-        os.chmod(os.path.join(self.shared, "team"), 0o777)
+        os.makedirs(os.path.join(self.local, "user"), mode=0o777)
+        os.chmod(os.path.join(self.local, "user"), 0o777)
+        os.makedirs(self.shared, mode=0o777)
         os.chmod(self.shared, 0o777)
         self.prepare()
-        self.assertEqual(self.mode(os.path.join(self.shared, "team")), 0o700)
+        self.assertEqual(self.mode(os.path.join(self.local, "user")), 0o700)
         self.assertEqual(self.mode(self.shared), 0o755)
 
     def test_any_link_where_a_directory_must_be_fails_the_start_closed(self):
@@ -120,8 +160,8 @@ class PrepareTest(unittest.TestCase):
         cases.append(("member's local target", lambda: (os.makedirs(self.local), os.symlink(
             elsewhere, os.path.join(self.local, "user")))))
         cases.append(("shared root", lambda: os.symlink(elsewhere, self.shared)))
-        cases.append(("team target", lambda: (os.makedirs(self.shared), os.symlink(
-            elsewhere, os.path.join(self.shared, "team")))))
+        cases.append(("project target", lambda: (os.makedirs(self.shared), os.symlink(
+            elsewhere, os.path.join(self.shared, "project")))))
         cases.append(("etc dir", lambda: os.symlink(elsewhere, self.etc)))
         for label, plant in cases:
             self.tearDown_tree()
@@ -180,13 +220,12 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(owner(self.local), (self.uid, ROOT_G))
         self.assertEqual(owner(os.path.join(self.local, "user")), (self.uid, MEMBER_G))
         self.assertEqual(owner(self.shared), (self.uid, ROOT_G))
-        self.assertEqual(owner(os.path.join(self.shared, "team")), (self.uid, MEMBER_G))
         self.assertEqual(owner(os.path.join(self.shared, "project")), (self.uid, ROOT_G))
         self.assertEqual(owner(self.etc), (self.uid, ROOT_G))
         self.assertEqual(owner(os.path.join(self.etc, "MACHINE.md")), (self.uid, ROOT_G))
         self.assertEqual(owner(os.path.join(self.home, ".cache")), (self.uid, MEMBER_G))
         self.assertEqual(owner(os.path.join(self.home, "AGENTS.md")), (self.uid, MEMBER_G))
-        self.assertEqual(lchowns, {name: (self.uid, MEMBER_G, False) for name in ("local", "team", "project", "CLAUDE.md")})
+        self.assertEqual(lchowns, {name: (self.uid, MEMBER_G, False) for name in ("local", "project", "CLAUDE.md")})
 
     def test_a_failed_machine_md_rename_leaves_no_temporary(self):
         os.makedirs(os.path.join(self.etc, "MACHINE.md", "x"))  # (a directory where the file goes: rename fails)
@@ -246,7 +285,7 @@ class WalkTest(unittest.TestCase):
         os.mkdir(outside)
         with open(os.path.join(outside, "big"), "wb") as f:
             f.write(b"x" * (4 << 20))
-        for name in ("local", "team", "project"):
+        for name in ("local", "project"):
             os.symlink(outside, os.path.join(self.home, name))
         self.write(".cache/pip/wheel", 2 << 20)
         agents = self.write("AGENTS.md", 10 << 10)  # (the member's, saved: counted)
@@ -260,19 +299,35 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(len(r["top"]), 3)
         self.assertLess(r["bytes"], 1 << 20)
 
+    def test_a_real_project_is_counted_and_only_our_link_skipped(self):
+        # (ruled Dec 6, sec2's P1: ~/project isn't excluded; a member's real ~/project is saved, so it is counted)
+        keep = self.write("project/keep", 64 << 10)
+        r = homeprep.walk(self.home)
+        self.assertEqual(r["files"], 2)
+        self.assertEqual(r["top"][0]["path"], "~/project")
+        shutil.rmtree(os.path.join(self.home, "project"))
+        os.symlink(os.path.join(self.tmp, "course"), os.path.join(self.home, "project"))  # (our link)
+        self.assertEqual(homeprep.walk(self.home)["files"], 0)
+        self.assertTrue(keep)
+
     def test_another_filesystem_below_the_home_is_not_entered(self):
         self.write("mnt/inside", 1 << 20)
         mnt = os.stat(os.path.join(self.home, "mnt"))
+        os.chmod(os.path.join(self.home, "mnt"), 0)  # (Codex final round 4: a mount that can't even be listed)
+        self.addCleanup(os.chmod, os.path.join(self.home, "mnt"), 0o700)
 
         class Other:
             def __init__(self, st):
+                for k in ("st_mode", "st_blocks", "st_nlink", "st_ino"):
+                    setattr(self, k, getattr(st, k))
                 self.st_dev = st.st_dev + 1
 
-        def fstat(fd):
-            st = os.fstat(fd)
+        def lstat_at(name, fd):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             return Other(st) if os.path.samestat(st, mnt) else st
-        r = homeprep.walk(self.home, fstat=fstat)
-        self.assertEqual(r["files"], 1)  # (the mount point itself, never what's below it)
+        r = homeprep.walk(self.home, lstat_at=lstat_at)
+        self.assertEqual(r["files"], 1)  # (the mount point itself, never listed)
+        self.assertIs(r["partial"], False)
 
     def test_a_directory_swapped_for_a_link_mid_walk_is_never_entered(self):
         # (sec2's W1: the walk runs as root; a member process that swaps a listed directory for a link to a root-only
@@ -283,10 +338,12 @@ class WalkTest(unittest.TestCase):
             f.write(b"x" * (4 << 20))
         self.write("work/f", 10)
         work = os.path.join(self.home, "work")
-        swapped = []
+        swapped, calls = [], []
 
         def clock():
-            if not swapped and os.path.isdir(work) and not os.path.islink(work):
+            calls.append(1)
+            # (the first call sets the deadline, before the home is listed; the swap comes after the listing)
+            if len(calls) > 1 and not swapped and os.path.isdir(work) and not os.path.islink(work):
                 shutil.rmtree(work)
                 os.symlink(secret, work)
                 swapped.append(True)
@@ -294,7 +351,7 @@ class WalkTest(unittest.TestCase):
         r = homeprep.walk(self.home, clock=clock)
         self.assertTrue(swapped)
         self.assertLess(r["bytes"], 1 << 20)
-        self.assertEqual(r["files"], 1)  # (the link itself, as the member left it)
+        self.assertEqual(r["files"], 1)  # (the link itself, as the member left it: listed as "work", never entered)
 
     def test_an_unreadable_directory_makes_the_count_partial(self):
         if os.geteuid() == 0:
@@ -305,15 +362,97 @@ class WalkTest(unittest.TestCase):
         self.addCleanup(os.chmod, locked, 0o700)
         r = homeprep.walk(self.home)
         self.assertIs(r["partial"], True)  # (Codex backlog at 6332a2a: its contents are missing)
+        # (a directory that opens but can't be listed (EIO, say): partial too)
+        os.chmod(locked, 0o700)
+        target = os.stat(locked)
+        real = os.listdir
+        from unittest import mock
+
+        def listdir(fd):
+            if isinstance(fd, int) and os.path.samestat(os.fstat(fd), target):
+                raise OSError(5, "io")
+            return real(fd)
+        with mock.patch.object(homeprep.os, "listdir", listdir):
+            r = homeprep.walk(self.home)
+        self.assertIs(r["partial"], True)
 
     def test_a_bytes_home_and_hard_links_are_counted_like_any_other(self):
-        for name in ("local", "team", "project", ".cache"):
+        for name in ("local", ".cache"):
             self.write("%s/f" % name, 4096)
         f = self.write("data/a", 4096)
         os.link(f, os.path.join(self.home, "data", "b"))  # (a second name for the same blocks)
         r = homeprep.walk(os.fsencode(self.home))
         self.assertEqual(r["files"], 3)  # (data, a and b: the unsaved names skipped for a bytes path too)
         self.assertEqual(r["bytes"], self.blocks(os.path.join(self.home, "data")) + self.blocks(f))  # (once)
+
+    def test_a_directory_swapped_between_its_lstat_and_its_open_is_never_entered(self):
+        secret = os.path.join(self.tmp, "root-only")
+        os.mkdir(secret)
+        with open(os.path.join(secret, "big"), "wb") as f:
+            f.write(b"x" * (4 << 20))
+        self.write("work/f", 10)
+        work = os.path.join(self.home, "work")
+
+        def lstat_at(name, fd):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if name == "work" and not os.path.islink(work):
+                shutil.rmtree(work)
+                os.symlink(secret, work)  # (after the lstat said "directory", before the open)
+            return st
+        r = homeprep.walk(self.home, lstat_at=lstat_at)
+        self.assertLess(r["bytes"], 1 << 20)
+        self.assertIs(r["partial"], True)
+        # (and swapped for ANOTHER real directory: O_NOFOLLOW can't see that, the identity check against the lstat does)
+        os.unlink(work)
+        self.write("work/f", 10)
+        other = os.path.join(self.tmp, "swap-in")  # (outside the home: only reached if the swap is entered)
+        os.mkdir(other)
+        with open(os.path.join(other, "big"), "wb") as f:
+            f.write(b"x" * (4 << 20))
+
+        def lstat_at2(name, fd):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if name == "work" and os.path.isdir(other):
+                shutil.rmtree(work)
+                os.rename(other, work)
+            return st
+        r = homeprep.walk(self.home, lstat_at=lstat_at2)
+        self.assertLess(r["bytes"], 1 << 20)
+        self.assertIs(r["partial"], True)
+
+    def test_a_very_deep_tree_never_overflows_and_says_partial(self):
+        # (Codex final round at e997a95, 2: 1,050 nested directories; iterative, one fd per level up to the cap)
+        p = self.home
+        for _ in range(1050):
+            p = os.path.join(p, "d")
+            os.mkdir(p)
+        r = homeprep.walk(self.home)
+        self.assertIs(r["partial"], True)
+        self.assertEqual(r["files"], homeprep.WALK_MAX_DEPTH)
+        r = homeprep.walk(self.home, max_depth=2000)  # (and fully, when the cap allows it)
+        self.assertEqual(r["files"], 1050)
+        self.assertIs(r["partial"], False)
+
+    def test_a_read_error_or_a_last_read_past_the_budget_says_partial(self):
+        # (Codex final round 3: the final read crossing the budget; backlog: a metadata error)
+        self.write("a", 10)
+        t = [0.0]
+
+        def clock():
+            return t[0]
+
+        def lstat_at(name, fd):
+            t[0] = 11.0  # (this read takes the walk past its 10 s)
+            return os.stat(name, dir_fd=fd, follow_symlinks=False)
+        r = homeprep.walk(self.home, budget_s=10, clock=clock, lstat_at=lstat_at)
+        self.assertIs(r["partial"], True)
+        import errno
+
+        def eio(name, fd):
+            raise OSError(errno.EIO, "io")
+        r = homeprep.walk(self.home, lstat_at=eio)
+        self.assertIs(r["partial"], True)
+        self.assertEqual(r["files"], 0)
 
     def test_past_its_budget_the_walk_says_partial(self):
         for i in range(20):

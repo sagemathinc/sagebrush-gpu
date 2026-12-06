@@ -3,9 +3,10 @@ the fast local disk ~/local, the tool caches ~/.cache, the team's ~/team and the
 
 prepare() runs as root after the member exists and before the agent host starts (it restores the home, then serves),
 while no member process runs (the #330 gate; sec2's B4/P1).  It makes, each only if absent:
-- the targets outside the home: /local/<member> (the member's, 0700), /sagebrush/team (the member's, 0700) and
-  /sagebrush/project (root's, 0755: read-only to the member) (sec2's R2);
-- in the home: the links ~/local, ~/team and ~/project to them (owned by the member), and ~/.cache (the member's, 0700).
+- the targets outside the home: /local/<member> (the member's, 0700) and /sagebrush/project (root's, 0755: read-only to
+  the member) (sec2's R2);
+- in the home: the links ~/local and ~/project to them (owned by the member), and ~/.cache (the member's, 0700).
+  (~/team and /sagebrush/team come with control's team save: until then ~/team is an ordinary saved folder.)
 The host's restore leaves entries its snapshot doesn't hold, and its save leaves these out (literal excludes), and
 stores a link, never its target: so none of them is ever saved into the member's snapshot or counted in its quota.
 An entry the member already has (a directory where a link would go, a link of their own) is left as it is.  Every path
@@ -14,7 +15,9 @@ other surprise is ProvisionError("home"), and the start fails closed.
 
 walk() is the home's size estimate for the heartbeat's `home` field (gpu1's shape; sent only once control's parser is
 on DEV): read only (lstat), never following a link, never leaving the home's filesystem, skipping the layout's
-unsaved entries, bounded in time (past it, what was counted, marked partial)."""
+unsaved entries, bounded in time and depth (past either, what was counted, marked partial)."""
+import ctypes
+import errno
 import os
 import stat
 import time
@@ -24,27 +27,34 @@ from sbgpu_agent import provision as prov
 LOCAL_ROOT = "/local"
 SHARED_ROOT = "/sagebrush"
 # (in the home: link name -> its target's key in prepare(); the targets' owners and modes are there)
-LINKS = (("local", "local"), ("team", "team"), ("project", "project"))
+# (~/team is NOT made yet: nothing saves /sagebrush/team until control's team save (the lease) ships, so a link now
+#  would lose the member's team files at stop (Codex final round at e997a95, 1).  Until then ~/team is ordinary,
+#  saved with the home, and counted)
+LINKS = (("local", "local"), ("project", "project"))
 CACHE = ".cache"
 # (the home's entries the save leaves out, so the walk does too: the links above and the caches.  ~/AGENTS.md and
 #  ~/CLAUDE.md are the member's and saved like any file (@sagebrush, Dec 5): members and their agents edit them)
-UNSAVED = frozenset(("local", "team", "project", ".cache"))
+UNSAVED = frozenset(("local", ".cache"))  # (exactly the save's excludes: ruled Dec 6, sec2's P1)
+OUR_LINKS_SKIPPED = frozenset(("project",))  # (the walk skips ~/project only while it is our link; a real one is saved)
 ETC_ROOT = "/etc/sagebrush"
 MACHINE_DOC = "MACHINE.md"  # (the layout's own description: outside the home, rewritten at every start, never saved)
 MACHINE_TEXT = """This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
 - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
 - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
 - `~/.cache` (pip, Hugging Face and other tool caches) is **not saved** either, and doesn't count toward your quota.
-- `~/team` is your team's shared folder. It is saved, and your teammates see what you put there.
 - `~/project` holds your instructor's course files. It is read-only.
 - Coding agents' state, including their sign-in tokens (`~/.codex`, `~/.claude`), is saved with your home, encrypted, so conversations continue after a restart.
 """
+NOTICE_DOC = "NOTICE"  # (/etc/sagebrush/NOTICE: this start's one-line notice for the banner, or absent)
+LOCAL_RENAMED = ("Your old ~/local folder was moved to ~/%s (saved); ~/local is now fast local disk, not saved.\n")
+RENAME_NOREPLACE = 1
 AGENTS_DOC = "AGENTS.md"
 CLAUDE_DOC = "CLAUDE.md"  # (a link to AGENTS.md)
 AGENTS_TEXT = ("This is a rented GPU machine. Read /etc/sagebrush/MACHINE.md for where files go: your home is saved when "
                "the machine stops; ~/local and ~/.cache are not. This file is yours: edit it freely, and it is saved with "
                "your home.\n")
 WALK_BUDGET_S = 10.0
+WALK_MAX_DEPTH = 128  # (directory levels below the home held open at once; deeper is not walked, and says partial)
 TOP_N = 3
 TOP_NAME_MAX = 200  # (bytes of UTF-8 in "~/" + name: gpu1's parser's bound)
 LONG_NAME = "~/(long name)"
@@ -191,15 +201,85 @@ def first_start_docs(member):
         os.close(hfd)
 
 
-def prepare(member, local_root=LOCAL_ROOT, shared_root=SHARED_ROOT, etc_root=ETC_ROOT, root_uid=0, root_gid=0):
+def _rename_noreplace(dir_fd, old, new, libc=None):
+    """renameat2(RENAME_NOREPLACE) within dir_fd: True if renamed, False if `new` exists.  A system that can't do a
+    no-replace rename fails the start (sec2: never land on an existing entry, never a plain rename)."""
+    try:
+        libc = libc or ctypes.CDLL(None, use_errno=True)
+        renameat2 = libc.renameat2
+    except (OSError, AttributeError):
+        raise _fail()
+    renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    if renameat2(dir_fd, os.fsencode(old), dir_fd, os.fsencode(new), RENAME_NOREPLACE) == 0:
+        return True
+    if ctypes.get_errno() == errno.EEXIST:
+        return False
+    raise _fail()
+
+
+def _move_real_local(hfd, today):
+    """A real ~/local directory (a home saved before layout C, or one the member made) would be dropped by the save's
+    exclude at the next stop: it is renamed to ~/local.saved-<date> (or -<date>-<n>), which is saved, never onto an
+    existing entry, never deleted or merged (ruled Dec 6, sec2's P2).  Returns the new name, or None if ~/local isn't a
+    real directory."""
+    try:
+        st = os.stat("local", dir_fd=hfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise _fail()
+    if not stat.S_ISDIR(st.st_mode):
+        return None  # (a link (ours or theirs) or a file: left as it is)
+    base = "local.saved-%s" % today
+    for n in range(1, 100):
+        name = base if n == 1 else "%s-%d" % (base, n)
+        if _rename_noreplace(hfd, "local", name):
+            return name
+    raise _fail()
+
+
+def write_notice(etc_root, text, root_uid=0, root_gid=0):
+    """/etc/sagebrush/NOTICE: `text` (root's, 0644) for the banner, or removed when this start has nothing to say."""
+    dfd = _open_dir(etc_root.rstrip("/"), uid=root_uid)
+    try:
+        if text is None:
+            try:
+                os.unlink(NOTICE_DOC, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise _fail()
+            return
+        tmp = ".%s.%d.tmp" % (NOTICE_DOC, os.getpid())
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise _fail()
+        if not _write_new(dfd, tmp, text, root_uid, root_gid, 0o644):
+            raise _fail()
+        try:
+            os.replace(tmp, NOTICE_DOC, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except OSError:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise _fail()
+    finally:
+        os.close(dfd)
+
+
+def prepare(member, local_root=LOCAL_ROOT, shared_root=SHARED_ROOT, etc_root=ETC_ROOT, root_uid=0, root_gid=0,
+            today=lambda: time.strftime("%Y-%m-%d", time.gmtime())):
     """Layout C's directories and links for `member` (a provision.Member), as described above, and the machine's
     MACHINE.md.  Returns the member.  (The roots and root ids are parameters for tests, which can't own files as
     root.)"""
     write_machine_doc(etc_root, root_uid, root_gid)
     targets = {}
     for top, entries in ((local_root, (("local", member.name, member.uid, member.gid, 0o700),)),
-                         (shared_root, (("team", "team", member.uid, member.gid, 0o700),
-                                        ("project", "project", root_uid, root_gid, 0o755)))):
+                         (shared_root, (("project", "project", root_uid, root_gid, 0o755),))):
         parent, base = os.path.split(top.rstrip("/"))
         pfd = _open_dir(parent or "/")
         try:
@@ -215,6 +295,8 @@ def prepare(member, local_root=LOCAL_ROOT, shared_root=SHARED_ROOT, etc_root=ETC
             os.close(tfd)
     hfd = _open_dir(member.home, uid=member.uid)
     try:
+        moved = _move_real_local(hfd, today())
+        write_notice(etc_root, LOCAL_RENAMED % moved if moved else None, root_uid, root_gid)
         for name, key in LINKS:
             if _absent(hfd, name):
                 try:
@@ -242,66 +324,92 @@ def _top_path(name):
     return p
 
 
-def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, fstat=os.fstat):
+def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lstat_at=None, max_depth=WALK_MAX_DEPTH):
     """The home's size: {"bytes", "files", "partial", "measuredAt" (ms, wall clock), "top": [{"path", "bytes"}]}.
-    bytes are allocated bytes (st_blocks * 512: what the save's storage costs, a sparse file by its blocks), files
-    counts every entry but the home itself.  It descends by directory fd (os.fwalk, links never followed: a directory
-    swapped for a link mid-walk is not entered, so root's trees are never sized for the member: sec2's W1), and each
-    entry is lstat'ed relative to its directory's fd.  Other filesystems are not entered, the layout's unsaved
-    top-level entries are skipped.  Past `budget_s` the walk stops and says partial (its counts are then a lower
-    bound).  A home that isn't a directory is None."""
+    bytes are allocated bytes (st_blocks * 512: what the save's storage costs, a sparse file by its blocks; a hard
+    link's once), files counts every entry but the home itself.  Iterative (no recursion, whatever the depth), one
+    directory fd held per level: each entry is lstat'ed relative to its directory's fd, and a subdirectory is entered
+    only if that lstat says it is a directory on the home's filesystem, opened O_NOFOLLOW, and the opened one is the
+    one lstat'ed (a directory swapped for a link is never entered, so root's trees are never sized for the member:
+    sec2's W1).  A mount is counted as itself and never listed.  The layout's unsaved top-level entries are skipped.
+    Partial (the counts a lower bound) when the time budget runs out, a directory is deeper than `max_depth`, or
+    anything couldn't be read.  A home that can't be opened as a directory is None."""
+    lstat_at = lstat_at or (lambda name, fd: os.stat(name, dir_fd=fd, follow_symlinks=False))
     deadline = clock() + budget_s
     home = os.fsdecode(home)  # (a bytes path would miss the str names of UNSAVED)
     try:
-        root = os.lstat(home)
-    except OSError:
+        hfd = _open_dir(home)
+    except prov.ProvisionError:
         return None
-    if not stat.S_ISDIR(root.st_mode):
-        return None
-    dev = root.st_dev
+    dev = os.fstat(hfd).st_dev
     total = files = 0
     sizes = {}
     partial = False
     seen = set()  # (inodes with other names already counted: a hard link's blocks once)
-    unread = []
+    frames = []  # ([fd, remaining names, top-level key or None]); one per level being walked
 
-    def onerror(e):
-        unread.append(e)  # (a directory that couldn't be read: its contents are missing, so the count is partial)
-    tree = os.fwalk(home, follow_symlinks=False, onerror=onerror)
+    def push(fd, top):
+        nonlocal partial
+        try:
+            names = sorted(os.listdir(fd))
+        except OSError:
+            os.close(fd)
+            partial = True  # (unreadable: its contents are missing)
+            return
+        if top is None:
+            names = [n for n in names if n not in UNSAVED]
+        frames.append([fd, names, top])
     try:
-        for dirpath, dirnames, filenames, dfd in tree:
-            if partial:
-                break
-            rel = os.path.relpath(dirpath, home)
-            top = None if rel == "." else rel.split(os.sep, 1)[0]
-            if fstat(dfd).st_dev != dev:  # (a mount below the home: counted as itself by its parent, never entered)
-                dirnames[:] = []
+        push(hfd, None)
+        while frames:
+            fd, names, top = frames[-1]
+            if not names:
+                os.close(frames.pop()[0])
                 continue
-            if top is None:
-                dirnames[:] = [n for n in dirnames if n not in UNSAVED]
-                filenames = [n for n in filenames if n not in UNSAVED]
-            for n in dirnames + filenames:
-                if clock() > deadline:  # (checked per entry: one huge directory is bounded too)
-                    partial = True
-                    break
-                try:
-                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
-                except OSError:
-                    continue  # (gone since it was listed)
-                files += 1
-                if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode):
-                    if (st.st_dev, st.st_ino) in seen:
-                        continue
-                    seen.add((st.st_dev, st.st_ino))
+            if clock() > deadline:
+                partial = True
+                break
+            n = names.pop(0)
+            try:
+                st = lstat_at(n, fd)
+            except FileNotFoundError:
+                continue  # (gone since it was listed)
+            except OSError:
+                partial = True
+                continue
+            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):
+                continue  # (our link: never saved as anything but itself, so not counted; a real one is)
+            files += 1
+            key = n if top is None else top
+            counted = True
+            if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode):
+                counted = (st.st_dev, st.st_ino) not in seen
+                seen.add((st.st_dev, st.st_ino))
+            if counted:
                 size = st.st_blocks * 512
                 total += size
-                key = n if top is None else top
                 sizes[key] = sizes.get(key, 0) + size
-    except OSError:
-        return None
+            if not stat.S_ISDIR(st.st_mode) or st.st_dev != dev:
+                continue  # (a file, a link, or a mount: counted as itself only)
+            if len(frames) >= max_depth:
+                partial = True
+                continue
+            try:
+                cfd = os.open(n, _DIR_FLAGS, dir_fd=fd)
+            except OSError:
+                partial = True
+                continue
+            cst = os.fstat(cfd)
+            if (cst.st_dev, cst.st_ino) != (st.st_dev, st.st_ino):
+                os.close(cfd)  # (swapped since its lstat: never entered)
+                partial = True
+                continue
+            push(cfd, key)
+        if clock() > deadline:
+            partial = True  # (the last read ran past the budget)
     finally:
-        tree.close()
+        for f in frames:
+            os.close(f[0])
     biggest = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]
-    partial = partial or bool(unread)
     return {"bytes": total, "files": files, "partial": partial, "measuredAt": int(wall() * 1000),
             "top": [{"path": _top_path(k), "bytes": v} for k, v in biggest]}

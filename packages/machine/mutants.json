@@ -7153,27 +7153,27 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "    tree = os.fwalk(home, follow_symlinks=False, onerror=onerror)",
-  "new": "    tree = os.fwalk(home, follow_symlinks=True, onerror=onerror)",
-  "note": "homeprep walk: links followed, their targets counted [re-anchored: the walk now goes by fd (sec2 W1)]"
+  "old": "    lstat_at = lstat_at or (lambda name, fd: os.stat(name, dir_fd=fd, follow_symlinks=False))",
+  "new": "    lstat_at = lstat_at or (lambda name, fd: os.stat(name, dir_fd=fd, follow_symlinks=True))",
+  "note": "homeprep walk: links followed, their targets counted [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if fstat(dfd).st_dev != dev:  # (a mount below the home: counted as itself by its parent, never entered)\n                dirnames[:] = []\n                continue\n",
-  "new": "",
-  "note": "homeprep walk: another filesystem below the home entered [re-anchored: the walk now goes by fd (sec2 W1)]"
+  "old": "            if not stat.S_ISDIR(st.st_mode) or st.st_dev != dev:",
+  "new": "            if not stat.S_ISDIR(st.st_mode):",
+  "note": "homeprep walk: another filesystem below the home entered [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None:\n                dirnames[:] = [n for n in dirnames if n not in UNSAVED]\n                filenames = [n for n in filenames if n not in UNSAVED]\n",
+  "old": "        if top is None:\n            names = [n for n in names if n not in UNSAVED]\n",
   "new": "",
-  "note": "homeprep walk: the unsaved entries counted [re-anchored: the walk now goes by fd (sec2 W1)]"
+  "note": "homeprep walk: the unsaved entries counted [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "                if clock() > deadline:  # (checked per entry: one huge directory is bounded too)\n                    partial = True\n                    break\n",
+  "old": "            if clock() > deadline:\n                partial = True\n                break\n",
   "new": "",
-  "note": "homeprep walk: no time budget [re-anchored: the walk now goes by fd (sec2 W1)]"
+  "note": "homeprep walk: no time budget [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7213,9 +7213,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "UNSAVED = frozenset((\"local\", \"team\", \"project\", \".cache\"))",
-  "new": "UNSAVED = frozenset((\"local\", \"team\", \"project\", \".cache\", \"AGENTS.md\", \"CLAUDE.md\"))",
-  "note": "homeprep walk: the member's saved AGENTS.md/CLAUDE.md not counted"
+  "old": "UNSAVED = frozenset((\"local\", \".cache\"))",
+  "new": "UNSAVED = frozenset((\"local\", \".cache\", \"AGENTS.md\", \"CLAUDE.md\"))",
+  "note": "homeprep walk: the member's saved AGENTS.md/CLAUDE.md not counted [re-anchored: Dec 6 rulings (P1/P2)]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7225,9 +7225,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)",
-  "new": "                    st = os.stat(os.path.join(dirpath, n))",
-  "note": "homeprep walk: entries stat'ed by path, links followed (sec2 W1)"
+  "old": "            if (cst.st_dev, cst.st_ino) != (st.st_dev, st.st_ino):\n",
+  "new": "            if False:\n",
+  "note": "homeprep walk: a child swapped for another directory after its lstat is entered (sec2 W1) [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7267,15 +7267,15 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "    partial = partial or bool(unread)\n",
-  "new": "",
-  "note": "homeprep walk: an unreadable subtree reported complete (Codex backlog at 6332a2a)"
+  "old": "            os.close(fd)\n            partial = True  # (unreadable: its contents are missing)\n",
+  "new": "            os.close(fd)\n",
+  "note": "homeprep walk: an unreadable subtree reported complete (Codex backlog at 6332a2a) [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "                    if (st.st_dev, st.st_ino) in seen:\n                        continue\n",
-  "new": "",
-  "note": "homeprep walk: hard links counted twice (Codex backlog at 6332a2a)"
+  "old": "                counted = (st.st_dev, st.st_ino) not in seen\n",
+  "new": "                counted = True\n",
+  "note": "homeprep walk: hard links counted twice (Codex backlog at 6332a2a) [re-anchored at #354 final round: iterative walker]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7288,5 +7288,77 @@
   "old": "            try:\n                os.unlink(tmp, dir_fd=dfd)  # (never left behind: Codex backlog at 6332a2a)\n            except OSError:\n                pass\n",
   "new": "",
   "note": "homeprep: a failed MACHINE.md rename leaves its temporary (Codex backlog at 6332a2a)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "LINKS = ((\"local\", \"local\"), (\"project\", \"project\"))",
+  "new": "LINKS = ((\"local\", \"local\"), (\"team\", \"project\"), (\"project\", \"project\"))",
+  "note": "homeprep: a ~/team link made before the team save exists: team files lost (Codex final round at e997a95, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            if len(frames) >= max_depth:\n                partial = True\n                continue\n",
+  "new": "",
+  "note": "homeprep walk: no depth bound (Codex final round at e997a95, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if clock() > deadline:\n            partial = True  # (the last read ran past the budget)\n",
+  "new": "",
+  "note": "homeprep walk: a last read past the budget reported complete (Codex final round at e997a95, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            except OSError:\n                partial = True\n                continue\n            if top is None and n in OUR_LINKS_SKIPPED",
+  "new": "            except OSError:\n                continue\n            if top is None and n in OUR_LINKS_SKIPPED",
+  "note": "homeprep walk: a metadata error reported complete (Codex backlog at e997a95) [re-anchored: Dec 6 rulings (P1/P2)]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        moved = _move_real_local(hfd, today())\n",
+  "new": "        moved = None\n",
+  "note": "homeprep: a real ~/local left in place, dropped by the exclude at stop (ruled Dec 6, sec2's P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "RENAME_NOREPLACE = 1\n",
+  "new": "RENAME_NOREPLACE = 0\n",
+  "note": "homeprep: the ~/local rename may land on an existing entry (sec2's note on #313)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "    if ctypes.get_errno() == errno.EEXIST:\n        return False\n",
+  "new": "",
+  "note": "homeprep: a taken local.saved name fails the start instead of trying the next (ruled Dec 6, sec2's P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        write_notice(etc_root, LOCAL_RENAMED % moved if moved else None, root_uid, root_gid)\n",
+  "new": "        pass\n",
+  "note": "homeprep: the ~/local rename goes unannounced (ruled Dec 6, sec2's P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            try:\n                os.unlink(NOTICE_DOC, dir_fd=dfd)\n            except FileNotFoundError:\n                pass\n            except OSError:\n                raise _fail()\n            return\n",
+  "new": "            return\n",
+  "note": "homeprep: an old notice repeated at a start with nothing to say"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):\n",
+  "new": "            if False:\n",
+  "note": "homeprep walk: our ~/project link counted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):\n",
+  "new": "            if top is None and n in OUR_LINKS_SKIPPED:\n",
+  "note": "homeprep walk: a member's real ~/project not counted (ruled Dec 6, sec2's P1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "    if not stat.S_ISDIR(st.st_mode):\n        return None  # (a link (ours or theirs) or a file: left as it is)\n",
+  "new": "",
+  "note": "homeprep: our ~/local link (or a file) renamed away (ruled Dec 6, sec2's P2)"
  }
 ]
