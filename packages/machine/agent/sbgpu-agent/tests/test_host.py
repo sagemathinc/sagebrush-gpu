@@ -994,6 +994,32 @@ class LauncherTest(unittest.TestCase):
                     host.member_after_install({}, lambda: gate)
             self.assertEqual(calls, ["install"])  # (no member, no home)
             self.assertIs(seen["stopping"](), True)  # (and the install's own view of the gate follows it)
+        # (Codex final round at 253a1f2, 5: the home is prepared outside the gate's block, so a stop beginning then
+        #  never waits on the event loop for the walk; a stop that began once the member was made prepares no home)
+        gate, calls = prov.MemberGate(), []
+
+        def prepare(m):
+            free = gate._lock.acquire(blocking=False)
+            if free:
+                gate._lock.release()
+            calls.append(("prepare", free))
+            return m
+        with mock.patch.object(host, "boot_install", lambda *a, **k: None), \
+                mock.patch.object(host.prov, "ensure_member", lambda name: "m"), \
+                mock.patch.object(host.homeprep, "prepare", prepare):
+            self.assertEqual(host.member_after_install({}, lambda: gate), "m")
+            self.assertEqual(calls, [("prepare", True)])
+            calls.clear()
+            gates, closed = [gate], prov.MemberGate()
+            closed.begin_stop()
+
+            def member(name):
+                gates[0] = closed  # (the stop begins just as the member is made)
+                return "m"
+            with mock.patch.object(host.prov, "ensure_member", member):
+                with self.assertRaises(Stopping):
+                    host.member_after_install({}, lambda: gates[0])
+            self.assertEqual(calls, [])
 
 
 class BootInstallTest(unittest.TestCase):
@@ -1005,7 +1031,7 @@ class BootInstallTest(unittest.TestCase):
         from sbgpu_agent.lifecycle import Stopping
         seen, closing = [], [False]
 
-        def install(p, report, get=None):
+        def install(p, report, get=None, stopping=None):
             report({"state": "installing", "step": "preflight", "error": None, "detail": None})
             closing[0] = True  # (the stop arrives during the first step)
             report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
@@ -1016,7 +1042,7 @@ class BootInstallTest(unittest.TestCase):
         self.assertEqual([x["step"] for x in seen], ["preflight"])  # (nothing after the stop; never done)
         closing[0] = False
 
-        def stopped_download(p, report, get=None):
+        def stopped_download(p, report, get=None, stopping=None):
             raise hostinstall.Stopped()
         with self.assertRaises(Stopping):
             host.boot_install({"setup": seen.append}, exists=lambda p: False, install=stopped_download,
@@ -1024,7 +1050,7 @@ class BootInstallTest(unittest.TestCase):
         seen.clear()
         with self.assertRaises(Stopping):  # (a stop that lands just as the install ends: still no done)
             host.boot_install({"setup": seen.append}, exists=lambda p: False,
-                              install=lambda p, report, get=None: (closing.__setitem__(0, True), {})[1],
+                              install=lambda p, report, get=None, stopping=None: (closing.__setitem__(0, True), {})[1],
                               load=lambda: self.PINS, stopping=lambda: closing[0])
         self.assertEqual(seen, [])
 
@@ -1037,7 +1063,7 @@ class BootInstallTest(unittest.TestCase):
             got.append(stopping)
             return "0" * 64
 
-        def install(p, report, get=None):
+        def install(p, report, get=None, stopping=None):
             get("https://x/node", "/nonexistent/node", 1)
             return {}
         with mock.patch.object(host.hostinstall, "fetch", fetch):
@@ -1078,7 +1104,7 @@ class BootInstallTest(unittest.TestCase):
     def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
         seen, got, log = [], [], []
 
-        def install(p, report, get=None):
+        def install(p, report, get=None, stopping=None):
             got.append(p)
             report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
             return {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0}
@@ -1093,7 +1119,7 @@ class BootInstallTest(unittest.TestCase):
     def test_a_failed_install_is_reported_flushed_then_fails_the_start(self):
         seen, flushed = [], []
 
-        def install(p, report, get=None):
+        def install(p, report, get=None, stopping=None):
             raise hostinstall.InstallError("fetch_node", "hash_mismatch")
         hooks = {"setup": seen.append, "setup_flush": lambda: flushed.append(list(seen))}
         with self.assertRaises(hostinstall.InstallError):

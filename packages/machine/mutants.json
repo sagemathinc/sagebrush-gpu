@@ -7003,9 +7003,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)",
-  "new": "            r = run(argv, env=None, timeout=INSTALL_TIMEOUT_S)",
-  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299) [re-anchored at #299 r5: the code moved]"
+  "old": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S, stopping=stopping)",
+  "new": "            r = run(argv, env=None, timeout=INSTALL_TIMEOUT_S, stopping=stopping)",
+  "note": "hostinstall: the installer inherits the agent's environment (tests4 on #299) [re-anchored at #299 r5: the code moved] [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7033,15 +7033,15 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n    ctx.load_default_certs()\n",
-  "new": "    ctx = ssl.create_default_context()\n",
-  "note": "hostinstall: SSLKEYLOGFILE from the env turns on TLS key logging (Codex final round at 3d2eaec, 1)"
+  "old": "        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n        ctx.load_default_certs()\n",
+  "new": "        ctx = ssl.create_default_context()\n",
+  "note": "hostinstall: SSLKEYLOGFILE from the env turns on TLS key logging (Codex final round at 3d2eaec, 1) [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "with f, opener.open(url, timeout=timeout) as r:",
-  "new": "with opener.open(url, timeout=timeout) as r, f:",
-  "note": "hostinstall: a failed connection leaks its file's descriptor (Codex final round at 3d2eaec, 4)"
+  "old": "    with f:\n        # (create_default_context",
+  "new": "    if True:\n        # (create_default_context",
+  "note": "hostinstall: a failed connection leaks its file's descriptor (Codex final round at 3d2eaec, 4) [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
@@ -7117,9 +7117,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)\n            _signal_group(p.pid, signal.SIGKILL)\n",
+  "old": "                # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)\n                _signal_group(p.pid, signal.SIGKILL)\n",
   "new": "",
-  "note": "hostinstall: a timed-out installer whose leader exited on TERM leaves its stalled child running"
+  "note": "hostinstall: a timed-out installer whose leader exited on TERM leaves its stalled child running [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7189,9 +7189,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        return homeprep.prepare(prov.ensure_member(name=MEMBER))",
-  "new": "        return prov.ensure_member(name=MEMBER)",
-  "note": "host: layout C's home prep not run before the host starts [re-anchored: Codex final round at 7e43e92]"
+  "old": "    return homeprep.prepare(member)",
+  "new": "    return member",
+  "note": "host: layout C's home prep not run before the host starts [re-anchored: Codex final round at 7e43e92] [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7561,26 +7561,74 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "        if stop or clock() - t0 > timeout:",
-  "new": "        if stop:",
-  "note": "hostinstall: a blocked download outlives its deadline (Codex final round at 7e43e92, 2)"
+  "old": "        late = clock() - t0 > timeout",
+  "new": "        late = False",
+  "note": "hostinstall: a blocked download outlives its deadline (Codex final round at 7e43e92, 2) [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "        if not abandoned.is_set():\n            try:\n                os.unlink(dest)",
-  "new": "        if True:\n            try:\n                os.unlink(dest)",
-  "note": "hostinstall: an abandoned download removes a later attempt's file (Codex final round at 7e43e92, 2)"
+  "old": "        except BaseException as e:\n            box[\"err\"] = e",
+  "new": "        except BaseException as e:\n            _unlink(dest)\n            box[\"err\"] = e",
+  "note": "hostinstall: an abandoned download removes a later attempt's file (Codex final round at 7e43e92, 2) [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    with gate().unless_closing() as open_:\n        if not open_:\n            raise Stopping()\n        return homeprep",
-  "new": "    with gate().unless_closing() as open_:\n        return homeprep",
-  "note": "host: the member made after a stop has begun (Codex final round at 7e43e92, 3)"
+  "old": "        if not open_:\n            raise Stopping()\n        member",
+  "new": "        member",
+  "note": "host: the member made after a stop has begun (Codex final round at 7e43e92, 3) [re-anchored: Codex final round at 253a1f2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
   "old": "                                    ensure_member=lambda: member_after_install(hooks, lambda: life.gate),",
   "new": "                                    ensure_member=lambda: member_after_install(hooks, lambda: prov.MemberGate()),",
   "note": "host: the member step watches a gate other than the life cycle's (Codex final round at 7e43e92, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if done and not late:",
+  "new": "        if done:",
+  "note": "hostinstall: a fetch whose EOF came past the deadline still succeeds (Codex final round at 253a1f2, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                stop = stopping is not None and stopping()",
+  "new": "                stop = False",
+  "note": "hostinstall: a stop never ends a running installer (Codex final round at 253a1f2, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"package/scripts/user-install.sh\"], env=env,\n                    timeout=INSTALL_TIMEOUT_S, stopping=stopping)",
+  "new": "\"package/scripts/user-install.sh\"], env=env,\n                    timeout=INSTALL_TIMEOUT_S)",
+  "note": "hostinstall: the bundle's extraction never hears the stop (Codex final round at 253a1f2, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S, stopping=stopping)",
+  "new": "            r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S)",
+  "note": "hostinstall: the installer never hears the stop (Codex final round at 253a1f2, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                if stop:\n                    raise Stopped()\n                raise",
+  "new": "                raise",
+  "note": "hostinstall: a stopped installer reads as a timeout (install_failed) (Codex final round at 253a1f2, 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if gate().closing:\n        raise Stopping()\n    return homeprep",
+  "new": "    return homeprep",
+  "note": "host: the home prepared after a stop began with the member made (Codex final round at 253a1f2, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        member = prov.ensure_member(name=MEMBER)\n    if gate().closing:\n        raise Stopping()\n    return homeprep.prepare(member)",
+  "new": "        member = prov.ensure_member(name=MEMBER)\n        return homeprep.prepare(member)",
+  "note": "host: the home's walk held inside the gate, so a stop on the event loop waits for it (Codex final round at 253a1f2, 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n    abandoned",
+  "new": "    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)\n    abandoned",
+  "note": "hostinstall: a file already there is reused, not refused (Codex final round at 253a1f2, 1)"
  }
 ]
