@@ -1250,3 +1250,21 @@ test("G13r: a stop while restoring saves nothing (no partial home), and a failed
   assert.deepEqual([m.state, m.startStage, m.save.state, m.save.error], ["running", null, "failed", "restoring"]);
   await rejects(c.call("saveMachine", { params: { machineId: m.id }, body: {} }), "invalidState");
 });
+
+test("G13r (tests4 H1 on #304): a failed restore is not restored: a stop saves nothing, and no session or Jupyter link", async () => {
+  const demo = setup(RESTORE_SECONDS);
+  const c = await demo.as(demo.emails.member);
+  let m = await startL4(c, demo.projectId);
+  demo.backend.advance(90_000 + 1_000);
+  // (while restoring: no Jupyter link either)
+  await rejects(c.call("openJupyterLink", { params: { machineId: m.id }, body: {} }), "invalidState");
+  demo.backend.failRestore(m.id);
+  await rejects(c.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "invalidState");
+  await rejects(c.call("openJupyterLink", { params: { machineId: m.id }, body: {} }), "invalidState");
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  // (no final save: a partial home must never become the newest snapshot)
+  assert.deepEqual([m.state, m.finalSaveIncomplete], ["stopping", false]);
+  demo.backend.advance(120_000);
+  const snaps = await c.call("listSnapshots", { params: { projectId: demo.projectId }, query: { area: "member" } });
+  assert.equal(snaps.items.length, 0);
+});

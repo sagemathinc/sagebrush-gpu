@@ -986,6 +986,12 @@ export class MockBackend {
     rec.m.restorePercent = null;
   }
 
+  /** The member's home isn't back (G13r): restoring, awaiting the device, or its restore failed. Nothing may save it,
+   * and no session or Jupyter link is served. */
+  #notRestored(m: Machine): boolean {
+    return m.startStage === "restoring" || m.startStage === "awaiting_key" || (m.save.state === "failed" && m.save.error === "restoring");
+  }
+
   /** A start that isn't going on: no stage, and a restore in flight is dropped (nothing of it is saved). */
   #clearStart(rec: MachineRec): void {
     if (rec.m.startStage === "restoring" || rec.m.startStage === "awaiting_key") rec.m.save = { ...rec.m.save, state: "idle", progress: null };
@@ -1003,7 +1009,7 @@ export class MockBackend {
   /** Stop a machine, saving first when asked and there's anything to save. */
   #beginStop(rec: MachineRec, reason: StopReason, save: boolean): void {
     const m = rec.m;
-    if (m.state === "starting" || m.state === "failed" || (m.state === "running" && (m.startStage === "restoring" || m.startStage === "awaiting_key"))) {
+    if (m.state === "starting" || m.state === "failed" || (m.state === "running" && this.#notRestored(m))) {
       // (nothing to save before the home is back: a save now would put a partial home over the last snapshot)
       this.#toStopping(rec);
     } else if (m.state === "running" && save) {
@@ -1857,7 +1863,7 @@ export class MockBackend {
       if (req == null) snapRefuse(isPlainBody(body) && Object.hasOwn(body, "name") && Object.keys(body).length === 1 ? "badName" : "badRequest");
       if (rec.m.state !== "running") throw new ApiFail("invalidState", `machine is ${rec.m.state}`);
       // (not before the home is back, nor after its restore failed: that save would put a partial home over the last one)
-      if (rec.m.startStage != null || (rec.m.save.state === "failed" && rec.m.save.error === "restoring")) throw new ApiFail("invalidState", "the workspace isn't restored yet");
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the workspace isn't restored yet");
       if (req.name !== undefined) {
         const named = (this.snapshots.get(rec.memberAreaKey as string) ?? []).filter((x) => x.name != null);
         if (named.some((x) => x.name === req.name)) snapRefuse("nameTaken");
@@ -1880,7 +1886,7 @@ export class MockBackend {
       const rec = this.#machine(params.machineId);
       this.#requireOwnMachine(rec, user);
       if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
-      if (rec.m.startStage != null) throw new ApiFail("invalidState", "the machine isn't ready yet");
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
       return {
         token: `mock-page-${++this.#tokenCounter}`,
         relayUrl: "wss://mock.invalid/api/relay/v1/page",
@@ -1892,6 +1898,7 @@ export class MockBackend {
       const rec = this.#machine(params.machineId);
       this.#requireOwnMachine(rec, user);
       if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
       return {
         url: `https://m-${rec.m.id}.${MACHINE_DOMAIN}/?code=mock-${++this.#tokenCounter}`,
         expiresAt: toIso(this.#now + PAGE_TOKEN_SECONDS * 1000),
