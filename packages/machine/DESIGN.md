@@ -356,6 +356,72 @@ sections are rewritten as the data plane's PRs land. What's built so far:
   - in tests it checks every signature, the payload's sha256 and the credential's scope;
   - in local mode (control's `mockStorage`) it accepts any signed request, on `python3 -I -S .../s3stub.py --port 9000`.
 
+### 5.0 Files on the machine (layout C; William approved Dec 5, 2026)
+
+The whole home is fast local disk on the machine, never a network or FUSE mount. What is saved is a rustic snapshot of it, taken at stop and on Save now, and restored at the next start, wherever that runs.
+
+| Path | Saved | Quota | What it is for |
+|---|---|---|---|
+| `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
+| `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
+| `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
+| `~/team` | yes, in the team's own snapshot | the team's | ARRIVES WITH THE TEAM SAVE (gpu1's lease, section 9 Q1); until then there is no `~/team` link, no `/sagebrush/team` and no `~/team` exclude, and a `~/team` the member makes is an ordinary saved folder. Then: the team's shared folder, a link to `/sagebrush/team` outside the home. One writer at a time: the machine holding the team lease saves it, and the others get it read-only |
+| `~/project` | the link only | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only. The engine stores the link, never the course files. It is NOT excluded: a real `~/project` directory the member made is their data and is saved |
+| `~/AGENTS.md`, `~/CLAUDE.md` | yes | counts | the member's own (and their agents'): edited freely; a short default is written on the machine's first start only (see below) |
+
+How it is enforced:
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local` and `~/.cache` (only these two) to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
+  - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
+  - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
+  - why only two (ruled @sagebrush, Dec 6): an exclude drops whatever real directory sits at that path. `~/project` needs none, because its link is stored as a link; excluding it would only drop a member's own `~/project` (a common name). `~/team` can't be excluded or linked until the team save exists, or the member's team files would be lost at stop. Rows: a real `~/project/keep` is in the snapshot; no `~/team` link or exclude appears before the team save (mutants kill both).
+- **Team and project restores (agent; sec2 R1, R2).** `~/team`'s content comes from teammates' snapshots, which a teammate controls.
+  - The team and course restores run as the member, never as root.
+  - They restore no ownership, no setuid or setgid bits, and no device or fifo nodes, so a teammate can't plant a root-owned setuid file on another member's machine.
+  - The targets are made in the pre-host step without following links. `/sagebrush/team` is the member's, 0700; `/sagebrush/project` is root-owned and read-only to the member.
+  - The team's save and restore act on `/sagebrush/team` by its real path, never through `~/team`. Under Q1 (a), a read-only holder never saves it.
+- **Team and project (agent, control).** `~/project`, and `~/team` once the team save ships, are links to directories outside the home (`/sagebrush/team`, `/sagebrush/project`). The engine stores a link and never follows it, so neither ever lands in the member's snapshot or the size walk, whatever filesystem it is on, and no mount privilege is needed (an unprivileged RunPod container can't mount). The team's restore and save work on `/sagebrush/team` directly, under the team's own credentials. The course files are fetched read-only. A member with root in the pod could still change their local copy, but nothing from it is ever saved back to the course. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **The local directories and links (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
+  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the target `/sagebrush/project` (root-owned, read-only to the member);
+  - create the links `~/local` and `~/project` (owned by the member), and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone, except a real `~/local`;
+  - a real `~/local` directory (from a home saved before layout C, or one the member made) would be dropped by the exclude at the next stop. So it is renamed to `~/local.saved-<date>`, which is saved, and the link is made; one terminal and banner line says so. It is never deleted or merged, and the rename never lands on an existing entry (renameat2 RENAME_NOREPLACE through the home's O_NOFOLLOW fd, failing closed; sec2). This check runs AFTER the host's restore and before the home is served, not only in this pre-host step: a restored older snapshot can bring back a real `local` directory over the link (Codex, final round on #313). Rows: a real `~/local/keep` restored from an older snapshot, then edited, survives a stop and restart as `~/local.saved-*/keep` with the edit; two renames on the same date both keep their folders (ruled @sagebrush, Dec 6, from sec2 P2);
+  - with the team save, the same step adds `/sagebrush/team` (the member's, 0700) and the `~/team` link, in the same change as its exclude and its UNSAVED entry (gpu1). A member's own real `~/team` directory, saved before the flip, is renamed to `~/team.saved-<date>` the same way (after the restore, never onto an existing entry), so the new exclude never drops it;
+  - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
+  The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
+- **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat. The walk skips our `~/project` link but counts a real `~/project` directory, and counts a `~/team` folder like any other until the team save ships.
+  - From about 80% of the quota (a partial count: once its "at least" figure passes 80%), the machine card warns and names the biggest folders: "41 GB of 50 GB used. ~/data is 18 GB; move it to ~/local." The agent writes the same line in the terminal, when the usage crosses 80% and again at stop. (Ruling @sagebrush, Dec 5: William wants the card to say where the big files are.)
+  - The heartbeat's `home` field: `{bytes, files, partial, measuredAt, top}`. `top` holds at most 3 of the largest top-level entries of the home (excludes skipped), each with a path ("~/" plus the name, at most 200 bytes, no NUL, "/" or newline) and its bytes. The names are the member's own: they are shown only on that member's card, as text, and never in an alert, a staff view or a log.
+  - The same check runs at stop, before the save. The heartbeat estimate is only a hint, because the agent runs in the member's pod. `over_quota` is decided server side, from the snapshot's bytes where the save is checked.
+  - A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
+  - The hold is bounded as 5.6 says: at most 24 hours, and never past what the allocation covers. At its end the machine stops without the final save, with notice, and the member keeps their previous snapshot. Budget, max-session and project-end stops still end billing.
+  - The held-for-quota card says: "Your files are over the storage limit, so this machine is still running (and billing). Move big files to ~/local or delete them, then Save now."
+
+The login banner (`/etc/motd`), with the quota and auto-stop filled in per machine:
+
+    Sagebrush GPU machine "Machine 1" (RTX 4090, RunPod US West)
+      ~            your home: SAVED to the cloud when the machine stops (50 GB quota)
+      ~/local      fast local disk, NOT saved: lost when the machine stops (no quota)
+      ~/project    course files from your instructor (read-only)
+    Auto save & stop in 6 h. Details: /etc/sagebrush/MACHINE.md
+
+The `~/team` line (`~/team  your team's shared folder (saved; your teammates see it)`) is added to the banner and to MACHINE.md with the team save. When a real `~/local` was renamed at this start, the banner adds: `Your old ~/local folder was moved to ~/local.saved-<date> (saved); ~/local is now fast local disk, not saved.`
+
+The machine's own description of this layout is `/etc/sagebrush/MACHINE.md`: outside the home, rewritten at every start (so it is always current), and never saved. The banner points to it.
+
+`~/AGENTS.md` and `~/CLAUDE.md` belong to the member and are saved like any file. Members and their agents edit them, and an excluded file would silently lose that work at stop (@sagebrush, Dec 5). The agent writes a short default only on the machine's FIRST start, when there is no snapshot to restore, and only if absent. A later start restores the member's own copy, or none if they deleted it, so the default can never collide with a restored copy. (Writing it before the host starts works because the first start has nothing to restore; no hook after the restore is needed.) Row: a member- or agent-edited `~/CLAUDE.md` survives a stop and start unchanged (sec2). The default `~/AGENTS.md`, with `~/CLAUDE.md` linked to it:
+
+> This is a rented GPU machine. Read /etc/sagebrush/MACHINE.md for where files go: your home is saved when the machine stops; ~/local and ~/.cache are not. This file is yours: edit it freely, and it is saved with your home.
+
+`/etc/sagebrush/MACHINE.md` says:
+
+> This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
+> - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
+> - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
+> - `~/.cache` (pip, Hugging Face and other tool caches) is **not saved** either, and doesn't count toward your quota.
+> - `~/project` holds your instructor's course files. It is read-only.
+> - Coding agents' state, including their sign-in tokens (`~/.codex`, `~/.claude`), is saved with your home, encrypted, so conversations continue after a restart.
+
+Why C: fresh Codex agents placed every file correctly in all three candidate layouts when they had this AGENTS.md. With no docs at all, wrong placements were C 2/25, A (home plus `$SCRATCH`) 4/25 and B (only `~/sagebrush` saved) 11/25. B's misses lose work at stop; C's only hit the quota, which the warning above catches.
+
 ### 5.1 Layout in R2 (content-addressed)
 
 ```
@@ -384,7 +450,7 @@ Why chunks: each chunk is a request under the Worker's body limit, so there's **
 
 ### 5.3 Restore at boot
 
-Fetch HEAD's manifest for each area, then download the chunks in parallel (8 at a time) into `~/work` (member area), `~/team` (team area) and `/opt/sbgpu/cache/ro` (read-only data, linked as `~/data`). Chunks already in the local cache (same machine, a restart) aren't fetched again. Restore writes to temporary names and renames each file into place.
+(Superseded by 5.0 for paths: the member area is the whole home with layout C's excludes, the team area is `~/team`, and course data is the read-only `~/project`.) Fetch HEAD's manifest for each area, then download the chunks in parallel (8 at a time) into `~/work` (member area), `~/team` (team area) and `/opt/sbgpu/cache/ro` (read-only data, linked as `~/data`). Chunks already in the local cache (same machine, a restart) aren't fetched again. Restore writes to temporary names and renames each file into place.
 
 ### 5.4 Save
 
@@ -439,6 +505,22 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 6. Team git.
 
 ## 9. Open questions
+
+- **Q1 (layout C, ~/team with several writers): ruled (a).** William, Dec 5: "Yes, (a)." A snapshot is a whole tree with no merge, so two writers would silently overwrite each other.
+  - Control leases `~/team` to one machine of the team. Only that machine gets the team-save credential and saves `/sagebrush/team` at stop.
+  - Every other teammate's machine restores it read-only, from the snapshot control recorded, and never saves it. The card says: "Read-only: <teammate>'s machine has the team folder open."
+  - The lease ends with its launch (bounded by the machine's max session). A manager can break it, which writes an audit row.
+- **T1 (layout C, team writes are not create-only): ruled.** R2 has no create-only permission: PutObject overwrites. So a teammate's pod, holding root and its own team-save credential, could overwrite the team repository's `config`, its `keys/` or a pack, and break everyone's snapshots. Options (gpu1):
+  - (iii) control writes `config` and `keys/` once at team creation and leaves them out of team-save's paths;
+  - (i) an R2 lock rule on `p/*/t/*`, if lock rules fit;
+  - (ii) team saves through a control Worker that allows only `If-None-Match: *` PUTs.
+  Ruled (sec2, confirmed by @sagebrush, Dec 5):
+  - (i) the lock rule is REQUIRED on a common top-level prefix (`teams/<prj>/<team>/`) so that one rule covers every team. Superseded on retention, Dec 6 (Q-A, FINAL): the lock is INDEFINITE, because current snapshots still reference deduplicated packs from the first save and a 30-day lock would let those be overwritten; pruning is a migration to a fresh prefix. sec2's six conditions apply (gpu1's team save PR);
+  - (iii) is defence in depth;
+  - (ii) is the fallback only;
+  - a team restore uses the snapshot control recorded, never "latest";
+  - rows: a pod's PUT onto an existing key and its DELETE both fail.
+- **Q2 (layout C, mounts): resolved.** No mounts are needed: `~/team` and `~/project` are links to directories outside the home, which the engine stores and never follows (gpu3).
 
 1. SEC: is a hash pinned per launch enough, or do you also want Ed25519 checked on the machine (section 1.2)?
 2. VM mode: which provider offers verifiable instance identity, or a way to inject a fresh credential when cloud-init is ready, so the boot credential stays within 2 minutes (section 2). Until then VM mode is refused.
