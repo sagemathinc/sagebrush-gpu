@@ -9,6 +9,7 @@ node packages/machine/scripts/gen-bootstrap.ts --check
 node --test --test-reporter=dot "packages/*/src/**/*.test.ts"
 python3 -I scripts/test-mutants.py
 python3 -I scripts/test-dev-deploy.py
+python3 -I scripts/test-dev-launch.py
 python3 -I scripts/test-token-expiry.py
 python3 -I scripts/test-alerts-reader-token.py
 python3 -I scripts/test-alerts-watch.py

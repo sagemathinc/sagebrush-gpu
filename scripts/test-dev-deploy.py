@@ -450,7 +450,7 @@ def main():
         none = os.path.join(t, "absent")
         ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": "client_01ABC", "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
         rows = [
-            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none"]),
+            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: off", "the container-launch vars from scripts/dev-launch.json"]),
             ("--ci with --owner", ["--ci", "--owner", "Ada@Example.com"], ci, 0, ["ada@example.com"]),
             ("--ci --prebuilt: no install or build", ["--ci", "--prebuilt"], ci, 0, ["prebuilt: packages/ui/dist/web from the build job"]),
             ("--prebuilt without --ci", ["--prebuilt"], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 2, ["--prebuilt is for --ci only"]),
@@ -473,6 +473,13 @@ def main():
                 fails.append(f"dry run {name}: the token's value was printed")
             if "--prebuilt" in args and "pnpm install" in out:
                 fails.append(f"dry run {name}: --prebuilt still installs")
+    # (DEV's launch vars come only from scripts/dev-launch.json, checked in the preflight, and the generator applies them;
+    # no hard-coded launch value is left)
+    pre = src.find('step "0. preflight"')
+    if not (0 <= pre < src.find('LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$ROOT/scripts/dev-launch.json")') < src.find('step "1. ')):
+        fails.append("dev-deploy.sh must check scripts/dev-launch.json in its preflight")
+    if 'c["vars"].update(launch)' not in src or '"SBGPU_CONTAINER_LAUNCH": "off"' in src:
+        fails.append("the generator must take the launch vars from dev-launch.py, with no hard-coded launch value")
     # (the env token leaves the environment before any child runs: right after the arguments are read)
     if src.find(f"unset {SECRET}") < 0 or src.find(f"unset {SECRET}") > src.find("ROOT=$(git"):
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")

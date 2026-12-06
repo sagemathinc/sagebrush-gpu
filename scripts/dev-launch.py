@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""DEV's container-launch pins (scripts/dev-launch.json) as the control Worker's vars, for dev-deploy.sh's generator.
+
+    python3 -I scripts/dev-launch.py scripts/dev-launch.json   ->  one JSON object of vars on stdout
+
+- All of image, agentUrl and agentSha256 empty: launches stay off ({"SBGPU_CONTAINER_LAUNCH": "off"}), as before.
+- All three set: launches on, with the release they pin, each checked as control checks it (app.ts
+  containerLaunchFromEnv): the image by digest only (name@sha256:<64 hex>, so DEV records exactly what each launch ran),
+  the agent URL plain https, its sha256 64 lowercase hex; setupRequired (a boolean) becomes SBGPU_SETUP_REQUIRED.
+- Anything else (some set and some empty, a bad value, an unknown key) exits 2 with a reason, so the deploy stops
+  rather than deploying a half-pinned release. The Worker re-checks every value at startup.
+"""
+import json, re, sys
+
+KEYS = {"image", "agentUrl", "agentSha256", "setupRequired"}
+# (control's IMAGE_NAME, and a digest: the image is pinned, never a moving tag)
+IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,255}$")
+DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+URL = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/%-]*$")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+class Bad(Exception):
+    pass
+
+
+def launch_vars(pins):
+    if not isinstance(pins, dict) or set(pins) != KEYS:
+        raise Bad(f"dev-launch.json needs exactly the keys {sorted(KEYS)}")
+    image, url, sha, setup = pins["image"], pins["agentUrl"], pins["agentSha256"], pins["setupRequired"]
+    if not all(isinstance(v, str) for v in (image, url, sha)) or not isinstance(setup, bool):
+        raise Bad("image, agentUrl and agentSha256 are strings; setupRequired is true or false")
+    if image == url == sha == "":
+        if setup:
+            raise Bad("setupRequired needs a pinned release (image, agentUrl, agentSha256)")
+        return {"SBGPU_CONTAINER_LAUNCH": "off"}
+    if "" in (image, url, sha):
+        raise Bad("image, agentUrl and agentSha256 are all set or all empty")
+    if not IMAGE.fullmatch(image) or not DIGEST.search(image):
+        raise Bad("image must be an image name pinned by digest (name@sha256:<64 hex>)")
+    if not URL.fullmatch(url):
+        raise Bad("agentUrl must be a plain https URL")
+    if not SHA.fullmatch(sha):
+        raise Bad("agentSha256 must be 64 lowercase hex")
+    return {
+        "SBGPU_CONTAINER_LAUNCH": "on",
+        "SBGPU_CONTAINER_IMAGE": image,
+        "SBGPU_AGENT_URL": url,
+        "SBGPU_AGENT_SHA256": sha,
+        "SBGPU_SETUP_REQUIRED": "on" if setup else "off",
+    }
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: dev-launch.py DEV_LAUNCH_JSON", file=sys.stderr)
+        return 2
+    try:
+        with open(argv[1]) as f:
+            pins = json.load(f)
+        print(json.dumps(launch_vars(pins), sort_keys=True))
+        return 0
+    except (OSError, ValueError, Bad) as e:
+        print(f"dev-launch: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

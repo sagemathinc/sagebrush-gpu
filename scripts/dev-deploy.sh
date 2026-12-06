@@ -115,6 +115,10 @@ wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }
 
 # ---------------------------------------------------------------- 0. preflight
 step "0. preflight"
+# (DEV's container-launch pins: off unless image, agent URL and agent sha256 are all set and valid; anything half-set
+# stops here, before anything is touched)
+LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$ROOT/scripts/dev-launch.json") || die "scripts/dev-launch.json refused (see above)"
+echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 for t in git node npm pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
 if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
@@ -398,9 +402,9 @@ for l in open(sys.argv[1]):
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
-  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" <<'EOF'
+  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" <<'EOF'
 import json, re, sys
-src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket = sys.argv[1:]
+src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars = sys.argv[1:]
 disc = json.loads(discovery)
 issuer, jwks = disc.get("issuer"), disc.get("jwks_uri")
 assert isinstance(issuer, str) and re.fullmatch(r"https://api\.workos\.com/user_management/client_[A-Za-z0-9]{1,100}", issuer), "discovery: unexpected issuer"
@@ -414,11 +418,14 @@ c["vars"] = {
     "APP_ORIGIN": origin,
     "MACHINE_DOMAIN": machine_domain,
     "SBGPU_INSTALLATION": installation,
-    "SBGPU_CONTAINER_LAUNCH": "off",   # (no machine image or agent release pinned yet: launches stay off)
     "WORKOS_CLIENT_ID": client_id,
     "WORKOS_ISSUER": issuer,
     "WORKOS_JWKS_URL": jwks,
 }
+# (the container-launch vars from scripts/dev-launch.json, checked in the preflight: off, or the pinned release)
+launch = json.loads(launch_vars)
+assert set(launch) <= {"SBGPU_CONTAINER_LAUNCH", "SBGPU_CONTAINER_IMAGE", "SBGPU_AGENT_URL", "SBGPU_AGENT_SHA256", "SBGPU_SETUP_REQUIRED"}, "launch vars: unexpected key"
+c["vars"].update(launch)
 if r2_bucket:
     # (bound for the storage data plane; control doesn't read it yet)
     c["r2_buckets"] = [{"binding": "STORAGE_BUCKET", "bucket_name": r2_bucket}]
@@ -429,7 +436,7 @@ EOF
 }
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
-  echo "  SBGPU_INSTALLATION=$INSTALLATION, SBGPU_CONTAINER_LAUNCH=off, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
+  echo "  SBGPU_INSTALLATION=$INSTALLATION, the container-launch vars from scripts/dev-launch.json, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
   echo "  R2: check the existing DEV bucket ${R2_BUCKET:-$DEV_R2_BUCKET} (wrangler r2 bucket info) and bind it as STORAGE_BUCKET"
   echo "  route $DOMAIN (custom domain), then: wrangler deploy --config $(basename "$GEN") (wrangler@$WRANGLER_VERSION)"
 else
