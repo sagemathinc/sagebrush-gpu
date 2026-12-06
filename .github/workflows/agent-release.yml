@@ -64,13 +64,14 @@ jobs:
           with tarfile.open(sys.argv[1], "r:gz") as t:
               members = t.getmembers()
           bad = [m.name for m in members if not (m.isfile() or m.isdir())
-                 or m.name.startswith("/") or ".." in m.name.split("/")]
-          names = {m.name for m in members}
-          if bad or "sbgpu-agent/__main__.py" not in names:
+                 or m.name.startswith("/") or ".." in m.name.split("/")
+                 or m.name.startswith("sbgpu-agent/__main__.py/")]
+          entry = [m for m in members if m.name == "sbgpu-agent/__main__.py"]
+          if bad or len(entry) != 1 or not entry[0].isfile():
               sys.exit("the tarball isn't one the launcher accepts: %r" % (bad[:5] or "no sbgpu-agent/__main__.py"))
           PY
           sum=$(sha256sum "$f" | cut -d' ' -f1)
-          echo "$sum  sbgpu-agent.tar.gz" > "$f.sha256"
+          printf '%s  sbgpu-agent.tar.gz\n' "$sum" > "$f.sha256"
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
           echo "sbgpu-agent.tar.gz $TAG sha256=$sum bytes=$size" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -96,25 +97,43 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id }}
           WANT: ${{ needs.build.outputs.sha256 }}
+          SHA: ${{ github.sha }}
         run: |
           case $RELEASE_ID in *[!0-9]*|'') echo "no release id" >&2; exit 1 ;; esac
           case $WANT in *[!0-9a-f]*|'') echo "no sha256 from build" >&2; exit 1 ;; esac
           [ ${#WANT} -eq 64 ] || { echo "a malformed sha256 from build" >&2; exit 1; }
           got=$(sha256sum "$RUNNER_TEMP/in/sbgpu-agent.tar.gz" | cut -d' ' -f1)
           [ "$got" = "$WANT" ] || { echo "artifact sha256 $got, build said $WANT" >&2; exit 1; }
-          [ "$(cat "$RUNNER_TEMP/in/sbgpu-agent.tar.gz.sha256")" = "$WANT  sbgpu-agent.tar.gz" ] \
+          # (the .sha256 file byte for byte, so nothing (a NUL, say) hides in it)
+          printf '%s  sbgpu-agent.tar.gz\n' "$WANT" > "$RUNNER_TEMP/want.sha256"
+          cmp -s "$RUNNER_TEMP/want.sha256" "$RUNNER_TEMP/in/sbgpu-agent.tar.gz.sha256" \
             || { echo "the .sha256 file doesn't name the tarball's sha256" >&2; exit 1; }
+          # (the release, read again now by its id, must still be the tag that was built, at the built commit: a
+          #  release re-tagged since the build never gets the old commit's tarball (Codex final round at 6a0c5b6))
+          still() {
+            now_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .tag_name)
+            [ "$now_tag" = "$TAG" ] || { echo "release $RELEASE_ID is now $now_tag, built for $TAG" >&2; exit 1; }
+            now_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+            [ "$now_sha" = "$SHA" ] || { echo "the tag $TAG now names $now_sha, built at $SHA" >&2; exit 1; }
+          }
+          still
+          # (both names checked before either is uploaded: an asset already there is accepted only with these bytes,
+          #  never replaced, and a conflict on either uploads nothing)
           for name in sbgpu-agent.tar.gz sbgpu-agent.tar.gz.sha256; do
-            f="$RUNNER_TEMP/in/$name"
-            # (a rerun after a partial attach: an asset already there by this name is accepted only if its bytes are
-            #  these, never replaced)
             have=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --jq ".[] | select(.name == \"$name\") | .id")
+            echo "$have" > "$RUNNER_TEMP/have-id-$name"
             if [ -n "$have" ]; then
               gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$have" > "$RUNNER_TEMP/have"
-              cmp -s "$RUNNER_TEMP/have" "$f" || { echo "$name is already on release $RELEASE_ID with other bytes" >&2; exit 1; }
+              cmp -s "$RUNNER_TEMP/have" "$RUNNER_TEMP/in/$name" || { echo "$name is already on release $RELEASE_ID with other bytes" >&2; exit 1; }
+            fi
+          done
+          for name in sbgpu-agent.tar.gz sbgpu-agent.tar.gz.sha256; do
+            f="$RUNNER_TEMP/in/$name"
+            if [ -n "$(cat "$RUNNER_TEMP/have-id-$name")" ]; then
               echo "$name already attached to $TAG (release $RELEASE_ID), the same bytes"
               continue
             fi
+            still
             # (to the event's release by its id: a deleted one is a 404, an asset already there a 422, never replaced)
             size=$(gh api --method POST -H "Content-Type: application/octet-stream" --input "$f" --jq .size \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name")
