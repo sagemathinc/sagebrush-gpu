@@ -956,14 +956,84 @@ class LauncherTest(unittest.TestCase):
         calls = []
         with mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
                 mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m), \
-                mock.patch.object(host, "boot_install", lambda hooks, err=None: calls.append("install")):
+                mock.patch.object(host, "boot_install", lambda hooks, err=None, stopping=None: calls.append("install")):
             self.assertEqual(made["ensure_member"](), "m")
         # (the host installed first, before the member exists: plan step c, sec2's B4)
         self.assertEqual(calls, ["install", ("member", host.MEMBER), ("prepare", "m")])
+        # (Codex at b82343e, 1: the install hears the life cycle's own stop gate)
+        class Gate:
+            closing = False
+
+        class Life:
+            gate = Gate()
+        lives, got = [], {}
+
+        def life2(control, incarnation, **kw):
+            lives.append(Life())
+            lives[-1].kw = kw
+            return lives[-1]
+        host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None}, lifecycle=life2)
+        with mock.patch.object(host.prov, "ensure_member", lambda name: "m"), \
+                mock.patch.object(host.homeprep, "prepare", lambda m: m), \
+                mock.patch.object(host, "boot_install", lambda hooks, err=None, stopping=None: got.update(stopping=stopping)):
+            lives[0].kw["ensure_member"]()
+        self.assertIs(got["stopping"](), False)
+        Gate.closing = True
+        self.assertIs(got["stopping"](), True)
 
 
 class BootInstallTest(unittest.TestCase):
     """host.boot_install: the host installed from a stock image, its steps as the heartbeat's setup."""
+
+    def test_a_stop_during_the_install_ends_it_with_no_done_and_no_member(self):
+        # (Codex at b82343e, 1: the install checks the stop at each step; after a stop it reports nothing more and
+        #  raises Stopping, so the life cycle makes no member and prepares no home)
+        from sbgpu_agent.lifecycle import Stopping
+        seen, closing = [], [False]
+
+        def install(p, report, get=None):
+            report({"state": "installing", "step": "preflight", "error": None, "detail": None})
+            closing[0] = True  # (the stop arrives during the first step)
+            report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
+            return {"preflight": 0.1}
+        with self.assertRaises(Stopping):
+            host.boot_install({"setup": seen.append}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              stopping=lambda: closing[0])
+        self.assertEqual([x["step"] for x in seen], ["preflight"])  # (nothing after the stop; never done)
+        closing[0] = False
+
+        def stopped_download(p, report, get=None):
+            raise hostinstall.Stopped()
+        with self.assertRaises(Stopping):
+            host.boot_install({"setup": seen.append}, exists=lambda p: False, install=stopped_download,
+                              load=lambda: self.PINS)
+        seen.clear()
+        with self.assertRaises(Stopping):  # (a stop that lands just as the install ends: still no done)
+            host.boot_install({"setup": seen.append}, exists=lambda p: False,
+                              install=lambda p, report, get=None: (closing.__setitem__(0, True), {})[1],
+                              load=lambda: self.PINS, stopping=lambda: closing[0])
+        self.assertEqual(seen, [])
+
+    def test_absent_pins_and_an_unusable_launcher(self):
+        # (Codex at b82343e, 3: pins.json missing is preflight, flushed; backlog: a launcher that can't run is no host)
+        seen, flushed = [], []
+
+        def absent():
+            raise FileNotFoundError(2, "no pins.json")
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install({"setup": seen.append, "setup_flush": lambda: flushed.append(1)}, exists=lambda p: False,
+                              install=lambda *a, **k: self.fail("installed"), load=absent)
+        self.assertEqual(seen, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": None}])
+        self.assertEqual(flushed, [1])
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        f = os.path.join(d, "sagebrush-agent")
+        open(f, "w").close()
+        os.chmod(f, 0o644)
+        self.assertFalse(host._usable(f))
+        os.chmod(f, 0o755)
+        self.assertTrue(host._usable(f))
+        self.assertFalse(host._usable(d))
     PINS = {k: {"version": "1", "url": "https://x/%s" % k, "sha256": "a" * 64} for k in ("node", "agent", "bundle", "engine")}
 
     def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
@@ -975,7 +1045,7 @@ class BootInstallTest(unittest.TestCase):
     def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
         seen, got, log = [], [], []
 
-        def install(p, report):
+        def install(p, report, get=None):
             got.append(p)
             report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
             return {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0}
@@ -990,7 +1060,7 @@ class BootInstallTest(unittest.TestCase):
     def test_a_failed_install_is_reported_flushed_then_fails_the_start(self):
         seen, flushed = [], []
 
-        def install(p, report):
+        def install(p, report, get=None):
             raise hostinstall.InstallError("fetch_node", "hash_mismatch")
         hooks = {"setup": seen.append, "setup_flush": lambda: flushed.append(list(seen))}
         with self.assertRaises(hostinstall.InstallError):

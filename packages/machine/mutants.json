@@ -7465,21 +7465,21 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "    report(dict(DONE))\n",
+  "old": "    to_control(dict(DONE))\n",
   "new": "",
-  "note": "host: a finished install never reports done (the boot install wired, plan step c)"
+  "note": "host: a finished install never reports done (the boot install wired, plan step c) [re-anchored: Codex round 1 at b82343e]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        report(e.setup())\n        flush()\n        raise\n",
-  "new": "        report(e.setup())\n        raise\n",
-  "note": "host: a failed install's setup never flushed before the start ends (the boot install wired, plan step c)"
+  "old": "        to_control(e.setup())\n        flush()\n        raise\n",
+  "new": "        to_control(e.setup())\n        raise\n",
+  "note": "host: a failed install's setup never flushed before the start ends (the boot install wired, plan step c) [re-anchored: Codex round 1 at b82343e]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        report(dict(PINS_BAD))\n",
+  "old": "        to_control(dict(PINS_BAD))\n",
   "new": "",
-  "note": "host: bad pins fail the start with no setup reported (the boot install wired, plan step c)"
+  "note": "host: bad pins fail the start with no setup reported (the boot install wired, plan step c) [re-anchored: Codex round 1 at b82343e]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7489,9 +7489,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write),\n                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
+  "old": "                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write,\n                                                                        stopping=lambda: life.gate.closing),\n                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
   "new": "                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),",
-  "note": "host: the boot install not run before the member (the boot install wired, plan step c)"
+  "note": "host: the boot install not run before the member (the boot install wired, plan step c) [re-anchored: Codex round 1 at b82343e]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
@@ -7510,5 +7510,53 @@
   "old": "        hooks[\"setup\"] = agent.report_setup  # (the host install at boot, as the heartbeat's setup)\n",
   "new": "",
   "note": "main: the install's reports never reach the agent (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    def report(setup):\n        if stopping():\n            raise Stopping()\n        to_control(setup)\n",
+  "new": "    def report(setup):\n        to_control(setup)\n",
+  "note": "host: a stop during the install doesn't end it (Codex at b82343e, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if stopping():\n        raise Stopping()\n    to_control(dict(DONE))\n",
+  "new": "    to_control(dict(DONE))\n",
+  "note": "host: a stop as the install ends still reports done and makes the member (Codex at b82343e, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    except hostinstall.Stopped:\n        raise Stopping()\n",
+  "new": "",
+  "note": "host: a stopped download escapes as Stopped, not the life cycle's Stopping (Codex at b82343e, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                                                        stopping=lambda: life.gate.closing),",
+  "new": "                                                                        stopping=lambda: False),",
+  "note": "host: the boot install never hears the life cycle's stop (Codex at b82343e, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    except (pins.PinError, OSError):  # (unreadable or absent too",
+  "new": "    except pins.PinError:  # (unreadable or absent too",
+  "note": "host: an absent pins.json escapes without its failed setup (Codex at b82343e, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return os.path.isfile(path) and os.access(path, os.X_OK)\n",
+  "new": "    return os.path.exists(path)\n",
+  "note": "host: a launcher that can't run counts as an installed host (Codex backlog at b82343e)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                if clock() - t0 > timeout:\n                    raise OSError(\"the fetch took longer than %ds\" % timeout)\n",
+  "new": "",
+  "note": "hostinstall: a trickling download outlives the fetch deadline (Codex at b82343e, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                if stopping is not None and stopping():\n                    raise Stopped()\n",
+  "new": "",
+  "note": "hostinstall: a stop never interrupts a download (Codex at b82343e, 1)"
  }
 ]

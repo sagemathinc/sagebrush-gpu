@@ -449,6 +449,32 @@ class InstallTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "short2")))
             Opener.promised = 100
             self.assertEqual(hostinstall.fetch("https://e.invalid/full", os.path.join(d, "full"), 100), sha(b"x" * 100))
+            # (Codex at b82343e, 2: the whole fetch is bounded, not each read: a trickle past the deadline is OSError,
+            #  its file removed; a stop between chunks is Stopped)
+            class Trickle(io.BytesIO):
+                headers = {}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self, n=-1):
+                    return super().read(1)
+            t = [0.0]
+
+            def clock():
+                t[0] += 0.02
+                return t[0]
+            with mock.patch.object(urllib.request, "build_opener", lambda *h: type("O", (), {
+                    "open": lambda self, url, timeout=None: Trickle(b"abcdefgh")})()):
+                with self.assertRaises(OSError):
+                    hostinstall.fetch("https://e.invalid/slow", os.path.join(d, "slow"), 100, timeout=0.05, clock=clock)
+                self.assertFalse(os.path.exists(os.path.join(d, "slow")))
+                with self.assertRaises(hostinstall.Stopped):
+                    hostinstall.fetch("https://e.invalid/stop", os.path.join(d, "stop"), 100, stopping=lambda: True)
+                self.assertFalse(os.path.exists(os.path.join(d, "stop")))
         # (sec2's note on #299: no proxy from the environment steers a fetch)
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)

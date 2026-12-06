@@ -911,29 +911,49 @@ DONE = {"state": "done", "step": "install", "error": None, "detail": None}
 PINS_BAD = {"state": "failed", "step": "preflight", "error": "preflight", "detail": None}
 
 
-def boot_install(hooks, exists=os.path.exists, install=None, load=None, err=None):
+def _usable(path):
+    """A host command that can run: a regular file (through any link) the agent may execute.  Anything else is no host,
+    and the install runs (Codex backlog at b82343e)."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
     engine from pins.json, each step reported as the heartbeat's `setup` (hooks["setup"]); the end is reported as
     done, or as failed with its closed words, which is flushed to control (hooks["setup_flush"]) before the start
-    fails.  Returns the steps' timings, or None when nothing was installed."""
+    fails.  A stop (`stopping()`) ends the install at its next step or downloaded chunk, and no member is made after
+    it: Stopping (Codex at b82343e, 1).  Returns the steps' timings, or None when nothing was installed."""
+    from sbgpu_agent.lifecycle import Stopping
     if exists(AGENT):
         return None
-    report = hooks.get("setup") or (lambda setup: None)
+    to_control = hooks.get("setup") or (lambda setup: None)
     flush = hooks.get("setup_flush") or (lambda: None)
+
+    def report(setup):
+        if stopping():
+            raise Stopping()
+        to_control(setup)
     try:
         p = (load or pins.load)()
-        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine")}, report=report)
-    except hostinstall.InstallError as e:
-        report(e.setup())
-        flush()
-        raise
-    except pins.PinError:
-        report(dict(PINS_BAD))
+    except (pins.PinError, OSError):  # (unreadable or absent too, not only malformed: Codex at b82343e, 3)
+        to_control(dict(PINS_BAD))
         flush()
         raise hostinstall.InstallError("preflight", "preflight")
-    report(dict(DONE))
+    get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
+    try:
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine")}, report=report,
+                                                   get=get)
+    except hostinstall.InstallError as e:
+        to_control(e.setup())
+        flush()
+        raise
+    except hostinstall.Stopped:
+        raise Stopping()
+    if stopping():
+        raise Stopping()
+    to_control(dict(DONE))
     if err is not None:  # (B7/B8: the steps' timings, numbers only)
         err("Host install: %s\n" % " ".join("%s=%.3fs" % (k, v) for k, v in timings.items() if v is not None))
     return timings
@@ -949,7 +969,8 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     # (the host installed if the image lacks it, then the member, then layout C's local directories and links in their
     #  home, all before the host starts: DESIGN.md 5.0)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
-                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write),
+                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write,
+                                                                        stopping=lambda: life.gate.closing),
                                                            homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),

@@ -63,10 +63,17 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
+class Stopped(Exception):
+    """A stop arrived during the install (`stopping()` said so): never retried, the install ends at once."""
+
+
+def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, stopping=None):
     """`url` (https only) into a new file `dest` (0600, never one already there), at most `max_bytes`; returns its
     sha256.  A body cut short of its Content-Length is OSError (a transient failure, retried), never a complete
-    file with the wrong hash.  Raises OSError, ValueError or http.client.HTTPException on any failure."""
+    file with the wrong hash; so is a whole fetch longer than `timeout` (a trickle never outlives it: Codex at
+    b82343e, 2).  `stopping()` true between chunks is Stopped.  Raises OSError, ValueError or
+    http.client.HTTPException on any other failure."""
+    t0 = clock()
     if not url.startswith("https://"):
         raise ValueError("not https")
     # (create_default_context's settings, built by hand: it would also take SSLKEYLOGFILE from the env and write TLS
@@ -84,6 +91,10 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S):
             length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
             length = length.strip() if length is not None else None  # (http.client takes "500000 \t" too)
             while True:
+                if stopping is not None and stopping():
+                    raise Stopped()
+                if clock() - t0 > timeout:
+                    raise OSError("the fetch took longer than %ds" % timeout)
                 b = r.read(CHUNK)
                 if not b:
                     break
