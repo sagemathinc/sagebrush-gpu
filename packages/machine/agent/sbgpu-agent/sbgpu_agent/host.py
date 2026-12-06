@@ -960,17 +960,16 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
 
 
 def member_after_install(hooks, gate):
-    """The life cycle's first step: the host installed if the image lacks it, then the member, made inside the gate's
-    unless_closing block (useradd, bounded by its own timeout), so a stop that has begun makes no member (Codex final
-    round at 7e43e92, 3); then layout C's home, outside that block, only while no stop has begun: begin_stop() runs
-    on the event loop and never waits for the home's walk (Codex final round at 253a1f2, 5).  A stop that begins
-    during the home's preparation is the start's to notice next (Lifecycle.start), as before the install."""
+    """The life cycle's first step: the host installed if the image lacks it, then the member and layout C's home,
+    each only while no stop has begun (Codex final round at 7e43e92, 3).  The gate's lock is never held across them:
+    begin_stop() runs on the event loop and never waits for useradd or the home's walk (Codex final round at 253a1f2,
+    5, and at 150f023, 1).  A stop that begins during either is the start's to notice next (Lifecycle.start), as
+    before the install."""
     from sbgpu_agent.lifecycle import Stopping
     boot_install(hooks, err=sys.stderr.write, stopping=lambda: gate().closing)
-    with gate().unless_closing() as open_:
-        if not open_:
-            raise Stopping()
-        member = prov.ensure_member(name=MEMBER)
+    if gate().closing:
+        raise Stopping()
+    member = prov.ensure_member(name=MEMBER)
     if gate().closing:
         raise Stopping()
     return homeprep.prepare(member)

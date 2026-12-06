@@ -357,6 +357,39 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(alive(child))
         self.assertEqual(self.left(), [])
 
+    def test_a_stop_after_the_extraction_runs_no_installer_and_links_nothing(self):
+        # (Codex final round at 150f023, 3: the stop lands between the bundle's extraction and its installer)
+        stopped = [False]
+
+        def run(argv, env, timeout, stopping=None):
+            r = hostinstall.run_group(argv, env, timeout, stopping=stopping)
+            stopped[0] = stopped[0] or argv[0] == "tar"
+            return r
+        with self.assertRaises(hostinstall.Stopped):
+            self.install(run=run, stopping=lambda: stopped[0])
+        self.assertFalse(os.path.exists(self.record))  # (the installer never ran)
+        self.assertFalse(os.path.lexists(self.link))
+        self.assertEqual(self.left(), [])
+        stopped[0] = False
+
+        def run_then_stop(argv, env, timeout, stopping=None):  # (the stop lands as the installer exits)
+            r = hostinstall.run_group(argv, env, timeout, stopping=stopping)
+            stopped[0] = stopped[0] or argv[0] == "/bin/sh"
+            return r
+        with self.assertRaises(hostinstall.Stopped):
+            self.install(run=run_then_stop, stopping=lambda: stopped[0])
+        self.assertTrue(os.path.exists(self.record))
+        self.assertFalse(os.path.lexists(self.link))  # (no link published after the stop)
+        self.assertEqual(self.left(), [])
+
+    def test_an_installer_that_exits_past_its_deadline_is_a_timeout(self):
+        # (Codex final round at 150f023, 2: the last poll slice never runs past the deadline, so an exit 0 after it is
+        #  TimeoutExpired, as before the slices)
+        env = {"PATH": "/usr/bin:/bin"}
+        with self.assertRaises(subprocess.TimeoutExpired):
+            hostinstall.run_group(["sh", "-c", "sleep 0.32; exit 0"], env, 0.25, poll=0.2)
+        self.assertEqual(hostinstall.run_group(["sh", "-c", "exit 0"], env, 5, poll=0.2).returncode, 0)
+
     def test_the_orphan_reaper_never_takes_the_installers_exit_status(self):
         # (Codex at edaf33d, 1: in container mode the agent is PID 1 and its reaper runs alongside; an installer that
         #  exits 1 must read as install_failed, never as 0 because the reaper took its status.  It is started through
@@ -595,6 +628,14 @@ class InstallTest(unittest.TestCase):
         for t in threading.enumerate():  # (the abandoned workers ended, so none holds a descriptor below)
             if t is not threading.main_thread():
                 t.join(5)
+        # (tests4 at 150f023: a worker that can't start leaves no file and no descriptor)
+        from unittest import mock as _mock
+        fds = len(os.listdir("/proc/self/fd"))
+        with _mock.patch.object(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no"))):
+            with self.assertRaises(RuntimeError):
+                hostinstall.fetch("https://e.invalid/nothread", os.path.join(d, "nothread"), 100)
+        self.assertFalse(os.path.exists(os.path.join(d, "nothread")))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), fds)
         # (sec2's note on #299: no proxy from the environment steers a fetch)
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)

@@ -183,7 +183,8 @@ def run_group(argv, env, timeout, stopping=None, clock=time.monotonic, poll=FETC
         t0 = clock()
         while True:
             try:
-                out, err = p.communicate(timeout=min(poll, timeout))
+                # (never a slice past the deadline: an exit after it is a timeout (Codex final round at 150f023, 2))
+                out, err = p.communicate(timeout=max(0.0, min(poll, timeout - (clock() - t0))))
                 break
             except subprocess.TimeoutExpired:
                 stop = stopping is not None and stopping()
@@ -281,6 +282,9 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         script = os.path.join(x, "package", "scripts", "user-install.sh")
         if r.returncode != 0 or not os.path.isfile(script) or os.path.islink(script):
             raise InstallError("install", "install_failed", "not_a_bundle")
+        # (a stop after the extraction: no installer, and no link after it (Codex final round at 150f023, 3))
+        if stopping is not None and stopping():
+            raise Stopped()
         argv = ["/bin/sh", script, "--node", paths["node"], pins["node"]["sha256"],
                 "--bundle", paths["bundle"], pins["bundle"]["sha256"],
                 "--engine", paths["engine"], pins["engine"]["sha256"], "--prefix", prefix]
@@ -293,6 +297,8 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         launcher = os.path.join(prefix, "bin", "sagebrush-agent")
         if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):  # (an exit 0 with no usable launcher)
             raise InstallError("install", "install_failed")
+        if stopping is not None and stopping():
+            raise Stopped()
         tmp = "%s.%d.tmp" % (link, os.getpid())
         try:
             os.symlink(launcher, tmp)

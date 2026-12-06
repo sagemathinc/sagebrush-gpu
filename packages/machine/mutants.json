@@ -7573,9 +7573,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if not open_:\n            raise Stopping()\n        member",
-  "new": "        member",
-  "note": "host: the member made after a stop has begun (Codex final round at 7e43e92, 3) [re-anchored: Codex final round at 253a1f2]"
+  "old": "    if gate().closing:\n        raise Stopping()\n    member",
+  "new": "    member",
+  "note": "host: the member made after a stop has begun (Codex final round at 7e43e92, 3) [re-anchored: Codex final round at 253a1f2] [re-anchored: Codex final round at 150f023]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7621,14 +7621,50 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        member = prov.ensure_member(name=MEMBER)\n    if gate().closing:\n        raise Stopping()\n    return homeprep.prepare(member)",
-  "new": "        member = prov.ensure_member(name=MEMBER)\n        return homeprep.prepare(member)",
-  "note": "host: the home's walk held inside the gate, so a stop on the event loop waits for it (Codex final round at 253a1f2, 5)"
+  "old": "    return homeprep.prepare(member)",
+  "new": "    with gate().unless_closing():\n        return homeprep.prepare(member)",
+  "note": "host: the home's walk held inside the gate, so a stop on the event loop waits for it (Codex final round at 253a1f2, 5) [re-anchored: Codex final round at 150f023]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
   "old": "    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n    abandoned",
   "new": "    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)\n    abandoned",
   "note": "hostinstall: a file already there is reused, not refused (Codex final round at 253a1f2, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    member = prov.ensure_member(name=MEMBER)\n",
+  "new": "    with gate().unless_closing():\n        member = prov.ensure_member(name=MEMBER)\n",
+  "note": "host: useradd held under the gate's lock, so a stop on the event loop waits for it (Codex final round at 150f023, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "max(0.0, min(poll, timeout - (clock() - t0)))",
+  "new": "min(poll, timeout)",
+  "note": "hostinstall: an installer that exits after its deadline succeeds (Codex final round at 150f023, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if stopping is not None and stopping():\n            raise Stopped()\n        argv",
+  "new": "        argv",
+  "note": "hostinstall: a stop after the extraction still runs the installer (Codex final round at 150f023, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if stopping is not None and stopping():\n            raise Stopped()\n        tmp",
+  "new": "        tmp",
+  "note": "hostinstall: a stop as the installer exits still publishes the link (Codex final round at 150f023, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "get=get, stopping=stopping)",
+  "new": "get=get)",
+  "note": "host: the install (extraction, installer) never hears the stop (tests4 at 150f023)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        os.close(fd)\n        _unlink(dest)\n        raise",
+  "new": "        raise",
+  "note": "hostinstall: a worker that can't start leaks dest and its descriptor (tests4 at 150f023)"
  }
 ]

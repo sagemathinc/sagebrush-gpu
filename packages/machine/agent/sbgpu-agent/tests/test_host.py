@@ -998,17 +998,21 @@ class LauncherTest(unittest.TestCase):
         #  never waits on the event loop for the walk; a stop that began once the member was made prepares no home)
         gate, calls = prov.MemberGate(), []
 
-        def prepare(m):
-            free = gate._lock.acquire(blocking=False)
-            if free:
+        def free():
+            ok = gate._lock.acquire(blocking=False)
+            if ok:
                 gate._lock.release()
-            calls.append(("prepare", free))
+            return ok
+
+        def prepare(m):
+            calls.append(("prepare", free()))
             return m
+        # (Codex final round at 150f023, 1: nor is useradd run under the gate's lock)
         with mock.patch.object(host, "boot_install", lambda *a, **k: None), \
-                mock.patch.object(host.prov, "ensure_member", lambda name: "m"), \
+                mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", free())) or "m"), \
                 mock.patch.object(host.homeprep, "prepare", prepare):
             self.assertEqual(host.member_after_install({}, lambda: gate), "m")
-            self.assertEqual(calls, [("prepare", True)])
+            self.assertEqual(calls, [("member", True), ("prepare", True)])
             calls.clear()
             gates, closed = [gate], prov.MemberGate()
             closed.begin_stop()
@@ -1065,13 +1069,16 @@ class BootInstallTest(unittest.TestCase):
 
         def install(p, report, get=None, stopping=None):
             get("https://x/node", "/nonexistent/node", 1)
+            got.append(stopping)
             return {}
         with mock.patch.object(host.hostinstall, "fetch", fetch):
             host.boot_install({}, exists=lambda p: False, install=install, load=lambda: self.PINS,
                               stopping=lambda: closing[0])
         self.assertIs(got[0](), False)
+        self.assertIs(got[1](), False)  # (and the install itself, for its extraction and installer: tests4 at 150f023)
         closing[0] = True
         self.assertIs(got[0](), True)
+        self.assertIs(got[1](), True)
 
     def test_absent_pins_and_an_unusable_launcher(self):
         # (Codex at b82343e, 3: pins.json missing is preflight, flushed; backlog: a launcher that can't run is no host)
