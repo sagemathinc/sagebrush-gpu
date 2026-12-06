@@ -83,7 +83,10 @@ export const FAST_POLL_MS = 2_000;
 export const SLOW_POLL_MS = 15_000;
 
 export function isChanging(m: Machine): boolean {
-  return m.state === "starting" || m.state === "saving" || m.state === "stopping" || m.save.state === "saving";
+  // (a running machine whose home is still restoring or awaiting the device is changing too (G13r): the card shows
+  //  the stages and the percent, and enables the terminal and Jupyter once it's ready)
+  return m.state === "starting" || m.state === "saving" || m.state === "stopping" || m.save.state === "saving"
+    || m.startStage != null || m.save.state === "restoring" || m.save.state === "awaiting_key";
 }
 
 export class Store {

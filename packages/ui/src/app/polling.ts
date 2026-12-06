@@ -35,9 +35,12 @@ export function startPolling(store: Store, options: PollingOptions = {}): () => 
   let stopped = false;
   let handle: unknown;
   let failures = 0;
+  let scheduledMs = 0;
 
   const schedule = (ms: number) => {
-    if (!stopped) handle = timers.setTimeout(round, ms);
+    if (stopped) return;
+    scheduledMs = ms;
+    handle = timers.setTimeout(round, ms);
   };
   const round = async () => {
     handle = undefined;
@@ -57,8 +60,20 @@ export function startPolling(store: Store, options: PollingOptions = {}): () => 
   };
 
   schedule(store.pollDelayMs());
+  // (a machine that starts changing between rounds, after a Start say, mustn't wait out a slow round already
+  //  scheduled: the waiting round is brought forward to the fast pace. Never while a round is in flight, and never
+  //  during a back-off)
+  const unsubscribe = store.machines.subscribe(() => {
+    if (stopped || handle === undefined || failures > 0) return;
+    const want = store.pollDelayMs();
+    if (want < scheduledMs) {
+      timers.clearTimeout(handle);
+      schedule(want);
+    }
+  });
   return () => {
     stopped = true;
+    unsubscribe();
     if (handle !== undefined) timers.clearTimeout(handle);
     handle = undefined;
   };

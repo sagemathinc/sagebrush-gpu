@@ -39,8 +39,8 @@ export function demoOffers(observedAt: string): Offer[] {
 }
 
 /** billingMode "byok": the organization uses its own provider keys (at margin 0). */
-export function seedDemo(options: { billingMode?: BillingMode } = {}): Demo {
-  const b = new MockBackend({ startMs: DEMO_START });
+export function seedDemo(options: { billingMode?: BillingMode; restoreSeconds?: number } = {}): Demo {
+  const b = new MockBackend({ startMs: DEMO_START, restoreSeconds: options.restoreSeconds ?? 0 });
   const org = options.billingMode === "byok" ? b.addOrg("Example Org", 0, 5_000_000_000, "byok") : b.addOrg("Example Org", 3000, 5_000_000_000);
   const emails = {
     owner: "owner@example.org",
