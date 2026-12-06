@@ -373,6 +373,11 @@ How it is enforced:
 - **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team`, `~/project`, `~/AGENTS.md` and `~/CLAUDE.md` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
   - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
   - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
+- **Team and project restores (agent; sec2 R1, R2).** `~/team`'s content comes from teammates' snapshots, which a teammate controls.
+  - The team and course restores run as the member, never as root.
+  - They restore no ownership, no setuid or setgid bits, and no device or fifo nodes, so a teammate can't plant a root-owned setuid file on another member's machine.
+  - The targets are made in the pre-host step without following links. `/sagebrush/team` is the member's, 0700; `/sagebrush/project` is root-owned and read-only to the member.
+  - The team's save and restore act on `/sagebrush/team` by its real path, never through `~/team`. Under Q1 (a), a read-only holder never saves it.
 - **Team and project (agent, control).** `~/team` and `~/project` are links to directories outside the home (`/sagebrush/team`, `/sagebrush/project`). The engine stores a link and never follows it, so neither ever lands in the member's snapshot or the size walk, whatever filesystem it is on, and no mount privilege is needed (an unprivileged RunPod container can't mount). The team's restore and save work on `/sagebrush/team` directly, under the team's own credentials. The course files are fetched read-only. A member with root in the pod could still change their local copy, but nothing from it is ever saved back to the course. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
 - **The local directories and links (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
   - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the targets `/sagebrush/team` and `/sagebrush/project` with their own owners and modes;
@@ -380,7 +385,8 @@ How it is enforced:
   - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
   The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
 - **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
-  - From about 80% of the quota (a partial count: once its "at least" figure passes 80%), the machine card warns with numbers only ("41 GB of 50 GB used; see the terminal for what's big"). On the machine itself, the agent writes a terminal line naming the biggest folders ("~/data is 18 GB; move it to ~/local"), when the usage crosses 80% and again at stop. The member's folder names never leave the pod: the heartbeat's `home` field carries numbers only.
+  - From about 80% of the quota (a partial count: once its "at least" figure passes 80%), the machine card warns and names the biggest folders: "41 GB of 50 GB used. ~/data is 18 GB; move it to ~/local." The agent writes the same line in the terminal, when the usage crosses 80% and again at stop. (Ruling @sagebrush, Dec 5: William wants the card to say where the big files are.)
+  - The heartbeat's `home` field: `{bytes, files, partial, measuredAt, top}`. `top` holds at most 3 of the largest top-level entries of the home (excludes skipped), each with a path ("~/" plus the name, at most 200 bytes, no NUL, "/" or newline) and its bytes. The names are the member's own: they are shown only on that member's card, as text, and never in an alert, a staff view or a log.
   - The same check runs at stop, before the save. The heartbeat estimate is only a hint, because the agent runs in the member's pod. `over_quota` is decided server side, from the snapshot's bytes where the save is checked.
   - A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
   - The hold is bounded as 5.6 says: at most 24 hours, and never past what the allocation covers. At its end the machine stops without the final save, with notice, and the member keeps their previous snapshot. Budget, max-session and project-end stops still end billing.
@@ -498,6 +504,11 @@ A repository per team, served behind the same gateway and token scheme, cloned a
   - (b) per-member subfolders `~/team/<member>`;
   - (c) real sync.
   gpu1 and gpu4 recommend (a) for the pilot. It needs a ruling.
+- **T1 (layout C, team writes are not create-only).** R2 has no create-only permission: PutObject overwrites. So a teammate's pod, holding root and its own team-save credential, could overwrite the team repository's `config`, its `keys/` or a pack, and break everyone's snapshots. Options (gpu1):
+  - (iii) control writes `config` and `keys/` once at team creation and leaves them out of team-save's paths;
+  - (i) an R2 lock rule on `p/*/t/*`, if lock rules fit;
+  - (ii) team saves through a control Worker that allows only `If-None-Match: *` PUTs.
+  Proposed: (iii) now, plus (i) if it fits, with (ii) as the fallback. SEC rules; the coordinator weighs the cost.
 - **Q2 (layout C, mounts): resolved.** No mounts are needed: `~/team` and `~/project` are links to directories outside the home, which the engine stores and never follows (gpu3).
 
 1. SEC: is a hash pinned per launch enough, or do you also want Ed25519 checked on the machine (section 1.2)?
