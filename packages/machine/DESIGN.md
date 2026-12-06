@@ -383,8 +383,8 @@ How it is enforced:
 - **The local directories and links (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
   - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the target `/sagebrush/project` (root-owned, read-only to the member);
   - create the links `~/local` and `~/project` (owned by the member), and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone, except a real `~/local`;
-  - a real `~/local` directory (from a home saved before layout C, or one the member made) would be dropped by the exclude at the next stop. So it is renamed to `~/local.saved-<date>`, which is saved, and the link is made; one terminal and banner line says so. It is never deleted or merged. Row: a real `~/local/keep` survives a stop as `~/local.saved-*/keep` (ruled @sagebrush, Dec 6, from sec2 P2);
-  - with the team save, the same step adds `/sagebrush/team` (the member's, 0700) and the `~/team` link, in the same change as its exclude and its UNSAVED entry (gpu1);
+  - a real `~/local` directory (from a home saved before layout C, or one the member made) would be dropped by the exclude at the next stop. So it is renamed to `~/local.saved-<date>`, which is saved, and the link is made; one terminal and banner line says so. It is never deleted or merged, and the rename never lands on an existing entry (renameat2 RENAME_NOREPLACE through the home's O_NOFOLLOW fd, failing closed; sec2). This check runs AFTER the host's restore and before the home is served, not only in this pre-host step: a restored older snapshot can bring back a real `local` directory over the link (Codex, final round on #313). Rows: a real `~/local/keep` restored from an older snapshot, then edited, survives a stop and restart as `~/local.saved-*/keep` with the edit; two renames on the same date both keep their folders (ruled @sagebrush, Dec 6, from sec2 P2);
+  - with the team save, the same step adds `/sagebrush/team` (the member's, 0700) and the `~/team` link, in the same change as its exclude and its UNSAVED entry (gpu1). A member's own real `~/team` directory, saved before the flip, is renamed to `~/team.saved-<date>` the same way (after the restore, never onto an existing entry), so the new exclude never drops it;
   - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
   The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
 - **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat. The walk skips our `~/project` link but counts a real `~/project` directory, and counts a `~/team` folder like any other until the team save ships.
@@ -515,7 +515,7 @@ A repository per team, served behind the same gateway and token scheme, cloned a
   - (i) an R2 lock rule on `p/*/t/*`, if lock rules fit;
   - (ii) team saves through a control Worker that allows only `If-None-Match: *` PUTs.
   Ruled (sec2, confirmed by @sagebrush, Dec 5):
-  - (i) the lock rule is REQUIRED, with about 30 days' retention, on a common top-level prefix (`teams/<prj>/<team>/`) so that one rule covers every team;
+  - (i) the lock rule is REQUIRED on a common top-level prefix (`teams/<prj>/<team>/`) so that one rule covers every team. Superseded on retention, Dec 6 (Q-A, FINAL): the lock is INDEFINITE, because current snapshots still reference deduplicated packs from the first save and a 30-day lock would let those be overwritten; pruning is a migration to a fresh prefix. sec2's six conditions apply (gpu1's team save PR);
   - (iii) is defence in depth;
   - (ii) is the fallback only;
   - a team restore uses the snapshot control recorded, never "latest";
