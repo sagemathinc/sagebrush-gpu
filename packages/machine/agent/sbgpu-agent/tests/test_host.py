@@ -479,7 +479,10 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
         path = os.path.join(state, "host.json")
         with open(path) as f:
-            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"]})
+            # (layout C: the save's literal in-home excludes, sagebrush-agent #394/#400: only ~/local and ~/.cache.
+            #  A member's real ~/project or ~/team is theirs and is saved (sec2's P1; ~/team until the team save))
+            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"], "backup_exclude": ["~/local", "~/.cache"],
+                                            "local_link": "/local/%s" % member(self.tmp).name})
         st = os.stat(path)
         self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
         self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)

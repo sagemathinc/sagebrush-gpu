@@ -108,14 +108,26 @@ def write_machine_id(machine_id, path=MACHINE_ID):
     return mid
 
 
+# (layout C, DESIGN.md 5.0, ruled Dec 6: the home's entries the save leaves out, by their literal in-home paths
+#  (sagebrush-agent #394/#400: anchored, never canonicalised, never able to fail a save; a host from
+#  v0.8.19-dev.1795212 on).  ONLY these two: an exclude drops whatever real directory sits at its path.  Not ~/project
+#  (our link is stored as a link anyway, and a member's own real ~/project must be saved: sec2's P1), and not ~/team
+#  until control's team save exists (until then it is an ordinary saved folder))
+BACKUP_EXCLUDE = ["~/local", "~/.cache"]
+# (the ~/local link's target, which the host's restore puts back after moving a real ~/local from an old snapshot to
+#  ~/local.saved-<date> (sagebrush-agent #405); homeprep makes the same link before the host starts)
+LOCAL_LINK = "/local/%s"
+
+
 def write_host_json(member, state_dir=STATE_DIR):
     """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
     state directory the member's, 0700."""
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chown(state_dir, member.uid, member.gid)
     os.chmod(state_dir, 0o700)
-    _write_atomic(os.path.join(state_dir, "host.json"), json.dumps({"listen": LISTEN}).encode(), 0o600,
-                  member.uid, member.gid)
+    _write_atomic(os.path.join(state_dir, "host.json"),
+                  json.dumps({"listen": LISTEN, "backup_exclude": BACKUP_EXCLUDE,
+                              "local_link": LOCAL_LINK % member.name}).encode(), 0o600, member.uid, member.gid)
 
 
 def iso_ms(ms):
