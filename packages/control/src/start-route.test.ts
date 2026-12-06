@@ -57,7 +57,7 @@ beforeEach(async () => {
     container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" } },
     placement: { listers: { runpod: rp }, clock: () => w.clock.t },
   });
-  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false } };
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false, teamSave: false } };
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
 });
 
@@ -225,7 +225,7 @@ test("start, byok: an organization on its own key starts on that key (opened for
     container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" }, orgProvider: (k) => (opened.push(k), org) },
     placement: { listers: { runpod: rp }, clock: () => w.clock.t },
   });
-  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false } };
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false, teamSave: false } };
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
   // (the organization's key, sealed for real, as a replacement (version 2) of the world's placeholder)
   const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";

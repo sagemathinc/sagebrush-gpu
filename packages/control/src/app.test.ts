@@ -630,7 +630,7 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
     image: release.SBGPU_CONTAINER_IMAGE,
     agentUrl: release.SBGPU_AGENT_URL,
     agentSha256: release.SBGPU_AGENT_SHA256,
-    setupRequired: false,
+    setupRequired: false, teamSave: false,
   });
   // (the release's agent installs the host at boot and reports it, 0049: off unless exactly "on")
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_SETUP_REQUIRED: "on" }).containerLaunch?.setupRequired, true);

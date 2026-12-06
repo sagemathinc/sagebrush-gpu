@@ -66,8 +66,17 @@ interface Setup {
   detail: (typeof SETUP_DETAILS)[number] | null;
 }
 
+/** The team folder as the agent reports it (layout C, 0050): its state, and whether its stop copied unsaved team edits into the home. */
+export const TEAM_STATES = ["restoring", "restored", "restore_failed", "save_failed"] as const;
+interface TeamReport {
+  state: (typeof TEAM_STATES)[number];
+  rescued: boolean;
+}
+
 interface Report {
   uptimeS: number;
+  /** The team folder's report, when the agent sent one (absent: no team folder on this machine). */
+  team: TeamReport | null;
   /** The host install's report, when the agent sent one (absent: none, or the install is done). */
   setup: Setup | null;
   lastTerminalInputMs: number | null;
@@ -92,7 +101,10 @@ const measured = (x: unknown): number | null => (typeof x === "number" && Number
 
 /** The request in its exact shape, its times between `floorMs` and now (plus skew), else a 400. */
 function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, nowMs: number): Report {
-  if (!(exactKeys(b, "activity,idleSince,incarnation,save,uptimeS") || exactKeys(b, "activity,idleSince,incarnation,save,setup,uptimeS")) || b.incarnation !== inc || !int(b.uptimeS, 0, MAX_UPTIME_S)) throw BAD();
+  // (the five keys, plus the optional setup (0049) and team (0050))
+  const extra = Object.keys(b).filter((k) => !["activity", "idleSince", "incarnation", "save", "uptimeS"].includes(k)).sort().join(",");
+  if (!exactKeys({ ...b, setup: 0, team: 0 }, "activity,idleSince,incarnation,save,setup,team,uptimeS") || !["", "setup", "team", "setup,team"].includes(extra)
+    || b.incarnation !== inc || !int(b.uptimeS, 0, MAX_UPTIME_S)) throw BAD();
   const time = (x: unknown): number | null => {
     if (x === null) return null;
     if (typeof x !== "string" || x.length > 40) throw BAD();
@@ -126,6 +138,7 @@ function parseReport(b: Record<string, unknown>, inc: number, floorMs: number, n
   return {
     uptimeS: b.uptimeS,
     setup: b.setup === undefined ? null : parseSetup(b.setup),
+    team: b.team === undefined ? null : parseTeam(b.team),
     lastTerminalInputMs: time(a.lastTerminalInputAt),
     lastJupyterActivityMs: time(a.lastJupyterActivityAt),
     gpuUtilPct: a.gpuUtilPct as number | null,
@@ -151,6 +164,12 @@ function parseSetup(x: unknown): Setup {
   if (x.state !== "failed" || !among(SETUP_ERRORS, x.error)) throw BAD();
   if (x.detail !== null && !(x.error === "install_failed" && among(SETUP_DETAILS, x.detail))) throw BAD();
   return { state: "failed", step: x.step, error: x.error, detail: x.detail as Setup["detail"] };
+}
+
+/** `team` in its exact shape: a state from the closed list and a boolean. */
+function parseTeam(x: unknown): TeamReport {
+  if (!exactKeys(x, "rescued,state") || !among(TEAM_STATES, x.state) || typeof x.rescued !== "boolean") throw BAD();
+  return { state: x.state, rescued: x.rescued };
 }
 
 /** The launch requires the install's report and is still enrolled (params: machine, incarnation): nothing is written once it's ending. */
@@ -291,24 +310,24 @@ export const HEARTBEAT_HANDLERS: Handlers = {
     const enrolled = await enrolledAt(ctx, c.mch, c.inc);
     if (!enrolled) throw new HttpError("unauthenticated", "refused");
     const r = parseReport(ctx.body, c.inc, enrolled.at_ms, now);
-    // (a VM installs nothing at boot: its setup is never taken, Codex 10 on #300)
-    if (r.setup !== null && enrolled.mode === "vm") throw BAD();
+    // (a VM installs nothing at boot and has no team folder: its setup or team is never taken, Codex 10 on #300)
+    if ((r.setup !== null || r.team !== null) && enrolled.mode === "vm") throw BAD();
     // (in order: the report, only over an older one; the save estimate, only when that report
     // was written: changes() is the statement just before; the due time, only later)
     const stmts: Stmt[] = [
       {
         sql: `INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, last_terminal_input_ms, last_jupyter_activity_ms, gpu_util_pct, gpu_mem_used_mib,
-                idle_since_ms, save_state, save_last_ms, save_bytes_done, save_bytes_total, save_error, save_snapshot_id, dirty_bytes)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                idle_since_ms, save_state, save_last_ms, save_bytes_done, save_bytes_total, save_error, save_snapshot_id, dirty_bytes, team_state, team_rescued)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, uptime_s = excluded.uptime_s,
                 last_terminal_input_ms = excluded.last_terminal_input_ms, last_jupyter_activity_ms = excluded.last_jupyter_activity_ms,
                 gpu_util_pct = excluded.gpu_util_pct, gpu_mem_used_mib = excluded.gpu_mem_used_mib, idle_since_ms = excluded.idle_since_ms,
                 save_state = excluded.save_state, save_last_ms = excluded.save_last_ms, save_bytes_done = excluded.save_bytes_done,
                 save_bytes_total = excluded.save_bytes_total, save_error = excluded.save_error, save_snapshot_id = excluded.save_snapshot_id,
-                dirty_bytes = excluded.dirty_bytes
+                dirty_bytes = excluded.dirty_bytes, team_state = excluded.team_state, team_rescued = excluded.team_rescued
               WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`,
         params: [c.mch, c.inc, now, r.uptimeS, r.lastTerminalInputMs, r.lastJupyterActivityMs, r.gpuUtilPct, r.gpuMemUsedMiB, r.idleSinceMs,
-          r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes],
+          r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes, r.team?.state ?? null, r.team?.rescued ? 1 : 0],
       },
       {
         // (only while running: once saving before a stop, the estimate, and so the final-save deadline, is fixed)

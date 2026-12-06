@@ -13846,5 +13846,131 @@
   "old": "      setupRequired: launch.setupRequired,\n",
   "new": "",
   "note": "setup: the start drops the release's SBGPU_SETUP_REQUIRED"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "SELECT team_id, ?, ?, ?, until_ms FROM (${TEAM_OF}) WHERE until_ms > ?",
+  "new": "SELECT team_id, ?, ?, ?, until_ms FROM (${TEAM_OF}) WHERE ? IS NOT NULL",
+  "note": "team: a lease taken past its launch's session bound"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "WHERE machine_id = ? AND incarnation = ? AND since_ms = ? AND changes() = 1`,",
+  "new": "WHERE machine_id = ? AND incarnation = ? AND since_ms = ?`,",
+  "note": "team: a 'taken' event for a lease this enroll didn't take"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms <= ?`, machineId, incarnation, atMs),",
+  "new": "",
+  "note": "team: a stale lease never expired by the next taker"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "    stmt(`DELETE FROM team_leases WHERE machine_id = ? AND incarnation = ?`, machineId, incarnation),\n",
+  "new": "",
+  "note": "team: the holder's lease never released at its launch's end"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "JOIN teams t ON t.id = l.team_id AND t.project_id = ? WHERE l.team_id = ?",
+  "new": "JOIN teams t ON t.id = l.team_id AND ? IS NOT NULL WHERE l.team_id = ?",
+  "note": "team: a manager breaks another project's team lease"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.team_save = 1 AND v.max_end_ms IS NOT NULL",
+  "new": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.max_end_ms IS NOT NULL",
+  "note": "team: a lease for a launch that doesn't save the team folder"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL\n  JOIN launches",
+  "new": "  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL\n  JOIN launches",
+  "note": "team: a lease for a team with no repository"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "      if ((await deps.db.all<{ ok: number }>(`SELECT ${HOLDS_LEASE} AS ok`, [m.team_id, c.mch, incarnation, now]))[0]?.ok !== 1) throw refused(\"this machine doesn't hold its team folder's lease\");\n",
+  "new": "",
+  "note": "team: team-save for a reader (the pre-check)"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "           ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED}` : \"\"}",
+  "new": "           ${save ? `AND ${LOCK_CHECKED}` : \"\"}",
+  "note": "team: team-save recorded without the lease (the record's guard)"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "      if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused(\"the team folders' lock isn't confirmed for this deployment\");\n",
+  "new": "",
+  "note": "team: team-save without the deploy's lock check (the pre-check)"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "AND rule_ok = 1 AND checked_ms >= ?)`;",
+  "new": "AND checked_ms >= ?)`;",
+  "note": "team: a failed lock check accepted"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "export const LOCK_CHECK_MAX_AGE_MS = 30 * 24 * 3600_000;",
+  "new": "export const LOCK_CHECK_MAX_AGE_MS = 300 * 24 * 3600_000;",
+  "note": "team: a stale lock check accepted"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container' AND v.team_save = 1\n",
+  "new": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container'\n",
+  "note": "team: team credentials for a launch that doesn't save the team folder"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "`SELECT snapshot_id FROM team_snapshots WHERE team_id = ? ORDER BY id DESC LIMIT 1`",
+  "new": "`SELECT snapshot_id FROM team_snapshots WHERE team_id = ? ORDER BY id LIMIT 1`",
+  "note": "team: the restore point is the oldest recorded snapshot, not the latest"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE}`",
+  "new": "`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL`",
+  "note": "team: a reader's save status recorded"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "    if ((r.setup !== null || r.team !== null) && enrolled.mode === \"vm\") throw BAD();",
+  "new": "    if (r.setup !== null && enrolled.mode === \"vm\") throw BAD();",
+  "note": "team: a VM's team report taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "  if (!exactKeys(x, \"rescued,state\") || !among(TEAM_STATES, x.state) || typeof x.rescued !== \"boolean\") throw BAD();",
+  "new": "  if (!exactKeys(x, \"rescued,state\") || !among(TEAM_STATES, x.state)) throw BAD();",
+  "note": "team: a team report's rescued not a boolean"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    holder: write ? null : r.team_holder_name,",
+  "new": "    holder: r.team_holder_name,",
+  "note": "team: the writer shown a holder"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "         WHERE mb.id = m.member_id AND l.team_save = 1)`;",
+  "new": "         WHERE mb.id = m.member_id)`;",
+  "note": "team: a team block for a launch that doesn't save the team folder"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      ...releaseTeamLeaseStmts(r.machine_id, r.incarnation, at),\n",
+  "new": "",
+  "note": "team: the container end never releases the lease"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "      ...takeTeamLeaseStmts(t.machine_id, t.incarnation, at),\n",
+  "new": "",
+  "note": "team: enroll never takes the lease"
  }
 ]
