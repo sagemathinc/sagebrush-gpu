@@ -365,26 +365,29 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
 | `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
-| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder: a link to `/sagebrush/team` outside the home. One writer at a time: the machine holding the team lease saves it, and the others get it read-only (section 9, Q1) |
-| `~/project` | no (read-only) | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only |
+| `~/team` | yes, in the team's own snapshot | the team's | ARRIVES WITH THE TEAM SAVE (gpu1's lease, section 9 Q1); until then there is no `~/team` link, no `/sagebrush/team` and no `~/team` exclude, and a `~/team` the member makes is an ordinary saved folder. Then: the team's shared folder, a link to `/sagebrush/team` outside the home. One writer at a time: the machine holding the team lease saves it, and the others get it read-only |
+| `~/project` | the link only | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only. The engine stores the link, never the course files. It is NOT excluded: a real `~/project` directory the member made is their data and is saved |
 | `~/AGENTS.md`, `~/CLAUDE.md` | yes | counts | the member's own (and their agents'): edited freely; a short default is written on the machine's first start only (see below) |
 
 How it is enforced:
-- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local` and `~/.cache` (only these two) to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
   - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
   - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
+  - why only two (ruled @sagebrush, Dec 6): an exclude drops whatever real directory sits at that path. `~/project` needs none, because its link is stored as a link; excluding it would only drop a member's own `~/project` (a common name). `~/team` can't be excluded or linked until the team save exists, or the member's team files would be lost at stop. Rows: a real `~/project/keep` is in the snapshot; no `~/team` link or exclude appears before the team save (mutants kill both).
 - **Team and project restores (agent; sec2 R1, R2).** `~/team`'s content comes from teammates' snapshots, which a teammate controls.
   - The team and course restores run as the member, never as root.
   - They restore no ownership, no setuid or setgid bits, and no device or fifo nodes, so a teammate can't plant a root-owned setuid file on another member's machine.
   - The targets are made in the pre-host step without following links. `/sagebrush/team` is the member's, 0700; `/sagebrush/project` is root-owned and read-only to the member.
   - The team's save and restore act on `/sagebrush/team` by its real path, never through `~/team`. Under Q1 (a), a read-only holder never saves it.
-- **Team and project (agent, control).** `~/team` and `~/project` are links to directories outside the home (`/sagebrush/team`, `/sagebrush/project`). The engine stores a link and never follows it, so neither ever lands in the member's snapshot or the size walk, whatever filesystem it is on, and no mount privilege is needed (an unprivileged RunPod container can't mount). The team's restore and save work on `/sagebrush/team` directly, under the team's own credentials. The course files are fetched read-only. A member with root in the pod could still change their local copy, but nothing from it is ever saved back to the course. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **Team and project (agent, control).** `~/project`, and `~/team` once the team save ships, are links to directories outside the home (`/sagebrush/team`, `/sagebrush/project`). The engine stores a link and never follows it, so neither ever lands in the member's snapshot or the size walk, whatever filesystem it is on, and no mount privilege is needed (an unprivileged RunPod container can't mount). The team's restore and save work on `/sagebrush/team` directly, under the team's own credentials. The course files are fetched read-only. A member with root in the pod could still change their local copy, but nothing from it is ever saved back to the course. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
 - **The local directories and links (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
-  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the targets `/sagebrush/team` and `/sagebrush/project` with their own owners and modes;
-  - create the links `~/local`, `~/team` and `~/project` (owned by the member), and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
+  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk, and the target `/sagebrush/project` (root-owned, read-only to the member);
+  - create the links `~/local` and `~/project` (owned by the member), and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone, except a real `~/local`;
+  - a real `~/local` directory (from a home saved before layout C, or one the member made) would be dropped by the exclude at the next stop. So it is renamed to `~/local.saved-<date>`, which is saved, and the link is made; one terminal and banner line says so. It is never deleted or merged. Row: a real `~/local/keep` survives a stop as `~/local.saved-*/keep` (ruled @sagebrush, Dec 6, from sec2 P2);
+  - with the team save, the same step adds `/sagebrush/team` (the member's, 0700) and the `~/team` link, in the same change as its exclude and its UNSAVED entry (gpu1);
   - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
   The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
-- **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
+- **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat. The walk skips our `~/project` link but counts a real `~/project` directory, and counts a `~/team` folder like any other until the team save ships.
   - From about 80% of the quota (a partial count: once its "at least" figure passes 80%), the machine card warns and names the biggest folders: "41 GB of 50 GB used. ~/data is 18 GB; move it to ~/local." The agent writes the same line in the terminal, when the usage crosses 80% and again at stop. (Ruling @sagebrush, Dec 5: William wants the card to say where the big files are.)
   - The heartbeat's `home` field: `{bytes, files, partial, measuredAt, top}`. `top` holds at most 3 of the largest top-level entries of the home (excludes skipped), each with a path ("~/" plus the name, at most 200 bytes, no NUL, "/" or newline) and its bytes. The names are the member's own: they are shown only on that member's card, as text, and never in an alert, a staff view or a log.
   - The same check runs at stop, before the save. The heartbeat estimate is only a hint, because the agent runs in the member's pod. `over_quota` is decided server side, from the snapshot's bytes where the save is checked.
@@ -397,9 +400,10 @@ The login banner (`/etc/motd`), with the quota and auto-stop filled in per machi
     Sagebrush GPU machine "Machine 1" (RTX 4090, RunPod US West)
       ~            your home: SAVED to the cloud when the machine stops (50 GB quota)
       ~/local      fast local disk, NOT saved: lost when the machine stops (no quota)
-      ~/team       your team's shared folder (saved; your teammates see it)
       ~/project    course files from your instructor (read-only)
     Auto save & stop in 6 h. Details: /etc/sagebrush/MACHINE.md
+
+The `~/team` line (`~/team  your team's shared folder (saved; your teammates see it)`) is added to the banner and to MACHINE.md with the team save. When a real `~/local` was renamed at this start, the banner adds: `Your old ~/local folder was moved to ~/local.saved-<date> (saved); ~/local is now fast local disk, not saved.`
 
 The machine's own description of this layout is `/etc/sagebrush/MACHINE.md`: outside the home, rewritten at every start (so it is always current), and never saved. The banner points to it.
 
@@ -413,7 +417,6 @@ The machine's own description of this layout is `/etc/sagebrush/MACHINE.md`: out
 > - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
 > - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
 > - `~/.cache` (pip, Hugging Face and other tool caches) is **not saved** either, and doesn't count toward your quota.
-> - `~/team` is your team's shared folder. It is saved, and your teammates see what you put there.
 > - `~/project` holds your instructor's course files. It is read-only.
 > - Coding agents' state, including their sign-in tokens (`~/.codex`, `~/.claude`), is saved with your home, encrypted, so conversations continue after a restart.
 
