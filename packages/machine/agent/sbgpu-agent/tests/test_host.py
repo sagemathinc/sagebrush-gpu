@@ -621,6 +621,26 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(launch("ab" * 32), ["credential", "run"])  # (a saved home: its own copy is restored)
         self.assertEqual(launch(False), ["credential", "run"])  # (no point known: never inferred)
         self.assertEqual(launch(None, write_ok=False), ["refused"])  # (control refused: nothing written, no host)
+        # (Codex at 6332a2a, 1: a first-start doc that fails still removes the restore credential, and no host runs)
+        path = os.path.join(tempfile.mkdtemp(), "restore.json")
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+
+        def write(m):
+            with open(path, "w") as f:
+                f.write("{}")
+        write.point = [None]
+
+        def docs(m):
+            raise prov.ProvisionError("home")
+        ran = []
+        with mock.patch.object(host.hoststop, "RESTORE_CREDENTIAL", path):
+            start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                                  do_run=fake_run(lambda m: ran.append("run"), "proc"), restore_credential=write,
+                                  first_docs=docs)
+            with self.assertRaises(prov.ProvisionError):
+                start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(ran, [])
+        self.assertFalse(os.path.exists(path))
         start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
                               do_run=fake_run(lambda m: None, "proc"), first_docs=lambda m: self.fail("docs"))
         start(self.m, None, None, gate=prov.MemberGate())  # (no restore credential at all: nothing written)

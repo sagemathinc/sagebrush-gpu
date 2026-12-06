@@ -473,11 +473,6 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             if restore_credential is not None:
                 expires[0] = restore_credential(member)  # (the host reads it at its start, then deletes it)
                 point.extend(getattr(restore_credential, "point", ())[:1])
-            if point and point[0] is None:
-                # (control's own record says the member area has no snapshot: the machine's first start, the only one
-                #  that writes the default ~/AGENTS.md (layout C; sec2's F1).  Never inferred on the pod: without
-                #  control's point, nothing is written)
-                first_docs(member)
             kw = {"guard": lambda: unless_stopping(g), "stopping": lambda: g.closing}
             hook = (hooks or {}).get("restore")
 
@@ -502,6 +497,12 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             if hook is not None or restore_credential is not None or restored is not None:
                 kw["on_restoring"] = on_restoring
             try:
+                if point and point[0] is None:
+                    # (control's own record says the member area has no snapshot: the machine's first start, the only
+                    #  one that writes the default ~/AGENTS.md (layout C; sec2's F1).  Never inferred on the pod:
+                    #  without control's point, nothing is written.  Inside the try: a failure here still removes the
+                    #  restore credential (Codex at 6332a2a, 1))
+                    first_docs(member)
                 return do_run(member, **kw), None
             finally:
                 if restore_credential is not None:

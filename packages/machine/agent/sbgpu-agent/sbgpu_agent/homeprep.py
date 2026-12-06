@@ -56,12 +56,33 @@ def _fail():
 
 
 def _open_dir(path, uid=None, dir_fd=None):
-    """`path` (relative to dir_fd when given) opened as a real directory, never through a link; owned by `uid` when
+    """`path` opened as a real directory, never through a link at ANY component (an absolute path is walked from "/"
+    one name at a time, each O_NOFOLLOW: Codex at 6332a2a, 2), or one name relative to dir_fd; owned by `uid` when
     given.  Anything else fails the start."""
-    try:
-        fd = os.open(path, _DIR_FLAGS, dir_fd=dir_fd)
-    except OSError:
-        raise _fail()
+    if dir_fd is None:
+        if not os.path.isabs(path):
+            raise _fail()
+        names = [n for n in path.split("/") if n]
+        try:
+            fd = os.open("/", _DIR_FLAGS)
+        except OSError:
+            raise _fail()
+        for n in names:
+            if n in (".", ".."):
+                os.close(fd)
+                raise _fail()
+            try:
+                nxt = os.open(n, _DIR_FLAGS, dir_fd=fd)
+            except OSError:
+                os.close(fd)
+                raise _fail()
+            os.close(fd)
+            fd = nxt
+    else:
+        try:
+            fd = os.open(path, _DIR_FLAGS, dir_fd=dir_fd)
+        except OSError:
+            raise _fail()
     st = os.fstat(fd)
     if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
         os.close(fd)
@@ -144,6 +165,10 @@ def write_machine_doc(etc_root=ETC_ROOT, root_uid=0, root_gid=0):
         try:
             os.replace(tmp, MACHINE_DOC, src_dir_fd=dfd, dst_dir_fd=dfd)
         except OSError:
+            try:
+                os.unlink(tmp, dir_fd=dfd)  # (never left behind: Codex backlog at 6332a2a)
+            except OSError:
+                pass
             raise _fail()
     finally:
         os.close(dfd)
@@ -217,15 +242,18 @@ def _top_path(name):
     return p
 
 
-def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lstat=os.lstat):
+def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, fstat=os.fstat):
     """The home's size: {"bytes", "files", "partial", "measuredAt" (ms, wall clock), "top": [{"path", "bytes"}]}.
     bytes are allocated bytes (st_blocks * 512: what the save's storage costs, a sparse file by its blocks), files
-    counts every entry but the home itself.  Entries are lstat'ed only, links counted as themselves and never followed,
-    other filesystems not entered, the layout's unsaved top-level entries skipped.  Past `budget_s` the walk stops and
-    says partial (its counts are then a lower bound).  A home that can't be opened is None."""
+    counts every entry but the home itself.  It descends by directory fd (os.fwalk, links never followed: a directory
+    swapped for a link mid-walk is not entered, so root's trees are never sized for the member: sec2's W1), and each
+    entry is lstat'ed relative to its directory's fd.  Other filesystems are not entered, the layout's unsaved
+    top-level entries are skipped.  Past `budget_s` the walk stops and says partial (its counts are then a lower
+    bound).  A home that isn't a directory is None."""
     deadline = clock() + budget_s
+    home = os.fsdecode(home)  # (a bytes path would miss the str names of UNSAVED)
     try:
-        root = lstat(home)
+        root = os.lstat(home)
     except OSError:
         return None
     if not stat.S_ISDIR(root.st_mode):
@@ -234,31 +262,46 @@ def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lst
     total = files = 0
     sizes = {}
     partial = False
+    seen = set()  # (inodes with other names already counted: a hard link's blocks once)
+    unread = []
+
+    def onerror(e):
+        unread.append(e)  # (a directory that couldn't be read: its contents are missing, so the count is partial)
+    tree = os.fwalk(home, follow_symlinks=False, onerror=onerror)
     try:
-        with os.scandir(home) as it:
-            stack = [(e.path, e.name) for e in it if e.name not in UNSAVED]
+        for dirpath, dirnames, filenames, dfd in tree:
+            if partial:
+                break
+            rel = os.path.relpath(dirpath, home)
+            top = None if rel == "." else rel.split(os.sep, 1)[0]
+            if fstat(dfd).st_dev != dev:  # (a mount below the home: counted as itself by its parent, never entered)
+                dirnames[:] = []
+                continue
+            if top is None:
+                dirnames[:] = [n for n in dirnames if n not in UNSAVED]
+                filenames = [n for n in filenames if n not in UNSAVED]
+            for n in dirnames + filenames:
+                if clock() > deadline:  # (checked per entry: one huge directory is bounded too)
+                    partial = True
+                    break
+                try:
+                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                except OSError:
+                    continue  # (gone since it was listed)
+                files += 1
+                if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode):
+                    if (st.st_dev, st.st_ino) in seen:
+                        continue
+                    seen.add((st.st_dev, st.st_ino))
+                size = st.st_blocks * 512
+                total += size
+                key = n if top is None else top
+                sizes[key] = sizes.get(key, 0) + size
     except OSError:
         return None
-    while stack:
-        if clock() > deadline:
-            partial = True
-            break
-        path, key = stack.pop()
-        try:
-            st = lstat(path)
-        except OSError:
-            continue
-        n = st.st_blocks * 512
-        total += n
-        files += 1
-        sizes[key] = sizes.get(key, 0) + n
-        if stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
-            try:
-                with os.scandir(path) as it:
-                    for e in it:
-                        stack.append((e.path, key))
-            except OSError:  # (gone or unreadable since: counted as itself only)
-                continue
+    finally:
+        tree.close()
     biggest = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]
+    partial = partial or bool(unread)
     return {"bytes": total, "files": files, "partial": partial, "measuredAt": int(wall() * 1000),
             "top": [{"path": _top_path(k), "bytes": v} for k, v in biggest]}

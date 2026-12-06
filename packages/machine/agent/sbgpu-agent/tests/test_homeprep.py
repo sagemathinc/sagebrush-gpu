@@ -15,7 +15,7 @@ from sbgpu_agent import provision as prov  # noqa: E402
 
 class PrepareTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sbgpu-homeprep-test-")
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="sbgpu-homeprep-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = os.path.join(self.tmp, "home", "user")
         os.makedirs(self.home, mode=0o755)
@@ -141,6 +141,59 @@ class PrepareTest(unittest.TestCase):
             shutil.rmtree(self.home + ".real")
         os.makedirs(self.home, mode=0o755)
 
+    def test_a_link_anywhere_above_the_home_fails_closed(self):
+        # (Codex at 6332a2a, 2: O_NOFOLLOW guards only the last name; every component from "/" is opened no-follow)
+        real = os.path.join(self.tmp, "realhomes")
+        os.makedirs(os.path.join(real, "user"))
+        os.symlink(real, os.path.join(self.tmp, "alias"))
+        member = prov.Member("user", self.uid, self.gid, os.path.join(self.tmp, "alias", "user"))
+        with self.assertRaises(prov.ProvisionError):
+            self.prepare(member)
+        with self.assertRaises(prov.ProvisionError):
+            homeprep.first_start_docs(member)
+        self.assertEqual(os.listdir(os.path.join(real, "user")), [])  # (nothing made through the link)
+        with self.assertRaises(prov.ProvisionError):
+            homeprep._open_dir("relative/path")
+
+    def test_every_owner_is_set_exactly_and_links_are_never_followed(self):
+        # (tests4 at 6332a2a, 2: distinct root and member groups make each chown visible; the link chowns must be
+        #  no-follow, or as root ~/project's chown would give /sagebrush/project to the member)
+        ROOT_G, MEMBER_G = 7770001, 7770002
+        member = prov.Member("user", self.uid, MEMBER_G, self.home)
+        fchowns, lchowns = {}, {}
+        from unittest import mock
+
+        def fchown(fd, uid, gid):
+            st = os.fstat(fd)
+            fchowns[(st.st_dev, st.st_ino)] = (uid, gid)
+
+        def chown(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
+            lchowns[path] = (uid, gid, follow_symlinks)
+        with mock.patch.object(homeprep.os, "fchown", fchown), mock.patch.object(homeprep.os, "chown", chown):
+            homeprep.prepare(member, local_root=self.local, shared_root=self.shared, etc_root=self.etc,
+                             root_uid=self.uid, root_gid=ROOT_G)
+            homeprep.first_start_docs(member)
+
+        def owner(p):
+            st = os.lstat(p)
+            return fchowns.get((st.st_dev, st.st_ino))
+        self.assertEqual(owner(self.local), (self.uid, ROOT_G))
+        self.assertEqual(owner(os.path.join(self.local, "user")), (self.uid, MEMBER_G))
+        self.assertEqual(owner(self.shared), (self.uid, ROOT_G))
+        self.assertEqual(owner(os.path.join(self.shared, "team")), (self.uid, MEMBER_G))
+        self.assertEqual(owner(os.path.join(self.shared, "project")), (self.uid, ROOT_G))
+        self.assertEqual(owner(self.etc), (self.uid, ROOT_G))
+        self.assertEqual(owner(os.path.join(self.etc, "MACHINE.md")), (self.uid, ROOT_G))
+        self.assertEqual(owner(os.path.join(self.home, ".cache")), (self.uid, MEMBER_G))
+        self.assertEqual(owner(os.path.join(self.home, "AGENTS.md")), (self.uid, MEMBER_G))
+        self.assertEqual(lchowns, {name: (self.uid, MEMBER_G, False) for name in ("local", "team", "project", "CLAUDE.md")})
+
+    def test_a_failed_machine_md_rename_leaves_no_temporary(self):
+        os.makedirs(os.path.join(self.etc, "MACHINE.md", "x"))  # (a directory where the file goes: rename fails)
+        with self.assertRaises(prov.ProvisionError):
+            homeprep.write_machine_doc(self.etc, self.uid, self.gid)
+        self.assertEqual(sorted(os.listdir(self.etc)), ["MACHINE.md"])
+
     def test_a_home_that_isnt_the_members_fails_closed(self):
         other = prov.Member("user", self.uid + 1, self.gid, self.home)
         with self.assertRaises(prov.ProvisionError):
@@ -161,7 +214,7 @@ class OpenDirTest(unittest.TestCase):
 
 class WalkTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sbgpu-homewalk-test-")
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="sbgpu-homewalk-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = os.path.join(self.tmp, "home")
         os.mkdir(self.home)
@@ -199,23 +252,68 @@ class WalkTest(unittest.TestCase):
         agents = self.write("AGENTS.md", 10 << 10)  # (the member's, saved: counted)
         os.symlink("AGENTS.md", os.path.join(self.home, "CLAUDE.md"))
         os.symlink(outside, os.path.join(self.home, "mylink"))  # (a link of the member's own: itself only)
+        os.makedirs(os.path.join(self.home, "sub"))
+        os.symlink(os.path.join(outside, "big"), os.path.join(self.home, "sub", "biglink"))  # (to a 4 MiB file)
         r = homeprep.walk(self.home)
-        self.assertEqual(r["files"], 3)
+        self.assertEqual(r["files"], 5)
         self.assertEqual(r["top"][0], {"path": "~/AGENTS.md", "bytes": self.blocks(agents)})
-        self.assertEqual(sorted(t["path"] for t in r["top"]), ["~/AGENTS.md", "~/CLAUDE.md", "~/mylink"])
+        self.assertEqual(len(r["top"]), 3)
         self.assertLess(r["bytes"], 1 << 20)
 
     def test_another_filesystem_below_the_home_is_not_entered(self):
         self.write("mnt/inside", 1 << 20)
-        mnt = os.path.join(self.home, "mnt")
-        real = os.lstat
+        mnt = os.stat(os.path.join(self.home, "mnt"))
 
         class Other:
             def __init__(self, st):
-                self.st_mode, self.st_blocks, self.st_dev = st.st_mode, st.st_blocks, st.st_dev + 1
+                self.st_dev = st.st_dev + 1
 
-        r = homeprep.walk(self.home, lstat=lambda p: Other(real(p)) if p == mnt else real(p))
+        def fstat(fd):
+            st = os.fstat(fd)
+            return Other(st) if os.path.samestat(st, mnt) else st
+        r = homeprep.walk(self.home, fstat=fstat)
         self.assertEqual(r["files"], 1)  # (the mount point itself, never what's below it)
+
+    def test_a_directory_swapped_for_a_link_mid_walk_is_never_entered(self):
+        # (sec2's W1: the walk runs as root; a member process that swaps a listed directory for a link to a root-only
+        #  tree must not get that tree sized.  The swap happens after the top is listed, before it is descended)
+        secret = os.path.join(self.tmp, "root-only")
+        os.mkdir(secret)
+        with open(os.path.join(secret, "big"), "wb") as f:
+            f.write(b"x" * (4 << 20))
+        self.write("work/f", 10)
+        work = os.path.join(self.home, "work")
+        swapped = []
+
+        def clock():
+            if not swapped and os.path.isdir(work) and not os.path.islink(work):
+                shutil.rmtree(work)
+                os.symlink(secret, work)
+                swapped.append(True)
+            return 0.0
+        r = homeprep.walk(self.home, clock=clock)
+        self.assertTrue(swapped)
+        self.assertLess(r["bytes"], 1 << 20)
+        self.assertEqual(r["files"], 1)  # (the link itself, as the member left it)
+
+    def test_an_unreadable_directory_makes_the_count_partial(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any directory")
+        self.write("locked/f", 10)
+        locked = os.path.join(self.home, "locked")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        r = homeprep.walk(self.home)
+        self.assertIs(r["partial"], True)  # (Codex backlog at 6332a2a: its contents are missing)
+
+    def test_a_bytes_home_and_hard_links_are_counted_like_any_other(self):
+        for name in ("local", "team", "project", ".cache"):
+            self.write("%s/f" % name, 4096)
+        f = self.write("data/a", 4096)
+        os.link(f, os.path.join(self.home, "data", "b"))  # (a second name for the same blocks)
+        r = homeprep.walk(os.fsencode(self.home))
+        self.assertEqual(r["files"], 3)  # (data, a and b: the unsaved names skipped for a bytes path too)
+        self.assertEqual(r["bytes"], self.blocks(os.path.join(self.home, "data")) + self.blocks(f))  # (once)
 
     def test_past_its_budget_the_walk_says_partial(self):
         for i in range(20):
