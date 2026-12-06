@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf } from "./machines.ts";
+import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -507,11 +507,19 @@ test("view: why it stopped, from the launch's reason and who asked; why it never
     [null, "user", "user", "manager", "idle", "maxSession", "budget", "provider", "provider", "provider", "watchdog", "watchdog"],
   );
   const failure = (state: string, terminate_reason: string | null, enrolled = false) =>
-    startFailureOf({ state: state as Machine["state"], terminate_reason, max_end_ms: enrolled ? T0 : null, first_active_ms: null });
+    startFailureOf({ state: state as Machine["state"], terminate_reason, max_end_ms: enrolled ? T0 : null, first_active_ms: null, setup_state: null });
   assert.deepEqual(
     [failure("failed", "create-deadline"), failure("failed", "pod-exited"), failure("failed", "abort"), failure("failed", "pod-exited", true), failure("stopped", "pod-exited"),
-     startFailureOf({ state: "failed", terminate_reason: "pod-exited", max_end_ms: null, first_active_ms: T0 })],
+     startFailureOf({ state: "failed", terminate_reason: "pod-exited", max_end_ms: null, first_active_ms: T0, setup_state: null })],
     ["createDeadline", "podExited", null, null, null, null],
+  );
+  // (a failed host install after enroll, 0049: setupFailed only when it's what ended the launch and the machine failed)
+  const setup = (state: string, terminate_reason: string | null, setup_state: Row["setup_state"]) =>
+    startFailureOf({ state: state as Machine["state"], terminate_reason, max_end_ms: T0, first_active_ms: null, setup_state });
+  assert.deepEqual(
+    [setup("failed", "gate-failed", "failed"), setup("stopped", "gate-failed", "failed"), setup("failed", "member-stop", "failed"), setup("failed", "gate-failed", "done"),
+     setup("failed", "gate-failed", "installing"), setup("failed", "gate-failed", null)],
+    ["setupFailed", null, null, null, null, null],
   );
 });
 

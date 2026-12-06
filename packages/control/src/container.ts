@@ -162,6 +162,8 @@ export interface ContainerIntent {
   rate: { providerCostPerHour: number; marginBps: number };
   createdMs: number;
   tokenSha256: string;
+  /** The release's agent reports its host install (0049): fixed on the launch here. */
+  setupRequired?: boolean;
 }
 
 /** The intent: the launch (creating, due at its create deadline), its rate and its pending token, all or nothing. */
@@ -171,10 +173,11 @@ export async function recordContainerIntent(db: Db, i: ContainerIntent): Promise
       // (the account: ours is the platform's; an organization's key is that organization's, the
       // machine's at the intent, read in this same statement)
       // (an organization's key, as admitted, only when there is one: 0042 refuses an organization's launch without it)
-      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms)
+      // (setup_required only when the release requires it: 0049's column, default 0)
+      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms${i.setupRequired ? ", setup_required" : ""})
             VALUES (?, ?, 'container', 'runpod', ?, ?, ?,
               CASE WHEN ? = 'org' THEN (SELECT p.org_id FROM machines m JOIN projects p ON p.id = m.project_id WHERE m.id = ?) END,
-              ${i.credential ? "?, ?, " : ""}'creating', ?, ?)`,
+              ${i.credential ? "?, ?, " : ""}'creating', ?, ?${i.setupRequired ? ", 1" : ""})`,
       params: [
         i.machineId, i.incarnation, i.agentSha256, i.credentialKind, i.credentialKind === "org" ? "org" : "platform",
         i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
@@ -480,6 +483,13 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
         sql: `UPDATE launches SET outcome = 'terminated', terminated_ms = ?, next_ms = NULL WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND outcome = 'terminate'`,
         params: [at, r.machine_id, r.incarnation],
       },
+      // (a host install that failed ended it (0049): its start failed, as one that never enrolled; heartbeat.ts setupStmts)
+      {
+        sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'stopping'
+                AND EXISTS (SELECT 1 FROM launches WHERE machine_id = ? AND incarnation = ? AND terminate_reason = 'gate-failed')
+                AND EXISTS (SELECT 1 FROM machine_setup WHERE machine_id = ? AND incarnation = ? AND state = 'failed')`,
+        params: [r.machine_id, r.incarnation, r.machine_id, r.incarnation, r.machine_id, r.incarnation],
+      },
       { sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'`, params: [r.machine_id, r.incarnation] },
       // (a launch that ended before it enrolled: its machine, still starting, fails, releasing its liability)
       ...failStartStmts(r.machine_id, r.incarnation),
@@ -605,6 +615,8 @@ export interface ContainerLaunch {
   /** With credentialKind "org": the organization's key, as admitted. */
   credential?: { id: string; version: number };
   rate: { providerCostPerHour: number; marginBps: number };
+  /** The release's agent reports its host install (0049). */
+  setupRequired?: boolean;
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
 }
@@ -658,6 +670,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       rate: l.rate,
       createdMs: env.clock(),
       tokenSha256: await sha256Hex(token),
+      ...(l.setupRequired ? { setupRequired: true } : {}),
     });
   } catch {
     return "not-started";

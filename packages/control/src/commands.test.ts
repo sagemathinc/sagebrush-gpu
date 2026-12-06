@@ -1463,7 +1463,8 @@ test("a delayed, older restoring report never cancels a final save a newer repor
   w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
     if (!delayed && ss.some((x) => x.sql.includes("INSERT INTO machine_heartbeats") && x.params.includes("restoring"))) {
       delayed = true;
-      await real.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 0, 'idle', 0)`, m.id, w.clock.t + 1000)]);
+      // (newer: later in the agent's uptime too, as a real newer report is, 0049)
+      await real.batch([stmt(`INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, save_state, dirty_bytes) VALUES (?, 1, ?, 20, 'idle', 0)`, m.id, w.clock.t + 1000)]);
       stop = await saving(m);
     }
     return real.batch(ss);

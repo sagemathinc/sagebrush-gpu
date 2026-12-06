@@ -174,9 +174,20 @@ test("heartbeat: the report is kept per incarnation, upserted, with the save est
   );
   assert.equal((await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [l.machineId]))[0]!.s, 62); // (60 s plus 20 MB at the 10 MB/s floor)
   w.clock.t += 30_000;
-  assert.equal((await beat(l.token)).status, 200);
+  // (the agent's uptime only grows: a report is kept only if it's at least as late in it, Codex 3 on #300)
+  assert.equal((await beat(l.token, report({ uptimeS: 120 }))).status, 200);
   const r2 = await hbRow(l.machineId);
   assert.deepEqual([r2.length, r2[0]!.last_ms, r2[0]!.save_state, r2[0]!.save_error], [1, w.clock.t, "idle", null]);
+});
+
+test("heartbeat: a VM's setup report is a 400 with nothing written (a VM installs nothing at boot, 0049; Codex 10 on #300)", async () => {
+  const l = await enrolled();
+  w.clock.t += 30_000;
+  for (const setup of [{ state: "failed", step: "install", error: "install_failed", detail: "io" }, { state: "installing", step: "preflight", error: null, detail: null }]) {
+    assert.equal((await beat(l.token, report({ setup }))).status, 400, JSON.stringify(setup));
+  }
+  assert.deepEqual(await hbRow(l.machineId), []);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_setup WHERE machine_id = ?`, [l.machineId])).length, 0);
 });
 
 test("heartbeat: an enrolled machine whose enroll record is missing is refused (never a 500)", async () => {
@@ -388,16 +399,18 @@ test("heartbeat: crossed requests never regress the report, the save estimate or
   assert.equal(await runHeartbeatWatchdog(env()), 1);
 });
 
-test("heartbeat: a report at the same instant as the stored one doesn't replace it (the first committed stays)", async () => {
+test("heartbeat: at the same instant, the report later in the agent's uptime replaces the stored one; at the same uptime too, the first committed stays (0049: uptime first, then arrival)", async () => {
   const l = await enrolled();
   w.clock.t += 1000;
   const estimate = async () => (await w.db.all<{ s: number }>(`SELECT save_estimate_seconds AS s FROM machines WHERE id = ?`, [l.machineId]))[0]!.s;
   assert.equal((await beat(l.token, report({ uptimeS: 7 }))).status, 200);
   const est = await estimate();
-  const big = report({ uptimeS: 8, save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 50_000_000_000 } });
-  assert.equal((await beat(l.token, big)).status, 200);
+  // (the same uptime and instant: kept as it was)
+  const same = report({ uptimeS: 7, save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 50_000_000_000 } });
+  assert.equal((await beat(l.token, same)).status, 200);
   assert.deepEqual([(await hbRow(l.machineId))[0]!.uptime_s, await estimate()], [7, est]);
-  w.clock.t += 1;
+  // (later in uptime at the same instant: it replaces the stored one, with its estimate)
+  const big = report({ uptimeS: 8, save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 50_000_000_000 } });
   assert.equal((await beat(l.token, big)).status, 200);
   assert.deepEqual([(await hbRow(l.machineId))[0]!.uptime_s, await estimate()], [8, finalSaveReserveSeconds(50_000_000_000)]);
 });

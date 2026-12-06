@@ -13648,5 +13648,203 @@
   "old": "const MACHINE = /\\b(mch_[0-9a-z]{20})(?:\\/(\\d{1,16})\\b| incarnation (\\d{1,16})\\b)?/;",
   "new": "const MACHINE = /\\bmachine (mch_[0-9a-z]{20})\\/(\\d{1,15})\\b()/;",
   "note": "only the machine/N format parsed"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "|| exactKeys(b, \"activity,idleSince,incarnation,save,setup,uptimeS\")) || b.incarnation",
+  "new": ") || b.incarnation",
+  "note": "setup: a heartbeat carrying setup refused (400)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if ((x.state === \"installing\" || x.state === \"done\") && x.error === null && x.detail === null) return",
+  "new": "if ((x.state === \"installing\" || x.state === \"done\") && x.detail === null) return",
+  "note": "setup: installing or done with an error taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (x.detail !== null && !(x.error === \"install_failed\" && among(SETUP_DETAILS, x.detail))) throw BAD();",
+  "new": "if (x.detail !== null && !among(SETUP_DETAILS, x.detail)) throw BAD();",
+  "note": "setup: a detail without install_failed taken"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "export const SETUP_ERRORS = [\"no_space\", \"preflight\", \"fetch_failed\", \"hash_mismatch\", \"install_failed\"] as const;",
+  "new": "export const SETUP_ERRORS = [\"preflight\", \"fetch_failed\", \"hash_mismatch\", \"install_failed\"] as const;",
+  "note": "setup: a required error word (no_space) dropped (Codex 11)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "\"unsafe_member\", \"extract_failed\", \"not_a_bundle\", \"engine_pin\", \"node_broken\", \"io\"] as const;",
+  "new": "\"unsafe_member\", \"extract_failed\", \"not_a_bundle\", \"engine_pin\", \"node_broken\"] as const;",
+  "note": "setup: a required installer word (io) dropped (Codex 11)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (r.setup !== null && enrolled.mode === \"vm\") throw BAD();",
+  "new": "if (false) throw BAD();",
+  "note": "setup: a VM's setup taken (Codex 10)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND outcome = 'enrolled' AND setup_required = 1)`;",
+  "new": "AND setup_required = 1)`;",
+  "note": "setup: a heartbeat committing after a stop writes the row (Codex 7)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND outcome = 'enrolled' AND setup_required = 1)`;",
+  "new": "AND outcome = 'enrolled')`;",
+  "note": "setup: a launch that doesn't require it takes setup"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const overdue = nowMs >= enrolledMs + SETUP_DEADLINE_MS;",
+  "new": "const overdue = nowMs > enrolledMs + SETUP_DEADLINE_MS;",
+  "note": "setup: the deadline a millisecond late"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "export const SETUP_DEADLINE_MS = 10 * 60_000;",
+  "new": "export const SETUP_DEADLINE_MS = 20 * 60_000;",
+  "note": "setup: the deadline at 20 minutes, not the ruling's 10"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const state = overdue || ownFailure ? \"failed\" : (s as Setup).state;",
+  "new": "const state = ownFailure ? \"failed\" : overdue && s === null ? \"failed\" : (s as Setup).state;",
+  "note": "setup: a done reported past the deadline taken (Codex 5)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "${overdue ? \"1\" : \"excluded.uptime_s >= machine_setup.uptime_s\"}",
+  "new": "${overdue ? \"1\" : \"1\"}",
+  "note": "setup: a delayed older report moves the row back"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "WHERE machine_setup.state = 'installing' AND ${overdue",
+  "new": "WHERE ${overdue",
+  "note": "setup: a final row is moved (the trigger then fails the heartbeat)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND outcome = 'enrolled' AND setup_required = 1 AND changes() = 1`,",
+  "new": "AND outcome = 'enrolled' AND setup_required = 1`,",
+  "note": "setup: the launch mark not tied to this heartbeat failing the row"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "AND outcome = 'terminate' AND terminate_reason = 'gate-failed')`,\n        mch, inc, mch, inc,",
+  "new": "AND outcome = 'terminate')`,\n        mch, inc, mch, inc,",
+  "note": "setup: the machine stopped for a launch another reason ends"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (setup.markAt !== null && results[1 + stmts.length + setup.markAt]?.changes === 1) {",
+  "new": "if (setup.markAt !== null) {",
+  "note": "setup: an alert on every failed report, not once"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`,",
+  "new": "WHERE excluded.last_ms > machine_heartbeats.last_ms`,",
+  "note": "setup: arrival order only, so a delayed older heartbeat overwrites a newer one (Codex 3, final 1)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const installPending = (r: Pick<Row, \"setup_required\" | \"setup_state\">) => r.setup_required === 1 && r.setup_state !== \"done\";",
+  "new": "const installPending = (r: Pick<Row, \"setup_required\" | \"setup_state\">) => r.setup_required === 1 && r.setup_state === \"installing\";",
+  "note": "setup: a required launch ready before its first report (Codex 2)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (r.enrolled === 1 && installPending(r)) return \"installing\";\n",
+  "new": "",
+  "note": "setup: installing not shown"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && !restoreFailed && !installPending(r);",
+  "new": " && !installPending(r);",
+  "note": "setup: a failed restore shown ready (Codex 3)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "if (r.state === \"failed\" && r.terminate_reason === \"gate-failed\" && r.setup_state === \"failed\") return \"setupFailed\";",
+  "new": "if (r.state === \"failed\" && r.setup_state === \"failed\") return \"setupFailed\";",
+  "note": "setup: setupFailed for a launch another reason ended"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.final_save !== \"done\" && !installPending(r),",
+  "new": " && r.final_save !== \"done\",",
+  "note": "setup: a stop during the install reports lost work (Codex 9)"
+ },
+ {
+  "file": "src/commands.ts",
+  "old": "AND lr.setup_required = 1\n      AND NOT EXISTS",
+  "new": "AND 0\n      AND NOT EXISTS",
+  "note": "setup: a stop during the install asks for a final save; Save now taken"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "AND EXISTS (SELECT 1 FROM machine_setup WHERE machine_id = ? AND incarnation = ? AND state = 'failed')`,",
+  "new": "AND 1`,",
+  "note": "setup: any gate-failed end fails the machine"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        sql: `UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = ? AND state = 'stopping'\n",
+  "new": "        sql: `UPDATE machines SET state = 'stopped' WHERE id = ? AND incarnation = ? AND state = 'stopping'\n",
+  "note": "setup: a failed install's end is stopped, not failed"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "return { image, agentUrl, agentSha256, setupRequired: sr === \"on\" };",
+  "new": "return { image, agentUrl, agentSha256, setupRequired: false };",
+  "note": "setup: SBGPU_SETUP_REQUIRED=on ignored"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "results = await deps.db.batch([STILL_ENROLLED(c.mch, c.inc), ...stmts, ...setup.stmts]);",
+  "new": "results = await deps.db.batch([{ sql: `SELECT 1`, params: [] }, ...stmts, ...setup.stmts]);",
+  "note": "setup: a heartbeat committing after a stop writes its row (Codex final 2)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "if (!(await stillEnrolled(ctx, c.mch, c.inc))) throw new HttpError(\"unauthenticated\", \"refused\");",
+  "new": "if (false) throw new HttpError(\"unauthenticated\", \"refused\");",
+  "note": "setup: a heartbeat refused after a stop answers 500, not 401"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "const ownFailure = !overdue && s !== null && s.state === \"failed\";",
+  "new": "const ownFailure = s !== null && s.state === \"failed\";",
+  "note": "setup: past the deadline a delayed failure's words replace 'deadline' (Codex final 3)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "step = CASE WHEN excluded.uptime_s >= machine_setup.uptime_s THEN COALESCE(excluded.step, machine_setup.step) ELSE machine_setup.step END,",
+  "new": "step = COALESCE(excluded.step, machine_setup.step),",
+  "note": "setup: a delayed older report replaces the last step at the deadline (Codex final 3)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "      if (w) deps.alert(`control: alert: machine ${c.mch}/${c.inc}: its host install failed${w.step ?",
+  "new": "      if (w) deps.alert(`control: alert: machine ${c.mch}/${c.inc}: its host install failed${false ?",
+  "note": "setup: the alert loses the stored step"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  // (checked even with launch off, so a bad value is refused at startup either way)\n  const sr = env.SBGPU_SETUP_REQUIRED;\n  if (sr !== undefined && sr !== \"on\" && sr !== \"off\") throw",
+  "new": "  // (checked even with launch off, so a bad value is refused at startup either way)\n  const sr = env.SBGPU_SETUP_REQUIRED;\n  if (flag === \"on\" && sr !== undefined && sr !== \"on\" && sr !== \"off\") throw",
+  "note": "setup: a bad SBGPU_SETUP_REQUIRED accepted with launch off"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      setupRequired: launch.setupRequired,\n",
+  "new": "",
+  "note": "setup: the start drops the release's SBGPU_SETUP_REQUIRED"
  }
 ]

@@ -92,6 +92,8 @@ export interface ContainerLaunchConfig {
   agentUrl: string;
   /** SBGPU_AGENT_SHA256: 64 lowercase hex. */
   agentSha256: string;
+  /** SBGPU_SETUP_REQUIRED ("on" | "off", default off): the release's agent installs the host at boot and reports it (0049). */
+  setupRequired: boolean;
 }
 
 /** A container image name (registry, path, tag or digest), nothing a provider's API would read otherwise. */
@@ -104,6 +106,9 @@ const IMAGE_NAME = /^[a-z0-9][a-z0-9._\/:@-]{0,255}$/;
  */
 function containerLaunchFromEnv(env: Record<string, unknown>, appOrigin: string): ContainerLaunchConfig | null {
   const flag = env.SBGPU_CONTAINER_LAUNCH;
+  // (checked even with launch off, so a bad value is refused at startup either way)
+  const sr = env.SBGPU_SETUP_REQUIRED;
+  if (sr !== undefined && sr !== "on" && sr !== "off") throw new Error("SBGPU_SETUP_REQUIRED must be on or off");
   if (flag === undefined || flag === "off") return null;
   if (flag !== "on") throw new Error("SBGPU_CONTAINER_LAUNCH must be on or off");
   const { SBGPU_CONTAINER_IMAGE: image, SBGPU_AGENT_URL: agentUrl, SBGPU_AGENT_SHA256: agentSha256 } = env;
@@ -114,7 +119,7 @@ function containerLaunchFromEnv(env: Record<string, unknown>, appOrigin: string)
   } catch {
     throw new Error("SBGPU_AGENT_URL must be a plain https URL and SBGPU_AGENT_SHA256 64 lowercase hex");
   }
-  return { image, agentUrl, agentSha256 };
+  return { image, agentUrl, agentSha256, setupRequired: sr === "on" };
 }
 
 export const DEFAULT_CONFIG: Omit<AppConfig, "appOrigin" | "machineDomain" | "auth" | "installation" | "containerLaunch"> = {
