@@ -89,8 +89,7 @@ if worker:
 # just SBGPU_CONTAINER_LAUNCH=off; the tests lane's N1 on #402)
 src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
 start = src.index('python3 -I - "$CONTROL/wrangler.json" "$GEN"')
-open_mark = "<<'EOF'\n"
-body = src[src.index(open_mark, start) + len(open_mark):src.index("\nEOF\n", start)]
+body = src[src.index("\n", src.index("<<'EOF'", start)) + 1:src.index("\nEOF\n", start)]
 with tempfile.TemporaryDirectory() as d:
     tpl = os.path.join(d, "wrangler.json")
     json.dump({"name": "x", "d1_databases": [{"database_name": "sbgpu-control", "database_id": "old", "binding": "DB"}], "env": {"prod": {}}}, open(tpl, "w"))
@@ -119,6 +118,11 @@ with tempfile.TemporaryDirectory() as d:
     dup = '{"image": "", "image": "%s", "agentUrl": "%s", "agentSha256": "%s", "setupRequired": true}' % (IMG, OK["agentUrl"], "b" * 64)
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), "-"], input=dup, capture_output=True, text=True)
     check("CLI: a key twice is refused (exit 2)", r.returncode == 2 and r.stdout == "" and "twice" in r.stderr, f"{r.returncode} {r.stderr}")
+    # (a NUL byte anywhere: refused, as the checker reads the exact bytes; Codex's backlog on #402)
+    nul = os.path.join(d, "nul.json")
+    open(nul, "wb").write(json.dumps(OK).encode() + b"\0")
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), nul], capture_output=True, text=True)
+    check("CLI: a NUL byte is refused (exit 2)", r.returncode == 2 and "NUL" in r.stderr, f"{r.returncode} {r.stderr}")
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), "-"], input="[" * 100000 + "]" * 100000, capture_output=True, text=True)
     check("CLI: deep nesting exits 2, no traceback", r.returncode == 2 and "Traceback" not in r.stderr, f"{r.returncode} {r.stderr[-200:]}")
 

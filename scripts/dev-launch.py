@@ -74,7 +74,10 @@ def main(argv):
         print("usage: dev-launch.py DEV_LAUNCH_JSON|-   (- reads the pins from stdin)", file=sys.stderr)
         return 2
     try:
-        text = sys.stdin.read() if argv[1] == "-" else open(argv[1]).read()
+        raw = sys.stdin.buffer.read() if argv[1] == "-" else open(argv[1], "rb").read()
+        if b"\0" in raw:
+            raise Bad("dev-launch.json has a NUL byte")
+        text = raw.decode("utf-8")
         pins = json.loads(text, object_pairs_hook=_no_duplicates)
         print(json.dumps(launch_vars(pins), sort_keys=True))
         return 0
