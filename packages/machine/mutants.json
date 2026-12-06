@@ -5983,9 +5983,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "        if self.wake is not None:\n            self.wake.set()",
-  "new": "        pass",
-  "note": "main: a save report waits for the next heartbeat"
+  "old": "        self.save_now = (state, progress, error)\n        if self.wake is not None:\n            self.wake.set()",
+  "new": "        self.save_now = (state, progress, error)",
+  "note": "main: a save report waits for the next heartbeat [re-anchored: the boot install wired]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
@@ -7189,9 +7189,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),",
-  "new": "ensure_member=lambda: prov.ensure_member(name=MEMBER),",
-  "note": "host: layout C's home prep not run before the host starts"
+  "old": "                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
+  "new": "                                                           prov.ensure_member(name=MEMBER))[1],",
+  "note": "host: layout C's home prep not run before the host starts [re-anchored: the boot install wired]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7450,5 +7450,59 @@
   "old": "                    try:\n                        (local_notice or write_local_notice)(saved)\n                    except Exception:\n                        pass",
   "new": "                    (local_notice or write_local_notice)(saved)",
   "note": "host: an unwritable notice fails the start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if exists(AGENT):\n        return None\n",
+  "new": "",
+  "note": "host: the host reinstalled over an image that already holds it (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    report(dict(DONE))\n",
+  "new": "",
+  "note": "host: a finished install never reports done (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        report(e.setup())\n        flush()\n        raise\n",
+  "new": "        report(e.setup())\n        raise\n",
+  "note": "host: a failed install's setup never flushed before the start ends (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        report(dict(PINS_BAD))\n",
+  "new": "",
+  "note": "host: bad pins fail the start with no setup reported (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\")}",
+  "new": "{k: p[k] for k in (\"node\", \"agent\", \"engine\")}",
+  "note": "host: the npm tarball installed in place of the pod bundle (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write),\n                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
+  "new": "                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),",
+  "note": "host: the boot install not run before the member (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            **({\"setup\": self.setup} if self.setup is not None else {}),\n",
+  "new": "",
+  "note": "main: the install's setup never sent (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "                if e.refused:\n                    return False\n                self.sleep(min(2 ** i, self.heartbeat_s))",
+  "new": "                self.sleep(min(2 ** i, self.heartbeat_s))",
+  "note": "main: beat_now retries a refused heartbeat (the boot install wired, plan step c)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        hooks[\"setup\"] = agent.report_setup  # (the host install at boot, as the heartbeat's setup)\n",
+  "new": "",
+  "note": "main: the install's reports never reach the agent (the boot install wired, plan step c)"
  }
 ]

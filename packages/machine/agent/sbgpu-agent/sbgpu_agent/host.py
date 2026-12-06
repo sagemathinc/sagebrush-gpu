@@ -30,10 +30,11 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 
-from sbgpu_agent import homeprep, hoststop, owned
+from sbgpu_agent import homeprep, hostinstall, hoststop, owned, pins
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -906,6 +907,38 @@ def fleet_of(f):
     raise HostError("fleet")
 
 
+DONE = {"state": "done", "step": "install", "error": None, "detail": None}
+PINS_BAD = {"state": "failed", "step": "preflight", "error": "preflight", "detail": None}
+
+
+def boot_install(hooks, exists=os.path.exists, install=None, load=None, err=None):
+    """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
+    first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
+    CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
+    engine from pins.json, each step reported as the heartbeat's `setup` (hooks["setup"]); the end is reported as
+    done, or as failed with its closed words, which is flushed to control (hooks["setup_flush"]) before the start
+    fails.  Returns the steps' timings, or None when nothing was installed."""
+    if exists(AGENT):
+        return None
+    report = hooks.get("setup") or (lambda setup: None)
+    flush = hooks.get("setup_flush") or (lambda: None)
+    try:
+        p = (load or pins.load)()
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine")}, report=report)
+    except hostinstall.InstallError as e:
+        report(e.setup())
+        flush()
+        raise
+    except pins.PinError:
+        report(dict(PINS_BAD))
+        flush()
+        raise hostinstall.InstallError("preflight", "preflight")
+    report(dict(DONE))
+    if err is not None:  # (B7/B8: the steps' timings, numbers only)
+        err("Host install: %s\n" % " ".join("%s=%.3fs" % (k, v) for k, v in timings.items() if v is not None))
+    return timings
+
+
 def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
@@ -913,9 +946,11 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     last_final = {}  # (the live final credential, the stop's or a held save's: a held save reuses it (#280))
     restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
-    # (the member, then layout C's local directories and links in their home, before the host starts: DESIGN.md 5.0)
+    # (the host installed if the image lacks it, then the member, then layout C's local directories and links in their
+    #  home, all before the host starts: DESIGN.md 5.0)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
-                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),
+                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write),
+                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],

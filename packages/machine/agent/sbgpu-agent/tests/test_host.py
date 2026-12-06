@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from sbgpu_agent import hostinstall, pins  # noqa: E402
 from sbgpu_agent import host, hoststop, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
@@ -937,9 +938,57 @@ class LauncherTest(unittest.TestCase):
         # (layout C: the member, then their home's local directories and links, before the host starts)
         calls = []
         with mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
-                mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m):
+                mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m), \
+                mock.patch.object(host, "boot_install", lambda hooks, err=None: calls.append("install")):
             self.assertEqual(made["ensure_member"](), "m")
-        self.assertEqual(calls, [("member", host.MEMBER), ("prepare", "m")])
+        # (the host installed first, before the member exists: plan step c, sec2's B4)
+        self.assertEqual(calls, ["install", ("member", host.MEMBER), ("prepare", "m")])
+
+
+class BootInstallTest(unittest.TestCase):
+    """host.boot_install: the host installed from a stock image, its steps as the heartbeat's setup."""
+    PINS = {k: {"version": "1", "url": "https://x/%s" % k, "sha256": "a" * 64} for k in ("node", "agent", "bundle", "engine")}
+
+    def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
+        seen = []
+        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
+                                            install=lambda *a, **k: self.fail("installed")))
+        self.assertEqual(seen, [])
+
+    def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
+        seen, got, log = [], [], []
+
+        def install(p, report):
+            got.append(p)
+            report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
+            return {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0}
+        t = host.boot_install({"setup": seen.append}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              err=log.append)
+        self.assertEqual(t, {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0})
+        self.assertEqual(sorted(got[0]), ["bundle", "engine", "node"])  # (the pod bundle, never the npm tarball)
+        self.assertEqual([x["state"] for x in seen], ["installing", "done"])
+        self.assertEqual(seen[-1], {"state": "done", "step": "install", "error": None, "detail": None})
+        self.assertEqual(log, ["Host install: preflight=0.100s fetch_node=1.500s install=2.000s\n"])
+
+    def test_a_failed_install_is_reported_flushed_then_fails_the_start(self):
+        seen, flushed = [], []
+
+        def install(p, report):
+            raise hostinstall.InstallError("fetch_node", "hash_mismatch")
+        hooks = {"setup": seen.append, "setup_flush": lambda: flushed.append(list(seen))}
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install(hooks, exists=lambda p: False, install=install, load=lambda: self.PINS)
+        self.assertEqual(seen, [{"state": "failed", "step": "fetch_node", "error": "hash_mismatch", "detail": None}])
+        self.assertEqual(flushed, [seen])  # (flushed after the failed setup was set, before the raise)
+        seen.clear(), flushed.clear()
+
+        def bad_pins():
+            raise pins.PinError("not exactly the pins")
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install(hooks, exists=lambda p: False, install=lambda *a, **k: self.fail("installed"),
+                              load=bad_pins)
+        self.assertEqual(seen, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": None}])
+        self.assertEqual(len(flushed), 1)
 
 
 if __name__ == "__main__":
