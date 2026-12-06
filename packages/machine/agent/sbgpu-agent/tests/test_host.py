@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from sbgpu_agent import hostinstall, pins  # noqa: E402
 from sbgpu_agent import host, hoststop, owned  # noqa: E402
 from sbgpu_agent import provision as prov  # noqa: E402
 from sbgpu_agent.control import Control, ControlError  # noqa: E402
@@ -479,7 +480,10 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
         path = os.path.join(state, "host.json")
         with open(path) as f:
-            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"]})
+            # (layout C: the save's literal in-home excludes, sagebrush-agent #394/#400: only ~/local and ~/.cache.
+            #  A member's real ~/project or ~/team is theirs and is saved (sec2's P1; ~/team until the team save))
+            self.assertEqual(json.load(f), {"listen": ["0.0.0.0:7780"], "backup_exclude": ["~/local", "~/.cache"],
+                                            "local_link": "/local/%s" % member(self.tmp).name})
         st = os.stat(path)
         self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
         self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)
@@ -644,6 +648,58 @@ class LauncherTest(unittest.TestCase):
         start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
                               do_run=fake_run(lambda m: None, "proc"), first_docs=lambda m: self.fail("docs"))
         start(self.m, None, None, gate=prov.MemberGate())  # (no restore credential at all: nothing written)
+
+    def test_a_local_saved_restore_line_writes_the_banner_notice(self):
+        # (sagebrush-agent #405: the host's restore moved a real ~/local from an old snapshot aside; the banner says
+        #  where it went.  Only the host's exact names are taken, and a notice that can't be written never fails)
+        for name in ("local.saved-2026-12-06", "local.saved-2026-12-06-2", "local.saved-2026-12-06-16",
+                     "local.saved-2026-12-06-0a1b2c3d"):
+            self.assertEqual(host.restored_local_saved(json.dumps({"v": 1, "restored": {"snapshot": None,
+                                                                                         "local_saved": name}})), name)
+        for line in ('{"v":1,"restored":{"local_saved":"../etc"}}', '{"v":1,"restored":{"local_saved":"local.saved-x"}}',
+                     '{"v":1,"restored":{"local_saved":"local.saved-2026-12-06\\n"}}', '{"v":2,"restored":{"local_saved":'
+                     '"local.saved-2026-12-06"}}', '{"v":1,"restored":{"local_saved":7}}', '{"v":1,"restored":null}', "x"):
+            self.assertIsNone(host.restored_local_saved(line), line)
+        # (tests4 at 1b4a1bd: the regex is the only gate into NOTICE, so every malformed suffix is refused)
+        for name in ("local.saved-2026-12-06-1234", "local.saved-2026-12-06-0a1b2c3", "local.saved-2026-12-06-0A1B2C3D",
+                     "local.saved-2026-12-06-../x", "local.saved-2026-12-06-2\nx", "local.saved-2026-12-06-\x1b[31m",
+                     "local.saved-2026-12-6", "local.saved-26-12-06", "local.saved-2026-12-06-", "local.saved-2026-12-06-0a1b2c3d4"):
+            line = json.dumps({"v": 1, "restored": {"local_saved": name}})
+            self.assertIsNone(host.restored_local_saved(line), repr(name))
+        notices = []
+
+        def write(m):
+            return None
+        write.point = ["ab" * 32]
+
+        def do_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32, "local_saved": "local.saved-2026-12-06"}}))
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32}}))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, local_notice=notices.append)
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))
+        self.assertEqual(notices, ["local.saved-2026-12-06"])
+        notices.clear()
+
+        def bad_run(m, guard, on_restoring=None, **kw):
+            with guard():
+                pass
+            on_restoring(json.dumps({"v": 1, "restored": {"snapshot": "ab" * 32, "local_saved": "local.saved-2026-12-06-../x"}}))
+            return "proc"
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=bad_run, restore_credential=write, local_notice=notices.append)
+        start(self.m, None, None, gate=prov.MemberGate())
+        self.assertEqual(notices, [])  # (a malformed name never reaches NOTICE)
+
+        def broken(name):
+            raise OSError("no /etc")
+        start = host.launcher(None, 1, "mch_1", None, machine_id=lambda m: None, host_json=lambda m: None,
+                              do_run=do_run, restore_credential=write, local_notice=broken)
+        self.assertEqual(start(self.m, None, None, gate=prov.MemberGate()), ("proc", None))  # (never fails the start)
+        self.assertEqual(host.LOCAL_LINK, "/local/%s")
 
     def test_the_restore_credential_is_written_again_while_the_key_is_awaited(self):
         # (Codex 5 on #253: the key may come after the credential's end; while the host waits for it, one about to
@@ -896,12 +952,196 @@ class LauncherTest(unittest.TestCase):
         with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
-        # (layout C: the member, then their home's local directories and links, before the host starts)
-        calls = []
-        with mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
+        # (layout C and the boot install: the life cycle's first step is member_after_install, with the life cycle's
+        #  own gate)
+        class Life:
+            gate = prov.MemberGate()
+        lives, got = [], []
+
+        def life2(control, incarnation, **kw):
+            lives.append(Life())
+            lives[-1].kw = kw
+            return lives[-1]
+        host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None}, lifecycle=life2)
+        with mock.patch.object(host, "member_after_install", lambda hooks, gate: got.append(gate()) or "m"):
+            self.assertEqual(lives[0].kw["ensure_member"](), "m")
+        self.assertIs(got[0], lives[0].gate)
+
+    def test_member_after_install_installs_then_makes_the_member_inside_the_gate(self):
+        # (the host installed first, then the member, then layout C's home: plan step c, sec2's B4; the install hears
+        #  the gate; and a stop that began by then makes no member and prepares no home (Codex final round at
+        #  7e43e92, 3))
+        from sbgpu_agent.lifecycle import Stopping
+        gate = prov.MemberGate()
+        calls, seen = [], {}
+
+        def install(hooks, err=None, stopping=None):
+            seen["stopping"] = stopping
+            calls.append("install")
+        with mock.patch.object(host, "boot_install", install), \
+                mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
                 mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m):
-            self.assertEqual(made["ensure_member"](), "m")
-        self.assertEqual(calls, [("member", host.MEMBER), ("prepare", "m")])
+            self.assertEqual(host.member_after_install({}, lambda: gate), "m")
+            self.assertEqual(calls, ["install", ("member", host.MEMBER), ("prepare", "m")])
+            self.assertIs(seen["stopping"](), False)
+            calls.clear()
+
+            def install_then_stop(hooks, err=None, stopping=None):
+                calls.append("install")
+                gate.begin_stop()  # (the stop arrives right after the install, before the member)
+            with mock.patch.object(host, "boot_install", install_then_stop):
+                with self.assertRaises(Stopping):
+                    host.member_after_install({}, lambda: gate)
+            self.assertEqual(calls, ["install"])  # (no member, no home)
+            self.assertIs(seen["stopping"](), True)  # (and the install's own view of the gate follows it)
+        # (Codex final round at 253a1f2, 5: the home is prepared outside the gate's block, so a stop beginning then
+        #  never waits on the event loop for the walk; a stop that began once the member was made prepares no home)
+        gate, calls = prov.MemberGate(), []
+
+        def free():
+            ok = gate._lock.acquire(blocking=False)
+            if ok:
+                gate._lock.release()
+            return ok
+
+        def prepare(m):
+            calls.append(("prepare", free()))
+            return m
+        # (Codex final round at 150f023, 1: nor is useradd run under the gate's lock)
+        with mock.patch.object(host, "boot_install", lambda *a, **k: None), \
+                mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", free())) or "m"), \
+                mock.patch.object(host.homeprep, "prepare", prepare):
+            self.assertEqual(host.member_after_install({}, lambda: gate), "m")
+            self.assertEqual(calls, [("member", True), ("prepare", True)])
+            calls.clear()
+            gates, closed = [gate], prov.MemberGate()
+            closed.begin_stop()
+
+            def member(name):
+                gates[0] = closed  # (the stop begins just as the member is made)
+                return "m"
+            with mock.patch.object(host.prov, "ensure_member", member):
+                with self.assertRaises(Stopping):
+                    host.member_after_install({}, lambda: gates[0])
+            self.assertEqual(calls, [])
+
+
+class BootInstallTest(unittest.TestCase):
+    """host.boot_install: the host installed from a stock image, its steps as the heartbeat's setup."""
+
+    def test_a_stop_during_the_install_ends_it_with_no_done_and_no_member(self):
+        # (Codex at b82343e, 1: the install checks the stop at each step; after a stop it reports nothing more and
+        #  raises Stopping, so the life cycle makes no member and prepares no home)
+        from sbgpu_agent.lifecycle import Stopping
+        seen, closing = [], [False]
+
+        def install(p, report, get=None, stopping=None):
+            report({"state": "installing", "step": "preflight", "error": None, "detail": None})
+            closing[0] = True  # (the stop arrives during the first step)
+            report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
+            return {"preflight": 0.1}
+        with self.assertRaises(Stopping):
+            host.boot_install({"setup": seen.append}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              stopping=lambda: closing[0])
+        self.assertEqual([x["step"] for x in seen], ["preflight"])  # (nothing after the stop; never done)
+        closing[0] = False
+
+        def stopped_download(p, report, get=None, stopping=None):
+            raise hostinstall.Stopped()
+        with self.assertRaises(Stopping):
+            host.boot_install({"setup": seen.append}, exists=lambda p: False, install=stopped_download,
+                              load=lambda: self.PINS)
+        seen.clear()
+        with self.assertRaises(Stopping):  # (a stop that lands just as the install ends: still no done)
+            host.boot_install({"setup": seen.append}, exists=lambda p: False,
+                              install=lambda p, report, get=None, stopping=None: (closing.__setitem__(0, True), {})[1],
+                              load=lambda: self.PINS, stopping=lambda: closing[0])
+        self.assertEqual(seen, [])
+
+    def test_the_install_hands_its_stop_to_every_download(self):
+        # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
+        got = []
+        closing = [False]
+
+        def fetch(url, dest, cap, stopping=None, **kw):
+            got.append(stopping)
+            return "0" * 64
+
+        def install(p, report, get=None, stopping=None):
+            get("https://x/node", "/nonexistent/node", 1)
+            got.append(stopping)
+            return {}
+        with mock.patch.object(host.hostinstall, "fetch", fetch):
+            host.boot_install({}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              stopping=lambda: closing[0])
+        self.assertIs(got[0](), False)
+        self.assertIs(got[1](), False)  # (and the install itself, for its extraction and installer: tests4 at 150f023)
+        closing[0] = True
+        self.assertIs(got[0](), True)
+        self.assertIs(got[1](), True)
+
+    def test_absent_pins_and_an_unusable_launcher(self):
+        # (Codex at b82343e, 3: pins.json missing is preflight, flushed; backlog: a launcher that can't run is no host)
+        seen, flushed = [], []
+
+        def absent():
+            raise FileNotFoundError(2, "no pins.json")
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install({"setup": seen.append, "setup_flush": lambda: flushed.append(1)}, exists=lambda p: False,
+                              install=lambda *a, **k: self.fail("installed"), load=absent)
+        self.assertEqual(seen, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": None}])
+        self.assertEqual(flushed, [1])
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        f = os.path.join(d, "sagebrush-agent")
+        open(f, "w").close()
+        os.chmod(f, 0o644)
+        self.assertFalse(host._usable(f))
+        os.chmod(f, 0o755)
+        self.assertTrue(host._usable(f))
+        self.assertFalse(host._usable(d))
+    PINS = {k: {"version": "1", "url": "https://x/%s" % k, "sha256": "a" * 64} for k in ("node", "agent", "bundle", "engine")}
+
+    def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
+        seen = []
+        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
+                                            install=lambda *a, **k: self.fail("installed")))
+        self.assertEqual(seen, [])
+
+    def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
+        seen, got, log = [], [], []
+
+        def install(p, report, get=None, stopping=None):
+            got.append(p)
+            report({"state": "installing", "step": "fetch_node", "error": None, "detail": None})
+            return {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0}
+        t = host.boot_install({"setup": seen.append}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              err=log.append)
+        self.assertEqual(t, {"preflight": 0.1, "fetch_node": 1.5, "install": 2.0})
+        self.assertEqual(sorted(got[0]), ["bundle", "engine", "node"])  # (the pod bundle, never the npm tarball)
+        self.assertEqual([x["state"] for x in seen], ["installing", "done"])
+        self.assertEqual(seen[-1], {"state": "done", "step": "install", "error": None, "detail": None})
+        self.assertEqual(log, ["Host install: preflight=0.100s fetch_node=1.500s install=2.000s\n"])
+
+    def test_a_failed_install_is_reported_flushed_then_fails_the_start(self):
+        seen, flushed = [], []
+
+        def install(p, report, get=None, stopping=None):
+            raise hostinstall.InstallError("fetch_node", "hash_mismatch")
+        hooks = {"setup": seen.append, "setup_flush": lambda: flushed.append(list(seen))}
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install(hooks, exists=lambda p: False, install=install, load=lambda: self.PINS)
+        self.assertEqual(seen, [{"state": "failed", "step": "fetch_node", "error": "hash_mismatch", "detail": None}])
+        self.assertEqual(flushed, [seen])  # (flushed after the failed setup was set, before the raise)
+        seen.clear(), flushed.clear()
+
+        def bad_pins():
+            raise pins.PinError("not exactly the pins")
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install(hooks, exists=lambda p: False, install=lambda *a, **k: self.fail("installed"),
+                              load=bad_pins)
+        self.assertEqual(seen, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": None}])
+        self.assertEqual(len(flushed), 1)
 
 
 if __name__ == "__main__":

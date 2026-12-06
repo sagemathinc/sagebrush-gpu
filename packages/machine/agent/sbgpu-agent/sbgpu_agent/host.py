@@ -30,10 +30,11 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 
-from sbgpu_agent import homeprep, hoststop, owned
+from sbgpu_agent import homeprep, hostinstall, hoststop, owned, pins
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -108,14 +109,28 @@ def write_machine_id(machine_id, path=MACHINE_ID):
     return mid
 
 
+# (layout C, DESIGN.md 5.0, ruled Dec 6: the home's entries the save leaves out, by their literal in-home paths
+#  (sagebrush-agent #394/#400: anchored, never canonicalised, never able to fail a save; a host from
+#  v0.8.19-dev.1795212 on).  ONLY these two: an exclude drops whatever real directory sits at its path.  Not ~/project
+#  (our link is stored as a link anyway, and a member's own real ~/project must be saved: sec2's P1), and not ~/team
+#  until control's team save exists (until then it is an ordinary saved folder))
+BACKUP_EXCLUDE = ["~/local", "~/.cache"]
+# (the ~/local link's target, which the host's restore puts back after moving a real ~/local from an old snapshot to
+#  ~/local.saved-<date> (sagebrush-agent #405); homeprep makes the same link before the host starts)
+LOCAL_LINK = homeprep.LOCAL_ROOT + "/%s"
+# (the name the host's restore gave a real ~/local from an old snapshot (#405's local_saved), exactly as it names them)
+LOCAL_SAVED = re.compile(r"\Alocal\.saved-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{1,3}|-[0-9a-f]{8})?\Z")
+
+
 def write_host_json(member, state_dir=STATE_DIR):
     """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
     state directory the member's, 0700."""
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chown(state_dir, member.uid, member.gid)
     os.chmod(state_dir, 0o700)
-    _write_atomic(os.path.join(state_dir, "host.json"), json.dumps({"listen": LISTEN}).encode(), 0o600,
-                  member.uid, member.gid)
+    _write_atomic(os.path.join(state_dir, "host.json"),
+                  json.dumps({"listen": LISTEN, "backup_exclude": BACKUP_EXCLUDE,
+                              "local_link": LOCAL_LINK % member.name}).encode(), 0o600, member.uid, member.gid)
 
 
 def iso_ms(ms):
@@ -451,7 +466,7 @@ RESTORE_REFRESH_S = 300  # (the restore credential is written again while the ke
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
              do_run=run, hooks=None, restore_credential=None, wall=time.time, restored=None,
-             first_docs=homeprep.first_start_docs):
+             first_docs=homeprep.first_start_docs, local_notice=None):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
@@ -486,6 +501,14 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
                 snap = restored_snapshot(line)
                 if snap is not None and restored is not None:
                     restored["snapshot"] = snap
+                saved = restored_local_saved(line)
+                if saved is not None:
+                    # (the restore moved a real ~/local aside: the banner says where it went.  A notice that can't be
+                    #  written never fails the start: the folder itself is safe and saved)
+                    try:
+                        (local_notice or write_local_notice)(saved)
+                    except Exception:
+                        pass
                 # (waiting for the student's key has no limit, a credential has: while the key is awaited, one about
                 # to end is written again, so the restore's first read after the key has a live one)
                 if restore_credential is not None and hoststop.restore_save(line)[0] == "awaiting_key" and \
@@ -511,6 +534,23 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
 
 
 ENGINE_SNAPSHOT = hoststop.ENGINE_SNAPSHOT
+
+
+def restored_local_saved(line):
+    """The name a {"v":1,"restored":{...,"local_saved":NAME}} line gives the member's old ~/local (sagebrush-agent
+    #405: a real ~/local in the restored snapshot, moved aside so the save's exclude can't drop it), or None."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    r = o.get("restored") if _v1(o) else None
+    name = r.get("local_saved") if isinstance(r, dict) else None
+    return name if isinstance(name, str) and LOCAL_SAVED.fullmatch(name) else None
+
+
+def write_local_notice(name):
+    """/etc/sagebrush/NOTICE: the banner's line for a ~/local the host's restore moved aside."""
+    homeprep.write_notice(homeprep.ETC_ROOT, homeprep.LOCAL_RENAMED % name)
 
 
 def restored_snapshot(line):
@@ -867,6 +907,74 @@ def fleet_of(f):
     raise HostError("fleet")
 
 
+DONE = {"state": "done", "step": "install", "error": None, "detail": None}
+PINS_BAD = {"state": "failed", "step": "preflight", "error": "preflight", "detail": None}
+
+
+def _usable(path):
+    """A host command that can run: a regular file (through any link) the agent may execute.  Anything else is no host,
+    and the install runs (Codex backlog at b82343e)."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False):
+    """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
+    first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
+    CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
+    engine from pins.json, each step reported as the heartbeat's `setup` (hooks["setup"]); the end is reported as
+    done, or as failed with its closed words, which is flushed to control (hooks["setup_flush"]) before the start
+    fails.  A stop (`stopping()`) ends the install at its next step or downloaded chunk, and no member is made after
+    it: Stopping (Codex at b82343e, 1).  Returns the steps' timings, or None when nothing was installed."""
+    from sbgpu_agent.lifecycle import Stopping
+    if exists(AGENT):
+        return None
+    to_control = hooks.get("setup") or (lambda setup: None)
+    flush = hooks.get("setup_flush") or (lambda: None)
+
+    def report(setup):
+        if stopping():
+            raise Stopping()
+        to_control(setup)
+    try:
+        p = (load or pins.load)()
+    except (pins.PinError, OSError):  # (unreadable or absent too, not only malformed: Codex at b82343e, 3)
+        to_control(dict(PINS_BAD))
+        flush()
+        raise hostinstall.InstallError("preflight", "preflight")
+    get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
+    try:
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine")}, report=report,
+                                                   get=get, stopping=stopping)
+    except hostinstall.InstallError as e:
+        to_control(e.setup())
+        flush()
+        raise
+    except hostinstall.Stopped:
+        raise Stopping()
+    if stopping():
+        raise Stopping()
+    to_control(dict(DONE))
+    if err is not None:  # (B7/B8: the steps' timings, numbers only)
+        err("Host install: %s\n" % " ".join("%s=%.3fs" % (k, v) for k, v in timings.items() if v is not None))
+    return timings
+
+
+def member_after_install(hooks, gate):
+    """The life cycle's first step: the host installed if the image lacks it, then the member and layout C's home,
+    each only while no stop has begun (Codex final round at 7e43e92, 3).  The gate's lock is never held across them:
+    begin_stop() runs on the event loop and never waits for useradd or the home's walk (Codex final round at 253a1f2,
+    5, and at 150f023, 1).  A stop that begins during either is the start's to notice next (Lifecycle.start), as
+    before the install."""
+    from sbgpu_agent.lifecycle import Stopping
+    boot_install(hooks, err=sys.stderr.write, stopping=lambda: gate().closing)
+    if gate().closing:
+        raise Stopping()
+    member = prov.ensure_member(name=MEMBER)
+    if gate().closing:
+        raise Stopping()
+    return homeprep.prepare(member)
+
+
 def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
@@ -874,9 +982,10 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     last_final = {}  # (the live final credential, the stop's or a held save's: a held save reuses it (#280))
     restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
-    # (the member, then layout C's local directories and links in their home, before the host starts: DESIGN.md 5.0)
+    # (the host installed if the image lacks it, then the member, then layout C's local directories and links in their
+    #  home, all before the host starts: DESIGN.md 5.0)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
-                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),
+                                    ensure_member=lambda: member_after_install(hooks, lambda: life.gate),
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
