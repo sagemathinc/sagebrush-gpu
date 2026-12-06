@@ -7309,9 +7309,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            except OSError:\n                partial = True\n                continue\n            if top is None and n in OUR_LINKS_SKIPPED",
-  "new": "            except OSError:\n                continue\n            if top is None and n in OUR_LINKS_SKIPPED",
-  "note": "homeprep walk: a metadata error reported complete (Codex backlog at e997a95) [re-anchored: Dec 6 rulings (P1/P2)]"
+  "old": "                partial = True  # (gone since it was listed, or unreadable: the count misses it (Codex final, 3))\n",
+  "new": "                pass\n",
+  "note": "homeprep walk: a metadata error reported complete (Codex backlog at e997a95) [re-anchored: Codex final at 07ff094]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7345,20 +7345,50 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):\n",
+  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
   "new": "            if False:\n",
-  "note": "homeprep walk: our ~/project link counted"
+  "note": "homeprep walk: our ~/project link counted [re-anchored: Codex final at 07ff094]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):\n",
-  "new": "            if top is None and n in OUR_LINKS_SKIPPED:\n",
-  "note": "homeprep walk: a member's real ~/project not counted (ruled Dec 6, sec2's P1)"
+  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
+  "new": "            if top is None and n in our_links:\n",
+  "note": "homeprep walk: a member's real ~/project not counted (ruled Dec 6, sec2's P1) [re-anchored: Codex final at 07ff094]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
   "old": "    if not stat.S_ISDIR(st.st_mode):\n        return None  # (a link (ours or theirs) or a file: left as it is)\n",
   "new": "",
   "note": "homeprep: our ~/local link (or a file) renamed away (ruled Dec 6, sec2's P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "    names += [\"%s-%s\" % (base, secrets.token_hex(4)) for _ in range(100)]  # (never runs out: Codex final at 07ff094, 1)\n",
+  "new": "",
+  "note": "homeprep: the start fails once every dated rescue name is taken (Codex final at 07ff094, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
+  "new": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode):\n",
+  "note": "homeprep walk: a member's own ~/project link skipped (Codex final at 07ff094, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            if n in (\".\", \"..\"):\n",
+  "new": "            if False:\n",
+  "note": "homeprep: a '.' or '..' component accepted in an absolute path (Codex backlog at 07ff094)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if top is None:\n            names = [n for n in names if n not in UNSAVED]\n",
+  "new": "        names = [n for n in names if n not in UNSAVED]\n",
+  "note": "homeprep walk: unsaved names skipped at every level, not just the top (tests4 at 07ff094)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if not _write_new(dfd, tmp, text, root_uid, root_gid, 0o644):",
+  "new": "        if not _write_new(dfd, tmp, text, root_uid, root_gid, 0o600):",
+  "note": "homeprep: NOTICE unreadable to the banner (tests4 at 07ff094)"
  }
 ]

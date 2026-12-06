@@ -19,6 +19,7 @@ unsaved entries, bounded in time and depth (past either, what was counted, marke
 import ctypes
 import errno
 import os
+import secrets
 import stat
 import time
 
@@ -35,7 +36,9 @@ CACHE = ".cache"
 # (the home's entries the save leaves out, so the walk does too: the links above and the caches.  ~/AGENTS.md and
 #  ~/CLAUDE.md are the member's and saved like any file (@sagebrush, Dec 5): members and their agents edit them)
 UNSAVED = frozenset(("local", ".cache"))  # (exactly the save's excludes: ruled Dec 6, sec2's P1)
-OUR_LINKS_SKIPPED = frozenset(("project",))  # (the walk skips ~/project only while it is our link; a real one is saved)
+# (the walk skips ~/project only while it is OUR link, to our target; a real one, or a link of the member's own, is saved
+#  and counted: Codex final round at 07ff094, 2)
+OUR_LINKS_SKIPPED = {"project": SHARED_ROOT + "/project"}
 ETC_ROOT = "/etc/sagebrush"
 MACHINE_DOC = "MACHINE.md"  # (the layout's own description: outside the home, rewritten at every start, never saved)
 MACHINE_TEXT = """This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
@@ -231,8 +234,9 @@ def _move_real_local(hfd, today):
     if not stat.S_ISDIR(st.st_mode):
         return None  # (a link (ours or theirs) or a file: left as it is)
     base = "local.saved-%s" % today
-    for n in range(1, 100):
-        name = base if n == 1 else "%s-%d" % (base, n)
+    names = [base] + ["%s-%d" % (base, n) for n in range(2, 1000)]
+    names += ["%s-%s" % (base, secrets.token_hex(4)) for _ in range(100)]  # (never runs out: Codex final at 07ff094, 1)
+    for name in names:
         if _rename_noreplace(hfd, "local", name):
             return name
     raise _fail()
@@ -324,7 +328,15 @@ def _top_path(name):
     return p
 
 
-def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lstat_at=None, max_depth=WALK_MAX_DEPTH):
+def _link_target(name, fd):
+    try:
+        return os.readlink(name, dir_fd=fd)
+    except OSError:
+        return None
+
+
+def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lstat_at=None, max_depth=WALK_MAX_DEPTH,
+         our_links=None):
     """The home's size: {"bytes", "files", "partial", "measuredAt" (ms, wall clock), "top": [{"path", "bytes"}]}.
     bytes are allocated bytes (st_blocks * 512: what the save's storage costs, a sparse file by its blocks; a hard
     link's once), files counts every entry but the home itself.  Iterative (no recursion, whatever the depth), one
@@ -335,6 +347,7 @@ def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lst
     Partial (the counts a lower bound) when the time budget runs out, a directory is deeper than `max_depth`, or
     anything couldn't be read.  A home that can't be opened as a directory is None."""
     lstat_at = lstat_at or (lambda name, fd: os.stat(name, dir_fd=fd, follow_symlinks=False))
+    our_links = OUR_LINKS_SKIPPED if our_links is None else our_links
     deadline = clock() + budget_s
     home = os.fsdecode(home)  # (a bytes path would miss the str names of UNSAVED)
     try:
@@ -372,13 +385,11 @@ def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lst
             n = names.pop(0)
             try:
                 st = lstat_at(n, fd)
-            except FileNotFoundError:
-                continue  # (gone since it was listed)
             except OSError:
-                partial = True
+                partial = True  # (gone since it was listed, or unreadable: the count misses it (Codex final, 3))
                 continue
-            if top is None and n in OUR_LINKS_SKIPPED and stat.S_ISLNK(st.st_mode):
-                continue  # (our link: never saved as anything but itself, so not counted; a real one is)
+            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:
+                continue  # (our link: nothing of the member's; a real ~/project, or a link of their own, is counted)
             files += 1
             key = n if top is None else top
             counted = True

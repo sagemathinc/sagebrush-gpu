@@ -79,6 +79,7 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(f.read(), "work")
         with open(notice) as f:
             self.assertEqual(f.read(), homeprep.LOCAL_RENAMED % "local.saved-2026-12-06")
+        self.assertEqual(self.mode(notice), 0o644)  # (tests4 at 07ff094: the banner reads it)
         # (a second start on the same date, with a new real ~/local: both folders kept, the next free name)
         os.unlink(os.path.join(self.home, "local"))
         os.mkdir(os.path.join(self.home, "local"))
@@ -92,6 +93,20 @@ class PrepareTest(unittest.TestCase):
         # (a start with nothing to move says nothing)
         self.prepare()
         self.assertFalse(os.path.exists(notice))
+
+    def test_the_rescue_names_never_run_out(self):
+        # (Codex final at 07ff094, 1: every dated name up to -999 taken still renames, with a random suffix)
+        os.mkdir(os.path.join(self.home, "local"))
+        open(os.path.join(self.home, "local", "keep"), "w").close()
+        os.mkdir(os.path.join(self.home, "local.saved-2026-12-06"))
+        for n in range(2, 1000):
+            os.mkdir(os.path.join(self.home, "local.saved-2026-12-06-%d" % n))
+        homeprep.prepare(self.member, local_root=self.local, shared_root=self.shared, etc_root=self.etc,
+                         root_uid=self.uid, root_gid=self.gid, today=lambda: "2026-12-06")
+        moved = [n for n in os.listdir(self.home) if os.path.isfile(os.path.join(self.home, n, "keep"))]
+        self.assertEqual(len(moved), 1)
+        self.assertRegex(moved[0], r"\Alocal\.saved-2026-12-06-[0-9a-f]{8}\Z")
+        self.assertTrue(os.path.islink(os.path.join(self.home, "local")))
 
     def test_without_a_no_replace_rename_the_start_fails_closed(self):
         os.mkdir(os.path.join(self.home, "local"))
@@ -194,6 +209,9 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(real, "user")), [])  # (nothing made through the link)
         with self.assertRaises(prov.ProvisionError):
             homeprep._open_dir("relative/path")
+        for dotted in (self.home + "/.", self.home + "/../user", "/./" + self.home.lstrip("/")):  # (Codex backlog)
+            with self.assertRaises(prov.ProvisionError, msg=dotted):
+                homeprep._open_dir(dotted)
 
     def test_every_owner_is_set_exactly_and_links_are_never_followed(self):
         # (tests4 at 6332a2a, 2: distinct root and member groups make each chown visible; the link chowns must be
@@ -293,7 +311,7 @@ class WalkTest(unittest.TestCase):
         os.symlink(outside, os.path.join(self.home, "mylink"))  # (a link of the member's own: itself only)
         os.makedirs(os.path.join(self.home, "sub"))
         os.symlink(os.path.join(outside, "big"), os.path.join(self.home, "sub", "biglink"))  # (to a 4 MiB file)
-        r = homeprep.walk(self.home)
+        r = homeprep.walk(self.home, our_links={"project": outside})  # (~/project as OUR link here)
         self.assertEqual(r["files"], 5)
         self.assertEqual(r["top"][0], {"path": "~/AGENTS.md", "bytes": self.blocks(agents)})
         self.assertEqual(len(r["top"]), 3)
@@ -306,9 +324,33 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(r["files"], 2)
         self.assertEqual(r["top"][0]["path"], "~/project")
         shutil.rmtree(os.path.join(self.home, "project"))
-        os.symlink(os.path.join(self.tmp, "course"), os.path.join(self.home, "project"))  # (our link)
-        self.assertEqual(homeprep.walk(self.home)["files"], 0)
+        course = os.path.join(self.tmp, "course")
+        os.symlink(course, os.path.join(self.home, "project"))
+        self.assertEqual(homeprep.walk(self.home, our_links={"project": course})["files"], 0)  # (our link)
+        # (Codex final at 07ff094, 2: a ~/project link of the member's OWN (another target) is theirs: counted)
+        r = homeprep.walk(self.home)
+        self.assertEqual(r["files"], 1)
+        self.assertEqual(homeprep.OUR_LINKS_SKIPPED, {"project": "/sagebrush/project"})
         self.assertTrue(keep)
+
+    def test_a_real_team_and_nested_unsaved_names_are_counted(self):
+        # (tests4 at 07ff094: ~/team is ordinary until the team save; the unsaved names are skipped only at the top)
+        self.write("team/notes", 64 << 10)
+        self.write("work/.cache/x", 64 << 10)
+        self.write("work/local/y", 64 << 10)
+        r = homeprep.walk(self.home)
+        self.assertEqual(r["files"], 7)  # (team, notes, work, .cache, x, local, y)
+        self.assertEqual(sorted(t["path"] for t in r["top"]), ["~/team", "~/work"])
+
+    def test_a_file_gone_between_listing_and_reading_makes_the_count_partial(self):
+        # (Codex final at 07ff094, 3)
+        self.write("only", 4096)
+
+        def lstat_at(name, fd):
+            raise FileNotFoundError(2, "gone")
+        r = homeprep.walk(self.home, lstat_at=lstat_at)
+        self.assertIs(r["partial"], True)
+        self.assertEqual(r["files"], 0)
 
     def test_another_filesystem_below_the_home_is_not_entered(self):
         self.write("mnt/inside", 1 << 20)
@@ -426,6 +468,15 @@ class WalkTest(unittest.TestCase):
         for _ in range(1050):
             p = os.path.join(p, "d")
             os.mkdir(p)
+
+        def unwind(leaf=p):  # (removed bottom-up: rmtree recurses, and 1,050 levels overflow it on Python 3.12)
+            while leaf != self.home:
+                try:
+                    os.rmdir(leaf)
+                except FileNotFoundError:
+                    pass
+                leaf = os.path.dirname(leaf)
+        self.addCleanup(unwind)
         r = homeprep.walk(self.home)
         self.assertIs(r["partial"], True)
         self.assertEqual(r["files"], homeprep.WALK_MAX_DEPTH)
