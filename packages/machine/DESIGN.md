@@ -367,10 +367,10 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
 | `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder: a link to `/sagebrush/team` outside the home. How several teammates write to it is open (section 9, Q1) |
 | `~/project` | no (read-only) | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only |
-| `~/AGENTS.md`, `~/CLAUDE.md` | no | no | machine-managed, rewritten at every start (see below) |
+| `~/AGENTS.md`, `~/CLAUDE.md` | yes | counts | the member's own (and their agents'): edited freely; a short default is written on the machine's first start only (see below) |
 
 How it is enforced:
-- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team`, `~/project`, `~/AGENTS.md` and `~/CLAUDE.md` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. They are LITERAL in-home paths, ANCHORED to the absolute home (`/home/<member>/local`, ...) and not canonicalised:
   - anchored, so a nested `.cache` or `local` inside the member's own folders (`~/proj/.cache/keep`) is still saved; a row pins that;
   - not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
 - **Team and project restores (agent; sec2 R1, R2).** `~/team`'s content comes from teammates' snapshots, which a teammate controls.
@@ -399,12 +399,16 @@ The login banner (`/etc/motd`), with the quota and auto-stop filled in per machi
       ~/local      fast local disk, NOT saved: lost when the machine stops (no quota)
       ~/team       your team's shared folder (saved; your teammates see it)
       ~/project    course files from your instructor (read-only)
-    Auto save & stop in 6 h. Details: ~/AGENTS.md
+    Auto save & stop in 6 h. Details: /etc/sagebrush/MACHINE.md
 
-`~/AGENTS.md` (with `~/CLAUDE.md` linked to it) says the same for agents. It is machine-managed: written at every start and left out of the save. If it were saved, each restore would set aside the fresh copy and leave a staging directory behind. Its first line says that edits aren't kept, and it points the member's own notes to their project's `AGENTS.md`:
+The machine's own description of this layout is `/etc/sagebrush/MACHINE.md`: outside the home, rewritten at every start (so it is always current), and never saved. The banner points to it.
 
-> *This file is managed by Sagebrush and rewritten at every start; edits here are not kept. Put your own notes in your project's AGENTS.md.*
->
+`~/AGENTS.md` and `~/CLAUDE.md` belong to the member and are saved like any file. Members and their agents edit them, and an excluded file would silently lose that work at stop (@sagebrush, Dec 5). The agent writes a short default only on the machine's FIRST start, when there is no snapshot to restore, and only if absent. A later start restores the member's own copy, or none if they deleted it, so the default can never collide with a restored copy. The default `~/AGENTS.md`, with `~/CLAUDE.md` linked to it:
+
+> This is a rented GPU machine. Read /etc/sagebrush/MACHINE.md for where files go: your home is saved when the machine stops; ~/local and ~/.cache are not. This file is yours: edit it freely, and it is saved with your home.
+
+`/etc/sagebrush/MACHINE.md` says:
+
 > This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
 > - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
 > - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
