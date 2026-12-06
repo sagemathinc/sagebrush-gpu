@@ -43,6 +43,9 @@ def launch_vars(pins):
         raise Bad("image, agentUrl and agentSha256 are all set or all empty")
     if not IMAGE.fullmatch(image) or not DIGEST_REF.fullmatch(image):
         raise Bad("image must be an image reference pinned by digest (name@sha256:<64 hex>)")
+    reg = re.match(r"^[^/@]+:([0-9]+)/", image)
+    if reg and not 1 <= int(reg.group(1)) <= 65535:
+        raise Bad("image's registry port must be 1 to 65535")
     if not URL.fullmatch(url):
         raise Bad("agentUrl must be a plain https URL (the launcher's own pattern: lower-case host, a plain path)")
     port = re.match(r"^https://[^/:]+:([0-9]+)", url)

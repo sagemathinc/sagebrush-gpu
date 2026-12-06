@@ -48,6 +48,7 @@ bad = [
     ("a component ending in a separator", {**OK, "image": "sample/repo-@sha256:" + "a" * 64}),
     ("port 65536", {**OK, "agentUrl": "https://example.com:65536/a.tgz"}),
     ("port 0", {**OK, "agentUrl": "https://example.com:0/a.tgz"}),
+    ("a registry port 65536", {**OK, "image": "localhost:65536/repo@sha256:" + "a" * 64}),
 ]
 # (valid references: a registry host with a port, and separators Docker allows)
 for img in ["registry.example.com:5000/team/repo@sha256:" + "a" * 64, "repo@sha256:" + "a" * 64, "a/b_c/d__e/f--g.h@sha256:" + "a" * 64]:

@@ -121,11 +121,6 @@ if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
 HEAD_SHA=$(git rev-parse HEAD)
-# (DEV's container-launch pins, from the commit being deployed (never the working tree, which could change between a
-# read and the clean check; Codex 1 on #402): off unless image, agent URL and agent sha256 are all set and valid;
-# anything half-set stops here, before anything is touched)
-LAUNCH_VARS=$(git show "$HEAD_SHA:scripts/dev-launch.json" | python3 -I "$ROOT/scripts/dev-launch.py" -) || die "scripts/dev-launch.json at $HEAD_SHA refused (see above)"
-echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 # (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD_SHA must be a commit on main, freshly fetched;
 # the migrations are then checked against SUMS.dev at this commit, with no separate pin to move)
 # (main is fetched from the canonical repository into a fresh, throwaway bare repository with no git config at all
@@ -141,6 +136,9 @@ on_main() {
     "${cleangit[@]}" -C "$g/r" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
       && "${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main; rc=$?
     [ "$rc" = 2 ] && rc=1   # (2 means "couldn't fetch" below; an ancestry error is just "not on main")
+    # (the launch pins, read here, from this fresh repository's copy of the approved commit: never the working tree or
+    # the local repository, whose replace objects, alternates or config could change what a blob reads as; Codex on #402)
+    if [ "$rc" = 0 ]; then PINS_JSON=$("${cleangit[@]}" -C "$g/r" show "$HEAD_SHA:scripts/dev-launch.json") || rc=2; fi
   else
     rc=2
   fi
@@ -163,6 +161,14 @@ elif [ "$MAINRC" = 2 ]; then
 else
   die "HEAD $HEAD_SHA isn't a commit on main: deploy DEV only from main"
 fi
+# (DEV's container-launch pins (scripts/dev-launch.json): off unless image, agent URL and agent sha256 are all set and
+# valid; anything half-set stops here, before anything is touched. A real run has them from the main check's fresh
+# repository; a dry run that couldn't fetch reads the local commit, replace objects off)
+if [ "$MAINRC" != 0 ]; then
+  PINS_JSON=$(git --no-replace-objects show "$HEAD_SHA:scripts/dev-launch.json") || die "scripts/dev-launch.json isn't in $HEAD_SHA"
+fi
+LAUNCH_VARS=$(printf '%s' "$PINS_JSON" | python3 -I "$ROOT/scripts/dev-launch.py" -) || die "scripts/dev-launch.json at $HEAD_SHA refused (see above)"
+echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 # (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
 if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then
   [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)" || die "--prebuilt: no packages/ui/dist/web/index.html"
@@ -404,7 +410,6 @@ for l in open(sys.argv[1]):
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
-  GEN_WRITTEN=1   # (from here this run owns the generated config, and its cleanup removes it)
   python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" <<'EOF'
 import json, re, sys
 src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars = sys.argv[1:]
@@ -436,6 +441,8 @@ c["routes"] = [{"pattern": domain, "custom_domain": True}]
 c["workers_dev"] = False
 json.dump(c, open(out, "w"), indent=2)
 EOF
+  GEN_WRITTEN=1   # (written: from here this run owns the generated config, and its cleanup removes it; a generator that
+  # failed before writing leaves an existing one alone, Codex's backlog on #402)
 }
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
