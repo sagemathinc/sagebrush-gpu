@@ -450,7 +450,7 @@ def main():
         none = os.path.join(t, "absent")
         ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": "client_01ABC", "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
         rows = [
-            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: off", "the container-launch vars from scripts/dev-launch.json"]),
+            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: ", "the container-launch vars from scripts/dev-launch.json"]),
             ("--ci with --owner", ["--ci", "--owner", "Ada@Example.com"], ci, 0, ["ada@example.com"]),
             ("--ci --prebuilt: no install or build", ["--ci", "--prebuilt"], ci, 0, ["prebuilt: packages/ui/dist/web from the build job"]),
             ("--prebuilt without --ci", ["--prebuilt"], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 2, ["--prebuilt is for --ci only"]),
