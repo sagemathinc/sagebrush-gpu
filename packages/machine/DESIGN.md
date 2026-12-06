@@ -403,7 +403,7 @@ The login banner (`/etc/motd`), with the quota and auto-stop filled in per machi
 
 The machine's own description of this layout is `/etc/sagebrush/MACHINE.md`: outside the home, rewritten at every start (so it is always current), and never saved. The banner points to it.
 
-`~/AGENTS.md` and `~/CLAUDE.md` belong to the member and are saved like any file. Members and their agents edit them, and an excluded file would silently lose that work at stop (@sagebrush, Dec 5). The agent writes a short default only on the machine's FIRST start, when there is no snapshot to restore, and only if absent. A later start restores the member's own copy, or none if they deleted it, so the default can never collide with a restored copy. The default `~/AGENTS.md`, with `~/CLAUDE.md` linked to it:
+`~/AGENTS.md` and `~/CLAUDE.md` belong to the member and are saved like any file. Members and their agents edit them, and an excluded file would silently lose that work at stop (@sagebrush, Dec 5). The agent writes a short default only on the machine's FIRST start, when there is no snapshot to restore, and only if absent. A later start restores the member's own copy, or none if they deleted it, so the default can never collide with a restored copy. (Writing it before the host starts works because the first start has nothing to restore; no hook after the restore is needed.) Row: a member- or agent-edited `~/CLAUDE.md` survives a stop and start unchanged (sec2). The default `~/AGENTS.md`, with `~/CLAUDE.md` linked to it:
 
 > This is a rented GPU machine. Read /etc/sagebrush/MACHINE.md for where files go: your home is saved when the machine stops; ~/local and ~/.cache are not. This file is yours: edit it freely, and it is saved with your home.
 
