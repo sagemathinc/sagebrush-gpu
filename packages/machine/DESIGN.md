@@ -356,6 +356,47 @@ sections are rewritten as the data plane's PRs land. What's built so far:
   - in tests it checks every signature, the payload's sha256 and the credential's scope;
   - in local mode (control's `mockStorage`) it accepts any signed request, on `python3 -I -S .../s3stub.py --port 9000`.
 
+### 5.0 Files on the machine (layout C; William approved Dec 5, 2026)
+
+The whole home is fast local disk on the machine, never a network or FUSE mount. What is saved is a rustic snapshot of it, taken at stop and on Save now, and restored at the next start, wherever that runs.
+
+| Path | Saved | Quota | What it is for |
+|---|---|---|---|
+| `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`) |
+| `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
+| `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
+| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder (its own filesystem) |
+| `~/project` | no (read-only) | none | the instructor's course files (its own filesystem) |
+
+How it is enforced:
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. Its literal excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. `~/local` is a symlink, so the engine stores the link and never its target: it stays unsaved even if the exclude list broke.
+- **The mounts (control and pod image).** `~/team` and `~/project` are separate filesystems. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
+- **The restore (agent boot step).** After the restore and before the machine is served, recreate `~/local` (the link and its empty target) and an empty 0700 `~/.cache`, as the member.
+- **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
+  - From about 80% of the quota, the machine card and a terminal line name the biggest folders ("~/data is 18 GB; move it to ~/local").
+  - The same check runs at stop, before the save. A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
+  - The held-for-quota card says: "Your files are over the storage limit, so this machine is still running (and billing). Move big files to ~/local or delete them, then Save now."
+
+The login banner (`/etc/motd`), with the quota and auto-stop filled in per machine:
+
+    Sagebrush GPU machine "Machine 1" (RTX 4090, RunPod US West)
+      ~            your home: SAVED to the cloud when the machine stops (50 GB quota)
+      ~/local      fast local disk, NOT saved: lost when the machine stops (no quota)
+      ~/team       your team's shared folder (saved; your teammates see it)
+      ~/project    course files from your instructor (read-only)
+    Auto save & stop in 6 h. Details: ~/AGENTS.md
+
+`~/AGENTS.md` (with `~/CLAUDE.md` linked to it) is written at boot and says the same for agents:
+
+> This is a rented GPU machine. It is deleted when it stops; only the saved folders come back the next time you start it.
+> - `~` (your home) is **saved** when the machine stops and restored when it starts again. It counts toward your storage quota.
+> - `~/local` is fast local disk that is **not saved**: everything there is lost when the machine stops. It has no quota. Put big downloads, datasets and caches there.
+> - `~/.cache` (pip, Hugging Face and other tool caches) is **not saved** either, and doesn't count toward your quota.
+> - `~/team` is your team's shared folder. It is saved, and your teammates see what you put there.
+> - `~/project` holds your instructor's course files. It is read-only.
+
+Why C: fresh Codex agents placed every file correctly in all three candidate layouts when they had this AGENTS.md. With no docs at all, wrong placements were C 2/25, A (home plus `$SCRATCH`) 4/25 and B (only `~/sagebrush` saved) 11/25. B's misses lose work at stop; C's only hit the quota, which the warning above catches.
+
 ### 5.1 Layout in R2 (content-addressed)
 
 ```
@@ -384,7 +425,7 @@ Why chunks: each chunk is a request under the Worker's body limit, so there's **
 
 ### 5.3 Restore at boot
 
-Fetch HEAD's manifest for each area, then download the chunks in parallel (8 at a time) into `~/work` (member area), `~/team` (team area) and `/opt/sbgpu/cache/ro` (read-only data, linked as `~/data`). Chunks already in the local cache (same machine, a restart) aren't fetched again. Restore writes to temporary names and renames each file into place.
+(Superseded by 5.0 for paths: the member area is the whole home with layout C's excludes, the team area is `~/team`, and course data is the read-only `~/project`.) Fetch HEAD's manifest for each area, then download the chunks in parallel (8 at a time) into `~/work` (member area), `~/team` (team area) and `/opt/sbgpu/cache/ro` (read-only data, linked as `~/data`). Chunks already in the local cache (same machine, a restart) aren't fetched again. Restore writes to temporary names and renames each file into place.
 
 ### 5.4 Save
 
