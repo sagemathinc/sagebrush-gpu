@@ -7345,15 +7345,15 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
-  "new": "            if False:\n",
-  "note": "homeprep walk: our ~/project link counted [re-anchored: Codex final at 07ff094]"
+  "old": "                if target == our_links[n]:\n                    continue",
+  "new": "                if False:\n                    continue",
+  "note": "homeprep walk: our ~/project link counted [re-anchored: Codex at 743f1c2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
+  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode):\n",
   "new": "            if top is None and n in our_links:\n",
-  "note": "homeprep walk: a member's real ~/project not counted (ruled Dec 6, sec2's P1) [re-anchored: Codex final at 07ff094]"
+  "note": "homeprep walk: a member's real ~/project not counted (ruled Dec 6, sec2's P1) [re-anchored: Codex at 743f1c2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7369,9 +7369,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
-  "old": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:\n",
-  "new": "            if top is None and n in our_links and stat.S_ISLNK(st.st_mode):\n",
-  "note": "homeprep walk: a member's own ~/project link skipped (Codex final at 07ff094, 2)"
+  "old": "                if target == our_links[n]:\n",
+  "new": "                if target is not None:\n",
+  "note": "homeprep walk: a member's own ~/project link skipped (Codex final at 07ff094, 2) [re-anchored: Codex at 743f1c2]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
@@ -7390,5 +7390,11 @@
   "old": "        if not _write_new(dfd, tmp, text, root_uid, root_gid, 0o644):",
   "new": "        if not _write_new(dfd, tmp, text, root_uid, root_gid, 0o600):",
   "note": "homeprep: NOTICE unreadable to the banner (tests4 at 07ff094)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "                    partial = True  # (gone or unreadable since its lstat: can't tell ours from theirs (Codex at 743f1c2))\n",
+  "new": "                    pass\n",
+  "note": "homeprep walk: an unreadable ~/project link reported complete (Codex at 743f1c2)"
  }
 ]

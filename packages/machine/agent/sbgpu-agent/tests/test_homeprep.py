@@ -333,6 +333,19 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(homeprep.OUR_LINKS_SKIPPED, {"project": "/sagebrush/project"})
         self.assertTrue(keep)
 
+    def test_a_project_link_unreadable_after_its_lstat_makes_the_count_partial(self):
+        # (Codex at 743f1c2: removed between its lstat and its readlink, or EIO: ours or theirs can't be told)
+        os.symlink("/sagebrush/project", os.path.join(self.home, "project"))
+        from unittest import mock
+
+        def broken(name, *, dir_fd=None):
+            raise OSError(5, "io")
+        with mock.patch.object(homeprep.os, "readlink", broken):
+            r = homeprep.walk(self.home)
+        self.assertIs(r["partial"], True)
+        self.assertEqual(r["files"], 0)
+        self.assertIs(homeprep.walk(self.home)["partial"], False)  # (readable: our link, skipped, complete)
+
     def test_a_real_team_and_nested_unsaved_names_are_counted(self):
         # (tests4 at 07ff094: ~/team is ordinary until the team save; the unsaved names are skipped only at the top)
         self.write("team/notes", 64 << 10)

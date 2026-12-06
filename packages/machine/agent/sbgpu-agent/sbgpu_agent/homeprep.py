@@ -388,8 +388,13 @@ def walk(home, budget_s=WALK_BUDGET_S, clock=time.monotonic, wall=time.time, lst
             except OSError:
                 partial = True  # (gone since it was listed, or unreadable: the count misses it (Codex final, 3))
                 continue
-            if top is None and n in our_links and stat.S_ISLNK(st.st_mode) and _link_target(n, fd) == our_links[n]:
-                continue  # (our link: nothing of the member's; a real ~/project, or a link of their own, is counted)
+            if top is None and n in our_links and stat.S_ISLNK(st.st_mode):
+                target = _link_target(n, fd)
+                if target is None:
+                    partial = True  # (gone or unreadable since its lstat: can't tell ours from theirs (Codex at 743f1c2))
+                    continue
+                if target == our_links[n]:
+                    continue  # (our link: nothing of the member's; a real ~/project, or a link of their own, is counted)
             files += 1
             key = n if top is None else top
             counted = True
