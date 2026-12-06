@@ -76,6 +76,8 @@ test("every machine state, stop reason and refusal has its own text", () => {
   assert.equal(new Set(states).size, MACHINE_STATES.length);
   assert.equal(machineStateLabel(machine({ save: { ...machine().save, state: "saving" } })), "Running, saving");
   assert.equal(machineStateLabel(machine({ state: "saving" })), "Saving before stop");
+  // (the agent host still installing at boot, 0049: Codex 8 on #300)
+  assert.equal(machineStateLabel(machine({ startStage: "installing", terminalAvailable: false, jupyterAvailable: false })), "Installing");
   const reasons = STOP_REASONS.map((r) => stopReasonText(r, COURSE));
   assert.equal(new Set(reasons).size, STOP_REASONS.length);
   assert.equal(stopReasonText("manager", COURSE), "Stopped by an instructor.");
@@ -95,6 +97,10 @@ test("machine actions per state", () => {
   assert.deepEqual(on(machine({ terminalAvailable: false, jupyterAvailable: false })), ["save", "stop"]);
   assert.deepEqual(on(machine({ save: { ...machine().save, state: "saving" } })), ["openTerminal", "openJupyter", "stop"]);
   assert.deepEqual(on(machine({ state: "saving" })), []);
+  // (no Save now while the start isn't through: installing, restoring or awaiting the member's key; control refuses it then)
+  for (const startStage of ["installing", "restoring", "awaiting_key"] as const) {
+    assert.deepEqual(on(machine({ startStage, terminalAvailable: false, jupyterAvailable: false })), ["stop"], startStage);
+  }
   // (a first save held after its deadline: a retry, even while the last heartbeat still says the failed save was
   // saving (Codex 4 on #222 at 653ad5b): the server answers a repeat without queuing another)
   assert.deepEqual(on(machine({ state: "saving", saveHeldUntil: "2027-01-01T00:00:00.000Z" as Machine["saveHeldUntil"] })), ["save"]);

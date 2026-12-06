@@ -79,6 +79,10 @@ export interface StopRow {
   save_bytes_total: number | null;
   save_error: string | null;
   save_snapshot_id: string | null;
+  /** Whether the launch requires the host install's report (0049); 0 for launches before it. */
+  setup_required: number | null;
+  /** The host install's state at this incarnation (0049), once reported (or its deadline passed). */
+  setup_state: "installing" | "done" | "failed" | null;
 }
 
 /** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
@@ -109,7 +113,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
        (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,
        l.ssh_host, l.ssh_port,` : ""}
-       l.mode AS launch_mode, l.outcome, l.terminate_reason, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
+       l.mode AS launch_mode, l.outcome, l.terminate_reason, l.setup_required, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
        s.by_staff, s.skip_save, s.reason AS stop_reason,
        CASE WHEN EXISTS (SELECT 1 FROM save_holds sh JOIN machine_commands c ON c.machine_id = sh.machine_id AND c.incarnation = sh.incarnation
@@ -118,7 +122,8 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
             THEN 'done'
             ELSE (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') END AS final_save,
        (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,
-       h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id
+       h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id,
+       (SELECT su.state FROM machine_setup su WHERE su.machine_id = m.id AND su.incarnation = m.incarnation) AS setup_state
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
      LEFT JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation
@@ -153,10 +158,12 @@ export function stopReasonOf(r: Pick<Row, "terminate_reason" | "by_staff">): Sto
 const hadSession = (r: Pick<Row, "max_end_ms" | "first_active_ms">) => r.max_end_ms !== null || r.first_active_ms !== null;
 
 /**
- * Why it never started: only for a machine that failed before it enrolled (a pod the provider reported
- * running, then exited before its agent enrolled, never started).
+ * Why it never started: a machine that failed before it enrolled (a pod the provider reported running, then exited
+ * before its agent enrolled, never started), or one whose host install failed after it enrolled (0049: ended for it,
+ * so the member's home was never restored).
  */
-export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason">): StartFailure | null {
+export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_active_ms" | "terminate_reason" | "setup_state">): StartFailure | null {
+  if (r.state === "failed" && r.terminate_reason === "gate-failed" && r.setup_state === "failed") return "setupFailed";
   if (r.state !== "failed" || hadSession(r)) return null;
   if (r.terminate_reason === "create-deadline") return "createDeadline";
   if (r.terminate_reason === "pod-exited") return "podExited";
@@ -168,14 +175,21 @@ export function startFailureOf(r: Pick<Row, "state" | "max_end_ms" | "first_acti
  * shown its pairing code (SEC's C1 on #181: anyone else, staff included, sees paired only); a code past its
  * expiry isn't shown.
  */
+/** The launch requires the host install's report and the install isn't done (0049): from enroll until the agent reports it done. */
+const installPending = (r: Pick<Row, "setup_required" | "setup_state">) => r.setup_required === 1 && r.setup_state !== "done";
+
 /**
  * Where a start is (G13r): before enroll, from its launch (the pod not yet running: provisioning; running, the
- * agent not yet enrolled: booting); after it, from the agent's latest report at this incarnation (the restore at
- * start: awaiting_key, restoring). Null once ready, or for a machine not starting or running.
+ * agent not yet enrolled: booting); after it, from the agent's reports at this incarnation: the restore at start
+ * (awaiting_key, restoring), then the host install (0049: installing), which runs alongside the restore. Null once
+ * both are done (ready), or for a machine not starting or running.
  */
-export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state">): Machine["startStage"] {
+export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_ms" | "save_state" | "setup_required" | "setup_state">): Machine["startStage"] {
   if (r.state !== "starting" && r.state !== "running") return null;
+  // (the restore runs alongside the install (William, Dec 4): what the member must act on, then the restore's own
+  // progress, show first; installing once the restore is through, until the install is too)
   if (r.enrolled === 1 && (r.save_state === "awaiting_key" || r.save_state === "restoring")) return r.save_state;
+  if (r.enrolled === 1 && installPending(r)) return "installing";
   if (r.state !== "starting") return null;
   return r.first_running_ms === null ? "provisioning" : "booting";
 }
@@ -199,8 +213,10 @@ export const SSH_ENDPOINT_SHOWN = false;
 export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
   const startStage = startStageOf(r);
-  // (the home isn't there yet while it's restoring or waiting for its key: not ready)
-  const ready = startStage !== "awaiting_key" && startStage !== "restoring";
+  // (the home isn't there yet while the host installs, or it's restoring or waiting for its key, or its restore failed:
+  // not ready, Codex 3 on #300)
+  const restoreFailed = r.save_state === "failed" && r.save_error === "restoring";
+  const ready = startStage !== "installing" && startStage !== "awaiting_key" && startStage !== "restoring" && !restoreFailed && !installPending(r);
   // (started once it had a session: a pod the provider ran that exited before enrolling never started)
   const started = hadSession(r) ? (r.first_running_ms ?? r.first_active_ms) : null;
   const ended = r.state === "stopped" || r.state === "failed" || r.state === "deleted";
@@ -223,7 +239,9 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     // (one that ended once it had a session, with no stop-after-save done, is incomplete: a stop without the save, a failed or late save)
     // (final_save: a held first save's retry that completed within its hold is the final save, as its report ended
     // the stop: done, whatever the stop-after-save's own failure said)
-    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done",
+    // (an install never done means the home was never there to save, whatever ended it: a failed install, or a stop
+    // during it, 0049 and Codex 9 on #300)
+    finalSaveIncomplete: ended && hadSession(r) && r.terminate_reason !== null && r.final_save !== "done" && !installPending(r),
     // (only while it's still saving under the hold: once ended, finalSaveIncomplete says the rest)
     saveHeldUntil: r.state === "saving" && r.held_until !== null ? toIso(r.held_until) : null,
     startStage,

@@ -8,8 +8,9 @@ import { stmt } from "./db.ts";
 import { CONNECT_WINDOW_MS, CONTAINER_LIFETIME_SELECT, launchContainer, recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
 import { runContainerLifetime } from "./hard-stop.ts";
-import { endSavingStmts, runSaveDeadlines } from "./commands.ts";
-import { HEARTBEAT_GRACE_MS, HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, runHeartbeatWatchdog } from "./heartbeat.ts";
+import { endSavingStmts, queueSave, runSaveDeadlines } from "./commands.ts";
+import { HEARTBEAT_GRACE_MS, HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, SETUP_DEADLINE_MS, runHeartbeatWatchdog, setupStmts } from "./heartbeat.ts";
+import { machineView, rowOf, stopOne, stopRowOf } from "./machines.ts";
 import { containerLifetime } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { WATCHDOG_BATCH, type JobEnv } from "./vm.ts";
@@ -462,4 +463,278 @@ test("a container back within its grace is no longer lost: its heartbeat clears 
   w.clock.t = lost + HEARTBEAT_GRACE_MS + 1;
   assert.equal(await runHeartbeatWatchdog(jenv()), 0, "not ended: found silent again at most, a new grace");
   assert.deepEqual([(await launch(c.machineId)).outcome, await machineState(c.machineId)], ["enrolled", "running"]);
+});
+
+// ================================================================ the host install at boot (0049)
+
+const setupOf = async (m: string) => { const r = (await w.db.all<Record<string, unknown>>(`SELECT state, step, error, detail, uptime_s FROM machine_setup WHERE machine_id = ?`, [m]))[0]; return r ? { ...r } : null; };
+const view = async (m: string) => machineView((await rowOf(w.db, m))!, true, w.clock.t);
+const st = (state: string, step: string, error: string | null = null, detail: string | null = null) => ({ state, step, error, detail });
+const with_ = (setup: unknown, uptimeS: number) => report({ uptimeS, setup });
+/** A container launch whose release requires the install's report (launches.setup_required). */
+async function required(enrollAt = T0 + 2000) {
+  const c = await container("enrolled", enrollAt);
+  await w.db.batch([stmt(`UPDATE launches SET setup_required = 1 WHERE machine_id = ?`, c.machineId)]);
+  return c;
+}
+const tick = async (m: string, body: unknown) => { w.clock.t += 30_000; return beat(m, body); };
+
+test("setup: only its exact shape and closed words are taken (every step, error and detail, each on its own); anything else is a 400 with nothing written", async () => {
+  const c = await required();
+  w.clock.t = T0 + 30_000;
+  const bad: unknown[] = [
+    null, "installing", { state: "installing", step: "preflight", error: null }, { ...st("installing", "preflight"), extra: 1 },
+    st("installing", "download"), st("none", "install"), st("installing", "preflight", "no_space"), st("done", "install", "no_space"), st("done", "install", null, "io"),
+    st("failed", "preflight"), st("failed", "preflight", "disk full"), st("failed", "install", "fetch_failed", "io"),
+    st("failed", "install", "install_failed", "something else"), st("installing", "install", null, "io"), st("failed", "fetch_node", "deadline"),
+  ];
+  for (const setup of bad) assert.equal(await beat(c.machineId, with_(setup, 60)), 400, JSON.stringify(setup));
+  assert.deepEqual(await hbRows(c.machineId), []);
+  assert.equal(await setupOf(c.machineId), null);
+  for (const step of ["preflight", "fetch_node", "fetch_agent", "fetch_engine", "install"]) assert.equal(await tick(c.machineId, with_(st("installing", step), 60)), 200, step);
+  assert.equal((await setupOf(c.machineId))!.step, "install");
+  // (each failure word, and each installer word with install_failed, is taken and kept: a failure ends its launch, so one each)
+  for (const error of ["no_space", "preflight", "fetch_failed", "hash_mismatch", "install_failed"]) {
+    const f = await required();
+    w.clock.t = T0 + 30_000;
+    assert.equal(await beat(f.machineId, with_(st("failed", "install", error), 10)), 200, error);
+    assert.equal((await setupOf(f.machineId))!.error, error);
+  }
+  for (const detail of ["usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_member", "extract_failed", "not_a_bundle", "engine_pin", "node_broken", "io"]) {
+    const f = await required();
+    w.clock.t = T0 + 30_000;
+    assert.equal(await beat(f.machineId, with_(st("failed", "install", "install_failed", detail), 10)), 200, detail);
+    assert.equal((await setupOf(f.machineId))!.detail, detail);
+  }
+});
+
+test("setup: a launch that doesn't require it (today's releases) ignores a container's setup: no row, ready as before", async () => {
+  const c = await container();
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, with_(st("failed", "install", "install_failed", "io"), 10)), 200);
+  assert.equal(await setupOf(c.machineId), null);
+  assert.equal((await launch(c.machineId)).outcome, "enrolled");
+  const v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable], [null, true]);
+});
+
+test("setup: a required launch is 'installing' from enroll, not ready (no terminal, no Save now, a stop asks no save), until the agent reports done; a plain report finishes nothing", async () => {
+  const c = await required();
+  let v = await view(c.machineId);
+  assert.deepEqual([v.state, v.startStage, v.terminalAvailable, v.jupyterAvailable], ["running", "installing", false, false]);
+  await assert.rejects(queueSave(w.db, c.machineId, 1, w.clock.t, null), "Save now is refused before the install is done");
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, report({ uptimeS: 20 })), 200);
+  assert.equal(await setupOf(c.machineId), null);
+  assert.equal((await view(c.machineId)).startStage, "installing", "a plain report finishes nothing (Codex 2, 6)");
+  assert.equal(await tick(c.machineId, with_(st("installing", "fetch_node"), 30)), 200);
+  assert.equal(await tick(c.machineId, with_(st("installing", "install"), 60)), 200);
+  assert.deepEqual(await setupOf(c.machineId), { state: "installing", step: "install", error: null, detail: null, uptime_s: 60 });
+  assert.equal(await tick(c.machineId, with_(st("done", "install"), 90)), 200);
+  assert.equal((await setupOf(c.machineId))!.state, "done");
+  v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable, v.jupyterAvailable], [null, true, true]);
+});
+
+test("setup: a delayed older report never moves it back; done and failed are final, even for a later report (a restart reinstalling: done is sticky per incarnation)", async () => {
+  const c = await required();
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, with_(st("installing", "install"), 20)), 200);
+  assert.equal(await tick(c.machineId, with_(st("installing", "fetch_node"), 10)), 200);
+  assert.equal((await setupOf(c.machineId))!.step, "install");
+  // (a delayed older failure, before the deadline, never fails the start)
+  assert.equal(await tick(c.machineId, with_(st("failed", "fetch_node", "fetch_failed"), 15)), 200);
+  assert.deepEqual([(await setupOf(c.machineId))!.state, (await launch(c.machineId)).outcome], ["installing", "enrolled"]);
+  assert.equal(await tick(c.machineId, with_(st("done", "install"), 30)), 200);
+  w.alerts.length = 0;
+  assert.equal(await tick(c.machineId, with_(st("installing", "preflight"), 40)), 200);
+  assert.equal(await tick(c.machineId, with_(st("failed", "install", "install_failed", "io"), 50)), 200);
+  assert.deepEqual([(await setupOf(c.machineId))!.state, (await launch(c.machineId)).outcome, w.alerts], ["done", "enrolled", []]);
+  await assert.rejects(w.db.batch([stmt(`UPDATE machine_setup SET state = 'installing' WHERE machine_id = ?`, c.machineId)]), /only moves forward/);
+  const f = await required();
+  assert.equal(await tick(f.machineId, with_(st("failed", "fetch_engine", "hash_mismatch"), 20)), 200);
+  await assert.rejects(w.db.batch([stmt(`UPDATE machine_setup SET state = 'done', error = NULL WHERE machine_id = ?`, f.machineId)]), /only moves forward/);
+});
+
+test("setup: a failed install ends the start once: the launch marked (gate-failed), the machine stopping with no final save, one alert; its confirmed end fails the machine (setupFailed), nothing incomplete to save", async () => {
+  const c = await required();
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, with_(st("installing", "install"), 10)), 200);
+  w.alerts.length = 0;
+  assert.equal(await tick(c.machineId, with_(st("failed", "install", "install_failed", "node_broken"), 20)), 200);
+  assert.deepEqual(await setupOf(c.machineId), { state: "failed", step: "install", error: "install_failed", detail: "node_broken", uptime_s: 20 });
+  assert.deepEqual([(await launch(c.machineId)).outcome, (await launch(c.machineId)).terminate_reason], ["terminate", "gate-failed"]);
+  assert.equal((await rowOf(w.db, c.machineId))!.state, "stopping");
+  assert.deepEqual(w.alerts, [`control: alert: machine ${c.machineId}/1: its host install failed at step install (install_failed, node_broken); the start failed and the pod is being stopped`]);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [c.machineId])).length, 0);
+  assert.equal(await tick(c.machineId, with_(st("failed", "install", "install_failed", "node_broken"), 30)), 401, "its launch is ending: refused");
+  assert.equal(w.alerts.length, 1);
+  await runContainerWatchdog(cenv());
+  assert.ok(rp.terminated.includes(c.pid));
+  const v = await view(c.machineId);
+  assert.deepEqual([v.state, v.startFailure, v.finalSaveIncomplete, v.startStage], ["failed", "setupFailed", false, null]);
+  const acc = await w.db.all<{ end_ms: number | null }>(`SELECT end_ms FROM machine_accruals WHERE machine_id = ?`, [c.machineId]);
+  assert.ok(acc.length === 1 && acc[0]!.end_ms !== null, JSON.stringify(acc));
+});
+
+test("setup: a person's stop during the install asks no final save, stands as theirs, and reports no lost work (Codex 9)", async () => {
+  const c = await required();
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, with_(st("installing", "fetch_agent"), 10)), 200);
+  assert.equal(await stopOne(w.db, (await stopRowOf(w.db, c.machineId))!, w.clock.t, false, false), true);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_commands WHERE machine_id = ? AND op = 'stop-after-save'`, [c.machineId])).length, 0);
+  assert.equal((await launch(c.machineId)).terminate_reason, "member-stop");
+  await runContainerWatchdog(cenv());
+  const v = await view(c.machineId);
+  assert.deepEqual([v.state, v.startFailure, v.stopReason, v.finalSaveIncomplete], ["stopped", null, "user", false]);
+});
+
+test("setup: not done SETUP_DEADLINE_MS (10 minutes) after enroll fails the start at the next heartbeat, with or without a report; a done reported at the deadline is too late (Codex 5), a millisecond before is in time", async () => {
+  assert.equal(SETUP_DEADLINE_MS, 10 * 60_000);
+  const quiet = await required(T0 + 2000);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS;
+  w.alerts.length = 0;
+  assert.equal(await beat(quiet.machineId, report({ uptimeS: 600 })), 200);
+  assert.deepEqual(await setupOf(quiet.machineId), { state: "failed", step: null, error: "deadline", detail: null, uptime_s: 600 });
+  assert.equal((await launch(quiet.machineId)).terminate_reason, "gate-failed");
+  assert.deepEqual(w.alerts, [`control: alert: machine ${quiet.machineId}/1: its host install failed before any report (deadline); the start failed and the pod is being stopped`]);
+  const late = await required(T0 + 2000);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS - 31_000;
+  assert.equal(await beat(late.machineId, with_(st("installing", "fetch_engine"), 500)), 200);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS;
+  assert.equal(await beat(late.machineId, with_(st("done", "install"), 530)), 200);
+  assert.deepEqual(await setupOf(late.machineId), { state: "failed", step: "install", error: "deadline", detail: null, uptime_s: 530 });
+  const ok = await required(T0 + 2000);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS - 1;
+  assert.equal(await beat(ok.machineId, with_(st("done", "install"), 500)), 200);
+  assert.equal((await setupOf(ok.machineId))!.state, "done");
+  w.clock.t += 60_000;
+  assert.equal(await beat(ok.machineId, report({ uptimeS: 560 })), 200);
+  assert.equal((await launch(ok.machineId)).outcome, "enrolled", "done stays done past the deadline");
+});
+
+test("setup: reversed commits keep the newer failure (Codex 4); a heartbeat committing after a stop writes nothing (Codex 7) (statements run directly)", async () => {
+  const c = await required();
+  const failed = setupStmts(c.machineId, 1, { setup: { state: "failed", step: "install", error: "install_failed", detail: "io" }, uptimeS: 7 }, T0 + 2000, T0 + 30_000);
+  w.clock.t = T0 + 40_000;
+  assert.equal(await beat(c.machineId, with_(st("installing", "install"), 5)), 200);
+  await w.db.batch(failed.stmts);
+  assert.deepEqual([(await setupOf(c.machineId))!.state, (await launch(c.machineId)).terminate_reason], ["failed", "gate-failed"]);
+  const d = await required();
+  const late = setupStmts(d.machineId, 1, { setup: { state: "failed", step: "install", error: "install_failed", detail: "io" }, uptimeS: 7 }, T0 + 2000, T0 + 30_000);
+  assert.equal(await stopOne(w.db, (await stopRowOf(w.db, d.machineId))!, T0 + 31_000, false, false), true);
+  await w.db.batch(late.stmts);
+  assert.equal(await setupOf(d.machineId), null);
+  assert.equal((await launch(d.machineId)).terminate_reason, "member-stop");
+});
+
+test("setup: a failure's stop moves the machine only for its own mark, never for a launch another reason is ending", async () => {
+  const c = await required();
+  // (the launch ending for another reason, the machine still running: the statements alone, as the endpoint refuses its agent)
+  await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'abort', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, T0 + 3000, c.machineId)]);
+  await w.db.batch(setupStmts(c.machineId, 1, { setup: { state: "failed", step: "install", error: "install_failed", detail: "io" }, uptimeS: 20 }, T0 + 2000, T0 + 30_000).stmts);
+  assert.equal((await launch(c.machineId)).terminate_reason, "abort");
+  assert.equal((await rowOf(w.db, c.machineId))!.state, "running");
+});
+
+test("setup with the restore in parallel (William, Dec 4): awaiting the key shows first, then restoring (with its percent), then installing; ready only once both are done", async () => {
+  const c = await required();
+  w.clock.t = T0 + 30_000;
+  const both = (save: Record<string, unknown>, uptimeS: number, setup: unknown = st("installing", "fetch_node")) =>
+    report({ uptimeS, setup, save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0, ...save } });
+  assert.equal(await beat(c.machineId, both({ state: "awaiting_key" }, 10)), 200);
+  assert.equal((await view(c.machineId)).startStage, "awaiting_key");
+  assert.equal(await tick(c.machineId, both({ state: "restoring", progress: { bytesDone: 50, bytesTotal: 100 } }, 20)), 200);
+  let v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.restorePercent, v.terminalAvailable], ["restoring", 50, false]);
+  assert.equal(await tick(c.machineId, both({ state: "idle" }, 30)), 200);
+  v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable], ["installing", false]);
+  assert.equal(await tick(c.machineId, both({ state: "idle" }, 40, st("done", "install"))), 200);
+  v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable], [null, true]);
+});
+
+test("the restore gate: a failed restore is never ready, and a delayed older report never overwrites a newer one (the heartbeat row is ordered by the agent's uptime too, Codex 3)", async () => {
+  const c = await container();
+  w.clock.t = T0 + 30_000;
+  const save = (state: string, error: string | null, uptimeS: number, progress: unknown = null) =>
+    report({ uptimeS, save: { state, lastSavedAt: null, progress, error, snapshotId: null, dirtyBytes: 0 } });
+  assert.equal(await beat(c.machineId, save("restoring", null, 20, { bytesDone: 1, bytesTotal: 10 })), 200);
+  assert.equal(await tick(c.machineId, save("idle", null, 10)), 200);
+  let v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable], ["restoring", false]);
+  assert.equal(await tick(c.machineId, save("failed", "restoring", 30)), 200);
+  v = await view(c.machineId);
+  assert.deepEqual([v.terminalAvailable, v.jupyterAvailable], [false, false]);
+});
+
+test("setup, Codex's final round: crossed heartbeats keep the one later in the agent's uptime, whatever their arrival (1); a heartbeat committing after a stop is refused with nothing written (2); past the deadline a delayed older report never replaces the last step, and the alert names what was stored (3)", async () => {
+  // (1) the uptime-20 report (done, restoring) commits after the uptime-10 one (idle), with an earlier control time
+  const c = await required();
+  const both = (save: Record<string, unknown>, uptimeS: number, setup: unknown) =>
+    report({ uptimeS, setup, save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null, dirtyBytes: 0, ...save } });
+  w.clock.t = T0 + 60_000;
+  assert.equal(await beat(c.machineId, both({ state: "idle" }, 10, st("installing", "install"))), 200);
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(c.machineId, both({ state: "restoring", progress: { bytesDone: 1, bytesTotal: 10 } }, 20, st("done", "install"))), 200);
+  let v = await view(c.machineId);
+  assert.deepEqual([v.startStage, v.terminalAvailable], ["restoring", false]);
+  await assert.rejects(queueSave(w.db, c.machineId, 1, w.clock.t, null));
+  // (and at the same control time, the later one in uptime still wins)
+  assert.equal(await beat(c.machineId, both({ state: "failed", error: "restoring" }, 30, st("done", "install"))), 200);
+  v = await view(c.machineId);
+  assert.deepEqual([v.save.state, v.terminalAvailable], ["failed", false]);
+
+  // (2) a stop commits between the heartbeat's authentication and its batch
+  const d = await required();
+  w.clock.t = T0 + 30_000;
+  assert.equal(await beat(d.machineId, with_(st("installing", "install"), 10)), 200);
+  const orig = w.deps.db.batch.bind(w.deps.db);
+  let once = true;
+  w.deps.db.batch = async (stmts) => {
+    if (once) {
+      once = false;
+      assert.equal(await stopOne(w.db, (await stopRowOf(w.db, d.machineId))!, w.clock.t, false, false), true);
+    }
+    return orig(stmts);
+  };
+  w.clock.t += 30_000;
+  try {
+    assert.equal(await beat(d.machineId, with_(st("failed", "install", "install_failed", "io"), 20)), 401);
+  } finally {
+    w.deps.db.batch = orig;
+  }
+  assert.deepEqual(await hbRows(d.machineId), [T0 + 30_000], "the heartbeat row isn't advanced");
+  assert.equal((await setupOf(d.machineId))!.state, "installing");
+  assert.equal((await launch(d.machineId)).terminate_reason, "member-stop");
+
+  // (3) installing at fetch_engine (uptime 570), then at the deadline a delayed older failure (uptime 20, fetch_node)
+  const e = await required(T0 + 2000);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS - 30_000;
+  assert.equal(await beat(e.machineId, with_(st("installing", "fetch_engine"), 570)), 200);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS;
+  w.alerts.length = 0;
+  assert.equal(await beat(e.machineId, with_(st("failed", "fetch_node", "fetch_failed"), 20)), 200);
+  assert.deepEqual(await setupOf(e.machineId), { state: "failed", step: "fetch_engine", error: "deadline", detail: null, uptime_s: 570 });
+  assert.deepEqual(w.alerts, [`control: alert: machine ${e.machineId}/1: its host install failed at step fetch_engine (deadline); the start failed and the pod is being stopped`]);
+  // (a plain heartbeat at the cutoff, with a row: the alert names its step too)
+  const f = await required(T0 + 2000);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS - 30_000;
+  assert.equal(await beat(f.machineId, with_(st("installing", "fetch_agent"), 570)), 200);
+  w.clock.t = T0 + 2000 + SETUP_DEADLINE_MS;
+  w.alerts.length = 0;
+  assert.equal(await beat(f.machineId, report({ uptimeS: 600 })), 200);
+  assert.deepEqual(w.alerts, [`control: alert: machine ${f.machineId}/1: its host install failed at step fetch_agent (deadline); the start failed and the pod is being stopped`]);
+});
+
+test("setup: a gate-failed end with no failed install row ends stopped, not failed (the container end's own guard)", async () => {
+  const c = await required();
+  await w.db.batch([
+    stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'gate-failed', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, T0 + 3000, c.machineId),
+    stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, c.machineId),
+  ]);
+  w.clock.t = T0 + 4000;
+  await runContainerWatchdog(cenv());
+  assert.equal((await rowOf(w.db, c.machineId))!.state, "stopped");
 });

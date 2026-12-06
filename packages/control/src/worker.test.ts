@@ -563,7 +563,7 @@ test("D1: a write followed by the enroll guard commits when it changed one row, 
 
 test("D1: an upsert skipped by its WHERE changes nothing, and a write gated on changes() = 1 after it doesn't happen", async () => {
   const hb = readFileSync(new URL("./heartbeat.ts", import.meta.url), "utf8");
-  assert.ok(hb.includes("WHERE excluded.last_ms > machine_heartbeats.last_ms`") && hb.includes("AND changes() = 1`"));
+  assert.ok(hb.includes("WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`") && hb.includes("AND changes() = 1`"));
   const db = d1Db((await w.mf.getD1Database("DB")) as unknown as D1Like);
   const [a, b] = [newId("user"), newId("user")];
   await db.batch([{ sql: `INSERT INTO users (id, email, created_ms) VALUES (?, ?, 10)`, params: [a, `${a}@example.com`] }]);
