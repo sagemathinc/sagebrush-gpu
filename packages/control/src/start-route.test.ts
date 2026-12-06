@@ -57,7 +57,7 @@ beforeEach(async () => {
     container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" } },
     placement: { listers: { runpod: rp }, clock: () => w.clock.t },
   });
-  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex") } };
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false } };
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
 });
 
@@ -82,6 +82,17 @@ test("start: the best offer admitted and launched; the answer is the starting ma
   assert.deepEqual([rp.specs[0]!.dataCenter, rp.specs[0]!.maxProviderCostPerHour, rp.specs[0]!.image, rp.specs[0]!.diskGb], ["EU-SE-1", COST, IMAGE, 20], "the cheapest offer, its cost the launch's cap");
   const launch = (await w.db.all<{ outcome: string; provider_machine_id: string }>(`SELECT outcome, provider_machine_id FROM launches WHERE machine_id = ?`, [m.id]))[0];
   assert.deepEqual({ ...launch }, { outcome: "creating", provider_machine_id: "pod1" });
+  assert.equal((await w.db.all<{ s: number }>(`SELECT setup_required AS s FROM launches WHERE machine_id = ?`, [m.id]))[0]!.s, 0, "a release without the install report");
+});
+
+test("start: a release whose agent reports its install (SBGPU_SETUP_REQUIRED=on) fixes that on the launch (0049)", async () => {
+  w.deps.config = { ...w.deps.config, containerLaunch: { ...w.deps.config.containerLaunch!, setupRequired: true } };
+  rp.offers = [offer()];
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  const m = r.json as unknown as Machine;
+  assert.equal((await w.db.all<{ s: number }>(`SELECT setup_required AS s FROM launches WHERE machine_id = ?`, [m.id]))[0]!.s, 1);
 });
 
 test("start: two GPUs charged to the team: listed for two, launched on the two-GPU offer, on the team's allocation", async () => {
@@ -214,7 +225,7 @@ test("start, byok: an organization on its own key starts on that key (opened for
     container: { provider: rp, expect: { image: IMAGE, launcher: LAUNCHER, bootEnv: "SBGPU_BOOT_TOKEN" }, orgProvider: (k) => (opened.push(k), org) },
     placement: { listers: { runpod: rp }, clock: () => w.clock.t },
   });
-  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex") } };
+  w.deps.config = { ...w.deps.config, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: createHash("sha256").update("agent").digest("hex"), setupRequired: false } };
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId)]);
   // (the organization's key, sealed for real, as a replacement (version 2) of the world's placeholder)
   const KEY = "rpa_ORGKEY0123456789abcdefghijklmnop";
