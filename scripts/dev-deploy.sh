@@ -100,7 +100,9 @@ CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
 TOKEN_ID=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
+GEN_WRITTEN=0
+PINS_FILE=$(mktemp) || { echo "dev-deploy: can't make a temporary file" >&2; exit 1; }
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; rm -f "$PINS_FILE"; [ "$DRY" = 1 ] || [ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
 trap cleanup EXIT
 # (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
@@ -135,6 +137,10 @@ on_main() {
     "${cleangit[@]}" -C "$g/r" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
       && "${cleangit[@]}" -C "$g/r" merge-base --is-ancestor "$HEAD_SHA" refs/heads/main; rc=$?
     [ "$rc" = 2 ] && rc=1   # (2 means "couldn't fetch" below; an ancestry error is just "not on main")
+    # (the launch pins, read here, from this fresh repository's copy of the approved commit: never the working tree or
+    # the local repository, whose replace objects, alternates or config could change what a blob reads as; Codex on #402)
+    # (into a file, byte for byte: a shell variable would drop a NUL the checker must see; Codex's backlog on #402)
+    if [ "$rc" = 0 ]; then "${cleangit[@]}" -C "$g/r" show "$HEAD_SHA:scripts/dev-launch.json" > "$PINS_FILE" || rc=2; fi
   else
     rc=2
   fi
@@ -157,6 +163,14 @@ elif [ "$MAINRC" = 2 ]; then
 else
   die "HEAD $HEAD_SHA isn't a commit on main: deploy DEV only from main"
 fi
+# (DEV's container-launch pins (scripts/dev-launch.json): off unless image, agent URL and agent sha256 are all set and
+# valid; anything half-set stops here, before anything is touched. A real run has them from the main check's fresh
+# repository; a dry run that couldn't fetch reads the local commit, replace objects off)
+if [ "$MAINRC" != 0 ]; then
+  git --no-replace-objects show "$HEAD_SHA:scripts/dev-launch.json" > "$PINS_FILE" || die "scripts/dev-launch.json isn't in $HEAD_SHA"
+fi
+LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$PINS_FILE") || die "scripts/dev-launch.json at $HEAD_SHA refused (see above)"
+echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 # (--prebuilt: the UI must be there before anything is applied, so a missing artifact stops the run here)
 if [ "$PREBUILT" = 1 ] && [ ! -f packages/ui/dist/web/index.html ]; then
   [ "$DRY" = 1 ] && echo "  (dry run: no prebuilt UI here)" || die "--prebuilt: no packages/ui/dist/web/index.html"
@@ -213,7 +227,7 @@ revoke() {
   TOKEN_ID=""
 }
 cleanup() {
-  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || [ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"
   # (a pasted token has no id here and no expiry from the link: its owner deletes it)
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
@@ -398,9 +412,9 @@ for l in open(sys.argv[1]):
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
-  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" <<'EOF'
+  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" <<'EOF' || return 1
 import json, re, sys
-src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket = sys.argv[1:]
+src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars = sys.argv[1:]
 disc = json.loads(discovery)
 issuer, jwks = disc.get("issuer"), disc.get("jwks_uri")
 assert isinstance(issuer, str) and re.fullmatch(r"https://api\.workos\.com/user_management/client_[A-Za-z0-9]{1,100}", issuer), "discovery: unexpected issuer"
@@ -414,11 +428,14 @@ c["vars"] = {
     "APP_ORIGIN": origin,
     "MACHINE_DOMAIN": machine_domain,
     "SBGPU_INSTALLATION": installation,
-    "SBGPU_CONTAINER_LAUNCH": "off",   # (no machine image or agent release pinned yet: launches stay off)
     "WORKOS_CLIENT_ID": client_id,
     "WORKOS_ISSUER": issuer,
     "WORKOS_JWKS_URL": jwks,
 }
+# (the container-launch vars from scripts/dev-launch.json, checked in the preflight: off, or the pinned release)
+launch = json.loads(launch_vars)
+assert set(launch) <= {"SBGPU_CONTAINER_LAUNCH", "SBGPU_CONTAINER_IMAGE", "SBGPU_AGENT_URL", "SBGPU_AGENT_SHA256", "SBGPU_SETUP_REQUIRED"}, "launch vars: unexpected key"
+c["vars"].update(launch)
 if r2_bucket:
     # (bound for the storage data plane; control doesn't read it yet)
     c["r2_buckets"] = [{"binding": "STORAGE_BUCKET", "bucket_name": r2_bucket}]
@@ -426,10 +443,12 @@ c["routes"] = [{"pattern": domain, "custom_domain": True}]
 c["workers_dev"] = False
 json.dump(c, open(out, "w"), indent=2)
 EOF
+  GEN_WRITTEN=1   # (written: from here this run owns the generated config, and its cleanup removes it; a generator that
+  # failed before writing leaves an existing one alone, Codex's backlog on #402)
 }
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
-  echo "  SBGPU_INSTALLATION=$INSTALLATION, SBGPU_CONTAINER_LAUNCH=off, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
+  echo "  SBGPU_INSTALLATION=$INSTALLATION, the container-launch vars from scripts/dev-launch.json, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
   echo "  R2: check the existing DEV bucket ${R2_BUCKET:-$DEV_R2_BUCKET} (wrangler r2 bucket info) and bind it as STORAGE_BUCKET"
   echo "  route $DOMAIN (custom domain), then: wrangler deploy --config $(basename "$GEN") (wrangler@$WRANGLER_VERSION)"
 else

@@ -450,7 +450,7 @@ def main():
         none = os.path.join(t, "absent")
         ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": "client_01ABC", "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
         rows = [
-            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none"]),
+            ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: off", "the container-launch vars from scripts/dev-launch.json"]),
             ("--ci with --owner", ["--ci", "--owner", "Ada@Example.com"], ci, 0, ["ada@example.com"]),
             ("--ci --prebuilt: no install or build", ["--ci", "--prebuilt"], ci, 0, ["prebuilt: packages/ui/dist/web from the build job"]),
             ("--prebuilt without --ci", ["--prebuilt"], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 2, ["--prebuilt is for --ci only"]),
@@ -473,6 +473,30 @@ def main():
                 fails.append(f"dry run {name}: the token's value was printed")
             if "--prebuilt" in args and "pnpm install" in out:
                 fails.append(f"dry run {name}: --prebuilt still installs")
+    # (DEV's launch vars come only from scripts/dev-launch.json, checked in the preflight, and the generator applies them;
+    # no hard-coded launch value is left)
+    pre = src.find('step "0. preflight"')
+    lv = src.find('LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$PINS_FILE")')
+    clean = src.find('"${cleangit[@]}" -C "$g/r" show "$HEAD_SHA:scripts/dev-launch.json" > "$PINS_FILE"')
+    if not (0 <= pre < src.find("HEAD_SHA=$(git rev-parse HEAD)") < clean < lv < src.find('step "1. ')):
+        fails.append("dev-deploy.sh must read the pins from the main check's fresh repository, then check them in its preflight (Codex on #402)")
+    if 'dev-launch.py" "$ROOT/scripts/dev-launch.json"' in src or 'LAUNCH_VARS=$(git show' in src:
+        fails.append("dev-deploy.sh must never read the working tree's or the local repository's pin file for a real run")
+    if src.count("LAUNCH_VARS=") != 1:
+        fails.append("LAUNCH_VARS is set once, from the checker, and never replaced before the generator (Codex's backlog on #402)")
+    if 'git --no-replace-objects show "$HEAD_SHA:scripts/dev-launch.json" > "$PINS_FILE"' not in src:
+        fails.append("a dry run's local read has replace objects off")
+    if '"$R2_BUCKET" "$LAUNCH_VARS" <<\'EOF\' || return 1' not in src:
+        fails.append("a failed generator makes gen_config fail (never a stale config deployed; Codex on #402)")
+    if '"$R2_BUCKET" "$LAUNCH_VARS" <<\'EOF\'' not in src:
+        fails.append("the generator must be passed the launch vars")
+    if src.count('[ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"') != 2 or 'GEN_WRITTEN=1' not in src:
+        fails.append("only a run that wrote the generated config removes it")
+    gi = src.find('python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID"')
+    if not (0 <= gi < src.find("\nEOF\n", gi) < src.find("GEN_WRITTEN=1", gi)):
+        fails.append("GEN_WRITTEN is set only after the generator has written the config")
+    if 'c["vars"].update(launch)' not in src or '"SBGPU_CONTAINER_LAUNCH": "off"' in src:
+        fails.append("the generator must take the launch vars from dev-launch.py, with no hard-coded launch value")
     # (the env token leaves the environment before any child runs: right after the arguments are read)
     if src.find(f"unset {SECRET}") < 0 or src.find(f"unset {SECRET}") > src.find("ROOT=$(git"):
         fails.append(f"dev-deploy.sh must unset {SECRET} before running anything")
