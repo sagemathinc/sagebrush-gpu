@@ -365,7 +365,7 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~` | yes | counts | everything the member wants to keep: code, results, notes, agent state (`~/.codex`, `~/.claude`, which include the agents' credentials, saved encrypted with the rest of the snapshot) |
 | `~/local` | no | no | fast local disk for big data, datasets and caches; lost at stop. A link to a per-machine directory (`/local/<member>`, 0700) on the container disk |
 | `~/.cache` | no | no | tool caches (pip, Hugging Face, `~/.cache/sagebrush-agent/<tool>`); refetched on first use |
-| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder: a link to `/sagebrush/team` outside the home. How several teammates write to it is open (section 9, Q1) |
+| `~/team` | yes, in the team's own snapshot | the team's | the team's shared folder: a link to `/sagebrush/team` outside the home. One writer at a time: the machine holding the team lease saves it, and the others get it read-only (section 9, Q1) |
 | `~/project` | no (read-only) | none | the instructor's course files: a link to `/sagebrush/project` outside the home, read-only |
 | `~/AGENTS.md`, `~/CLAUDE.md` | yes | counts | the member's own (and their agents'): edited freely; a short default is written on the machine's first start only (see below) |
 
@@ -503,11 +503,10 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 
 ## 9. Open questions
 
-- **Q1 (layout C, ~/team with several writers).** A snapshot is a whole tree with no merge. If two teammates' machines both restore `~/team` and save it at stop, the later save silently replaces the other's changes. Options:
-  - (a) one writer at a time: control leases `~/team` to one machine of the team, and the others get it read-only, with the card naming who holds it;
-  - (b) per-member subfolders `~/team/<member>`;
-  - (c) real sync.
-  gpu1 and gpu4 recommend (a) for the pilot. It needs a ruling.
+- **Q1 (layout C, ~/team with several writers): ruled (a).** William, Dec 5: "Yes, (a)." A snapshot is a whole tree with no merge, so two writers would silently overwrite each other.
+  - Control leases `~/team` to one machine of the team. Only that machine gets the team-save credential and saves `/sagebrush/team` at stop.
+  - Every other teammate's machine restores it read-only, from the snapshot control recorded, and never saves it. The card says: "Read-only: <teammate>'s machine has the team folder open."
+  - The lease ends with its launch (bounded by the machine's max session). A manager can break it, which writes an audit row.
 - **T1 (layout C, team writes are not create-only): ruled.** R2 has no create-only permission: PutObject overwrites. So a teammate's pod, holding root and its own team-save credential, could overwrite the team repository's `config`, its `keys/` or a pack, and break everyone's snapshots. Options (gpu1):
   - (iii) control writes `config` and `keys/` once at team creation and leaves them out of team-save's paths;
   - (i) an R2 lock rule on `p/*/t/*`, if lock rules fit;
