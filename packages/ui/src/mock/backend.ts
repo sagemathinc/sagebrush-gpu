@@ -120,6 +120,8 @@ export const BOOT_SECONDS = 90;
 export const PROVIDER_STOP_SECONDS = 15;
 /** Each save uploads this much, at SAVE_BYTES_PER_SECOND. */
 export const SAVE_BYTES = 120 * 1024 * 1024;
+/** The demo's restore after boot (G13r): the machine runs but isn't ready meanwhile. The default mock has none. */
+export const RESTORE_SECONDS = 20;
 export const SAVE_BYTES_PER_SECOND = 20 * 1024 * 1024;
 export const PAGE_TOKEN_SECONDS = 60;
 /** Lists page like the control plane's: 200 items, then a cursor. */
@@ -239,6 +241,8 @@ interface MachineRec {
   pendingName: string | null;
   /** A byok organization's machine: the key it started on (id and version), as the control plane pins it (0042). */
   keyPin?: { id: string; version: number };
+  /** While its home restores after boot: when the restore ends, ms. */
+  restoreEnd?: number | null;
 }
 
 /** One snapshot of an area, as the gateway keeps its manifest; `current` comes from the area's head. */
@@ -284,10 +288,13 @@ type Handler<N extends EndpointName> = (req: {
 export interface MockBackendOptions {
   /** The fake clock's start, ms since the epoch: a whole second (any second of a minute). */
   startMs?: number;
+  /** After boot, the member's home restores for this many seconds (running, not ready); 0 (the default): none. */
+  restoreSeconds?: number;
 }
 
 export class MockBackend {
   #now: number;
+  readonly #restoreSeconds: number;
   #idCounter = 0;
   #tokenCounter = 0;
   readonly users = new Map<string, User>();
@@ -335,6 +342,7 @@ export class MockBackend {
       throw new RangeError(`startMs must be a whole second in ms since the epoch, got ${start}`);
     }
     this.#now = start;
+    this.#restoreSeconds = options.restoreSeconds ?? 0;
   }
 
   /** The providers this mock takes keys for. */
@@ -531,7 +539,18 @@ export class MockBackend {
     rec.accruedUntil = null;
     rec.timerEnd = null;
     this.#setState(rec, "failed");
+    this.#clearStart(rec);
     Object.assign(rec.m, { startFailure: reason, stoppedAt: toIso(this.#now), terminalAvailable: false, jupyterAvailable: false });
+  }
+
+  /** Test hook: the restore at start fails (G13r): save failed with error "restoring"; the machine runs, not ready. */
+  failRestore(machineId: string): void {
+    const rec = this.#machine(machineId);
+    if (rec.m.state !== "running" || rec.m.startStage !== "restoring") throw new Error(`only a restoring machine fails its restore (this one is ${rec.m.state}, ${rec.m.startStage})`);
+    rec.m.startStage = null;
+    rec.m.restorePercent = null;
+    rec.restoreEnd = null;
+    rec.m.save = { ...rec.m.save, state: "failed", progress: null, error: "restoring" };
   }
 
   /** Test hook: the provider loses the machine. It stops accruing at once. */
@@ -541,6 +560,7 @@ export class MockBackend {
     rec.accruedUntil = null;
     rec.timerEnd = null;
     this.#setState(rec, "failed");
+    this.#clearStart(rec);
     rec.pendingName = null; // (a failed save names nothing)
     Object.assign(rec.m, {
       stopReason: "provider",
@@ -962,17 +982,35 @@ export class MockBackend {
     rec.m.pricePerHour = offer.pricePerHour;
     rec.timerEnd = this.#now + BOOT_SECONDS * 1000;
     rec.accruedUntil = this.#now;
+    rec.m.startStage = "provisioning";
+    rec.m.restorePercent = null;
+  }
+
+  /** The member's home isn't back (G13r): restoring, awaiting the device, or its restore failed. Nothing may save it,
+   * and no session or Jupyter link is served. */
+  #notRestored(m: Machine): boolean {
+    return m.startStage === "restoring" || m.startStage === "awaiting_key" || (m.save.state === "failed" && m.save.error === "restoring");
+  }
+
+  /** A start that isn't going on: no stage, and a restore in flight is dropped (nothing of it is saved). */
+  #clearStart(rec: MachineRec): void {
+    if (rec.m.startStage === "restoring" || rec.m.startStage === "awaiting_key") rec.m.save = { ...rec.m.save, state: "idle", progress: null };
+    rec.m.startStage = null;
+    rec.m.restorePercent = null;
+    rec.restoreEnd = null;
   }
 
   #toStopping(rec: MachineRec): void {
     this.#setState(rec, "stopping");
+    this.#clearStart(rec);
     rec.timerEnd = this.#now + PROVIDER_STOP_SECONDS * 1000;
   }
 
   /** Stop a machine, saving first when asked and there's anything to save. */
   #beginStop(rec: MachineRec, reason: StopReason, save: boolean): void {
     const m = rec.m;
-    if (m.state === "starting" || m.state === "failed") {
+    if (m.state === "starting" || m.state === "failed" || (m.state === "running" && this.#notRestored(m))) {
+      // (nothing to save before the home is back: a save now would put a partial home over the last snapshot)
       this.#toStopping(rec);
     } else if (m.state === "running" && save) {
       this.#setState(rec, "saving");
@@ -1160,13 +1198,38 @@ export class MockBackend {
     const t = this.#now;
     for (const rec of this.machines.values()) {
       const m = rec.m;
+      if (m.state === "starting" && rec.timerEnd != null && m.startStage === "provisioning" && t >= rec.timerEnd - (BOOT_SECONDS * 1000) / 2) {
+        m.startStage = "booting";
+      }
       if (m.state === "starting" && rec.timerEnd != null && t >= rec.timerEnd) {
         this.#setState(rec, "running");
         rec.timerEnd = null;
         m.startedAt = toIso(t);
         m.maxSessionEndsAt = toIso(t + this.#project(m.projectId).policy.maxSessionMinutes * 60_000);
-        m.terminalAvailable = true;
-        m.jupyterAvailable = true;
+        if (this.#restoreSeconds > 0) {
+          // (then the home restores: running, but not ready until it's back)
+          m.startStage = "restoring";
+          m.restorePercent = 0;
+          m.save = { ...m.save, state: "restoring", progress: { bytesDone: 0, bytesTotal: SAVE_BYTES }, error: null };
+          rec.restoreEnd = t + this.#restoreSeconds * 1000;
+        } else {
+          this.#clearStart(rec);
+          m.terminalAvailable = true;
+          m.jupyterAvailable = true;
+        }
+      } else if (m.state === "running" && m.startStage === "restoring" && rec.restoreEnd != null) {
+        const left = rec.restoreEnd - t;
+        if (left <= 0) {
+          this.#clearStart(rec);
+          m.terminalAvailable = true;
+          m.jupyterAvailable = true;
+        } else {
+          const span = this.#restoreSeconds * 1000;
+          const done = Math.floor(((span - left) * SAVE_BYTES) / span);
+          m.restorePercent = Math.floor((done * 100) / SAVE_BYTES);
+          m.save = { ...m.save, progress: { bytesDone: done, bytesTotal: SAVE_BYTES } };
+        }
+        if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);
       } else if (m.state === "running") {
         if (m.save.state === "saving") this.#advanceSave(rec);
         if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);
@@ -1781,6 +1844,8 @@ export class MockBackend {
       if (!quote.canStart || offer == null) throw new ApiFail(quote.reason ?? "policy", `cannot start: ${quote.reason}`, quote.reasonProvider);
       this.#pinAreas(rec, member); // (from stopped: re-pinned from membership now)
       this.#setState(rec, "starting");
+      // (a new incarnation doesn't inherit the last one's restore failure: its own restore decides)
+      if (rec.m.save.state === "failed" && rec.m.save.error === "restoring") rec.m.save = { ...rec.m.save, state: "idle", error: null, progress: null };
       Object.assign(rec.m, {
         incarnation: rec.m.incarnation + 1,
         stopReason: null,
@@ -1799,6 +1864,8 @@ export class MockBackend {
       const req = parseSaveMachineRequest(body);
       if (req == null) snapRefuse(isPlainBody(body) && Object.hasOwn(body, "name") && Object.keys(body).length === 1 ? "badName" : "badRequest");
       if (rec.m.state !== "running") throw new ApiFail("invalidState", `machine is ${rec.m.state}`);
+      // (not before the home is back, nor after its restore failed: that save would put a partial home over the last one)
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the workspace isn't restored yet");
       if (req.name !== undefined) {
         const named = (this.snapshots.get(rec.memberAreaKey as string) ?? []).filter((x) => x.name != null);
         if (named.some((x) => x.name === req.name)) snapRefuse("nameTaken");
@@ -1821,6 +1888,7 @@ export class MockBackend {
       const rec = this.#machine(params.machineId);
       this.#requireOwnMachine(rec, user);
       if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
       return {
         token: `mock-page-${++this.#tokenCounter}`,
         relayUrl: "wss://mock.invalid/api/relay/v1/page",
@@ -1832,6 +1900,7 @@ export class MockBackend {
       const rec = this.#machine(params.machineId);
       this.#requireOwnMachine(rec, user);
       if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
+      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
       return {
         url: `https://m-${rec.m.id}.${MACHINE_DOMAIN}/?code=mock-${++this.#tokenCounter}`,
         expiresAt: toIso(this.#now + PAGE_TOKEN_SECONDS * 1000),

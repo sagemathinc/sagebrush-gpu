@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { backoffMs, FIRST_BACKOFF_MS, MAX_BACKOFF_MS, startPolling } from "./polling.ts";
 import { FAST_POLL_MS, SLOW_POLL_MS } from "./store.ts";
 import { controllable, FakeTimers } from "./testkit.ts";
+import { RESTORE_SECONDS } from "../mock/backend.ts";
 
 const spendCalls = (log: string[]) => log.filter((x) => x.endsWith("/spend")).length;
 
@@ -104,4 +105,23 @@ test("a hidden tab skips rounds but keeps the schedule", async () => {
   shown = true;
   await timers.run();
   assert.equal(spendCalls(t.log), before + 1);
+});
+
+test("G13r (Codex 2 on #304): a Start between rounds brings the slow round forward, and a restoring machine keeps the fast pace", async () => {
+  const t = await controllable(undefined, {}, { restoreSeconds: RESTORE_SECONDS });
+  await t.store.openProject(t.demo.projectId);
+  const timers = new FakeTimers();
+  startPolling(t.store, { timers });
+  assert.deepEqual(timers.delays(), [SLOW_POLL_MS]);
+  await t.store.start("L4"); // the pending 15 s round is replaced by a 2 s one
+  assert.deepEqual(timers.delays(), [FAST_POLL_MS]);
+  t.demo.backend.advance(90_000 + 5_000); // booted: running, restoring
+  await timers.run();
+  const m = t.store.machines.value[0];
+  assert.equal(m?.startStage, "restoring");
+  assert.deepEqual(timers.delays(), [FAST_POLL_MS]); // still fast while restoring
+  t.demo.backend.advance(RESTORE_SECONDS * 1000);
+  await timers.run();
+  assert.equal(t.store.machines.value[0]?.startStage, null);
+  assert.deepEqual(timers.delays(), [SLOW_POLL_MS]); // ready: back to the slow pace
 });
