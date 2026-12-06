@@ -100,7 +100,8 @@ CONTROL="$ROOT/packages/control"
 GEN="$CONTROL/wrangler.dev-deploy.json"   # the generated config: beside the template so its relative paths resolve
 TMP=""
 TOKEN_ID=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
+GEN_WRITTEN=0
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || [ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"; }   # (a dry run touches no files; step 1 extends it to delete the deploy token)
 trap cleanup EXIT
 # (so the EXIT trap, which deletes the deploy token, also runs on Ctrl-C, kill or a closed terminal)
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
@@ -115,15 +116,16 @@ wrangler() { (cd "$CONTROL" && "$WRANGLER_BIN" "$@"); }
 
 # ---------------------------------------------------------------- 0. preflight
 step "0. preflight"
-# (DEV's container-launch pins: off unless image, agent URL and agent sha256 are all set and valid; anything half-set
-# stops here, before anything is touched)
-LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$ROOT/scripts/dev-launch.json") || die "scripts/dev-launch.json refused (see above)"
-echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 for t in git node npm pnpm curl python3 sha256sum; do command -v "$t" >/dev/null || die "missing tool: $t"; done
 if [ -n "$(git status --porcelain)" ]; then
   [ "$DRY" = 1 ] && echo "  note: the checkout has uncommitted changes (a real run refuses them)" || die "the checkout has uncommitted changes; deploy a clean commit"
 fi
 HEAD_SHA=$(git rev-parse HEAD)
+# (DEV's container-launch pins, from the commit being deployed (never the working tree, which could change between a
+# read and the clean check; Codex 1 on #402): off unless image, agent URL and agent sha256 are all set and valid;
+# anything half-set stops here, before anything is touched)
+LAUNCH_VARS=$(git show "$HEAD_SHA:scripts/dev-launch.json" | python3 -I "$ROOT/scripts/dev-launch.py" -) || die "scripts/dev-launch.json at $HEAD_SHA refused (see above)"
+echo "  container launch: $(printf '%s' "$LAUNCH_VARS" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["SBGPU_CONTAINER_LAUNCH"] + ("" if v["SBGPU_CONTAINER_LAUNCH"] == "off" else " (" + v["SBGPU_CONTAINER_IMAGE"] + ", setup " + v["SBGPU_SETUP_REQUIRED"] + ")"))')"
 # (only reviewed code, and so only reviewed migrations, reaches DEV: HEAD_SHA must be a commit on main, freshly fetched;
 # the migrations are then checked against SUMS.dev at this commit, with no separate pin to move)
 # (main is fetched from the canonical repository into a fresh, throwaway bare repository with no git config at all
@@ -217,7 +219,7 @@ revoke() {
   TOKEN_ID=""
 }
 cleanup() {
-  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || rm -f "$GEN"
+  revoke; [ -n "$TMP" ] && rm -rf "$TMP"; [ "$DRY" = 1 ] || [ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"
   # (a pasted token has no id here and no expiry from the link: its owner deletes it)
   [ "${PASTED:-0}" = 1 ] && echo "  Done with the pasted token: delete $TOKEN_NAME in Cloudflare -> My Profile -> API Tokens."
   return 0
@@ -402,6 +404,7 @@ for l in open(sys.argv[1]):
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
+  GEN_WRITTEN=1   # (from here this run owns the generated config, and its cleanup removes it)
   python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" <<'EOF'
 import json, re, sys
 src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars = sys.argv[1:]

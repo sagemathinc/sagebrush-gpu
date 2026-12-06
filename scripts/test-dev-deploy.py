@@ -476,8 +476,15 @@ def main():
     # (DEV's launch vars come only from scripts/dev-launch.json, checked in the preflight, and the generator applies them;
     # no hard-coded launch value is left)
     pre = src.find('step "0. preflight"')
-    if not (0 <= pre < src.find('LAUNCH_VARS=$(python3 -I "$ROOT/scripts/dev-launch.py" "$ROOT/scripts/dev-launch.json")') < src.find('step "1. ')):
-        fails.append("dev-deploy.sh must check scripts/dev-launch.json in its preflight")
+    lv = src.find('LAUNCH_VARS=$(git show "$HEAD_SHA:scripts/dev-launch.json" | python3 -I "$ROOT/scripts/dev-launch.py" -)')
+    if not (0 <= pre < src.find("HEAD_SHA=$(git rev-parse HEAD)") < lv < src.find('step "1. ')):
+        fails.append("dev-deploy.sh must check the deployed commit's scripts/dev-launch.json in its preflight, after HEAD_SHA (Codex 1 on #402)")
+    if 'dev-launch.py" "$ROOT/scripts/dev-launch.json"' in src:
+        fails.append("dev-deploy.sh must never read the working tree's pin file")
+    if '"$R2_BUCKET" "$LAUNCH_VARS" <<\'EOF\'' not in src:
+        fails.append("the generator must be passed the launch vars")
+    if src.count('[ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"') != 2 or 'GEN_WRITTEN=1' not in src:
+        fails.append("only a run that wrote the generated config removes it")
     if 'c["vars"].update(launch)' not in src or '"SBGPU_CONTAINER_LAUNCH": "off"' in src:
         fails.append("the generator must take the launch vars from dev-launch.py, with no hard-coded launch value")
     # (the env token leaves the environment before any child runs: right after the arguments are read)

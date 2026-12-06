@@ -41,7 +41,18 @@ bad = [
     ("an unknown key", {**OK, "extra": 1}),
     ("a missing key", {k: v for k, v in OK.items() if k != "setupRequired"}),
     ("not an object", ["x"]),
+    ("a doubled @ (Docker: invalid reference format)", {**OK, "image": "sample/repo@@sha256:" + "a" * 64}),
+    ("a trailing slash before the digest", {**OK, "image": "sample/repo/@sha256:" + "a" * 64}),
+    ("a tag and a digest", {**OK, "image": "sample/repo:1.0@sha256:" + "a" * 64}),
+    ("an empty path component", {**OK, "image": "sample//repo@sha256:" + "a" * 64}),
+    ("a component ending in a separator", {**OK, "image": "sample/repo-@sha256:" + "a" * 64}),
+    ("port 65536", {**OK, "agentUrl": "https://example.com:65536/a.tgz"}),
+    ("port 0", {**OK, "agentUrl": "https://example.com:0/a.tgz"}),
 ]
+# (valid references: a registry host with a port, and separators Docker allows)
+for img in ["registry.example.com:5000/team/repo@sha256:" + "a" * 64, "repo@sha256:" + "a" * 64, "a/b_c/d__e/f--g.h@sha256:" + "a" * 64]:
+    check(f"a valid reference: {img[:40]}", dl.launch_vars({**OK, "image": img})["SBGPU_CONTAINER_IMAGE"] == img)
+check("port 65535 is taken", dl.launch_vars({**OK, "agentUrl": "https://example.com:65535/a.tgz"})["SBGPU_CONTAINER_LAUNCH"] == "on")
 for name, pins in bad:
     try:
         dl.launch_vars(pins)
@@ -100,6 +111,15 @@ with tempfile.TemporaryDirectory() as d:
     check("CLI: the vars as JSON on stdout", r.returncode == 0 and json.loads(r.stdout)["SBGPU_CONTAINER_LAUNCH"] == "on", r.stderr)
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), half], capture_output=True, text=True)
     check("CLI: a refusal exits 2, nothing on stdout", r.returncode == 2 and r.stdout == "" and "all set or all empty" in r.stderr, f"{r.returncode} {r.stdout!r} {r.stderr}")
+    # (stdin, as dev-deploy.sh feeds it the deployed commit's file)
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), "-"], input=json.dumps(OK), capture_output=True, text=True)
+    check("CLI: '-' reads the pins from stdin", r.returncode == 0 and json.loads(r.stdout)["SBGPU_CONTAINER_LAUNCH"] == "on", r.stderr)
+    # (a key twice, even with the last one valid: refused; and deep nesting: a clean exit 2, never a traceback)
+    dup = '{"image": "", "image": "%s", "agentUrl": "%s", "agentSha256": "%s", "setupRequired": true}' % (IMG, OK["agentUrl"], "b" * 64)
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), "-"], input=dup, capture_output=True, text=True)
+    check("CLI: a key twice is refused (exit 2)", r.returncode == 2 and r.stdout == "" and "twice" in r.stderr, f"{r.returncode} {r.stderr}")
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), "-"], input="[" * 100000 + "]" * 100000, capture_output=True, text=True)
+    check("CLI: deep nesting exits 2, no traceback", r.returncode == 2 and "Traceback" not in r.stderr, f"{r.returncode} {r.stderr[-200:]}")
 
 # (the repo's own pin file is valid as committed)
 r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), os.path.join(HERE, "dev-launch.json")], capture_output=True, text=True)
