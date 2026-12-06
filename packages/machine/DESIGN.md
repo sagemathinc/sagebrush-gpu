@@ -504,11 +504,11 @@ A repository per team, served behind the same gateway and token scheme, cloned a
   - (b) per-member subfolders `~/team/<member>`;
   - (c) real sync.
   gpu1 and gpu4 recommend (a) for the pilot. It needs a ruling.
-- **T1 (layout C, team writes are not create-only).** R2 has no create-only permission: PutObject overwrites. So a teammate's pod, holding root and its own team-save credential, could overwrite the team repository's `config`, its `keys/` or a pack, and break everyone's snapshots. Options (gpu1):
+- **T1 (layout C, team writes are not create-only; mitigation ruled, adequacy with sec2).** R2 has no create-only permission: PutObject overwrites. So a teammate's pod, holding root and its own team-save credential, could overwrite the team repository's `config`, its `keys/` or a pack, and break everyone's snapshots. Options (gpu1):
   - (iii) control writes `config` and `keys/` once at team creation and leaves them out of team-save's paths;
   - (i) an R2 lock rule on `p/*/t/*`, if lock rules fit;
   - (ii) team saves through a control Worker that allows only `If-None-Match: *` PUTs.
-  Proposed: (iii) now, plus (i) if it fits, with (ii) as the fallback. SEC rules; the coordinator weighs the cost.
+  Ruled (@sagebrush, Dec 5): (iii) now, plus (i) if it fits, with (ii) as the fallback. sec2 rules on whether that is enough.
 - **Q2 (layout C, mounts): resolved.** No mounts are needed: `~/team` and `~/project` are links to directories outside the home, which the engine stores and never follows (gpu3).
 
 1. SEC: is a hash pinned per launch enough, or do you also want Ed25519 checked on the machine (section 1.2)?
