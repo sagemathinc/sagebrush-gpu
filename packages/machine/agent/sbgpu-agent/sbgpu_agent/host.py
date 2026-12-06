@@ -33,7 +33,7 @@ import subprocess
 import threading
 import time
 
-from sbgpu_agent import hoststop, owned
+from sbgpu_agent import homeprep, hoststop, owned
 from sbgpu_agent import provision as prov
 
 AGENT = "/usr/local/bin/sagebrush-agent"
@@ -450,7 +450,8 @@ RESTORE_REFRESH_S = 300  # (the restore credential is written again while the ke
 
 
 def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_machine_id, host_json=write_host_json, do_pair=pair,
-             do_run=run, hooks=None, restore_credential=None, wall=time.time, restored=None):
+             do_run=run, hooks=None, restore_credential=None, wall=time.time, restored=None,
+             first_docs=homeprep.first_start_docs):
     """The life cycle's member service (Lifecycle(provision=...)): the machine id, host.json, the pairing (when the
     member has a fleet), then the host.  Returns (the host's process, None).  A pairing that fails stops the start
     (HostError pairing_failed): the pod would serve no one; so does a fleet that isn't one (HostError fleet), never a
@@ -472,6 +473,11 @@ def launcher(control, incarnation, machine, enrolled_fleet, machine_id=write_mac
             if restore_credential is not None:
                 expires[0] = restore_credential(member)  # (the host reads it at its start, then deletes it)
                 point.extend(getattr(restore_credential, "point", ())[:1])
+            if point and point[0] is None:
+                # (control's own record says the member area has no snapshot: the machine's first start, the only one
+                #  that writes the default ~/AGENTS.md (layout C; sec2's F1).  Never inferred on the pod: without
+                #  control's point, nothing is written)
+                first_docs(member)
             kw = {"guard": lambda: unless_stopping(g), "stopping": lambda: g.closing}
             hook = (hooks or {}).get("restore")
 
@@ -867,7 +873,9 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     hooks = {}  # (main.start sets "restore": the host's restore lines, to the heartbeat)
     last_final = {}  # (the live final credential, the stop's or a held save's: a held save reuses it (#280))
     restored = {}  # (the snapshot the host's restore named: a never-served stop's answer)
-    life = (lifecycle or Lifecycle)(control, enrolled["incarnation"], ensure_member=lambda: prov.ensure_member(name=MEMBER),
+    # (the member, then layout C's local directories and links in their home, before the host starts: DESIGN.md 5.0)
+    life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
+                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],

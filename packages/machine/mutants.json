@@ -7120,5 +7120,107 @@
   "old": "            # (the leader may be reaped by now, but its stalled members keep the group, and so its id, alive)\n            _signal_group(p.pid, signal.SIGKILL)\n",
   "new": "",
   "note": "hostinstall: a timed-out installer whose leader exited on TERM leaves its stalled child running"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC",
+  "new": "_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC",
+  "note": "homeprep: directories opened through links (layout C, sec2 R2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "    if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):",
+  "new": "    if not stat.S_ISDIR(st.st_mode):",
+  "note": "homeprep: a home or root not owned as expected is used"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        os.fchmod(fd, mode)\n",
+  "new": "",
+  "note": "homeprep: a target found with loose modes keeps them"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        os.stat(name, dir_fd=parent_fd, follow_symlinks=False)\n        return False",
+  "new": "        return True",
+  "note": "homeprep: the member's own entries are replaced"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if _absent(hfd, CACHE):\n            _ensure_dir(hfd, CACHE, member.uid, member.gid, 0o700)\n",
+  "new": "",
+  "note": "homeprep: no ~/.cache made"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "lstat=os.lstat):",
+  "new": "lstat=os.stat):",
+  "note": "homeprep walk: links followed, their targets counted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if stat.S_ISDIR(st.st_mode) and st.st_dev == dev:",
+  "new": "        if stat.S_ISDIR(st.st_mode):",
+  "note": "homeprep walk: another filesystem below the home entered"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            stack = [(e.path, e.name) for e in it if e.name not in UNSAVED]",
+  "new": "            stack = [(e.path, e.name) for e in it]",
+  "note": "homeprep walk: the unsaved entries counted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        if clock() > deadline:\n            partial = True\n            break\n",
+  "new": "",
+  "note": "homeprep walk: no time budget"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "    if len(b) > TOP_NAME_MAX or \"\\0\" in p or \"\\n\" in p or \"/\" in p[2:]:",
+  "new": "    if \"\\0\" in p or \"/\" in p[2:]:",
+  "note": "homeprep walk: a long or multi-line name sent as is"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "[:TOP_N]",
+  "new": "",
+  "note": "homeprep walk: more than 3 top entries"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),",
+  "new": "ensure_member=lambda: prov.ensure_member(name=MEMBER),",
+  "note": "host: layout C's home prep not run before the host starts"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            if point and point[0] is None:\n",
+  "new": "            if True:\n",
+  "note": "host: the default ~/AGENTS.md written over a saved home's start (sec2 F1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)",
+  "new": "        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)",
+  "note": "homeprep: the member's own AGENTS.md overwritten"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            os.replace(tmp, MACHINE_DOC, src_dir_fd=dfd, dst_dir_fd=dfd)\n",
+  "new": "            pass\n",
+  "note": "homeprep: MACHINE.md not rewritten at a start"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "UNSAVED = frozenset((\"local\", \"team\", \"project\", \".cache\"))",
+  "new": "UNSAVED = frozenset((\"local\", \"team\", \"project\", \".cache\", \"AGENTS.md\", \"CLAUDE.md\"))",
+  "note": "homeprep walk: the member's saved AGENTS.md/CLAUDE.md not counted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/homeprep.py",
+  "old": "            os.fchmod(f.fileno(), mode)\n",
+  "new": "",
+  "note": "homeprep: MACHINE.md and AGENTS.md without their modes"
  }
 ]
