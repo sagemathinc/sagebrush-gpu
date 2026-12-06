@@ -11,7 +11,7 @@ import { runContainerLifetime } from "./hard-stop.ts";
 import { endSavingStmts, queueSave, runSaveDeadlines } from "./commands.ts";
 import { HEARTBEAT_GRACE_MS, HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, SETUP_DEADLINE_MS, runHeartbeatWatchdog, setupStmts } from "./heartbeat.ts";
 import { machineView, rowOf, stopOne, stopRowOf } from "./machines.ts";
-import { leaseOf, releaseTeamLeaseStmts, runTeamLeaseExpiry, takeTeamLeaseStmts } from "./team-save.ts";
+import { TEAM_LEASE_GRACE_MS, leaseOf, releaseTeamLeaseStmts, runTeamLeaseExpiry, takeTeamLeaseStmts } from "./team-save.ts";
 import { LOCK_CHECK_MAX_AGE_MS } from "./team-storage.ts";
 import { mockStorage } from "./storage.ts";
 import { containerLifetime } from "./jobs.ts";
@@ -827,8 +827,8 @@ test("team lease: released (with its event) only when the holder's launch ends, 
   // (past its until_ms: the job expires it; and a next taker expires a stale one before taking)
   const b = await teamContainer(other);
   await w.db.batch(takeTeamLeaseStmts(b.machineId, 1, T0 + 9000));
-  assert.equal(await runTeamLeaseExpiry(w.db, T0 + 2000 + LIFE_MS - 1), 0, "not a millisecond before its launch's session bound");
-  assert.equal(await runTeamLeaseExpiry(w.db, T0 + 2000 + LIFE_MS), 1);
+  assert.equal(await runTeamLeaseExpiry(w.db, T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS - 1), 0, "not a millisecond before its launch's session bound plus the grace");
+  assert.equal(await runTeamLeaseExpiry(w.db, T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS), 1);
   assert.equal(await leaseOf(w.db, b.machineId, 1), undefined);
   assert.deepEqual((await events(t)).slice(-2), [["taken", b.machineId], ["expired", b.machineId]]);
 });
@@ -1008,9 +1008,9 @@ test("team lease edges: never taken at or past its launch's own session bound; a
   await w.db.batch(takeTeamLeaseStmts(a.machineId, 1, T0 + 3000));
   await w.db.batch(takeTeamLeaseStmts(a.machineId, 1, T0 + 3000));
   assert.deepEqual(await events(t), [["taken", a.machineId]]);
-  // (past a's bound, the next taker (enrolled later, so its own bound is later) expires it, then takes the lease)
-  const b = await teamContainer(other, true, T0 + 5000);
-  await w.db.batch(takeTeamLeaseStmts(b.machineId, 1, T0 + 2000 + LIFE_MS));
+  // (past a's bound plus the grace, the next taker (enrolled later, so its own bound is later) expires it, then takes it)
+  const b = await teamContainer(other, true, T0 + 2000 + TEAM_LEASE_GRACE_MS + 5000);
+  await w.db.batch(takeTeamLeaseStmts(b.machineId, 1, T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS));
   assert.deepEqual(await events(t), [["taken", a.machineId], ["expired", a.machineId], ["taken", b.machineId]]);
   assert.ok(await leaseOf(w.db, b.machineId, 1));
 });
@@ -1041,4 +1041,37 @@ test("team credentials: no mint is ever made for a reader's team-save or without
   await lockChecked(w.clock.t - 29 * 24 * 3600_000);
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200, "29 days old: fresh");
   assert.equal(mints, 1);
+});
+
+test("team lease through a time-limited stop (SEC's HOLD on #449): at its session bound the holder still gets team-save for its final save and records it; a teammate enrolling meanwhile is a reader; the job doesn't expire it", async () => {
+  const { holder, reader } = await teamPair();
+  await lockChecked(T0 + 2000 + LIFE_MS);
+  // (the time limit: the stop, team save first, starts at max_end_ms; 10 minutes into the final save)
+  w.clock.t = T0 + 2000 + LIFE_MS + 10 * 60_000;
+  await w.db.batch([stmt(`UPDATE machines SET state = 'saving' WHERE id = ?`, holder.machineId)]);
+  const save = await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" });
+  assert.equal(save.status, 200, JSON.stringify(save.json));
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: "d".repeat(64) })).status, 200);
+  assert.equal(await runTeamLeaseExpiry(w.db, w.clock.t), 0);
+  const late = await teamContainer(await addMember(w, "late@example.com", "member", { allocation: 0 }), true, w.clock.t - 1000);
+  await w.db.batch([stmt(`UPDATE members SET team_id = (SELECT team_id FROM team_leases LIMIT 1) WHERE id = (SELECT member_id FROM machines WHERE id = ?)`, late.machineId)]);
+  await w.db.batch(takeTeamLeaseStmts(late.machineId, 1, w.clock.t));
+  assert.equal(await leaseOf(w.db, late.machineId, 1), undefined, "a reader while the holder saves");
+  assert.ok(await leaseOf(w.db, holder.machineId, 1));
+  assert.ok(reader);
+});
+
+test("team credentials: a lease released while the mint runs refuses the credential (409) and records nothing (the record's own guard)", async () => {
+  const { holder } = await teamPair();
+  await lockChecked(w.clock.t);
+  const real = mockStorage((n) => randomBytes(n));
+  w.deps.storage = {
+    ...real,
+    mint: async (r) => {
+      await w.db.batch(releaseTeamLeaseStmts(holder.machineId, 1, w.clock.t));
+      return real.mint(r);
+    },
+  };
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_mints`)).length, 0);
 });

@@ -28,6 +28,7 @@ import {
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
+import { TEAM_LEASE_GRACE_MS } from "./team-save.ts";
 
 /** The deploy's lock check counts this long after it ran (every DEV deploy runs it; a stale check stops team saves). */
 export const LOCK_CHECK_MAX_AGE_MS = 30 * 24 * 3600_000;
@@ -59,7 +60,7 @@ async function teamMachine(db: Db, mch: string, inc: number): Promise<TeamMachin
 }
 
 /** The lease names this machine incarnation for this team, within its bound (params: team, machine, incarnation, now). */
-const HOLDS_LEASE = `EXISTS (SELECT 1 FROM team_leases WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND until_ms > ?)`;
+const HOLDS_LEASE = `EXISTS (SELECT 1 FROM team_leases WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND until_ms + ${TEAM_LEASE_GRACE_MS} > ?)`;
 /** The deploy's lock rule on teams/ checked, and recently (params: the oldest acceptable check time). */
 const LOCK_CHECKED = `EXISTS (SELECT 1 FROM storage_locks WHERE prefix = '${TEAM_STORAGE_ROOT}' AND rule_ok = 1 AND checked_ms >= ?)`;
 /** A team mint of that machine incarnation and purpose still live past the given time (params: machine, incarnation, purpose, time). */

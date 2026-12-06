@@ -13898,8 +13898,8 @@
  {
   "file": "src/team-storage.ts",
   "old": "           ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED}` : \"\"}",
-  "new": "           ${save ? `AND ${LOCK_CHECKED}` : \"\"}",
-  "note": "team: team-save recorded without the lease (the record's guard)"
+  "new": "           ${save ? `AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND ${LOCK_CHECKED}` : \"\"}",
+  "note": "team: team-save recorded without the lease (the record's guard; its bindings kept)"
  },
  {
   "file": "src/team-storage.ts",
@@ -13972,5 +13972,17 @@
   "old": "      ...takeTeamLeaseStmts(t.machine_id, t.incarnation, at),\n",
   "new": "",
   "note": "team: enroll never takes the lease"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "AND incarnation = ? AND until_ms + ${TEAM_LEASE_GRACE_MS} > ?)`;",
+  "new": "AND incarnation = ? AND until_ms > ?)`;",
+  "note": "team: a time-limited holder's final team save refused (no grace in HOLDS_LEASE)"
+ },
+ {
+  "file": "src/team-save.ts",
+  "old": "stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms + ${TEAM_LEASE_GRACE_MS} <= ?`",
+  "new": "stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms <= ?`",
+  "note": "team: a teammate's enroll takes over a saving holder's lease (no grace)"
  }
 ]

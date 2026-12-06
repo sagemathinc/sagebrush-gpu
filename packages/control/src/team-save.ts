@@ -3,7 +3,7 @@
 // - the lease (team_leases), taken at enroll by a machine whose launch saves the team folder (launches.team_save, its
 //   release's SBGPU_TEAM_SAVE), whose member is in a live team with a repository (teams.repo_key_id), when no live
 //   lease is held; released only when the holder's launch actually ends (never at a first lost heartbeat: the 0047
-//   grace may bring it back, SEC's condition 1); expired at its until_ms (the holder's own session bound) by the
+//   grace may bring it back, SEC's condition 1); expired TEAM_LEASE_GRACE_MS past its until_ms (the holder's own session bound) by the
 //   scheduled job, the backstop; broken by a manager (teams.ts' break route), with the audit row. Every take,
 //   release, expiry and break is a team_lease_events row.
 // - The team's credentials and its restore point and recorded snapshots live in team-storage.ts.
@@ -11,10 +11,18 @@
 // on any failure or refusal (a broken lease included), copies the team tree into the member's home before the home
 // save (the coordinator's final D1, Dec 6). Control only says who may write.
 
-import { isId } from "@sbgpu/api";
+import { FINAL_SAVE_MAX_SECONDS, isId } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db, type Stmt } from "./db.ts";
 import { HttpError, json } from "./http.ts";
+
+/**
+ * How long a lease outlives its holder launch's own session bound: a time-limited session STARTS its stop, team save
+ * first, at that bound, and its final save may take FINAL_SAVE_MAX_SECONDS, then a hold of up to a day (#276), plus a
+ * margin. The release at the launch's end stays the normal path; this only bounds the expiry and a takeover, so a
+ * time-limited holder's final team save is never refused (SEC's HOLD on #449).
+ */
+export const TEAM_LEASE_GRACE_MS = FINAL_SAVE_MAX_SECONDS * 1000 + 24 * 3600_000 + 3600_000;
 
 /**
  * The team a machine incarnation would write: its member's live team with a repository, for a launch that saves the
@@ -38,10 +46,10 @@ export function takeTeamLeaseStmts(machineId: string, incarnation: number, atMs:
     stmt(
       `INSERT INTO team_lease_events (team_id, at_ms, kind, machine_id, incarnation)
          SELECT l.team_id, ?, 'expired', l.machine_id, l.incarnation FROM team_leases l
-         WHERE l.team_id = (SELECT team_id FROM (${TEAM_OF})) AND l.until_ms <= ?`,
+         WHERE l.team_id = (SELECT team_id FROM (${TEAM_OF})) AND l.until_ms + ${TEAM_LEASE_GRACE_MS} <= ?`,
       atMs, machineId, incarnation, atMs,
     ),
-    stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms <= ?`, machineId, incarnation, atMs),
+    stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms + ${TEAM_LEASE_GRACE_MS} <= ?`, machineId, incarnation, atMs),
     stmt(
       `INSERT INTO team_leases (team_id, machine_id, incarnation, since_ms, until_ms)
          SELECT team_id, ?, ?, ?, until_ms FROM (${TEAM_OF}) WHERE until_ms > ?
@@ -75,17 +83,17 @@ export function releaseTeamLeaseStmts(machineId: string, incarnation: number, at
 export const TEAM_LEASE_EXPIRY_BATCH = 50;
 
 /**
- * Scheduled: leases past their until_ms (the holder's session bound) are expired, oldest first, at most a batch a run,
+ * Scheduled: leases TEAM_LEASE_GRACE_MS past their until_ms (the holder's session bound) are expired, oldest first, at most a batch a run,
  * each in its own batch that rechecks the row it read. Returns how many it expired.
  */
 export async function runTeamLeaseExpiry(db: Db, nowMs: number): Promise<number> {
   const rows = await db.all<{ team_id: string; machine_id: string; incarnation: number; since_ms: number }>(
-    `SELECT team_id, machine_id, incarnation, since_ms FROM team_leases WHERE until_ms <= ? ORDER BY until_ms LIMIT ?`,
+    `SELECT team_id, machine_id, incarnation, since_ms FROM team_leases WHERE until_ms + ${TEAM_LEASE_GRACE_MS} <= ? ORDER BY until_ms LIMIT ?`,
     [nowMs, TEAM_LEASE_EXPIRY_BATCH],
   );
   let expired = 0;
   for (const r of rows) {
-    const same = `team_id = ? AND machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms <= ?`;
+    const same = `team_id = ? AND machine_id = ? AND incarnation = ? AND since_ms = ? AND until_ms + ${TEAM_LEASE_GRACE_MS} <= ?`;
     const out = await db.batch([
       stmt(
         `INSERT INTO team_lease_events (team_id, at_ms, kind, machine_id, incarnation)
@@ -116,13 +124,15 @@ export const TEAM_LEASE_HANDLERS: Handlers = {
     const projectId = ctx.params.projectId as string;
     const teamId = ctx.params.teamId as string;
     if (!isId("team", teamId)) throw new HttpError("notFound", "no such team");
+    // (the audit row names who broke it: a manager's route always has a user, so none is never recorded)
+    if (!ctx.userId) throw new HttpError("unauthenticated", "refused");
     const at = now();
     const r = await db.batch([
       stmt(
         `INSERT INTO team_lease_events (team_id, at_ms, kind, machine_id, incarnation, by_id)
            SELECT l.team_id, ?, 'broken', l.machine_id, l.incarnation, ? FROM team_leases l
            JOIN teams t ON t.id = l.team_id AND t.project_id = ? WHERE l.team_id = ?`,
-        at, ctx.userId ?? "unknown", projectId, teamId,
+        at, ctx.userId, projectId, teamId,
       ),
       stmt(`DELETE FROM team_leases WHERE team_id = ? AND EXISTS (SELECT 1 FROM teams WHERE id = ? AND project_id = ?) AND changes() = 1`, teamId, teamId, projectId),
     ]);
