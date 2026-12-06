@@ -37,7 +37,9 @@ test("the tarball is checked as the launcher checks it before anything is handed
   const boot = readFileSync(new URL("./boot/bootstrap.sh", import.meta.url), "utf8");
   const cap = /SBGPU_MAX_BYTES=(\d+)/.exec(boot)![1];
   assert.ok(b.includes(`-le ${cap} ]`), "the launcher's own size cap");
-  assert.match(b, /m\.isfile\(\) or m\.isdir\(\)/);
+  // (tests4 at 53b7683: regular files and directories ONLY; a symlink or hard link entry is refused)
+  assert.match(b, /if not \(m\.isfile\(\) or m\.isdir\(\)\)\n/);
+  assert.doesNotMatch(b, /issym|islnk|islink|isreg\(\) or m\.is(?!dir)/);
   assert.match(b, /\.\." in m\.name\.split\("\/"\)/);
   assert.match(b, /"sbgpu-agent\/__main__\.py" not in names/);
   assert.ok(b.indexOf("sys.exit(") < b.indexOf("upload-artifact"));
@@ -50,7 +52,9 @@ test("the attach job writes only the release, runs no repository code, checks th
   assert.doesNotMatch(a, /build-tarball|python3/);
   assert.match(a, /\[ "\$got" = "\$WANT" \] \|\|/);
   assert.match(a, /releases\/\$RELEASE_ID\/assets\?name=\$name/);  // (by the event's release id, never by tag)
-  assert.match(a, /cmp -s "\$RUNNER_TEMP\/have" "\$f" \|\|/);
+  // (tests4 at 53b7683: other bytes under the name stop the job; an asset is never deleted, clobbered or re-uploaded)
+  assert.match(a, /cmp -s "\$RUNNER_TEMP\/have" "\$f" \|\| \{ echo [^}]*>&2; exit 1; \}\n/);
+  assert.doesNotMatch(a, /--method DELETE|-X DELETE|--clobber|gh release delete-asset/);
   assert.match(a, /for name in sbgpu-agent\.tar\.gz sbgpu-agent\.tar\.gz\.sha256; do/);
 });
 
