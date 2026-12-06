@@ -130,5 +130,19 @@ with tempfile.TemporaryDirectory() as d:
 r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), os.path.join(HERE, "dev-launch.json")], capture_output=True, text=True)
 check("the committed scripts/dev-launch.json is valid", r.returncode == 0, r.stderr)
 
+# (the rehearsal's exact configuration, pinned here so a change to any pin is a deliberate test change too, never a
+# silent revert: launches on, the stock image's digest, agent-v0.1.0 and its sha256, the install report required;
+# Codex on #446)
+REHEARSAL = {
+    "image": "runpod/pytorch@sha256:0a360022e8de4375af99430f84e8b38951acc397252163a37ceac7204d01be35",
+    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.1.0/sbgpu-agent.tar.gz",
+    "agentSha256": "36b9bc5e24e94d889f41f435c9c54d0ea15a2836199ce3b658eb9346f1a6f716",
+    "setupRequired": True,
+}
+committed = json.load(open(os.path.join(HERE, "dev-launch.json")))
+check("the committed pins are the rehearsal's, exactly", committed == REHEARSAL, json.dumps(committed))
+v = dl.launch_vars(committed)
+check("the committed pins turn launches on, with the install report required", v.get("SBGPU_CONTAINER_LAUNCH") == "on" and v.get("SBGPU_SETUP_REQUIRED") == "on", str(v))
+
 print(f"test-dev-launch: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
