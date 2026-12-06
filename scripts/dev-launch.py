@@ -16,7 +16,8 @@ KEYS = {"image", "agentUrl", "agentSha256", "setupRequired"}
 # (control's IMAGE_NAME, and a digest: the image is pinned, never a moving tag)
 IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{0,255}$")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
-URL = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/%-]*$")
+# (exactly the launcher's own URL_RE, packages/machine/src/boot/boot.ts: renderBootCommand refuses anything else)
+URL = re.compile(r"^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]{0,1024})?$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -39,7 +40,7 @@ def launch_vars(pins):
     if not IMAGE.fullmatch(image) or not DIGEST.search(image):
         raise Bad("image must be an image name pinned by digest (name@sha256:<64 hex>)")
     if not URL.fullmatch(url):
-        raise Bad("agentUrl must be a plain https URL")
+        raise Bad("agentUrl must be a plain https URL (the launcher's own pattern: lower-case host, a plain path)")
     if not SHA.fullmatch(sha):
         raise Bad("agentSha256 must be 64 lowercase hex")
     return {

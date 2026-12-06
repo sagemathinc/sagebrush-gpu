@@ -49,6 +49,48 @@ for name, pins in bad:
     except dl.Bad:
         check(f"refused: {name}", True)
 
+# (parity with the launcher: every URL here is accepted by dev-launch.py exactly when renderBootCommand accepts it,
+# asked of the real boot.ts through node; TESTS C1 on #402)
+URLS = [
+    OK["agentUrl"], "https://cdn.example.com/agent/sbgpu-agent.tar.gz", "https://example.com", "https://example.com:8443/a.tgz",
+    "https://EXAMPLE.com/agent.tgz", "https://example.com/agent%20name.tgz", "https://example.com/a.tgz?x=1", "https://example.com/a.tgz#f",
+    "https://user@example.com/a.tgz", "http://example.com/a.tgz", "https://-bad.example.com/a.tgz", "https://example.com/a b.tgz",
+    "https://example.com/a'b.tgz", "https://example.com/a$(x).tgz",
+]
+ROOT = os.path.dirname(HERE)
+probe = ("import { renderBootCommand } from './packages/machine/src/boot/boot.ts';"
+         "const urls = JSON.parse(process.argv[1]); const out = urls.map((u) => { try { renderBootCommand({ agentUrl: u, agentSha256: 'b'.repeat(64),"
+         " controlUrl: 'https://api.example.com', mode: 'container' }); return true; } catch { return false; } }); console.log(JSON.stringify(out));")
+r = subprocess.run(["node", "--input-type=module", "-e", probe, json.dumps(URLS)], cwd=ROOT, capture_output=True, text=True)
+worker = json.loads(r.stdout) if r.returncode == 0 else None
+check("the launcher's verdicts read (node, boot.ts)", worker is not None and len(worker) == len(URLS), r.stderr[-300:])
+if worker:
+    for u, w in zip(URLS, worker):
+        try:
+            dl.launch_vars({**OK, "agentUrl": u})
+            mine = True
+        except dl.Bad:
+            mine = False
+        check(f"parity with renderBootCommand: {u!r} ({'accepted' if w else 'refused'})", mine == w, f"dev-launch {'accepts' if mine else 'refuses'}")
+
+# (the generator itself, as dev-deploy.sh runs it, on a fixture: the five launch vars are in its output, and off is
+# just SBGPU_CONTAINER_LAUNCH=off; the tests lane's N1 on #402)
+src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
+start = src.index('python3 -I - "$CONTROL/wrangler.json" "$GEN"')
+open_mark = "<<'EOF'\n"
+body = src[src.index(open_mark, start) + len(open_mark):src.index("\nEOF\n", start)]
+with tempfile.TemporaryDirectory() as d:
+    tpl = os.path.join(d, "wrangler.json")
+    json.dump({"name": "x", "d1_databases": [{"database_name": "sbgpu-control", "database_id": "old", "binding": "DB"}], "env": {"prod": {}}}, open(tpl, "w"))
+    disc = json.dumps({"issuer": "https://api.workos.com/user_management/client_01ABC", "jwks_uri": "https://api.workos.com/sso/jwks/client_01ABC"})
+    for name, vars_ in [("on", dl.launch_vars(OK)), ("off", dl.launch_vars(EMPTY))]:
+        out = os.path.join(d, f"gen-{name}.json")
+        r = subprocess.run([sys.executable, "-I", "-", tpl, out, "dbid", "https://gpu-dev.example.com", "dev.example.com", "dev", "client_01ABC",
+                            "gpu-dev.example.com", disc, "", json.dumps(vars_)], input=body, capture_output=True, text=True)
+        got = json.load(open(out))["vars"] if r.returncode == 0 else {}
+        launch = {k: v for k, v in got.items() if k.startswith("SBGPU_") and k != "SBGPU_INSTALLATION"}
+        check(f"the generator writes the launch vars ({name})", r.returncode == 0 and launch == vars_, f"{r.stderr[-300:]} {launch}")
+
 # (the CLI: stdout one JSON object; a refusal exits 2 with a reason on stderr, nothing on stdout)
 with tempfile.TemporaryDirectory() as d:
     good, half = os.path.join(d, "good.json"), os.path.join(d, "half.json")
