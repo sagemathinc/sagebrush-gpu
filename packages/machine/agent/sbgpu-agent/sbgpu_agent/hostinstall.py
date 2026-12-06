@@ -19,6 +19,7 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -67,15 +68,54 @@ class Stopped(Exception):
     """A stop arrived during the install (`stopping()` said so): never retried, the install ends at once."""
 
 
-def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, stopping=None):
+FETCH_POLL_S = 0.1  # (how often a fetch's caller looks at the stop and the deadline while the download runs)
+
+
+def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, stopping=None, poll=FETCH_POLL_S):
     """`url` (https only) into a new file `dest` (0600, never one already there), at most `max_bytes`; returns its
     sha256.  A body cut short of its Content-Length is OSError (a transient failure, retried), never a complete
-    file with the wrong hash; so is a whole fetch longer than `timeout` (a trickle never outlives it: Codex at
-    b82343e, 2).  `stopping()` true between chunks is Stopped.  Raises OSError, ValueError or
+    file with the wrong hash.  The download runs in a daemon worker while the caller watches the clock and
+    `stopping()`: a whole fetch longer than `timeout` is OSError and a stop is Stopped, both at once, whatever the
+    worker is blocked in (a name lookup, a trickle, a late EOF: Codex final round at 7e43e92, 1 and 2); the
+    abandoned worker never touches `dest` again, and dies with the process.  Raises OSError, ValueError or
     http.client.HTTPException on any other failure."""
-    t0 = clock()
     if not url.startswith("https://"):
         raise ValueError("not https")
+    abandoned = threading.Event()
+    box = {}
+
+    def work():
+        try:
+            box["sum"] = _fetch_body(url, dest, max_bytes, timeout, clock,
+                                     lambda: abandoned.is_set() or (stopping is not None and stopping()), abandoned)
+        except BaseException as e:
+            box["err"] = e
+    t0 = clock()
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while True:
+        worker.join(poll)
+        if not worker.is_alive():
+            break
+        stop = stopping is not None and stopping()
+        if stop or clock() - t0 > timeout:
+            abandoned.set()
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+            if stop:
+                raise Stopped()
+            raise OSError("the fetch took longer than %ds" % timeout)
+    if "err" in box:
+        raise box["err"]
+    return box["sum"]
+
+
+def _fetch_body(url, dest, max_bytes, timeout, clock, should_stop, abandoned):
+    """fetch's download proper (in its worker).  Once `abandoned` is set it never touches `dest` again: a retry may
+    already own that name."""
+    t0 = clock()
     # (create_default_context's settings, built by hand: it would also take SSLKEYLOGFILE from the env and write TLS
     #  session secrets there.  TLS_CLIENT: hostname checked, certificate required)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -91,7 +131,7 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, s
             length = r.headers.get("Content-Length") if getattr(r, "headers", None) is not None else None
             length = length.strip() if length is not None else None  # (http.client takes "500000 \t" too)
             while True:
-                if stopping is not None and stopping():
+                if should_stop():
                     raise Stopped()
                 if clock() - t0 > timeout:
                     raise OSError("the fetch took longer than %ds" % timeout)
@@ -106,10 +146,11 @@ def fetch(url, dest, max_bytes, timeout=FETCH_TIMEOUT_S, clock=time.monotonic, s
             if length is not None and length.isdigit() and n != int(length):
                 raise OSError("a body of %d bytes where %s were promised" % (n, length))
     except BaseException:
-        try:
-            os.unlink(dest)
-        except OSError:
-            pass
+        if not abandoned.is_set():
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
         raise
     return h.hexdigest()
 

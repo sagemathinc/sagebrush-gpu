@@ -959,6 +959,18 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
     return timings
 
 
+def member_after_install(hooks, gate):
+    """The life cycle's first step: the host installed if the image lacks it, then the member and layout C's home,
+    made inside the gate's unless_closing block, so a stop that begins at any point first waits for that short
+    block and nothing of the member's is made once it has (Codex final round at 7e43e92, 3)."""
+    from sbgpu_agent.lifecycle import Stopping
+    boot_install(hooks, err=sys.stderr.write, stopping=lambda: gate().closing)
+    with gate().unless_closing() as open_:
+        if not open_:
+            raise Stopping()
+        return homeprep.prepare(prov.ensure_member(name=MEMBER))
+
+
 def host_lifecycle(control, enrolled, lifecycle=None):
     """main.start's life cycle in container mode: the image's user as the member, the agent host as their service,
     the fleet from the enroll answer."""
@@ -969,9 +981,7 @@ def host_lifecycle(control, enrolled, lifecycle=None):
     # (the host installed if the image lacks it, then the member, then layout C's local directories and links in their
     #  home, all before the host starts: DESIGN.md 5.0)
     life = (lifecycle or Lifecycle)(control, enrolled["incarnation"],
-                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write,
-                                                                        stopping=lambda: life.gate.closing),
-                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],
+                                    ensure_member=lambda: member_after_install(hooks, lambda: life.gate),
                                     host_stop=host_stopper(control, enrolled["incarnation"], hooks=hooks,
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],

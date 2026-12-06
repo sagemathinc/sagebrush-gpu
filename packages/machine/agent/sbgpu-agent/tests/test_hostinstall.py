@@ -475,6 +475,51 @@ class InstallTest(unittest.TestCase):
                 with self.assertRaises(hostinstall.Stopped):
                     hostinstall.fetch("https://e.invalid/stop", os.path.join(d, "stop"), 100, stopping=lambda: True)
                 self.assertFalse(os.path.exists(os.path.join(d, "stop")))
+        # (Codex final round at 7e43e92, 1 and 2: whatever the download is blocked in, the caller's deadline and stop
+        #  win on time; an abandoned worker never touches a later attempt's file)
+        import threading
+        import time as _time
+        release = threading.Event()
+
+        class Blocked:
+            def open(self, url, timeout=None):
+                release.wait(5)  # (a name lookup that hangs)
+                raise OSError("lookup failed, late")
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: Blocked()):
+            t0 = _time.monotonic()
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/dns", os.path.join(d, "dns"), 100, timeout=0.2, poll=0.02)
+            self.assertLess(_time.monotonic() - t0, 2)
+            self.assertFalse(os.path.exists(os.path.join(d, "dns")))
+            t0 = _time.monotonic()
+            with self.assertRaises(hostinstall.Stopped):
+                hostinstall.fetch("https://e.invalid/dns2", os.path.join(d, "dns2"), 100, timeout=30, poll=0.02,
+                                  stopping=lambda: _time.monotonic() - t0 > 0.1)
+            self.assertLess(_time.monotonic() - t0, 2)
+            open(os.path.join(d, "dns"), "w").close()  # (a retry now owns the name)
+            release.set()
+            _time.sleep(0.2)
+            self.assertTrue(os.path.exists(os.path.join(d, "dns")))  # (the abandoned worker left it alone)
+
+        class LateEOF(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                b = super().read(n)
+                if not b:
+                    _time.sleep(0.5)  # (the body is complete, but its EOF comes after the deadline)
+                return b
+        with mock.patch.object(urllib.request, "build_opener", lambda *h: type("O", (), {
+                "open": lambda self, url, timeout=None: LateEOF(b"x" * 10)})()):
+            with self.assertRaises(OSError):
+                hostinstall.fetch("https://e.invalid/eof", os.path.join(d, "eof"), 100, timeout=0.2, poll=0.02)
+            self.assertFalse(os.path.exists(os.path.join(d, "eof")))
         # (sec2's note on #299: no proxy from the environment steers a fetch)
         proxies = [x for x in handlers if isinstance(x, urllib.request.ProxyHandler)]
         self.assertTrue(proxies)

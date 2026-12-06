@@ -952,34 +952,48 @@ class LauncherTest(unittest.TestCase):
         with mock.patch.object(host, "launcher", lambda *a, **k: a):  # (the machine's own id, for its stable machine-id)
             host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_9", "fleet": None}, lifecycle=life)
         self.assertEqual(made["provision"], (self.control, 3, "mch_9", None))
-        # (layout C: the member, then their home's local directories and links, before the host starts)
-        calls = []
-        with mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
-                mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m), \
-                mock.patch.object(host, "boot_install", lambda hooks, err=None, stopping=None: calls.append("install")):
-            self.assertEqual(made["ensure_member"](), "m")
-        # (the host installed first, before the member exists: plan step c, sec2's B4)
-        self.assertEqual(calls, ["install", ("member", host.MEMBER), ("prepare", "m")])
-        # (Codex at b82343e, 1: the install hears the life cycle's own stop gate)
-        class Gate:
-            closing = False
-
+        # (layout C and the boot install: the life cycle's first step is member_after_install, with the life cycle's
+        #  own gate)
         class Life:
-            gate = Gate()
-        lives, got = [], {}
+            gate = prov.MemberGate()
+        lives, got = [], []
 
         def life2(control, incarnation, **kw):
             lives.append(Life())
             lives[-1].kw = kw
             return lives[-1]
         host.host_lifecycle(self.control, {"incarnation": 3, "machineId": "mch_1", "fleet": None}, lifecycle=life2)
-        with mock.patch.object(host.prov, "ensure_member", lambda name: "m"), \
-                mock.patch.object(host.homeprep, "prepare", lambda m: m), \
-                mock.patch.object(host, "boot_install", lambda hooks, err=None, stopping=None: got.update(stopping=stopping)):
-            lives[0].kw["ensure_member"]()
-        self.assertIs(got["stopping"](), False)
-        Gate.closing = True
-        self.assertIs(got["stopping"](), True)
+        with mock.patch.object(host, "member_after_install", lambda hooks, gate: got.append(gate()) or "m"):
+            self.assertEqual(lives[0].kw["ensure_member"](), "m")
+        self.assertIs(got[0], lives[0].gate)
+
+    def test_member_after_install_installs_then_makes_the_member_inside_the_gate(self):
+        # (the host installed first, then the member, then layout C's home: plan step c, sec2's B4; the install hears
+        #  the gate; and a stop that began by then makes no member and prepares no home (Codex final round at
+        #  7e43e92, 3))
+        from sbgpu_agent.lifecycle import Stopping
+        gate = prov.MemberGate()
+        calls, seen = [], {}
+
+        def install(hooks, err=None, stopping=None):
+            seen["stopping"] = stopping
+            calls.append("install")
+        with mock.patch.object(host, "boot_install", install), \
+                mock.patch.object(host.prov, "ensure_member", lambda name: calls.append(("member", name)) or "m"), \
+                mock.patch.object(host.homeprep, "prepare", lambda m: calls.append(("prepare", m)) or m):
+            self.assertEqual(host.member_after_install({}, lambda: gate), "m")
+            self.assertEqual(calls, ["install", ("member", host.MEMBER), ("prepare", "m")])
+            self.assertIs(seen["stopping"](), False)
+            calls.clear()
+
+            def install_then_stop(hooks, err=None, stopping=None):
+                calls.append("install")
+                gate.begin_stop()  # (the stop arrives right after the install, before the member)
+            with mock.patch.object(host, "boot_install", install_then_stop):
+                with self.assertRaises(Stopping):
+                    host.member_after_install({}, lambda: gate)
+            self.assertEqual(calls, ["install"])  # (no member, no home)
+            self.assertIs(seen["stopping"](), True)  # (and the install's own view of the gate follows it)
 
 
 class BootInstallTest(unittest.TestCase):
@@ -1013,6 +1027,25 @@ class BootInstallTest(unittest.TestCase):
                               install=lambda p, report, get=None: (closing.__setitem__(0, True), {})[1],
                               load=lambda: self.PINS, stopping=lambda: closing[0])
         self.assertEqual(seen, [])
+
+    def test_the_install_hands_its_stop_to_every_download(self):
+        # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
+        got = []
+        closing = [False]
+
+        def fetch(url, dest, cap, stopping=None, **kw):
+            got.append(stopping)
+            return "0" * 64
+
+        def install(p, report, get=None):
+            get("https://x/node", "/nonexistent/node", 1)
+            return {}
+        with mock.patch.object(host.hostinstall, "fetch", fetch):
+            host.boot_install({}, exists=lambda p: False, install=install, load=lambda: self.PINS,
+                              stopping=lambda: closing[0])
+        self.assertIs(got[0](), False)
+        closing[0] = True
+        self.assertIs(got[0](), True)
 
     def test_absent_pins_and_an_unusable_launcher(self):
         # (Codex at b82343e, 3: pins.json missing is preflight, flushed; backlog: a launcher that can't run is no host)

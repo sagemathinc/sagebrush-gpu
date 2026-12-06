@@ -5749,9 +5749,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "        if not open_:\n            raise Stopping()",
-  "new": "        pass",
-  "note": "host: a stop begun before the start still starts the host"
+  "old": "        if not open_:\n            raise Stopping()\n        yield",
+  "new": "        yield",
+  "note": "host: a stop begun before the start still starts the host [re-anchored: Codex final round at 7e43e92]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/provision.py",
@@ -7189,9 +7189,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
-  "new": "                                                           prov.ensure_member(name=MEMBER))[1],",
-  "note": "host: layout C's home prep not run before the host starts [re-anchored: the boot install wired]"
+  "old": "        return homeprep.prepare(prov.ensure_member(name=MEMBER))",
+  "new": "        return prov.ensure_member(name=MEMBER)",
+  "note": "host: layout C's home prep not run before the host starts [re-anchored: Codex final round at 7e43e92]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7489,9 +7489,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                                    ensure_member=lambda: (boot_install(hooks, err=sys.stderr.write,\n                                                                        stopping=lambda: life.gate.closing),\n                                                           homeprep.prepare(prov.ensure_member(name=MEMBER)))[1],",
-  "new": "                                    ensure_member=lambda: homeprep.prepare(prov.ensure_member(name=MEMBER)),",
-  "note": "host: the boot install not run before the member (the boot install wired, plan step c) [re-anchored: Codex round 1 at b82343e]"
+  "old": "    boot_install(hooks, err=sys.stderr.write, stopping=lambda: gate().closing)\n",
+  "new": "",
+  "note": "host: the boot install not run before the member (the boot install wired, plan step c) [re-anchored: Codex final round at 7e43e92]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
@@ -7531,9 +7531,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "                                                                        stopping=lambda: life.gate.closing),",
-  "new": "                                                                        stopping=lambda: False),",
-  "note": "host: the boot install never hears the life cycle's stop (Codex at b82343e, 1)"
+  "old": "stopping=lambda: gate().closing)",
+  "new": "stopping=lambda: False)",
+  "note": "host: the boot install never hears the life cycle's stop (Codex at b82343e, 1) [re-anchored: Codex final round at 7e43e92]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
@@ -7555,8 +7555,32 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "                if stopping is not None and stopping():\n                    raise Stopped()\n",
-  "new": "",
-  "note": "hostinstall: a stop never interrupts a download (Codex at b82343e, 1)"
+  "old": "        stop = stopping is not None and stopping()\n",
+  "new": "        stop = False\n",
+  "note": "hostinstall: a stop never interrupts a download (Codex at b82343e, 1) [re-anchored: Codex final round at 7e43e92]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if stop or clock() - t0 > timeout:",
+  "new": "        if stop:",
+  "note": "hostinstall: a blocked download outlives its deadline (Codex final round at 7e43e92, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if not abandoned.is_set():\n            try:\n                os.unlink(dest)",
+  "new": "        if True:\n            try:\n                os.unlink(dest)",
+  "note": "hostinstall: an abandoned download removes a later attempt's file (Codex final round at 7e43e92, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    with gate().unless_closing() as open_:\n        if not open_:\n            raise Stopping()\n        return homeprep",
+  "new": "    with gate().unless_closing() as open_:\n        return homeprep",
+  "note": "host: the member made after a stop has begun (Codex final round at 7e43e92, 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "                                    ensure_member=lambda: member_after_install(hooks, lambda: life.gate),",
+  "new": "                                    ensure_member=lambda: member_after_install(hooks, lambda: prov.MemberGate()),",
+  "note": "host: the member step watches a gate other than the life cycle's (Codex final round at 7e43e92, 3)"
  }
 ]
