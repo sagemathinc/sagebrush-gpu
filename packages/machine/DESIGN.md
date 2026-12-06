@@ -369,9 +369,13 @@ The whole home is fast local disk on the machine, never a network or FUSE mount.
 | `~/project` | no (read-only) | none | the instructor's course files (its own filesystem) |
 
 How it is enforced:
-- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. Its literal excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. `~/local` is a symlink, so the engine stores the link and never its target: it stays unsaved even if the exclude list broke.
+- **The save (host).** It backs up `$HOME` with one_file_system, so other filesystems are skipped. In the GPU machine's agent config, the excludes add `~/local`, `~/.cache`, `~/team` and `~/project` to the existing host-state and tool-cache entries. They are the LITERAL in-home paths, not canonicalised: `realpath(~/local)` is `/local/<member>`, outside the home, and a member who replaced the link with a real directory must still be excluded. Each excluded path is left out together with everything below it. The engine stores a link, never its target, so the default `~/local` link is harmless even without the exclude.
 - **The mounts (control and pod image).** `~/team` and `~/project` are separate filesystems. A bind mount of a directory on the same filesystem would share its device and be saved into the member's own snapshot, on their quota.
-- **The restore (agent boot step).** After the restore and before the machine is served, recreate `~/local` (the link and its empty target) and an empty 0700 `~/.cache`, as the member.
+- **The local directories (agent, as root).** After the member's account exists and before the host starts, while no member process runs:
+  - create `/local` (root, 0755) and `/local/<member>` (the member's, 0700) on the container disk;
+  - create the `~/local -> /local/<member>` link (owned by the member) and an empty 0700 `~/.cache`, each only if absent; a directory or link the member made is left alone;
+  - check every path with O_NOFOLLOW from the home down; a link where a parent should be fails the start closed.
+  The host's restore moves snapshot entries into the home and leaves entries that aren't in the snapshot, so these survive the restore.
 - **The quota (agent, control, UI).** The agent sends a periodic size estimate of the home minus the excludes in its heartbeat.
   - From about 80% of the quota, the machine card and a terminal line name the biggest folders ("~/data is 18 GB; move it to ~/local").
   - The same check runs at stop, before the save. A final save over the quota fails `over_quota`, and the pod is held (5.6), running and billed, until space is freed and Save now succeeds.
