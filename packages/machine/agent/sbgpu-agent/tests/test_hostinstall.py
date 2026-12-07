@@ -817,5 +817,20 @@ class InstallWheelWiringTest(InstallTest):
             timings, reports = self.install(venv="/somewhere/sb-venv")
             self.assertEqual(seen, [(self.pins["wheel"], "/somewhere/sb-venv")])
             self.assertEqual(reports[-1]["step"], "install")  # (no new step word: control's closed list is unchanged)
+            # (tests4 on #545: a stop that lands once the host is installed and linked: no wheel, Stopped)
+            seen.clear()
+            stopped = [False]
+            real_replace = os.replace
+
+            def replace(a, b):
+                real_replace(a, b)
+                stopped[0] = stopped[0] or b == self.link
+            os.replace = replace
+            try:
+                with self.assertRaises(hostinstall.Stopped):
+                    self.install(stopping=lambda: stopped[0])
+            finally:
+                os.replace = real_replace
+            self.assertEqual(seen, [])
         finally:
             hostinstall.install_wheel = real

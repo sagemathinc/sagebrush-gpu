@@ -127,6 +127,7 @@ class WheelPinTest(unittest.TestCase):
             ("a query", self.v3(url="https://files.pythonhosted.org/packages/ab/" + self.NAME + "?x=1")),
             ("an escape", self.v3(url="https://files.pythonhosted.org/packages/%2e%2e/" + self.NAME)),
             ("a dot-dot", self.v3(url="https://files.pythonhosted.org/packages/../x/" + self.NAME)),
+            ("a non-ASCII path", self.v3(url="https://files.pythonhosted.org/packages/\u00e9b/" + self.NAME)),
             ("a bad version", self.v3(version="0.10")),
             ("a tag-style version", self.v3(version="0.10.7-dev.1")),
             ("a bad sha256", self.v3(sha256="AB" * 32)),

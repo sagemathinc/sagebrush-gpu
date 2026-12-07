@@ -7726,5 +7726,17 @@
   "old": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\", \"wheel\") if k in p}",
   "new": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\")}",
   "note": "boot_install: the wheel pin dropped before install"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": " and u.isascii()\n",
+  "new": "\n",
+  "note": "pins: a non-ASCII wheel URL accepted (tests4 on #545)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if \"wheel\" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)\n            if stopping is not None and stopping():\n                raise Stopped()",
+  "new": "        if \"wheel\" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)\n            pass",
+  "note": "wheel: a stop after the host is linked still installs the wheel (tests4 on #545)"
  }
 ]
