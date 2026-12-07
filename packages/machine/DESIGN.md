@@ -335,7 +335,7 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
   - a frames-per-second budget per leg, shared round-robin between channels, so a busy kernel can't starve the terminal.
 
   Everything passes through the machine's byte bucket as the terminal's frames do (4, caps). An id the object didn't open, or one already closed, is a protocol error that closes the agent's `jupyter` channel, not the whole leg.
-- **Revoke** (a stop, the member removed, a new incarnation) closes every Jupyter id and WebSocket at once, and the object's Jupyter sessions die with the incarnation.
+- **Revoke** (a stop, the member removed, a new incarnation) closes every Jupyter id and WebSocket at once, with ONE receipt for the whole close-out (one audit event per revoke, not one per id; gpu1), and the object's Jupyter sessions die with the incarnation.
 - **Logs and receipts:** method, the path without its query string, status and byte counts only, never bodies or headers.
 
 **The agent's side** (sec2, Dec 7). Jupyter keeps its own token check on (the agent adds the token) and listens on 127.0.0.1 only, never 0.0.0.0. The agent's proxy refuses any `Host` or absolute-URI target other than the loopback Jupyter, so it can't reach the metadata server or the LAN.
