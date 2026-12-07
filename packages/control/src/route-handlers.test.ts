@@ -12,8 +12,6 @@ import { HANDLERS } from "./app.ts";
 
 /** Routes without a handler yet, each with its owner and why. Take a route off in the PR that adds its handler. */
 const NO_HANDLER_YET: { readonly [K in EndpointName]?: string } = {
-  listGpuTypes: "gpu1, in progress",
-  quote: "gpu1, in progress",
   restartMachine: "gpu1",
   deleteMachine: "gpu3",
   nameSnapshot: "gpu3",
@@ -45,7 +43,7 @@ test("no handler is registered for a name the contract doesn't have", () => {
 
 /** The routes without a handler the UI calls today (each behind its "coming soon" or unavailable state). */
 const UI_CALLS_NO_HANDLER_YET: readonly string[] = [
-  "deleteMachine", "listGpuTypes", "nameSnapshot", "quote", "restartMachine", "restoreSnapshot",
+  "deleteMachine", "nameSnapshot", "restartMachine", "restoreSnapshot",
 ];
 
 /** The .ts files under a directory, tests and the mock backend left out (the mock implements every route). */
