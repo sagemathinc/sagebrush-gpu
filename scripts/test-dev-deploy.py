@@ -496,6 +496,60 @@ def mint_line_problems(runbook):
                 p.append(f"dev {dev}, dev-rehearsal {reh}: not both environments were updated")
     return p
 
+def harness_extra_problems(src):
+    """Step 6d's check before the route goes on (Codex 7475792843 on #606): what the harness address holds beyond its one
+    class membership, run in sqlite. 0 after a fresh bootstrap (budget room or none) and for an invitation it will link;
+    more for an earlier --owner bootstrap's account (owner of the class project and another, an organization owner),
+    a member elsewhere, or a class member above $3.00."""
+    import sqlite3
+    prj = "prj_dev00000000000000001"
+    body = re.search(r"^harness_extra_sql\(\) \{\n.*?^\}\n", src, re.S | re.M)
+    gen = re.search(r'python3 -I - "\$TMP/harness\.sql".*?\n(.*?)\nEOF\n', src, re.S)
+    if not body or not gen:
+        return ["step 6d's harness_extra_sql or its account SQL is missing"]
+    q = subprocess.run(["bash", "-c", body.group(0) + 'harness_extra_sql "$1"', "-", prj], capture_output=True, text=True).stdout
+    p = []
+    migrations = sorted(f for f in os.listdir(os.path.join(ROOT, "packages", "control", "migrations")) if f.endswith(".sql"))
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "h.sql")
+        # (the generator's own check wants a 20-character id; the class project's fixed id is used here as written)
+        r = subprocess.run([sys.executable, "-I", "-", out, "prj_" + "a" * 20, "1000"], input=gen.group(1), text=True, capture_output=True)
+        if r.returncode != 0:
+            return [f"the harness SQL generator failed: {r.stderr[-200:]}"]
+        account = open(out).read().replace("prj_" + "a" * 20, prj)
+        def db(budget=30_000_000):
+            c = sqlite3.connect(":memory:")
+            for f in migrations:
+                c.executescript(open(os.path.join(ROOT, "packages", "control", "migrations", f)).read())
+            c.execute("INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES ('o', 'fixture', 'resold', 3000, 1, 0)")
+            for x in (prj, "prj_other"):
+                c.execute("INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, 'o', 'fixture', 1, 999999, ?, 1)", (x, budget))
+            c.execute("INSERT INTO users (id, email, created_ms) VALUES ('usr_o', 'owner@example.com', 1)")
+            return c
+        def member(c, mid, project, role, status, amount, user="usr_h"):
+            c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES (?, ?, ?, 'harness@dev.invalid', ?, ?, 1)",
+                      (mid, project, user if status != "invited" else None, role, status))
+            if amount is not None:
+                c.execute("INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'member', ?, ?, 1)", ("alc_" + mid, project, mid, amount))
+        def harness_user(c):
+            c.execute("INSERT INTO users (id, email, created_ms) VALUES ('usr_h', 'harness@dev.invalid', 1)")
+        cases = []
+        for budget in (30_000_000, 0):
+            c = db(budget); c.executescript(account); cases.append((f"fresh, budget {budget}", c, 0))
+        c = db(); member(c, "mbr_i", prj, "manager", "invited", 20_000_000); cases.append(("an invitation it links", c, 0))
+        c = db(); harness_user(c); member(c, "mbr_r", "prj_other", "owner", "removed", 0); c.executescript(account); cases.append(("a removed membership elsewhere", c, 0))
+        c = db(); harness_user(c); member(c, "mbr_a", prj, "owner", "active", 20_000_000); member(c, "mbr_b", "prj_other", "owner", "active", 20_000_000)
+        c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_h', 'owner')"); cases.append(("an earlier --owner bootstrap's account", c, 3))
+        c = db(); harness_user(c); c.executescript(account); member(c, "mbr_b", "prj_other", "member", "active", 0); cases.append(("a member elsewhere too", c, 1))
+        c = db(); harness_user(c); member(c, "mbr_a", prj, "member", "active", 3_000_001); cases.append(("a class member above $3.00", c, 1))
+        c = db(); harness_user(c); c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_h', 'viewer')"); cases.append(("an organization viewer", c, 1))
+        for name, c, want in cases:
+            got = c.execute(q).fetchone()[0]
+            if got != want:
+                p.append(f"harness_extra_sql, {name}: {got}, wanted {want}")
+            c.close()
+    return p
+
 def stdin_handoff_problems(src):
     """Step 6d's put, run as written with a mock wrangler: wrangler gets exactly the fixture's bytes on stdin, and
     neither its arguments nor its environment hold them (Codex's later rounds on #606)."""
@@ -536,6 +590,15 @@ def main():
             fails.append(f"workflow mutant not refused: {name}")
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
+    fails += [f"harness extra: {x}" for x in harness_extra_problems(src)]
+    # (the secret's shape is checked with its alphabet spelled out, in the C locale: no range, which another locale may
+    # widen; and the check before the put, so a refused account never gets the route)
+    checks = re.findall(r'^.*HARNESS_SECRET.*=~.*$', src, re.M)
+    if not checks or any(re.search(r"[A-Za-z0-9]-[A-Za-z0-9]", c) for c in checks) or "local LC_ALL=C" not in src:
+        fails.append("the harness secret's shape check must spell out its alphabet, in the C locale")
+    six = src[src.find("step \"6d."):]
+    if not (0 <= six.find("harness_extra_sql") < six.find("wrangler secret put HARNESS_SECRET")):
+        fails.append("step 6d must check the harness address's memberships before it puts the secret")
     runbook = open(os.path.join(ROOT, "scripts", "DEV-DEPLOY-RUNBOOK.md")).read()
     fails += [f"mint line: {x}" for x in mint_line_problems(runbook)]
     mint = 'sys.exit(int(any([subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode != 0 for e in ("dev", "dev-rehearsal")])))'
@@ -602,7 +665,8 @@ def main():
             ("--ci: no token", ["--ci"], {**ci, SECRET: ""}, 1, ["CLOUDFLARE_GPU_DEV_TOKEN is unset"]),
             ("--ci: an API token too", ["--ci"], {**ci, "CLOUDFLARE_API_TOKEN": "x"}, 1, ["CLOUDFLARE_API_TOKEN must be unset"]),
             ("--ci: a bad client id", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_x;id"}, 1, ["isn't a WorkOS client id"]),
-            ("--ci with the harness's secret: put on stdin, never shown", ["--ci"], {**ci, "HARNESS_SECRET": HARNESS}, 0, ["would put HARNESS_SECRET (on stdin, not shown)", "6d. the DEV rehearsal harness"]),
+            ("--ci with non-ASCII letters for the harness's secret, in a UTF-8 locale: refused before anything", ["--ci"], {**ci, "HARNESS_SECRET": "\u00e9" * 43, "LC_ALL": "C.UTF-8"}, 1, ["HARNESS_SECRET is malformed"]),
+            ("--ci with the harness's secret: put on stdin, never shown", ["--ci"], {**ci, "HARNESS_SECRET": HARNESS}, 0, ["would check harness@dev.invalid holds nothing beyond its class membership", "put HARNESS_SECRET (on stdin, not shown)", "6d. the DEV rehearsal harness"]),
             ("--ci with a malformed harness secret: refused before anything, not shown", ["--ci"], {**ci, "HARNESS_SECRET": "bad-secret=="}, 1, ["HARNESS_SECRET is malformed"]),
             ("--ci --owner the harness's own address: refused", ["--ci", "--owner", "harness@dev.invalid"], ci, 2, ["reserved for the rehearsal harness"]),
             ("--ci: a bad owner", ["--ci", "--owner", "x';--@a.b"], ci, 2, ["not an email address"]),

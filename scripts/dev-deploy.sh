@@ -38,8 +38,22 @@ set -uo pipefail
 # (the DEV harness's sign-in secret, when the workflow passes it: a shell variable only from here on, never in any child's
 # environment (installs, builds, wrangler, python); 6d checks it and puts it on stdin (SEC's H1 on #606))
 export -n HARNESS_SECRET 2>/dev/null || true
-# (a malformed one is refused here, before anything is deployed or written; never shown)
-if [ -n "${HARNESS_SECRET:-}" ] && ! [[ "$HARNESS_SECRET" =~ ^[A-Za-z0-9_-]{43,128}$ ]]; then
+# (a malformed one is refused here, before anything is deployed or written; never shown. The base64url alphabet is
+# spelled out and matched in the C locale: a range like A-Z can take other letters in another locale, so a value of
+# non-ASCII letters would reach the Worker, whose own check would then fail its config: DEV down)
+harness_secret_ok() {
+  local LC_ALL=C
+  [[ "$HARNESS_SECRET" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]{43,128}$ ]]
+}
+# (what the harness address holds beyond step 6d's one membership: any organization role, or any active membership
+# other than a member of the class project with at most $3.00. 0 on a fresh or ordinary account; the argument is the
+# class project's fixed id)
+harness_extra_sql() {
+  echo "SELECT (SELECT COUNT(*) FROM org_members o JOIN users u ON u.id = o.user_id WHERE u.email = 'harness@dev.invalid')
+    + (SELECT COUNT(*) FROM members m WHERE m.email = 'harness@dev.invalid' AND m.status = 'active' AND (m.project_id <> '$1' OR m.role <> 'member'
+         OR EXISTS (SELECT 1 FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id AND a.amount > 3000000))) AS n"
+}
+if [ -n "${HARNESS_SECRET:-}" ] && ! harness_secret_ok; then
   echo "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)" >&2; exit 1
 fi
 
@@ -691,10 +705,16 @@ fi
 # the route stays off (scripts/DEV-DEPLOY-RUNBOOK.md: the kill switch).
 if [ -n "${HARNESS_SECRET:-}" ]; then
   step "6d. the DEV rehearsal harness: its sign-in secret and its account"
-  [[ "$HARNESS_SECRET" =~ ^[A-Za-z0-9_-]{43,128}$ ]] || die "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)"
+  harness_secret_ok || die "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)"
   if [ "$DRY" = 1 ]; then
-    echo "  would put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$3.00 allocation"
+    echo "  would check harness@dev.invalid holds nothing beyond its class membership (else refuse, not put), put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$3.00 allocation"
   else
+    # (before the route goes on: the address must hold nothing beyond what this step gives it. An account from before
+    # --owner refused the address may own projects or an organization, with their allocations; the harness would reach
+    # them all. That is refused here, and the secret isn't put, until it's cleaned up by hand (the runbook))
+    HARNESS_EXTRA=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "$(harness_extra_sql "$DEV_PROJECT_ID")" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness address's memberships"
+    [ "$HARNESS_EXTRA" = 0 ] || die "harness@dev.invalid already holds $HARNESS_EXTRA membership(s) beyond a member of $DEV_PROJECT_ID with at most \$3.00 (an account from an earlier --owner bootstrap?): HARNESS_SECRET NOT put; clean it up by hand (scripts/DEV-DEPLOY-RUNBOOK.md, the harness section), then rerun"
     printf %s "$HARNESS_SECRET" | wrangler secret put HARNESS_SECRET --config "$(basename "$GEN")" >/dev/null || die "putting HARNESS_SECRET"
     # (its account needs the DEV class project, which --owner's bootstrap (6c) creates: without it, nothing, and said so)
     HAVE_PRJ=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM projects WHERE id = '$DEV_PROJECT_ID'" \
