@@ -314,7 +314,12 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 - **WebSocket upgrades** need `Origin: https://m-<mch><suffix>` exactly (cross-site WebSocket hijacking). So do non-GET requests; Jupyter's own XSRF check stays on as well.
 - **Re-checks per request** (gpu1's condition 1): the Worker checks the member is active and the machine running at the session's incarnation, with no revoke in flight (one D1 read). The object checks the session's hash, expiry and incarnation against its accepted incarnation and `revokedThrough`. So a session from an earlier incarnation, or after a stop, is dead.
 - **Headers stripped before the object:** `Cookie`, `Authorization`, any `x-sb-*`, the hop-by-hop headers (`Connection`, `Upgrade`, `TE`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-*`) and `Host`. The agent sets `Host` to the loopback Jupyter and adds Jupyter's token itself; the browser never sees that token.
-- **Set-Cookie on the way back:** only Jupyter's own XSRF cookie (`_xsrf`) passes, rewritten to host-only with `Path=/` and no `Domain`. Every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so).
+- **Set-Cookie on the way back:** only Jupyter's own XSRF cookie passes, and every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so). The Worker renames it (sec2's C2):
+  - going out, `_xsrf` becomes `__Host-sbjx` (`Path=/`, `Secure`, no `Domain`);
+  - coming in, `__Host-sbjx` is mapped back to `_xsrf`;
+  - a request carrying a bare `_xsrf`, or a duplicate of either, is refused with 400.
+
+  A sibling host on the same registrable domain can set `Domain=` cookies, so a plain host-only `_xsrf` could be tossed; a `__Host-` cookie can't.
 - **No CORS, no framing** (sec2, Dec 7). Every `Access-Control-*` header from Jupyter is stripped, and `OPTIONS` is answered 403, so no Jupyter setting can open CORS to another origin that carries the member's cookie. Every machine-host response gets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (overriding Jupyter's `'self'`; the UI opens Jupyter in a new tab, so nothing frames it) and `X-Content-Type-Options: nosniff`.
 - **The 403 page reflects nothing** from the request: no path, no code. The enter code never reaches a log: the Worker logs paths without their query string, and so must Cloudflare's request logging if it's enabled.
 
@@ -348,8 +353,13 @@ agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
 **6. The machine hosts (deploy):**
 - **The host name is `m-<mch><suffix>`, with the suffix as config** (@sagebrush, Dec 7). It replaces `MACHINE_DOMAIN` (the Worker's and the UI build's) with `MACHINE_HOST_SUFFIX`, which starts with `.` or `-`. Every host stays ONE level under its zone's apex, so Cloudflare's free Universal SSL wildcard covers it, with no paid certificate:
   - DEV: `-dev.sagebrush.space`, so hosts are `m-<mch>-dev.sagebrush.space`;
-  - PROD: `.<the machines' own domain>`, once @sagebrush settles it (possibly the existing `sagebrushusercontent.com` or `.dev`).
+  - PROD: `.sagebrushusercontent.com` (or `.dev`), already ours (sec2 accepted it, Dec 7, with C1-C3 below; @sagebrush settles it).
 - DNS and a Worker route for those hosts (deploy). The UI's `jupyterUrl` and the Worker's host match both build the name from the same suffix.
+- **On the user-content domain** (sec2's conditions, Dec 7). Its `render.`, `run.` and `files.` hosts serve ANY user's untrusted content, so another user's page would be same-site with a member's machine host. Today the exact `Origin` check, the stripped CORS and `frame-ancestors 'none'` stop that; these conditions add the second layer:
+  - **C1, Public Suffix List before PROD:** `sagebrushusercontent.com` (and `.dev`, if DEV is to match) goes on the Public Suffix List, so every host is its own site. That needs a `_psl` TXT record and a PR to publicsuffix/list, and takes weeks to reach browsers, so submit early. It's safe because those hosts set no cookies. Until it's listed, DEV is fine, but PROD needs it listed or a dedicated domain.
+  - **C2:** the XSRF cookie is renamed `__Host-sbjx` (3 above).
+  - **C3, the `m-` prefix is the machines':** no other user-content host name may start with `m-` or be chosen by a user. `render.`, `run.` and `files.` never set cookies, checked by a test or deploy check that their responses carry no `Set-Cookie`.
+  - Noted, no action: a sibling could cookie-bomb the apex (oversized `Domain` cookies that break requests to a machine host), a nuisance only; C1 removes it.
 - **A separate registrable domain for the machine hosts before PROD** (sec2's recommendation, Dec 7; being settled by @sagebrush with sec2 and William). DEV starts on `m-<mch>-dev.sagebrush.space`.
   - **Why same-site is tolerable today:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
   - **Why separate anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule. Later, the domain can go on the Public Suffix List, so each machine host is its own site.
@@ -546,6 +556,7 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 
 | threat | answer |
 |---|---|
+| A machine host on the user-content domain, same-site with other users' `render.`/`run.`/`files.` pages (4.2) | the exact `Origin` check on non-GET requests and WebSockets, CORS stripped, `frame-ancestors 'none'`; the XSRF cookie `__Host-sbjx`; the `m-` prefix reserved for machines; no cookies from those hosts; the domain on the Public Suffix List before PROD (sec2's C1-C3, Dec 7) |
 | A machine host shares the UI's site (DEV, until it has its own domain; 4.2): a notebook's own content runs same-site | every `sagebrush.space` service checks `Origin` exactly on each state-changing or upgrade endpoint; all their session cookies are `__Host-`; no WebAuthn rpId may be `sagebrush.space` itself (sec2, Dec 7) |
 | A tampered agent (CDN or transit) | the hash pinned per launch from a CI-signed manifest that control verifies; enroll compares the agent's hash with the launch record; HTTPS only; installed only after a full match |
 | A copied boot token | single use, at most 120 s from first running (containers), bound to the launch and the provider machine id (a cross-check, not attestation); a reuse attempt flags the machine; VM mode refused until it can meet the same window |
