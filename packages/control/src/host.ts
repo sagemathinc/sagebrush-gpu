@@ -98,7 +98,7 @@ export const HOST_HANDLERS: Handlers = {
     if ("code" in r) {
       // (an expiry ahead, within the hour)
       expires = Date.parse(r.expiresAt);
-      if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within an hour");
+      if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within ten minutes");
       code = r.code;
       fingerprint = r.hostFingerprint;
     }

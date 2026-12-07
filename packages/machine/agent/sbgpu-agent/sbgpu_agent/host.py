@@ -47,7 +47,7 @@ MACHINE_ID = "/etc/machine-id"
 MOTD = "/etc/motd"
 PAIR_DEADLINE_S = 15 * 60  # (a code lives ten minutes; the command gets a quarter hour in all)
 LINE_MAX = 4096  # (bytes in one line of the command's stdout; a longer one ends the read)
-PAIRING_TTL_MAX_MS = 60 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS)
+PAIRING_TTL_MAX_MS = 10 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS: sec2's G4)
 CODE_RE = re.compile(r"[A-Z0-9]{4}-[A-Z0-9]{4}")  # (@sbgpu/api PAIRING_CODE_PATTERN)
 FINGERPRINT_RE = re.compile(r"[\x21-\x7e]{1,128}")  # (@sbgpu/api isFingerprint)
 # (an https origin as URL serializes it, @sbgpu/api isServiceOrigin: a lowercase domain of the characters URL keeps

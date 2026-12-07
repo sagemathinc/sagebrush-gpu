@@ -446,13 +446,14 @@ class PairTest(unittest.TestCase):
 
 
 class LinesTest(unittest.TestCase):
-    def test_the_code_line_is_checked_and_its_expiry_held_to_an_hour(self):
+    def test_the_code_line_is_checked_and_its_expiry_held_to_ten_minutes(self):
         line = lambda **p: json.dumps({"v": 1, "pairing": dict({"code": "ABCD-EF12", "host_fingerprint": "aadq-4fi4",
                                                                  "expires_ms": NOW_MS + 600_000}, **p)})
         self.assertEqual(host.pairing_line(line(), NOW_MS), ("ABCD-EF12", "aadq-4fi4", host.iso_ms(NOW_MS + 600_000)))
-        # (a later expiry is held to an hour from now: @sbgpu/api PAIRING_TTL_MAX_MS)
+        # (a later expiry is held to ten minutes from now: @sbgpu/api PAIRING_TTL_MAX_MS, sec2's G4)
         self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 10 * 3600_000), NOW_MS)[2],
-                         host.iso_ms(NOW_MS + 3600_000))
+                         host.iso_ms(NOW_MS + 600_000))
+        self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 600_001), NOW_MS)[2], host.iso_ms(NOW_MS + 600_000))
         for bad in (dict(code="abcd-ef12"), dict(code="ABCDEF12"), dict(code="ABCD-EF12\n"), dict(host_fingerprint="a b"),
                     dict(host_fingerprint="x" * 129), dict(host_fingerprint=""), dict(expires_ms=NOW_MS),
                     dict(expires_ms=float(NOW_MS + 1)), dict(expires_ms=True)):
