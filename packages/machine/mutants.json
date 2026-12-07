@@ -7666,5 +7666,65 @@
   "old": "        os.close(fd)\n        _unlink(dest)\n        raise",
   "new": "        raise",
   "note": "hostinstall: a worker that can't start leaks dest and its descriptor (tests4 at 150f023)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "u.startswith(WHEEL_URL_PREFIXES) and ",
+  "new": "",
+  "note": "pins: a wheel URL on any host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": " and wheel_name_ok(u.rsplit(\"/\", 1)[-1], v)):",
+  "new": "):",
+  "note": "pins: any file name (an sdist, another version) as the wheel"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "(o[\"v\"] == 3 and set(o) == keys | {\"wheel\"})",
+  "new": "(o[\"v\"] == 3 and set(o) >= keys)",
+  "note": "pins: v3 without its wheel accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"--no-deps\", \"--no-index\", \"--only-binary\", \":all:\",",
+  "new": "\"--only-binary\", \":all:\",",
+  "note": "wheel: pip may resolve deps from an index (S2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if r.returncode != 0:\n                raise InstallError(\"install\", \"install_failed\")\n        try:\n            shutil.rmtree(old",
+  "new": "            pass\n        try:\n            shutil.rmtree(old",
+  "note": "wheel: a failed pip or module check still replaces the venv (S3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not pins_mod.wheel_name_ok(name, pin[\"version\"]):\n        raise InstallError(\"install\", \"install_failed\")\n",
+  "new": "",
+  "note": "wheel: a non-wheel name fetched and installed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if \"wheel\" in pins:  # (a v3 pin",
+  "new": "        if False:  # (a v3 pin",
+  "note": "wheel: a pinned wheel never installed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if isinstance(cvd, str) and re.fullmatch(r\"[0-9A-Za-z,:-]{1,256}\", cvd):",
+  "new": "    if isinstance(cvd, str):",
+  "note": "kernel_env: a malformed CUDA_VISIBLE_DEVICES passed through"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    cfg.update(kernel())\n",
+  "new": "",
+  "note": "host.json: the kernel fields never written"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\", \"wheel\") if k in p}",
+  "new": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\")}",
+  "note": "boot_install: the wheel pin dropped before install"
  }
 ]

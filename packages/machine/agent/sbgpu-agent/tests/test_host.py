@@ -3,6 +3,7 @@ children of the test process only, as the test's own user (no user switch): a st
 
 import hashlib
 import json
+import shutil
 import os
 import stat
 import sys
@@ -1058,6 +1059,18 @@ class BootInstallTest(unittest.TestCase):
                               load=lambda: self.PINS, stopping=lambda: closing[0])
         self.assertEqual(seen, [])
 
+    def test_a_wheel_pin_reaches_the_install_and_a_v2_pin_has_none(self):
+        # (the pod's sagebrush wheel: boot_install passes a v3 pin's wheel on to the install; a v2 pin has none)
+        got = []
+
+        def install(p, report, get=None, stopping=None):
+            got.append(sorted(p))
+            return {}
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: self.PINS)
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: dict(self.PINS, wheel=wheel))
+        self.assertEqual(got, [["bundle", "engine", "node"], ["bundle", "engine", "node", "wheel"]])
+
     def test_the_install_hands_its_stop_to_every_download(self):
         # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
         got = []
@@ -2026,3 +2039,40 @@ class RunTest(unittest.TestCase):
         self.assertEqual(host.run_status('{"v":1,"restoring":{"done_bytes":1,"total_bytes":null}}'), "restoring")
         for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
             self.assertIsNone(host.run_status(other))
+
+
+class KernelConfigTest(unittest.TestCase):
+    """host.json's kernel fields: the CPython kernel child from the pod's sagebrush venv, an environment of exactly PATH,
+    the CUDA library path and the provider's CUDA_VISIBLE_DEVICES (sec2's S4: never a token)."""
+
+    def test_no_venv_no_kernel_fields(self):
+        self.assertEqual(host.kernel_config(venv="/nonexistent/sb-venv", environ={}), {})
+
+    def test_the_venv_gives_the_kernel_child_and_a_narrow_env(self):
+        files = {"/opt/sb-venv/bin/python"}
+        environ = {"CUDA_VISIBLE_DEVICES": "0,1", "SBGPU_AGENT_TOKEN": "secret", "HOME": "/root", "PATH": "/evil"}
+        k = host.kernel_config(venv="/opt/sb-venv", environ=environ, isfile=files.__contains__,
+                               isdir=lambda p: p == host.CUDA_LIB)
+        self.assertEqual(k["kernel_cmd"], ["/opt/sb-venv/bin/python", "-m", "sagebrush.remote.fd"])
+        self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin",
+                                           "LD_LIBRARY_PATH": host.CUDA_LIB, "CUDA_VISIBLE_DEVICES": "0,1"})
+        # (no CUDA dir, no CUDA_VISIBLE_DEVICES, or a malformed one: left out, never invented)
+        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": ""}):
+            k = host.kernel_config(venv="/opt/sb-venv", environ=env, isfile=files.__contains__, isdir=lambda p: False)
+            self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin"}, env)
+
+    def test_host_json_carries_the_kernel_fields_only_with_the_venv(self):
+        import pwd
+        me = pwd.getpwuid(os.getuid())
+        member = type("M", (), {"uid": me.pw_uid, "gid": me.pw_gid, "name": me.pw_name})()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        state = os.path.join(d, "state")
+        host.write_host_json(member, state_dir=state, kernel=lambda: {})
+        with open(os.path.join(state, "host.json")) as f:
+            self.assertEqual(set(json.load(f)), {"listen", "backup_exclude", "local_link"})
+        k = {"kernel_cmd": ["/opt/sb-venv/bin/python", "-m", "sagebrush.remote.fd"], "kernel_env": {"PATH": "/x"}}
+        host.write_host_json(member, state_dir=state, kernel=lambda: k)
+        with open(os.path.join(state, "host.json")) as f:
+            o = json.load(f)
+        self.assertEqual((o["kernel_cmd"], o["kernel_env"]), (k["kernel_cmd"], k["kernel_env"]))

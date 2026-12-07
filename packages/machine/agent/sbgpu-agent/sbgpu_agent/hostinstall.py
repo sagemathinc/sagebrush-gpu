@@ -36,7 +36,12 @@ DETAILS = ("usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_me
            "not_a_bundle", "engine_pin", "node_broken", "io")
 PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bundle.tgz"),
           ("engine", "fetch_engine", "engine"))
-MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20}  # (each well above its size today)
+MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20,  # (each well above its size today)
+             "wheel": 256 << 20}
+# (the pod's Python package: the pinned sagebrush wheel in a venv the CPython kernel child runs from (the Open-in-Sagebrush
+#  plan; sec2's S1-S4). Root-owned: it keeps our pin intact per start, not the pod from its member (William, Dec 2))
+VENV = "/opt/sb-venv"
+WHEEL_MODULE = "sagebrush.remote.fd"  # (the kernel child the host runs: kernel_cmd [<venv>/bin/python, -m, this])
 NEED_BYTES = 2 << 30  # (free space under PREFIX's parent and the work directory before anything is fetched)
 TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat", "flock")  # (user-install.sh's; flock: its prefix lock)
 FETCH_TRIES = 3
@@ -219,7 +224,7 @@ def _signal_group(pgid, sig):
 
 def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PARENT, link=LINK, get=fetch,
             run=run_group, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
-            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid, stopping=None):
+            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid, stopping=None, venv=VENV):
     """The host installed from `pins` ({"node"|"bundle"|"engine": {"url", "sha256"}}).  `report(setup)` hears each step
     as it starts ({"state": "installing", "step", "error": None, "detail": None}).  Returns {step: seconds}.  A failure
     is InstallError (its .setup() the heartbeat's failed `setup`); the work directory is removed in every case.  A stop
@@ -254,18 +259,7 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         for name, step, file in PIECES:
             begin(step)
             dest = os.path.join(work, file)
-            for attempt in range(FETCH_TRIES):
-                if attempt:
-                    sleep(2 ** attempt)
-                try:
-                    got = get(pins[name]["url"], dest, MAX_BYTES[name])
-                    break
-                except (OSError, ValueError, http.client.HTTPException):
-                    got = None
-            if got is None:
-                raise InstallError(step, "fetch_failed")
-            if got != pins[name]["sha256"]:
-                raise InstallError(step, "hash_mismatch")
+            _fetch_checked(get, pins[name], dest, MAX_BYTES[name], step, sleep)
             paths[name] = dest
         begin("install")
         x = os.path.join(work, "x")
@@ -305,10 +299,82 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
             os.replace(tmp, link)
         except OSError:
             raise InstallError("install", "install_failed")
+        if "wheel" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)
+            if stopping is not None and stopping():
+                raise Stopped()
+            install_wheel(pins["wheel"], work, get=get, run=run, which=which, sleep=sleep, stopping=stopping, venv=venv)
         timings["install"] = round(clock() - t[0], 3)
         return timings
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _fetch_checked(get, pin, dest, cap, step, sleep):
+    """pin's file into dest (fetch's rules), retried FETCH_TRIES times; its sha256 must be the pin's."""
+    got = None
+    for attempt in range(FETCH_TRIES):
+        if attempt:
+            sleep(2 ** attempt)
+        try:
+            got = get(pin["url"], dest, cap)
+            break
+        except (OSError, ValueError, http.client.HTTPException):
+            got = None
+    if got is None:
+        raise InstallError(step, "fetch_failed")
+    if got != pin["sha256"]:
+        raise InstallError(step, "hash_mismatch")
+
+
+def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep=time.sleep, stopping=None, venv=VENV):
+    """The pinned sagebrush wheel into `venv` (sec2's S1-S4).  It's fetched into the root-only work directory under its
+    own file name and checked against the pin (S2); a venv is built beside `venv` from the image's python3 with its
+    system packages visible (torch, CUDA), and the wheel installed into it by that python's own pip, from that one
+    file only (--no-deps --no-index --only-binary :all:: a wheel runs no code at install); the kernel module must then
+    be importable.  Only then does the new venv replace `venv` (S3): a failure leaves no partial venv in its place.
+    Any failure is InstallError("install", <word>)."""
+    from sbgpu_agent import pins as pins_mod
+    name = pin["url"].rsplit("/", 1)[-1]
+    if not pins_mod.wheel_name_ok(name, pin["version"]):
+        raise InstallError("install", "install_failed")
+    d = os.path.join(work, "wheel")
+    try:
+        os.mkdir(d, 0o700)
+    except OSError:
+        raise InstallError("install", "install_failed")
+    path = os.path.join(d, name)
+    _fetch_checked(get, pin, path, MAX_BYTES["wheel"], "install", sleep)
+    python = which("python3")
+    if python is None:
+        raise InstallError("install", "install_failed")
+    new, old = venv + ".new", venv + ".old"
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE": os.devnull}
+    shutil.rmtree(new, ignore_errors=True)  # (a crashed earlier attempt's; a fixed path, never one derived from the env)
+    steps = (
+        [python, "-m", "venv", "--system-site-packages", "--without-pip", new],
+        [os.path.join(new, "bin", "python"), "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:",
+         "--no-cache-dir", "--disable-pip-version-check", "--no-input", path],
+        [os.path.join(new, "bin", "python"), "-c",
+         "import importlib.util, sys; sys.exit(importlib.util.find_spec(%r) is None)" % WHEEL_MODULE],
+    )
+    try:
+        for argv in steps:
+            try:
+                r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S, stopping=stopping)
+            except (OSError, subprocess.SubprocessError):
+                raise InstallError("install", "install_failed")
+            if r.returncode != 0:
+                raise InstallError("install", "install_failed")
+        try:
+            shutil.rmtree(old, ignore_errors=True)
+            if os.path.lexists(venv):
+                os.rename(venv, old)
+            os.rename(new, venv)
+        except OSError:
+            raise InstallError("install", "install_failed")
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
 
 
 def _word(stderr):

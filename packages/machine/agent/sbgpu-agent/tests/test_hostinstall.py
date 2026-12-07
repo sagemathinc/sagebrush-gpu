@@ -683,3 +683,139 @@ class InstallTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def make_wheel(path, version="0.10.7", module_ok=True):
+    """A minimal, valid sagebrush wheel: sagebrush/remote/fd.py (or not), its dist-info and a RECORD with hashes."""
+    import base64
+    import zipfile
+    files = {"sagebrush/__init__.py": b"", "sagebrush/remote/__init__.py": b""}
+    if module_ok:
+        files["sagebrush/remote/fd.py"] = b"print('kernel child')\n"
+    di = "sagebrush-%s.dist-info" % version
+    files[di + "/METADATA"] = ("Metadata-Version: 2.1\nName: sagebrush\nVersion: %s\n" % version).encode()
+    files[di + "/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: cp310-abi3-manylinux_2_17_x86_64\n"
+    rec = []
+    for n, b in files.items():
+        h = base64.urlsafe_b64encode(hashlib.sha256(b).digest()).rstrip(b"=").decode()
+        rec.append("%s,sha256=%s,%d" % (n, h, len(b)))
+    rec.append(di + "/RECORD,,")
+    files[di + "/RECORD"] = ("\n".join(rec) + "\n").encode()
+    with zipfile.ZipFile(path, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+class WheelTest(unittest.TestCase):
+    """install_wheel: the pod's sagebrush wheel into a root-owned venv (sec2's S1-S4)."""
+    NAME = "sagebrush-0.10.7-cp310-abi3-manylinux_2_17_x86_64.whl"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sbgpu-wheel-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = os.path.join(self.tmp, "work")
+        os.mkdir(self.work, 0o700)
+        self.venv = os.path.join(self.tmp, "sb-venv")
+        self.src = os.path.join(self.tmp, "src.whl")
+        self.sha = make_wheel(self.src)
+        self.pin = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/" + self.NAME, "sha256": self.sha}
+        self.argvs = []
+
+    def get(self, url, dest, cap):
+        with open(self.src, "rb") as f, open(dest, "wb") as g:
+            b = f.read()
+            g.write(b)
+        return hashlib.sha256(b).hexdigest()
+
+    def run_(self, argv, env, timeout, stopping=None):
+        self.argvs.append((argv, env))
+        return hostinstall.run_group(argv, env, timeout, stopping=stopping)
+
+    def go(self, **kw):
+        # (a fresh work directory each time, as install() makes one per install)
+        self.work = tempfile.mkdtemp(prefix="work-", dir=self.tmp)
+        args = dict(get=self.get, run=self.run_, sleep=lambda s: None, venv=self.venv)
+        args.update(kw)
+        return hostinstall.install_wheel(self.pin, self.work, **args)
+
+    def test_the_pinned_wheel_lands_in_a_venv_its_module_importable(self):
+        self.go()
+        py = os.path.join(self.venv, "bin", "python")
+        r = subprocess.run([py, "-c", "import sagebrush.remote.fd"], capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, b"kernel child\n")
+        self.assertFalse(os.path.exists(self.venv + ".new"))
+        # (S2: the install is from that one checked file only: no deps, no index, binaries only; the env carries no token)
+        pip = [a for a, _ in self.argvs if "pip" in a][0]
+        for flag in ("--no-deps", "--no-index", "--only-binary", ":all:"):
+            self.assertIn(flag, pip)
+        self.assertTrue(pip[-1].startswith(os.path.join(self.work, "wheel") + "/") and pip[-1].endswith(self.NAME))
+        for _, env in self.argvs:
+            self.assertEqual(set(env), {"PATH", "LANG", "PYTHONNOUSERSITE", "PIP_CONFIG_FILE"})
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.work, "wheel")).st_mode), 0o700)
+        # (a second start replaces it whole)
+        self.go()
+        self.assertTrue(os.path.isfile(py))
+
+    def test_a_wheel_that_isnt_the_pin_installs_nothing(self):
+        self.pin["sha256"] = "00" * 32
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go()
+        self.assertEqual((caught.exception.step, caught.exception.error), ("install", "hash_mismatch"))
+        self.assertFalse(os.path.exists(self.venv))
+        self.assertEqual(self.argvs, [])
+
+    def test_a_name_thats_not_this_versions_abi3_wheel_is_refused_before_fetching(self):
+        fetched = []
+        for url in ("https://files.pythonhosted.org/packages/ab/sagebrush-0.10.7.tar.gz",
+                    "https://files.pythonhosted.org/packages/ab/" + self.NAME.replace("0.10.7", "0.10.8")):
+            self.pin["url"] = url
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.go(get=lambda *a: fetched.append(a))
+            self.assertEqual(caught.exception.error, "install_failed")
+        self.assertEqual(fetched, [])
+
+    def test_a_failed_install_leaves_the_previous_venv_in_place_and_no_partial_one(self):
+        self.go()
+        good = os.path.join(self.venv, "bin", "python")
+        # (a wheel without the kernel module: pip succeeds, the module check fails)
+        self.sha = make_wheel(self.src, module_ok=False)
+        self.pin["sha256"] = self.sha
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go()
+        self.assertEqual(caught.exception.error, "install_failed")
+        self.assertTrue(os.path.isfile(good))
+        self.assertEqual(subprocess.run([good, "-c", "import sagebrush.remote.fd"], capture_output=True).returncode, 0)
+        self.assertFalse(os.path.exists(self.venv + ".new"))
+        # (a corrupt file with the pinned hash: pip refuses it, and still nothing replaces the venv)
+        with open(self.src, "wb") as f:
+            f.write(b"not a zip")
+        self.pin["sha256"] = hashlib.sha256(b"not a zip").hexdigest()
+        with self.assertRaises(hostinstall.InstallError):
+            self.go()
+        self.assertTrue(os.path.isfile(good))
+
+    def test_no_python3_is_install_failed(self):
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go(which=lambda name: None)
+        self.assertEqual(caught.exception.error, "install_failed")
+
+
+class InstallWheelWiringTest(InstallTest):
+    """install(): a v3 pin's wheel is installed within the install step, after the host; a v2 pin installs none."""
+
+    def test_the_wheel_is_installed_only_when_pinned(self):
+        seen = []
+        real = hostinstall.install_wheel
+        hostinstall.install_wheel = lambda pin, work, **kw: seen.append((pin, kw["venv"]))
+        try:
+            self.install()
+            self.assertEqual(seen, [])
+            self.pins["wheel"] = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+            timings, reports = self.install(venv="/somewhere/sb-venv")
+            self.assertEqual(seen, [(self.pins["wheel"], "/somewhere/sb-venv")])
+            self.assertEqual(reports[-1]["step"], "install")  # (no new step word: control's closed list is unchanged)
+        finally:
+            hostinstall.install_wheel = real
