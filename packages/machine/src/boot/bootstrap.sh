@@ -138,7 +138,7 @@ chmod 600 "$run/boot.json" || fail "can't chmod boot.json"
 key="${RUNPOD_API_KEY-}"
 set -- "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "HOME=/root" "LANG=C.UTF-8" \
   "SBGPU_PREFIX=$SBGPU_PREFIX"
-for name in LD_LIBRARY_PATH CUDA_HOME CUDA_VERSION NVIDIA_VISIBLE_DEVICES NVIDIA_DRIVER_CAPABILITIES \
+for name in LD_LIBRARY_PATH CUDA_HOME CUDA_VERSION NVIDIA_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES NVIDIA_DRIVER_CAPABILITIES \
   NVIDIA_REQUIRE_CUDA NV_CUDA_LIB_VERSION PYTORCH_VERSION TZ; do
   eval "isset=\${$name+x}"
   [ -n "$isset" ] || continue

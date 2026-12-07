@@ -7666,5 +7666,179 @@
   "old": "        os.close(fd)\n        _unlink(dest)\n        raise",
   "new": "        raise",
   "note": "hostinstall: a worker that can't start leaks dest and its descriptor (tests4 at 150f023)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "u.startswith(WHEEL_URL_PREFIXES) and ",
+  "new": "",
+  "note": "pins: a wheel URL on any host"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": " and wheel_name_ok(u.rsplit(\"/\", 1)[-1], v)):",
+  "new": "):",
+  "note": "pins: any file name (an sdist, another version) as the wheel"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "(o[\"v\"] == 3 and set(o) == keys | {\"wheel\"})",
+  "new": "(o[\"v\"] == 3 and set(o) >= keys)",
+  "note": "pins: v3 without its wheel accepted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"--no-deps\", \"--no-index\", \"--only-binary\", \":all:\",",
+  "new": "\"--only-binary\", \":all:\",",
+  "note": "wheel: pip may resolve deps from an index (S2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if r.returncode != 0:\n        raise InstallError(\"install\", \"install_failed\")\n\n\ndef _readable",
+  "new": "    pass\n\n\ndef _readable",
+  "note": "wheel: a failed pip or module check still replaces the venv (S3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not pins_mod.wheel_name_ok(name, pin[\"version\"]):\n        raise InstallError(\"install\", \"install_failed\")\n",
+  "new": "",
+  "note": "wheel: a non-wheel name fetched and installed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if \"wheel\" in pins:  # (a v3 pin",
+  "new": "        if False:  # (a v3 pin",
+  "note": "wheel: a pinned wheel never installed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if isinstance(cvd, str) and CUDA_MASK.fullmatch(cvd):",
+  "new": "    if isinstance(cvd, str):",
+  "note": "kernel_env: a malformed CUDA_VISIBLE_DEVICES passed through"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    cfg.update(kernel())\n",
+  "new": "",
+  "note": "host.json: the kernel fields never written"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\", \"wheel\") if k in p}",
+  "new": "{k: p[k] for k in (\"node\", \"bundle\", \"engine\")}",
+  "note": "boot_install: the wheel pin dropped before install"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": " and u.isascii()\n",
+  "new": "\n",
+  "note": "pins: a non-ASCII wheel URL accepted (tests4 on #545)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if \"wheel\" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)\n            if stopping is not None and stopping():\n                raise Stopped()",
+  "new": "        if \"wheel\" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)\n            pass",
+  "note": "wheel: a stop after the host is linked still installs the wheel (tests4 on #545)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    fix(top, os.lstat(top))\n    for root",
+  "new": "    return\n    for root",
+  "note": "wheel: the venv keeps the boot umask (unreadable by the member: Codex final round at bb69072, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            os.chmod(path, 0o755 if st.st_mode & stat.S_IXUSR else 0o644)",
+  "new": "            os.chmod(path, 0o700 if st.st_mode & stat.S_IXUSR else 0o600)",
+  "note": "wheel: files left private to root"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "\"--only-binary\", \":all:\", \"--ignore-installed\",",
+  "new": "\"--only-binary\", \":all:\",",
+  "note": "wheel: an image package of the same version satisfies pip (ibid., 3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "sys.exit(0 if os.path.realpath(m.__file__).startswith(os.path.realpath(sys.argv[1]) + '/') else 3)",
+  "new": "sys.exit(0)",
+  "note": "wheel: a module imported from outside the new venv passes"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "m = importlib.import_module(%r); ",
+  "new": "import importlib.util; m = importlib.util.find_spec(%r); m.__file__ = sys.argv[1] + '/x'; ",
+  "note": "wheel: the module found, never imported (ibid., 4)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "**({\"user\": NOBODY, \"cwd\": \"/\"} if euid() == 0 else {\"cwd\": \"/\"}))",
+  "new": "cwd=\"/\")",
+  "note": "wheel: the import check runs the wheel as root"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            try:\n                os.rename(new, venv)\n            except OSError:\n                if moved:\n                    os.rename(old, venv)\n                raise",
+  "new": "            os.rename(new, venv)",
+  "note": "wheel: a failed promotion strands the working venv at .old (ibid., 6)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _write_mark(new, pin)\n",
+  "new": "",
+  "note": "wheel: no pin recorded in the venv"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "m.get(\"version\") == pin[\"version\"] and m.get(\"sha256\") == pin[\"sha256\"]",
+  "new": "m.get(\"version\") == pin[\"version\"]",
+  "note": "wheel: a venv of another build of the same version counts as ready"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        for name, step, file in PIECES if host else ():",
+  "new": "        for name, step, file in PIECES:",
+  "note": "wheel: host=False still fetches the host pieces"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if \"wheel\" not in p or not (ready or hostinstall.wheel_ready)(p[\"wheel\"], venv):\n        return {}",
+  "new": "    if \"wheel\" not in p:\n        return {}",
+  "note": "kernel: a venv left by another pin gives the kernel fields (ibid., 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        if \"wheel\" not in p or (ready or hostinstall.wheel_ready)(p[\"wheel\"]):\n            return None",
+  "new": "        return None",
+  "note": "boot: a host already there never gets its pinned wheel (ibid., 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,4096}\")",
+  "new": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:-]{1,256}\")",
+  "note": "kernel: the empty or MIG GPU mask dropped (ibid., 5)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "KERNEL_START = (\"import runpy, sys; del sys.path[0]; runpy",
+  "new": "KERNEL_START = (\"import runpy, sys; runpy",
+  "note": "kernel: a sagebrush.py in the working directory shadows the package (ibid., 7)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _relocate_scripts(new, venv)\n",
+  "new": "",
+  "note": "wheel: console scripts keep the staging interpreter (Codex at 86fb7b5, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,4096}\")",
+  "new": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,256}\")",
+  "note": "kernel: a full multi-GPU UUID mask dropped (Codex at 86fb7b5, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        check_env = dict(env, LD_LIBRARY_PATH=cuda_lib) if os.path.isdir(cuda_lib) else env\n",
+  "new": "        check_env = env\n",
+  "note": "wheel: the import check without the kernel's CUDA library path (Codex at 0b74971)"
  }
 ]
