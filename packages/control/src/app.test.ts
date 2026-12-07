@@ -170,7 +170,10 @@ test("unknown paths and methods are notFound, in the contract's error shape", as
 });
 
 test("a known route without a handler yet is notFound, after its access check", async () => {
+  // (a declared route whose handler is absent: listGpuTypes is built now, so it's taken out here)
+  const { listGpuTypes: _built, ...rest } = HANDLERS;
   const w = await world();
+  w.app = createApp(w.deps, rest);
   const r = await call(w, "GET", `/v1/projects/${w.projectId}/gpu-types`);
   assert.equal(code(r), "unauthenticated"); // the check comes first
   const cookie = await signIn(w, (await invite(w, "a@example.com"), "a@example.com"));

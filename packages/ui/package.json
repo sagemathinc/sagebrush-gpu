@@ -14,13 +14,10 @@
   "dependencies": {
     "@preact/signals": "^2.11.4",
     "@sbgpu/api": "workspace:*",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^5.5.0",
     "htm": "^3.1.1",
     "preact": "^10.29.8"
   },
   "devDependencies": {
-    "@sbgpu/machine": "workspace:*",
     "esbuild": "^0.25.12",
     "happy-dom": "^20.14.6",
     "preact-render-to-string": "^6.8.3"

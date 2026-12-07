@@ -27,8 +27,7 @@ import {
 } from "@sbgpu/api";
 import { ApiError, type Client, type FetchFn } from "../client.ts";
 import { resolveLabels } from "../labels.ts";
-import { jupyterUrl, pausedStartText, startRefusalText } from "../view.ts";
-import { terminalUrl } from "../terminal/session.ts";
+import { pausedStartText, startRefusalText } from "../view.ts";
 import type { PollTimers } from "./polling.ts";
 import { ProviderKeys, WINDOW_TIMERS } from "./provider-keys.ts";
 
@@ -36,10 +35,6 @@ import { ProviderKeys, WINDOW_TIMERS } from "./provider-keys.ts";
 export const START_CONFLICT_RETRIES = 1;
 
 export interface StoreOptions {
-  /** The UI's own host (location.host); the terminal relay must be on it. */
-  uiHost?: string;
-  /** Demo build only: a local mock terminal to use instead of the relay. */
-  devTerminal?: { url: string; token: string };
   /** Pages read per list per refresh (default MAX_LIST_PAGES); tests use a smaller cap. */
   maxListPages?: number;
   /** The provider keys' own request path (default: fetch), apart from the client's. */
@@ -84,7 +79,7 @@ export const SLOW_POLL_MS = 15_000;
 
 export function isChanging(m: Machine): boolean {
   // (a running machine whose home is still restoring or awaiting the device is changing too (G13r): the card shows
-  //  the stages and the percent, and enables the terminal and Jupyter once it's ready)
+  //  the stages and the percent, and enables Save now once it's ready)
   return m.state === "starting" || m.state === "saving" || m.state === "stopping" || m.save.state === "saving"
     || m.startStage != null || m.save.state === "restoring" || m.save.state === "awaiting_key";
 }
@@ -911,47 +906,5 @@ export class Store {
     const projectId = this.projectId.value;
     if (projectId == null) return null;
     return this.#act(`csv:${by}`, () => this.client.call("getSpendCsv", { params: { projectId }, query: { by } }));
-  }
-
-  /**
-   * What one terminal connection needs: a fresh single-use page token from the API and the
-   * relay's terminal URL, checked to be wss: on the UI's own host (terminal/session.ts
-   * terminalUrl) before the token is sent anywhere. Null when either can't be had; the
-   * terminal then retries with backoff. Not an #act: a terminal's retries shouldn't touch
-   * the busy keys, and its failures show in the terminal's own status line.
-   */
-  async terminalAccess(machineId: string): Promise<{ token: string; url: string } | null> {
-    const dev = this.#options.devTerminal;
-    if (dev) {
-      const url = terminalUrl(dev.url, machineId, "", true);
-      return url == null ? null : { token: dev.token, url };
-    }
-    let session: { token: string; relayUrl: string };
-    try {
-      session = await this.client.call("openMachineSession", { params: { machineId }, body: {} });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "unauthenticated") this.#endSession();
-      return null;
-    }
-    const host = this.#options.uiHost ?? (typeof location === "undefined" ? "" : location.host);
-    const url = terminalUrl(session.relayUrl, machineId, host);
-    if (url == null) {
-      this.error.value = "The server sent a terminal address that isn't this site's relay; the terminal was not opened.";
-      return null;
-    }
-    return { token: session.token, url };
-  }
-
-  /**
-   * A one-time Jupyter link, checked (view.ts jupyterUrl) before anyone opens it: the
-   * caller opens it in a new tab, never on our origin. Null, with the reason in the
-   * banner, when the request failed or the link is not one we'd open.
-   */
-  async jupyterLink(machineId: string): Promise<string | null> {
-    const link = await this.#act(`jupyter:${machineId}`, () => this.client.call("openJupyterLink", { params: { machineId }, body: {} }));
-    if (link == null) return null;
-    const url = jupyterUrl(link.url, machineId);
-    if (url == null) this.error.value = "The server sent a Jupyter link that isn't the machine's own address; it was not opened.";
-    return url;
   }
 }
