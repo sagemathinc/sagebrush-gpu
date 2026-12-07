@@ -119,9 +119,3 @@ details.settings textarea { width: 100%; font-family: ui-monospace, monospace; }
 .saves-areas { display: grid; gap: 1rem; }
 .save-with-name { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 td.nowrap { white-space: nowrap; }
-
-/* terminal */
-section.terminal { margin-top: 0.75rem; border: 1px solid var(--line); border-radius: 0.375rem; overflow: hidden; background: #1e1e1e; }
-section.terminal header { display: flex; align-items: center; gap: 0.75rem; padding: 0.35rem 0.6rem; background: #f0f2ee; }
-section.terminal header .actions { margin: 0 0 0 auto; }
-section.terminal .screen { height: 22rem; padding: 0.25rem; }

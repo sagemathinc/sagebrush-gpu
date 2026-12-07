@@ -7,7 +7,7 @@ declare const SBGPU_MACHINE_DOMAIN: string | undefined;
 export const TEST_MACHINE_DOMAIN = "machines.invalid";
 
 /**
- * The domain under which every machine has its own origin, https://m-<machine id>.<domain>/
- * (the machine relay serves Jupyter there). The UI opens machine links only on that exact host.
+ * The build's MACHINE_DOMAIN. Nothing in the UI uses it since the Jupyter link left (the GPU machine is an ordinary
+ * Sagebrush host, opened from the hosts frontend); it stays until the deploy config stops passing it.
  */
 export const MACHINE_DOMAIN: string = typeof SBGPU_MACHINE_DOMAIN === "string" ? SBGPU_MACHINE_DOMAIN : TEST_MACHINE_DOMAIN;

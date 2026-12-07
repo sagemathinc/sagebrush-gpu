@@ -17,6 +17,7 @@ import type { PlacementDeps } from "./placement.ts";
 import { configFromEnv, createApp, withSecurityHeaders, type AppConfig, type ContainerLaunchConfig } from "./app.ts";
 import { credentialSecretsOf, runContainerWatchdog, type ContainerDeps, type ContainerExpect, type ContainerProvider } from "./container.ts";
 import { r2Config, r2Storage } from "./r2.ts";
+import { HARNESS_PATH, harnessSignIn } from "./harness.ts";
 import { runContainerSweep } from "./sweep.ts";
 import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
@@ -28,6 +29,9 @@ import { reconcilePendingTopups } from "./stripe-reconcile.ts";
 import { errorBody, type ErrorCode } from "@sbgpu/api";
 
 export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
+  /** The DEV rehearsal harness (harness.ts): on only with DEV's origin and installation, and its secret (a Worker secret). */
+  SBGPU_HARNESS?: unknown;
+  HARNESS_SECRET?: unknown;
   DB: D1Like;
   /** The UI's static assets (the deploy config's assets binding). */
   ASSETS: { fetch(req: Request): Promise<Response> };
@@ -281,6 +285,11 @@ export function createWorker(o: WorkerOptions = {}) {
         throttle: stripeThrottle,
         ...stripeFromEnv(env, { now, alert, throttle: stripeThrottle, fetch: (input, init) => fetch(input, init) }),
       });
+    }
+    // (the DEV rehearsal harness's sign-in: only where the config has it, which is DEV with SBGPU_HARNESS=on (harness.ts);
+    // never part of the app or its contract, so anywhere else this path is the app's ordinary 404)
+    if (url.pathname === HARNESS_PATH && config.harness) {
+      return withSecurityHeaders(await harnessSignIn(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log, { provider: providerOf(env), expect, orgProvider: orgProviderOf }), req, config.harness));
     }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
       return createApp(apiDeps(env, config, now, guardedWaitUntil(ctx, log), log, { provider: providerOf(env), expect, orgProvider: orgProviderOf })).fetch(req);

@@ -117,33 +117,6 @@ test("unmounting before the project has loaded never starts polling", async () =
   assert.equal(timers.pending.size, 0);
 });
 
-test("Open Jupyter opens the checked link in a new tab, and a hostile link not at all", async () => {
-  const t = await controllable();
-  await t.store.openProject(t.demo.projectId);
-  await t.store.start("L4");
-  t.demo.backend.advance(90_000);
-  const timers = new FakeTimers();
-  const opened: unknown[][] = [];
-  (win as unknown as { open: (...a: unknown[]) => null }).open = (...a: unknown[]) => (opened.push(a), null);
-  const page = mount(t, `/p/${t.demo.projectId}`, timers);
-  await settle();
-  const button = () => [...page.root.querySelectorAll("button")].find((b) => b.textContent === "Open Jupyter")!;
-  (button() as unknown as HTMLElement).click();
-  await settle();
-  const id = t.store.machines.value[0]!.id;
-  assert.equal(opened.length, 1);
-  assert.match(String(opened[0]![0]), new RegExp(`^https://m-${id}\\.machines\\.invalid/\\?code=`));
-  assert.deepEqual(opened[0]!.slice(1), ["_blank", "noopener,noreferrer"]);
-  const real = t.store.client.call.bind(t.store.client);
-  (t.store.client as { call: typeof real }).call = (async (name: string, args: unknown) =>
-    name === "openJupyterLink" ? { url: "javascript:alert(1)", expiresAt: "2027-02-01T09:02:30.000Z" } : real(name as never, args as never)) as typeof real;
-  (button() as unknown as HTMLElement).click();
-  await settle();
-  assert.equal(opened.length, 1);
-  assert.match(page.text(), /isn't the machine's own address/);
-  page.unmount();
-});
-
 /** A signed-in store on the demo whose `missing` routes answer control's "not implemented yet" 404, as DEV did on Dec 3. */
 async function withMissingRoutes(missing: RegExp, email?: (e: ReturnType<typeof seedDemo>["emails"]) => string) {
   const demo = seedDemo();

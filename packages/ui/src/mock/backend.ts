@@ -105,7 +105,6 @@ import {
   type Team,
   type User,
 } from "@sbgpu/api";
-import { MACHINE_DOMAIN } from "../config.ts";
 import { isEmail } from "../emails.ts";
 import { teamNameKey } from "../manage.ts";
 import { toCsv, type CsvValue } from "../csv.ts";
@@ -123,7 +122,6 @@ export const SAVE_BYTES = 120 * 1024 * 1024;
 /** The demo's restore after boot (G13r): the machine runs but isn't ready meanwhile. The default mock has none. */
 export const RESTORE_SECONDS = 20;
 export const SAVE_BYTES_PER_SECOND = 20 * 1024 * 1024;
-export const PAGE_TOKEN_SECONDS = 60;
 /** Lists page like the control plane's: 200 items, then a cursor. */
 export const MEMBERS_PAGE = 200;
 /** The control plane's team limits. */
@@ -296,7 +294,6 @@ export class MockBackend {
   #now: number;
   readonly #restoreSeconds: number;
   #idCounter = 0;
-  #tokenCounter = 0;
   readonly users = new Map<string, User>();
   readonly orgs = new Map<string, Organization>();
   readonly orgRoles: OrgRoleRec[] = [];
@@ -987,7 +984,7 @@ export class MockBackend {
   }
 
   /** The member's home isn't back (G13r): restoring, awaiting the device, or its restore failed. Nothing may save it,
-   * and no session or Jupyter link is served. */
+   * nor stop with a final save. */
   #notRestored(m: Machine): boolean {
     return m.startStage === "restoring" || m.startStage === "awaiting_key" || (m.save.state === "failed" && m.save.error === "restoring");
   }
@@ -1215,14 +1212,14 @@ export class MockBackend {
         } else {
           this.#clearStart(rec);
           m.terminalAvailable = true;
-          m.jupyterAvailable = true;
+          m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
         }
       } else if (m.state === "running" && m.startStage === "restoring" && rec.restoreEnd != null) {
         const left = rec.restoreEnd - t;
         if (left <= 0) {
           this.#clearStart(rec);
           m.terminalAvailable = true;
-          m.jupyterAvailable = true;
+          m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
         } else {
           const span = this.#restoreSeconds * 1000;
           const done = Math.floor(((span - left) * SAVE_BYTES) / span);
@@ -1379,12 +1376,6 @@ export class MockBackend {
     let n = 0;
     for (const m of this.members.values()) if (m.projectId === projectId && m.status !== "removed" && m.role === "owner") n++;
     return n;
-  }
-
-  #requireOwnMachine(rec: MachineRec, user: User | null): void {
-    if (user == null || this.#callerMember(rec.m.projectId, user.id)?.id !== rec.m.memberId) {
-      throw new ApiFail("forbidden", "only the machine's own member can open it");
-    }
   }
 
   #me(user: User): Me {
@@ -1883,29 +1874,6 @@ export class MockBackend {
       const rec = this.#machine(params.machineId);
       this.#setState(rec, "deleted");
       return { ok: true };
-    },
-
-    openMachineSession: ({ params, user }) => {
-      const rec = this.#machine(params.machineId);
-      this.#requireOwnMachine(rec, user);
-      if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
-      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
-      return {
-        token: `mock-page-${++this.#tokenCounter}`,
-        relayUrl: "wss://mock.invalid/api/relay/v1/page",
-        expiresAt: toIso(this.#now + PAGE_TOKEN_SECONDS * 1000),
-      };
-    },
-
-    openJupyterLink: ({ params, user }) => {
-      const rec = this.#machine(params.machineId);
-      this.#requireOwnMachine(rec, user);
-      if (rec.m.state !== "running") throw new ApiFail("invalidState", "the machine is not running");
-      if (rec.m.startStage != null || this.#notRestored(rec.m)) throw new ApiFail("invalidState", "the machine isn't ready yet");
-      return {
-        url: `https://m-${rec.m.id}.${MACHINE_DOMAIN}/?code=mock-${++this.#tokenCounter}`,
-        expiresAt: toIso(this.#now + PAGE_TOKEN_SECONDS * 1000),
-      };
     },
   };
 }

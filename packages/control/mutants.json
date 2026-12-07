@@ -12727,8 +12727,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
-  "new": "...SPEND_HANDLERS,",
+  "old": "...PRICE_HANDLERS, ...START_HANDLERS,",
+  "new": "...PRICE_HANDLERS,",
   "note": "the start route not wired"
  },
  {
@@ -14083,8 +14083,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "(await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ?`, [ctx.userId as string]))[0]?.sub;",
-  "new": "\"user_anyone\" as string | undefined;",
+  "old": "sub = (await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ? AND iss = ?`, [ctx.userId as string, a.workos.issuer]))[0]?.sub;",
+  "new": "sub = \"user_anyone\";",
   "note": "attestation: names a person not the member's"
  },
  {
@@ -14116,5 +14116,269 @@
   "old": "  if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;\n",
   "new": "",
   "note": "worker: the agent's own key accepted as the pair key"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && !keys.unusable.has(o.provider) && o.stock !== \"none\");",
+  "new": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && o.stock !== \"none\");",
+  "note": "prices: the price list shows an offer on a paused key"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "const detail = role !== null && projectRoleAtLeast(role, \"manager\");",
+  "new": "const detail = role !== null;",
+  "note": "prices: a member sees the key's status"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    if (r?.status !== \"ok\") unusable.add(p);\n",
+  "new": "",
+  "note": "prices: a provider without a usable key is offered"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "else if (allowed.length > 0 && underCap.length === 0) reason = \"priceCap\";",
+  "new": "else if (false) reason = \"priceCap\";",
+  "note": "prices: priceCap never said"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "else if (live.length === 0 && underCap.length > 0 && underCap.every((o) => keys.paused.has(o.provider))) reason = \"credentialUnusable\";",
+  "new": "else if (false) reason = \"credentialUnusable\";",
+  "note": "prices: credentialUnusable never said"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    else if (capped) reason = \"concurrencyCap\";\n",
+  "new": "",
+  "note": "prices: the caps not checked"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    else if (!money_ok) reason = \"allocationTooLow\";\n",
+  "new": "",
+  "note": "prices: the money not checked"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "if (nowMs < pr.row.starts_ms) reason = \"projectNotStarted\";",
+  "new": "if (false) reason = \"projectNotStarted\";",
+  "note": "prices: a project not started quoted"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "const shown = withStock.length > 0 ? withStock : live.length > 0 ? live : underCap.length > 0 ? [] : allowed.filter((o) => !keys.unusable.has(o.provider));",
+  "new": "const shown = withStock;",
+  "note": "prices: the demo's offers on a refusal"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "for (const o of shown.slice(0, body.gpuType === null ? INTENT_OFFERS : shown.length)) {",
+  "new": "for (const o of shown) {",
+  "note": "prices: intent first beyond 3 offers"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "      out.outside = outside && offer ? { offer, reason: outside.reason } : null;\n",
+  "new": "",
+  "note": "prices: intent first without outside"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    if (!me) throw new HttpError(\"forbidden\", \"only members of the project can start machines\");\n",
+  "new": "",
+  "note": "prices: a non-member quoted"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "if (o.gpuType !== undefined && !isGpuTypeId(o.gpuType)) throw bad();",
+  "new": "",
+  "note": "prices: an unknown GPU type quoted"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "const remaining = mn ? ((await meters(deps.db, projectId, nowMs, [mn.allocationId]))[0]?.remaining ?? 0) : 0;",
+  "new": "const remaining = mn ? mn.unspent + 1 : 0;",
+  "note": "prices: remaining not the meter's"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (!a.ok && a.code === \"credentialUnusable\") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));\n",
+  "new": "",
+  "note": "start: credentialUnusable answered without its provider"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "unavailableProviders, listed: offers };",
+  "new": "unavailableProviders, listed: [] };",
+  "note": "placement: the full listing not returned"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "asOf: toIso(read.listedAt()),",
+  "new": "asOf: toIso(deps.now()),",
+  "note": "prices: asOf not the listing's time"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    const m = entrySplit(providerCostPerHour, 60, marginBps);\n    return { providerCost: checkedMul(m.providerCost, 60), margin: checkedMul(m.margin, 60), total: checkedMul(m.total, 60) };",
+  "new": "    const m = entrySplit(providerCostPerHour, 3600, marginBps);\n    return m;",
+  "note": "prices: a price other than admission's"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...PRICE_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "prices: the price routes not wired"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "const usable = live && (use === \"read\" || (use === \"start\" && e!.settled && !e!.failed));",
+  "new": "const usable = false;",
+  "note": "listing: every read and start lists afresh (SEC H1, Codex final 1)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "(use === \"start\" && e!.settled && !e!.failed)",
+  "new": "(use === \"start\" && !e!.failed)",
+  "note": "listing: a start waits on a read still listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, \"fresh\").deps, pol, body.gpuCount, body.gpuType);\n",
+  "new": "",
+  "note": "listing: a start trusts a stale sold-out listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "sharedPlacement(deps.placement, \"start\").deps",
+  "new": "sharedPlacement(deps.placement, \"fresh\").deps",
+  "note": "listing: a start makes its own call (reads spend its quota)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;",
+  "new": "const live = e !== undefined;",
+  "note": "listing: a listing reused past its window"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "the start route not wired"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (appOrigin !== HARNESS_ORIGIN || installation !== HARNESS_INSTALLATION) throw new Error(\"SBGPU_HARNESS is for DEV only\");\n",
+  "new": "",
+  "note": "harness: the flag accepted outside DEV"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "appOrigin !== HARNESS_ORIGIN || installation !== HARNESS_INSTALLATION",
+  "new": "appOrigin !== HARNESS_ORIGIN",
+  "note": "harness: any installation on DEV's origin"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "if (url.pathname === HARNESS_PATH && config.harness) {",
+  "new": "if (url.pathname === HARNESS_PATH) {",
+  "note": "harness: the route served without its config (PROD)"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && access.scope === \"org\") throw new HttpError(\"forbidden\", \"your role doesn't allow this\");\n",
+  "new": "",
+  "note": "harness: an organization's route admitted"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && access.minRole !== \"member\") throw new HttpError(\"forbidden\", \"your role doesn't allow this\");\n",
+  "new": "",
+  "note": "harness: a staff route admitted"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "ctx.projectRole = s.harness ? \"member\" : role;",
+  "new": "ctx.projectRole = role;",
+  "note": "harness: its role not capped at member"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  return diff === 0;",
+  "new": "  return true;",
+  "note": "harness: any secret accepted"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (recent >= HARNESS_SIGNINS_PER_HOUR) {",
+  "new": "  if (false) {",
+  "note": "harness: no rate limit"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      if (email === HARNESS_EMAIL) throw new HttpError(\"badRequest\", \"this address can't be invited\");\n",
+  "new": "",
+  "note": "harness: its account invited"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "export const HARNESS_SESSION_TTL_MS = 60 * 60_000;",
+  "new": "export const HARNESS_SESSION_TTL_MS = 24 * 60 * 60_000;",
+  "note": "harness: a day-long session"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "kind === \"harness\" };",
+  "new": "kind === \"nope\" };",
+  "note": "harness: the session's kind never read"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (secret === undefined || secret === \"\") return null;\n",
+  "new": "",
+  "note": "harness: a removed secret stops the Worker, not just the route"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "    : s.harness ? ((await deps.db.all<{ role: ProjectRole }>(`SELECT role FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, s.userId]))[0]?.role ?? null)\n",
+  "new": "",
+  "note": "harness: an org owner's projects reached (TESTS C1)"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    if (url.pathname === HARNESS_PATH && config.harness) {\n      return withSecurityHeaders(await harnessSignIn(",
+  "new": "    if (false) {\n      return withSecurityHeaders(await harnessSignIn(",
+  "note": "harness: DEV never dispatches the route (TESTS C2)"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "}, { \"set-cookie\": sessionCookie(sessionValue, Math.floor(HARNESS_SESSION_TTL_MS / 1000)) });",
+  "new": "});",
+  "note": "harness: a sign-in without its session cookie (Codex C2)"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "      if (s.harness) return json(200, { alerts: [], next: since } satisfies StaffAlertsResponse, { \"cache-control\": \"no-store\" });\n",
+  "new": "",
+  "note": "harness: an elevated harness reads staff alerts"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (ctx.harness && body.payer === \"team\") throw new HttpError(\"policy\", \"the rehearsal account charges only its own allocation\");\n",
+  "new": "",
+  "note": "harness: a team charged at the start"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    else if (harnessTeam || (",
+  "new": "    else if ((",
+  "note": "harness: a team charge quoted as startable"
+ },
+ {
+  "file": "migrations/0051_harness_signin.sql",
+  "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
+  "new": "",
+  "note": "harness: a NUL in a run id stored"
  }
 ]
