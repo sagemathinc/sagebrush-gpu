@@ -362,10 +362,10 @@ agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
   - **C2:** the XSRF cookie is renamed `__Host-sbjx` (3 above).
   - **C3, the `m-` prefix is the machines':** no other user-content host name may start with `m-` or be chosen by a user. `render.`, `run.` and `files.` never set cookies, checked by a test or deploy check that their responses carry no `Set-Cookie`.
   - Noted, no action: a sibling could cookie-bomb the apex (oversized `Domain` cookies that break requests to a machine host), a nuisance only; C1 removes it.
-- **A separate registrable domain for the machine hosts before PROD** (sec2's recommendation, Dec 7; being settled by @sagebrush with sec2 and William). DEV starts on `m-<mch>-dev.sagebrush.space`.
-  - **Why same-site is tolerable today:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
-  - **Why separate anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule. Later, the domain can go on the Public Suffix List, so each machine host is its own site.
-  - **While the domain is shared (DEV), a standing rule for every `sagebrush.space` service:** a new state-changing or upgrade endpoint must check `Origin` exactly, and no WebAuthn rpId may be the apex. (Recorded in 7, Threats.)
+- **Why the machine hosts get their own registrable domain** (sec2, Dec 7; settled above).
+  - **Why the DEV interim on `sagebrush.space` is tolerable:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
+  - **Why a separate domain anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule.
+  - **While DEV's machine hosts share `sagebrush.space`, a standing rule for every `sagebrush.space` service:** a new state-changing or upgrade endpoint must check `Origin` exactly, and no WebAuthn rpId may be the apex. (Recorded in 7, Threats.)
 
 ### 4.3 The machine image (classroom GPU, item 2)
 
@@ -559,7 +559,7 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 | threat | answer |
 |---|---|
 | A machine host on the user-content domain, same-site with other users' `render.`/`run.`/`files.` pages (4.2) | the exact `Origin` check on non-GET requests and WebSockets, CORS stripped, `frame-ancestors 'none'`; the XSRF cookie `__Host-sbjx`; the `m-` prefix reserved for machines; no cookies from those hosts; the domain on the Public Suffix List before PROD (sec2's C1-C3, Dec 7) |
-| A machine host shares the UI's site (DEV, until it has its own domain; 4.2): a notebook's own content runs same-site | every `sagebrush.space` service checks `Origin` exactly on each state-changing or upgrade endpoint; all their session cookies are `__Host-`; no WebAuthn rpId may be `sagebrush.space` itself (sec2, Dec 7) |
+| A machine host shares the UI's site (the DEV interim `-mdev.sagebrush.space`, until DEV's `sagebrushusercontent.dev` DNS exists; 4.2): a notebook's own content runs same-site | every `sagebrush.space` service checks `Origin` exactly on each state-changing or upgrade endpoint; all their session cookies are `__Host-`; no WebAuthn rpId may be `sagebrush.space` itself (sec2, Dec 7) |
 | A tampered agent (CDN or transit) | the hash pinned per launch from a CI-signed manifest that control verifies; enroll compares the agent's hash with the launch record; HTTPS only; installed only after a full match |
 | A copied boot token | single use, at most 120 s from first running (containers), bound to the launch and the provider machine id (a cross-check, not attestation); a reuse attempt flags the machine; VM mode refused until it can meet the same window |
 | RunPod's pod API key, readable by root | the launcher is PID 1 and execs the agent with an allowlisted environment; the agent checks before any access, and aborts on doubt (1.4); the probe (1.5) gates admission |
