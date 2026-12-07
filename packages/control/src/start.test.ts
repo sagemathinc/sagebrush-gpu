@@ -14,7 +14,7 @@ import { accrueAll, closeAccrual, openAccrual } from "./ledger.ts";
 import { runSaveDeadlines } from "./commands.ts";
 import { MIGRATIONS_DIR } from "./testing/sqlite.ts";
 import { SCHEDULED_JOBS, staleStarts } from "./jobs.ts";
-import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
+import { T0, addMember, signIn, world, type World, nextIncarnationStmts } from "./testing/world.ts";
 import { recordContainerIntent } from "./container.ts";
 import {
   exactUnspent,
@@ -1015,9 +1015,7 @@ test("H4 controls: the intent trigger by state and incarnation; the rate and pro
     await w.db.batch([stmt(`UPDATE machines SET state = ? WHERE id = ?`, s, a.machineId)]);
     await assert.rejects(intent(a.machineId), /only while its machine is starting/, s);
   }
-  await w.db.batch([stmt(`UPDATE machines SET state = 'starting', incarnation = 2 WHERE id = ?`, a.machineId)]);
-  await assert.rejects(intent(a.machineId), /only while its machine is starting/, "another incarnation");
-  await w.db.batch([stmt(`UPDATE machines SET incarnation = 1 WHERE id = ?`, a.machineId)]);
+  await w.db.batch([stmt(`UPDATE machines SET state = 'starting' WHERE id = ?`, a.machineId)]);
   await assert.rejects(intent(a.machineId, { rate: COST + 1 }), /admitted rate/);
   await assert.rejects(intent(a.machineId, { margin: MARGIN - 1 }), /admitted rate/);
   await assert.rejects(
@@ -1030,8 +1028,11 @@ test("H4 controls: the intent trigger by state and incarnation; the rate and pro
   );
   await intent(a.machineId); // (starting, at its incarnation, its rate and provider: accepted)
   for (const set of [`admitted_cost_per_hour = admitted_cost_per_hour + 1`, `admitted_margin_bps = 0`, `admitted_cost_per_hour = NULL, admitted_margin_bps = NULL`]) {
-    await assert.rejects(w.db.batch([stmt(`UPDATE machines SET ${set} WHERE id = ?`, a.machineId)]), /admitted rate is fixed/, set);
+    await assert.rejects(w.db.batch([stmt(`UPDATE machines SET ${set} WHERE id = ?`, a.machineId)]), /change only on a restart from stopped/, set);
   }
+  // (another incarnation, as a restart makes it: incarnation 1's intent is refused)
+  await w.db.batch(nextIncarnationStmts(a.machineId, "starting"));
+  await assert.rejects(intent(a.machineId), /only while its machine is starting/, "another incarnation");
   // (a machine admitted by no one, as the older tests make them, is untouched by these triggers)
   const legacy = newId("machine");
   const alloc = await allocOf(m.memberId);

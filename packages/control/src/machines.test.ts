@@ -10,7 +10,7 @@ import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDe
 import { JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
-import { T0, call, person, world, type World } from "./testing/world.ts";
+import { T0, call, person, world, type World, nextIncarnationStmts } from "./testing/world.ts";
 
 let w: World;
 beforeEach(async () => {
@@ -736,7 +736,7 @@ test("save now: the guard is the target machine at the incarnation read: an elig
   w.deps.db = { ...real, async batch(ss: Parameters<typeof real.batch>[0]) {
     if (ss.some((s) => s.sql.includes("INSERT INTO machine_commands"))) {
       await real.batch([
-        stmt(`UPDATE machines SET incarnation = 2, state = 'starting' WHERE id = ?`, id),
+        ...nextIncarnationStmts(id, "starting"),
         stmt(`INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
               VALUES (?, 2, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`, id, H, T0, T0),
         stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 2, 1000000, 3000)`, id),
@@ -798,7 +798,7 @@ test("save now: the open-save check is the target machine's at its incarnation: 
   const old = await machine(a.memberId);
   await w.db.batch([stmt(`INSERT INTO machine_commands (id, machine_id, incarnation, op, created_ms) VALUES (?, ?, 1, 'save', ?)`, newId("command"), old, T0)]);
   await w.db.batch([
-    stmt(`UPDATE machines SET incarnation = 2, state = 'starting' WHERE id = ?`, old),
+    ...nextIncarnationStmts(old, "starting"),
     stmt(`INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
           VALUES (?, 2, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`, old, H, T0, T0),
     stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 2, 1000000, 3000)`, old),
