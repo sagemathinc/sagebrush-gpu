@@ -588,6 +588,30 @@ def harness_guard_problems(src):
             p.append(f"the guard with the count {mode}: exit {r.returncode}, {'put' if put else 'not put'}")
     return p
 
+def listing_problems(runbook):
+    """The kill switch's listing of unfinished deploy runs, run as written in bash against a mock gh (Codex at 5868ba1 on
+    #606): it ends with LISTED-OK only when every status query succeeded, with the paused run's id; a failed query
+    anywhere means no LISTED-OK and a non-zero exit, so empty output never reads as nothing to cancel."""
+    m = re.search(r"^\s*`((?:ok=1; )?for s in requested[^`]*)`$", runbook, re.M)
+    if not m:
+        return ["the kill switch's listing line is missing"]
+    p = []
+    with tempfile.TemporaryDirectory() as d:
+        gh = os.path.join(d, "gh")
+        # (the mock: a paused run waiting; FAIL names the one status whose query fails)
+        open(gh, "w").write('#!/bin/sh\nwhile [ "$1" != --status ]; do shift; done\n'
+                            '[ "$2" = "$FAIL" ] && { echo "query failed" >&2; exit 1; }\n'
+                            '[ "$2" = waiting ] && echo 4242\nexit 0\n')
+        os.chmod(gh, 0o755)
+        for fail in ("", "requested", "waiting", "in_progress"):
+            r = subprocess.run(["bash", "-c", m.group(1)], env={"PATH": d + os.pathsep + os.environ["PATH"], "FAIL": fail}, capture_output=True, text=True)
+            lines = r.stdout.split()
+            if not fail and (r.returncode != 0 or lines != ["4242", "LISTED-OK"]):
+                p.append(f"every query ok: exit {r.returncode}, {lines}")
+            if fail and (r.returncode == 0 or "LISTED-OK" in lines):
+                p.append(f"the {fail} query failing: exit {r.returncode}, {lines}")
+    return p
+
 def stdin_handoff_problems(src):
     """Step 6d's put, run as written with a mock wrangler: wrangler gets exactly the fixture's bytes on stdin, and
     neither its arguments nor its environment hold them (Codex's later rounds on #606)."""
@@ -654,6 +678,11 @@ def main():
     # (the kill switch's order: the environment's copy, then every unfinished deploy run, then the Worker's)
     ks = runbook[runbook.find("**Kill switch"):]
     order = [ks.find("gh secret delete HARNESS_SECRET --env dev"), ks.find("gh run cancel"), ks.find("wrangler secret delete HARNESS_SECRET")]
+    fails += [f"kill switch listing: {x}" for x in listing_problems(runbook)]
+    for name, r2 in [("a failed query not counted", runbook.replace(" --jq '.[].databaseId' || ok=0; done;", " --jq '.[].databaseId'; done;")),
+                     ("the marker whatever happened", runbook.replace('[ "$ok" = 1 ] && echo LISTED-OK`', 'echo LISTED-OK`'))]:
+        if r2 == runbook or not listing_problems(r2):
+            fails.append(f"kill switch listing mutant not refused: {name}")
     # (the unfinished runs listed by status on GitHub's side, every unfinished status, past the default page)
     listing = ks[:ks.find("gh run cancel")]
     if not all(x in listing for x in ("--status", "--limit", "requested", "queued", "pending", "waiting", "in_progress")) or "select(.status" in listing:

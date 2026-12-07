@@ -40,8 +40,8 @@ The script makes its own short-lived Cloudflare token. If the sign-in can't dele
 - **Kill switch, in this order** (a deploy that started earlier already holds the value, and its step 6d would put it back):
   1. Delete `HARNESS_SECRET` from the `dev` environment, so no new deploy gets it: `gh secret delete HARNESS_SECRET --env dev -R sagemathinc/sagebrush-gpu`.
   2. Cancel every dev-deploy run that isn't finished, and wait until none is left. List them by status on GitHub's side (a client-side filter sees only the newest page of runs, and can miss a paused one behind newer finished ones):
-     `for s in requested queued pending waiting in_progress; do gh run list -R sagemathinc/sagebrush-gpu --workflow dev-deploy.yml --status "$s" --limit 1000 --json databaseId --jq '.[].databaseId'; done`
-     Then `gh run cancel <id> -R sagemathinc/sagebrush-gpu` for each, and repeat the listing until it prints nothing.
+     `ok=1; for s in requested queued pending waiting in_progress; do gh run list -R sagemathinc/sagebrush-gpu --workflow dev-deploy.yml --status "$s" --limit 1000 --json databaseId --jq '.[].databaseId' || ok=0; done; [ "$ok" = 1 ] && echo LISTED-OK`
+     It prints `LISTED-OK` last only if every status query succeeded; without it the listing failed, and empty output means nothing. Then `gh run cancel <id> -R sagemathinc/sagebrush-gpu` for each id, and repeat the listing until it prints `LISTED-OK` and no id. Go on to step 3 only then.
   3. Only then delete it from the Worker, with the deploy's own pinned wrangler (installed with its lockfile's integrity, no install scripts) and the DEV token: `npm ci --ignore-scripts --prefix scripts/wrangler && scripts/wrangler/node_modules/.bin/wrangler secret delete HARNESS_SECRET --name sbgpu-control`.
 
   The route is then off, and stays off until a fresh mint (Rotate, above) and a deploy put it back on purpose. The Worker keeps running. New sign-ins stop at once, but sessions already issued work until their TTL (at most an hour). For an immediate cut, also end them in DEV's D1: `DELETE FROM sessions WHERE kind = 'harness'`.
