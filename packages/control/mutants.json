@@ -14401,8 +14401,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (fallback) {\n      deps.alert(",
-  "new": "    if (false) {\n      deps.alert(",
+  "old": "started on a cached listing from ${new Date(best.listedAtMs).toISOString()}",
+  "new": "started from ${new Date(best.listedAtMs).toISOString()}",
   "note": "prices: a start on the fallback listing isn't marked"
  },
  {
@@ -14413,14 +14413,14 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
+  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
   "new": "if (fresh.gen !== generation) {",
   "note": "prices: a listing past its deadline is kept"
  },
  {
   "file": "src/placement.ts",
-  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
-  "new": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS) {",
+  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
+  "new": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
   "note": "prices: a listing that lands after a drop is kept"
  },
  {
@@ -14437,8 +14437,20 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      await deps.db.run(\n        `INSERT INTO cached_starts",
-  "new": "      if (false) await deps.db.run(\n        `INSERT INTO cached_starts",
+  "old": "`INSERT INTO cached_starts (machine_id",
+  "new": "`INSERT INTO cached_starts_none (machine_id",
   "note": "prices: a start on the fallback listing isn't recorded"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (placement.offers[0] && deps.now() - placement.offers[0].listedAtMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "    if (false) {",
+  "note": "prices: a start admits a listing past its deadline"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "        .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));",
+  "new": ";",
+  "note": "prices: a failed cached-start record aborts the admitted start"
  }
 ]

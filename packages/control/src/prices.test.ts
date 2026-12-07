@@ -400,3 +400,42 @@ test("a start never inherits a stale or pending read (Codex on #502 at c65afa6):
   release();
   await slowRead;
 });
+
+test("Codex final round on #673 (1): a listing that answers past the deadline by control's clock is no answer: noCapacity, no launch, and no fallback from it", async () => {
+  const s = await student();
+  const listed = rp.listOffers.bind(rp);
+  let calls = 0;
+  rp.listOffers = async (q) => {
+    calls++;
+    if (calls === 1) {
+      w.clock.t += 5_020; // (answers 5,020 ms after it was asked, by control's clock)
+      return listed(q);
+    }
+    rp.queries.push(q);
+    throw new Error("down");
+  };
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503);
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503, "the retry's fallback isn't the late listing");
+  assert.deepEqual(rp.launched, []);
+});
+
+test("Codex final round on #673 (2): a failed cached-start record never aborts the admitted start: it launches, and an alert names it", async () => {
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  rp.listFails = true;
+  const real = w.deps.db;
+  w.deps.db = { ...real, async run(sql: string, params?: unknown[]) {
+    if (sql.includes("INSERT INTO cached_starts")) throw new Error("injected");
+    return real.run(sql, params as never);
+  } } as typeof real;
+  try {
+    const r = await start(s.cookie, { gpuType: "L4" });
+    assert.equal(r.res.status, 200, JSON.stringify(r.json));
+    const id = (r.json as { id: string }).id;
+    assert.equal(rp.launched.length, 1);
+    assert.equal((await real.all(`SELECT 1 FROM launches WHERE machine_id = ?`, [id])).length, 1);
+    assert.ok(w.alerts.some((l) => l.includes(id) && l.includes("cached-start record wasn't written")), w.alerts.join("\n"));
+  } finally {
+    w.deps.db = real;
+  }
+});

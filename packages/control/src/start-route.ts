@@ -20,6 +20,7 @@ import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./conta
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
 import { clearListings, listPlacement, sharedPlacement } from "./placement.ts";
+import { PROVIDER_CALL_DEADLINE_MS } from "./vm.ts";
 import { admitStart } from "./start.ts";
 
 /** The disk every container launch asks for, in GB. */
@@ -77,6 +78,11 @@ export const START_HANDLERS: Handlers = {
     // 05efd60 on #502). The offers carry their listing's own time, for admission's freshness check)
     const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
     let placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
+    // (a listing that answered past placement's deadline by control's clock (a delayed timer may have let it through) is
+    // no answer: treated as the provider unavailable, never admitted (Codex final round on #673, 1))
+    if (placement.offers[0] && deps.now() - placement.offers[0].listedAtMs >= PROVIDER_CALL_DEADLINE_MS) {
+      placement = { ...placement, offers: [], unavailableProviders: [...new Set([...placement.unavailableProviders, ...placement.offers.map((o) => o.offer.provider)])] };
+    }
     // (only when the fresh call itself failed: the last listing that succeeded within LISTING_TTL_MS, marked below)
     let fallback = false;
     if (!placement.offers[0] && placement.unavailableProviders.length > 0) {
@@ -106,10 +112,14 @@ export const START_HANDLERS: Handlers = {
     // (admitted on the fallback listing: its rate may be up to LISTING_TTL_MS stale, so the start is recorded for reconciling
     // (cached_starts, 0052: its machine and incarnation, the listing's time and the admitted rate), and alerted)
     if (fallback) {
-      await deps.db.run(
-        `INSERT INTO cached_starts (machine_id, incarnation, listed_at_ms, admitted_ms, provider_cost_per_hour, margin_bps) VALUES (?, ?, ?, ?, ?, ?)`,
-        [a.machineId, a.incarnation, best.listedAtMs, deps.now(), a.rate.providerCostPerHour, a.rate.marginBps],
-      );
+      // (a failed write never aborts the admitted start, which would strand its place until stale-start cleanup: the
+      // alert below still names it (Codex final round on #673, 2))
+      await deps.db
+        .run(
+          `INSERT INTO cached_starts (machine_id, incarnation, listed_at_ms, admitted_ms, provider_cost_per_hour, margin_bps) VALUES (?, ?, ?, ?, ?, ?)`,
+          [a.machineId, a.incarnation, best.listedAtMs, deps.now(), a.rate.providerCostPerHour, a.rate.marginBps],
+        )
+        .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));
       deps.alert(
         `machine ${a.machineId}/${a.incarnation}: started on a cached listing from ${new Date(best.listedAtMs).toISOString()} (its fresh listing failed); ` +
           `admitted at ${a.rate.providerCostPerHour} micro-USD/h, which may be stale: reconcile against the provider's rate`,

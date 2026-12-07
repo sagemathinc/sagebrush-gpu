@@ -143,7 +143,8 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
               fresh.settled = true;
               // (kept only if it answered within placement's own deadline (a late answer changes nothing), in the current
               // generation, and is the newest call's: else it never stands in for a listing (Codex at c659713 on #673, 2-4))
-              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {
+              // (late by either clock: the timer's (performance) or control's own, as a delayed timer may hide one)
+              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {
                 fresh.failed = true;
                 if (listings.get(key) === fresh) listings.delete(key);
                 return;
