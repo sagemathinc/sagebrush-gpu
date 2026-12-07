@@ -29,7 +29,7 @@ import { base64url, sha256Hex } from "./http.ts";
 import { openCredential, type CredentialSecrets } from "./credentials.ts";
 import { closeAccrual } from "./ledger.ts";
 import { failStartStmts } from "./start.ts";
-import { BOOT_TOKEN_TTL_MS, CREATE_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, withDeadline, type JobEnv } from "./vm.ts";
+import { BOOT_TOKEN_TTL_MS, CREATE_DEADLINE_MS, PROVIDER_CALL_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, withDeadline, type JobEnv } from "./vm.ts";
 
 /** The calls container mode needs from a provider adapter (the RunPod adapter has them). */
 export interface ContainerProvider {
@@ -437,6 +437,12 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   }
   const p = await providerFor(env, r.machine_id, r.incarnation);
   if (!p) return true; // (no adapter: the row stays due)
+  // (a create-deadline claim just won by this run, its pod not yet ended: the provider's last word on that pod, for the
+  // alert. After the claim, so no enroll can overtake it (the token is revoked); once, by the run that won it; and
+  // only when the tick can spare one bounded provider call, else "unavailable" (Codex final round on #726, 1 and 2))
+  if (reason === "create-deadline" && r.outcome === "creating" && r.provider_machine_id !== null && env.alert) {
+    await deadlineAlert(env, p, r, r.provider_machine_id);
+  }
   // the cleanup ids: those held now and any an earlier attempt kept (unread: the row stays due)
   let cleanup: string[];
   try {
@@ -896,42 +902,36 @@ async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow 
         reason = "duplicate-name";
       }
     }
-    // (a launch at its create deadline, once (still creating, before its claim): what the provider last said of its
-    // pod, so the alert names the cause: a pod still pending (an image pull, no host) or one running whose agent
-    // never reached control. Best effort: nothing here may stop the claim below (SEC on #726))
-    if (reason === "create-deadline" && r.outcome === "creating" && r.provider_machine_id !== null && env.alert) {
-      const id = r.provider_machine_id;
-      let line: string;
-      try {
-        line = await createDeadlineLine(env, r, id);
-      } catch {
-        line = deadlineText(r, id, "unavailable");
-      }
-      try {
-        env.alert(line);
-      } catch {
-        // (a log sink that fails is no reason to leave the launch unclaimed)
-      }
-    }
     if (await terminateContainerAttempt(env, r, reason)) attempted++;
   }
   return attempted;
 }
 
 /**
- * The create-deadline alert line: the launch, its pod, and the provider's word on it, its state and status word only
- * (never its reply, environment, image or command); "unavailable" when it can't be read or names another pod.
+ * The create-deadline alert: the launch, its pod, and the provider's word on it, its state and status word only (never
+ * its reply, environment, image or command); "unavailable" when it can't be read in time, names another pod, or the
+ * tick has no room left for a provider call. Best effort: nothing here throws (SEC on #726).
  */
-async function createDeadlineLine(env: ContainerEnv, r: ContainerRow, id: string): Promise<string> {
-  const p = await providerFor(env, r.machine_id, r.incarnation);
-  const s = p ? await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable") : "unavailable";
-  return deadlineText(r, id, s === "unavailable" || s.providerMachineId !== id ? "unavailable" : `${s.state} (${statusWord(s.rawStatus)})`);
+async function deadlineAlert(env: ContainerEnv, p: ContainerProvider, r: ContainerRow, id: string): Promise<void> {
+  let said = "unavailable";
+  try {
+    if (env.elapsedMs() + PROVIDER_CALL_DEADLINE_MS < WATCHDOG_BUDGET_MS) {
+      const s = await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable");
+      if (s !== "unavailable" && s.providerMachineId === id) said = `${stateWord(s.state)} (${statusWord(s.rawStatus)})`;
+    }
+  } catch {
+    said = "unavailable";
+  }
+  try {
+    env.alert?.(`control: alert: launch ${r.machine_id}/${r.incarnation} (pod ${id}) reached its create deadline with no enroll from its agent; the provider says ${said}`);
+  } catch {
+    // (a log sink that fails changes nothing: the claim is already written)
+  }
 }
 
-const deadlineText = (r: ContainerRow, id: string, said: string) =>
-  `control: alert: launch ${r.machine_id}/${r.incarnation} (pod ${id}) reached its create deadline with no enroll from its agent; the provider says ${said}`;
+/** A provider state as one lower-case word for a log line; anything else (a provider status the adapter doesn't know) is "unknown". */
+const stateWord = (x: unknown) => (typeof x === "string" && /^[a-z_]{1,32}$/.test(x) ? x : "unknown");
 
-/** A provider's status string as one short word for a log line: letters, digits, "_", "." and "-", at most 32. */
 const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32) || "none";
 
 /**
