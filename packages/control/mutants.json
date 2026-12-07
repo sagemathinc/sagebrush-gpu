@@ -13846,5 +13846,35 @@
   "old": "      setupRequired: launch.setupRequired,\n",
   "new": "",
   "note": "setup: the start drops the release's SBGPU_SETUP_REQUIRED"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "state IN ('stopped', 'failed')\n         AND NOT EXISTS (SELECT 1 FROM launches",
+  "new": "state IN ('stopped', 'failed', 'running', 'starting')\n         AND NOT EXISTS (SELECT 1 FROM launches",
+  "note": "deleteMachine: a live machine deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = machines.id AND l.outcome <> 'terminated')",
+  "new": "",
+  "note": "deleteMachine: a failed machine whose pod may still run is deleted (hidden from every list)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)",
+  "new": "",
+  "note": "deleteMachine: a machine still accruing is deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    // Only a machine",
+  "new": "    const r = (await stopRowOf(ctx.deps.db, ctx.params.machineId as string))!;\n    // Only a machine",
+  "note": "deleteMachine: another member's machine deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    if (changes !== 1) throw new HttpError(\"invalidState\", \"only a stopped machine can be deleted\");\n",
+  "new": "",
+  "note": "deleteMachine: a refused delete answers ok"
  }
 ]

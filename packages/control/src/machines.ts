@@ -546,4 +546,21 @@ export const MACHINE_HANDLERS: Handlers = {
     }
     return json(200, { stopping });
   },
+
+  async deleteMachine(ctx: Ctx) {
+    // (visibility first: another member's machine, an absent one or one already deleted is notFound)
+    const r = await visible(ctx);
+    // Only a machine with nothing left at its provider: stopped or failed, every launch of it terminated, and no
+    // accrual still open. A failed machine whose terminate isn't confirmed may still have a running, billed pod;
+    // deleting it would hide that pod from every list, so it's invalidState until its stop ends it. One guarded
+    // write: a restart or a launch between the read and here leaves it as it is.
+    const { changes } = await ctx.deps.db.run(
+      `UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = machines.id AND l.outcome <> 'terminated')
+         AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)`,
+      [r.id],
+    );
+    if (changes !== 1) throw new HttpError("invalidState", "only a stopped machine can be deleted");
+    return json(200, { ok: true });
+  },
 };
