@@ -103,8 +103,13 @@ export const START_HANDLERS: Handlers = {
     // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
     if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));
     if (!a.ok) throw new HttpError(a.code, `this start was refused (${a.why})`);
-    // (admitted on the fallback listing: its rate may be up to LISTING_TTL_MS stale, so the start is marked for reconciling)
+    // (admitted on the fallback listing: its rate may be up to LISTING_TTL_MS stale, so the start is recorded for reconciling
+    // (cached_starts, 0052: its machine and incarnation, the listing's time and the admitted rate), and alerted)
     if (fallback) {
+      await deps.db.run(
+        `INSERT INTO cached_starts (machine_id, incarnation, listed_at_ms, admitted_ms, provider_cost_per_hour, margin_bps) VALUES (?, ?, ?, ?, ?, ?)`,
+        [a.machineId, a.incarnation, best.listedAtMs, deps.now(), a.rate.providerCostPerHour, a.rate.marginBps],
+      );
       deps.alert(
         `machine ${a.machineId}/${a.incarnation}: started on a cached listing from ${new Date(best.listedAtMs).toISOString()} (its fresh listing failed); ` +
           `admitted at ${a.rate.providerCostPerHour} micro-USD/h, which may be stale: reconcile against the provider's rate`,

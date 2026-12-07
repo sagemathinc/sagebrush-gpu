@@ -6,7 +6,7 @@
 
 import { rankAllowed, rankOffers, type Offer, type OfferQuery, type PlacementPolicy, type ProviderId } from "@sbgpu/providers";
 import { offerAdmissible, type ListedOffer } from "./start.ts";
-import { withDeadline } from "./vm.ts";
+import { PROVIDER_CALL_DEADLINE_MS, withDeadline } from "./vm.ts";
 
 /** The one call placement makes on a provider. */
 export interface OfferLister {
@@ -72,16 +72,30 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
  * isolate (the Worker builds its listers per request), per provider and query.
  */
 export const LISTING_TTL_MS = 30_000;
-const listings = new Map<string, { atMs: number; offers: Promise<Offer[]>; settled: boolean; failed: boolean }>();
-/** Each provider and query's last listing that succeeded, for a start's fallback when its own fresh call fails. */
-const lastGood = new Map<string, { atMs: number; offers: Offer[] }>();
+interface Entry {
+  atMs: number;
+  /** Each provider call's number, in the order made: the newer of two results is the larger, whatever their clock times. */
+  seq: number;
+  /** The clearListings generation it was made in: a result that lands after a drop is never kept. */
+  gen: number;
+  offers: Promise<Offer[]>;
+  settled: boolean;
+  failed: boolean;
+}
+const listings = new Map<string, Entry>();
+/** Each provider and query's newest listing that succeeded in time, for a start's fallback when its own fresh call fails. */
+const lastGood = new Map<string, { atMs: number; seq: number; offers: Offer[] }>();
+let callSeq = 0;
+let generation = 0;
 /**
  * Forget every reused listing: for tests, and after a provider refused a start's offer (next-offer), so neither a retry's
  * fallback nor a quote offers that place again from a listing that predates the refusal (Codex at 05efd60 on #502, 1).
+ * A call still in flight then lands in an older generation and is kept nowhere (Codex at c659713 on #673, 3).
  */
 export function clearListings(): void {
   listings.clear();
   lastGood.clear();
+  generation++;
 }
 
 /**
@@ -90,7 +104,7 @@ export function clearListings(): void {
  *   reads make one call and a provider that's down isn't called harder;
  * - "start": only a listing that already succeeded within LISTING_TTL_MS, never one still running (a slow or hung call
  *   must not hold a start) nor a failed one;
- * - "fresh": always a new call, which replaces the shared one. A start lists this way: admission and billing then use the
+ * - "fresh": always a new call, which replaces the shared one once it has succeeded in time. A start lists this way: admission and billing then use the
  *   provider's current rate and stock, never a cached one up to LISTING_TTL_MS old (Codex at 05efd60 on #502: a sold-out
  *   place retried, a valid cap refused after a price drop, and a start billed at the older, higher rate);
  * - "fallback": only the last listing that succeeded within LISTING_TTL_MS, and never a call: a start's fallback when its
@@ -122,12 +136,22 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
         const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;
         const usable = live && (use === "read" || (use === "start" && e!.settled && !e!.failed));
         if (!usable) {
-          const fresh = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
+          const started = performance.now();
+          const fresh: Entry = { atMs: now, seq: ++callSeq, gen: generation, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
           fresh.offers.then(
             (offers) => {
               fresh.settled = true;
+              // (kept only if it answered within placement's own deadline (a late answer changes nothing), in the current
+              // generation, and is the newest call's: else it never stands in for a listing (Codex at c659713 on #673, 2-4))
+              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {
+                fresh.failed = true;
+                if (listings.get(key) === fresh) listings.delete(key);
+                return;
+              }
+              const cur = listings.get(key);
+              if (use === "fresh" && (!cur || cur.seq < fresh.seq)) listings.set(key, fresh);
               const g = lastGood.get(key);
-              if (!g || g.atMs <= fresh.atMs) lastGood.set(key, { atMs: fresh.atMs, offers });
+              if (!g || g.seq < fresh.seq) lastGood.set(key, { atMs: fresh.atMs, seq: fresh.seq, offers });
             },
             () => {
               fresh.settled = true;
@@ -135,7 +159,9 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
             },
           );
           e = fresh;
-          listings.set(key, e);
+          // (a read shares its call at once, so overlapping reads make one; a start's fresh call is shared only once it has
+          // succeeded in time, so its failure never hides a listing that others can still use (Codex at c659713 on #673, 1))
+          if (use !== "fresh") listings.set(key, e);
         }
         oldest = Math.min(oldest, e!.atMs);
         return e!.offers;

@@ -288,6 +288,14 @@ test("reads can't spend a start's provider quota (Codex final 1 on #502): with t
   const rec = parseAlert(marks[0]!);
   assert.deepEqual([rec.machineId, rec.incarnation], [id, 1]);
   assert.match(marks[0]!, new RegExp(`admitted at ${COST} micro-USD/h`));
+  // (and the record (0052): the machine and incarnation, the listing's time and the rate, so the charge can be reconciled)
+  const rows = await w.db.all<{ incarnation: number; c: number; listed: number; admitted: number }>(
+    `SELECT incarnation, provider_cost_per_hour AS c, listed_at_ms AS listed, admitted_ms AS admitted FROM cached_starts WHERE machine_id = ?`, [id]);
+  assert.deepEqual(rows.map((x) => ({ ...x })), [{ incarnation: 1, c: COST, listed: rows[0]!.listed, admitted: w.clock.t }]);
+  assert.ok(rows[0]!.listed <= w.clock.t && w.clock.t - rows[0]!.listed < LISTING_TTL_MS);
+  // (Codex at c659713 on #673, 1: that start's refused fresh call didn't hide the listing from another member's quote)
+  const u = await student();
+  assert.equal((await quote(u.cookie, { gpuType: "L4" })).canStart, true);
 });
 
 test("Codex at 05efd60 on #502 (1): a start after a quote whose first-ranked place has since sold out starts at the other place, at once", async () => {
@@ -335,6 +343,7 @@ test("Codex at 05efd60 on #502 (2, 3): after a price drop within the listing win
   assert.equal(lr.c, 440_000);
   // (a start on a fresh listing is never marked)
   assert.deepEqual(w.alerts.filter((l) => l.includes("cached listing")), []);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM cached_starts WHERE machine_id = ?`, [id]), []);
 });
 
 test("the start's fallback: only when its fresh call fails, only a listing that succeeded within LISTING_TTL_MS, never one older; else noCapacity", async () => {
