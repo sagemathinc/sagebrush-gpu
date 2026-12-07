@@ -108,11 +108,12 @@ class FakeDev:
 
     def __init__(self, allocation=1_000_000, price=400_000, stages=("provisioning", "booting", "installing", "awaiting_key"),
                  fail_start=None, stop_states=("stopping", "stopped"), delete_answers=((409, "invalidState"), (200, None)),
-                 after_delete=404, signin_status=200, start_mode="ok", list_status=200, list_next=None, second=False):
+                 after_delete=404, signin_status=200, start_mode="ok", list_status=200, list_next=None, second=False, quote=None):
         self.allocation, self.price, self.stages = allocation, price, list(stages)
         self.fail_start, self.stop_states, self.delete_answers = fail_start, list(stop_states), list(delete_answers)
         self.after_delete, self.signin_status = after_delete, signin_status
         self.start_mode, self.list_status, self.list_next, self.second = start_mode, list_status, list_next, second
+        self.quote = quote
         self.second_stopped = self.second_deleted = False
         self.calls, self.started, self.stopped, self.deleted = [], 0, False, False
 
@@ -130,7 +131,9 @@ class FakeDev:
         if (method, path) == ("GET", f"/v1/projects/{PRJ}/spend"):
             return 200, {}, {"meters": [{"holder": {"kind": "member", "memberId": "mbr_h"}, "amount": self.allocation, "remaining": self.allocation}]}
         if (method, path) == ("POST", f"/v1/projects/{PRJ}/quote"):
-            return 200, {}, {"offers": [{"gpuType": "rtx_4000_ada", "gpuCount": 1, "pricePerHour": {"providerCost": self.price, "margin": 0, "total": self.price}}]}
+            if self.quote is not None:
+                return 200, {}, self.quote
+            return 200, {}, {"canStart": True, "offers": [{"gpuType": "rtx_4000_ada", "gpuCount": 1, "pricePerHour": {"providerCost": self.price, "margin": 0, "total": self.price}}]}
         if (method, path) == ("POST", f"/v1/projects/{PRJ}/machines"):
             assert body["maxPricePerHour"] == self.price
             if self.start_mode == "lost-before":  # (no answer, and nothing made)
@@ -225,6 +228,20 @@ def driver_problems(src):
         p.append("the output lacks the install verdict, the 404 read-back or the labelled cost")
     if f.started != 1 or not f.deleted:
         p.append("not exactly one start and one delete")
+    # (a quote that can't start: control's reason, the offer just outside and what a start needs are printed, nothing starts)
+    q = {"offers": [], "canStart": False, "reason": "noCapacity", "requiredToStart": 250_000,
+         "outside": {"offer": {"gpuType": "a100_80gb", "gpuCount": 1, "pricePerHour": {"total": 2_500_000}}, "reason": "overPrice"}}
+    f = FakeDev(quote=q)
+    res, out, _ = scenario(mod, f)
+    if not res.get("run", "").startswith("fail") or f.started or "reason=noCapacity" not in out or "requiredToStart=USD 0.2500" not in out \
+            or "outside=a100_80gb x1 at USD 2.5000/h (overPrice)" not in out:
+        p.append(f"a quote without offers doesn't say why: {res} {out!r}")
+    # (offers listed, but control says the start would be refused: no start, its reason printed)
+    q = {"offers": [{"gpuType": "rtx_4000_ada", "gpuCount": 1, "pricePerHour": {"total": 400_000}}], "canStart": False, "reason": "allocationTooLow"}
+    f = FakeDev(quote=q)
+    res, out, _ = scenario(mod, f)
+    if not res.get("run", "").startswith("fail") or f.started or "reason=allocationTooLow" not in out:
+        p.append(f"a quote that can't start is started anyway: {res} {out!r}")
     if os.path.exists(os.path.join(sd, "cookie")) or os.path.exists(os.path.join(sd, "machine")):
         p.append("the cookie or machine file is left behind")
     paths = [c[1] for c in f.calls]
@@ -426,6 +443,8 @@ DMUT = [
     ('retirement stops at the first failure', '                    except Fail as e:\n                        problems.append(str(e))', '                    except Fail as e:\n                        problems.append(str(e))\n                        break'),
     ('a paged list accepted', ' or (page or {}).get("next"):', ':'),
     ("urllib's default User-Agent (refused at DEV's edge)", '    req.add_header("user-agent", USER_AGENT)\n', ''),
+    ("a can't-start quote started", ' or (quote or {}).get("canStart") is False:', ':'),
+    ("no reason printed", '{len(offers)} offer(s){self.why(quote)}")', '{len(offers)} offer(s)")'),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
