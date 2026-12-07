@@ -309,3 +309,37 @@ test("0041: a checked text with a NUL (and anything after it) is refused, though
   // (the same rows without the NUL are taken)
   await w.db.batch([stmt(pairing, m.id, "AB12-CD34", "host:fp"), stmt(fleet, userId, "SHA256:x", "https://fleet.example.com")]);
 });
+
+test("G4 (Codex on #503): a resent code never outlives ten minutes from its first report, nor does a row stored with a longer expiry", async () => {
+  const s = await person(w, "s@example.com", "member");
+  const m = await machine(s.memberId);
+  const view = async () => (await call(w, "GET", `/v1/machines/${m.id}`, { cookie: s.cookie })).json as unknown as Machine;
+  const listed = async () => ((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: s.cookie })).json.items as Machine[]).find((x) => x.id === m.id)!;
+  const t0 = w.clock.t;
+  // (reported with the skew's longest expiry, then the identical report resent a minute later)
+  assert.equal((await pair(m.token, codeBody({ expiresAt: iso(t0 + 12 * 60_000) }))).status, 200);
+  w.clock.t = t0 + 60_000;
+  assert.equal((await pair(m.token, codeBody({ expiresAt: iso(t0 + 12 * 60_000) }))).status, 200);
+  assert.deepEqual((await view()).pairing, { code: "AB12-CD34", expiresAt: iso(t0 + 10 * 60_000) }, "the resend kept the first expiry");
+  assert.deepEqual((await w.db.all<{ e: number; u: number }>(`SELECT expires_ms AS e, updated_ms AS u FROM machine_pairings WHERE machine_id = ?`, [m.id])).map((r) => ({ ...r }))[0], { e: t0 + 10 * 60_000, u: t0 }, "stored: the first expiry and report time, not re-clamped");
+  w.clock.t = t0 + 10 * 60_000;
+  assert.equal((await view()).pairing, null, "gone at ten minutes from the first report");
+  assert.equal((await listed()).pairing, null, "the list too");
+  // (a new code is a new ten minutes)
+  assert.equal((await pair(m.token, codeBody({ code: "ZZZZ-9999", expiresAt: iso(w.clock.t + 10 * 60_000) }))).status, 200);
+  assert.deepEqual((await view()).pairing, { code: "ZZZZ-9999", expiresAt: iso(w.clock.t + 10 * 60_000) });
+  // (a row stored before the ten-minute limit, with an hour: served at most ten minutes past its report)
+  const t1 = w.clock.t;
+  await w.db.batch([stmt(`UPDATE machine_pairings SET expires_ms = ?, updated_ms = ? WHERE machine_id = ?`, t1 + 60 * 60_000, t1, m.id)]);
+  assert.deepEqual((await view()).pairing, { code: "ZZZZ-9999", expiresAt: iso(t1 + 10 * 60_000) });
+  w.clock.t = t1 + 10 * 60_000;
+  assert.equal((await view()).pairing, null, "a stored hour is still served for ten minutes only");
+  assert.equal((await listed()).pairing, null);
+});
+
+test("G4: an expiry just ahead is kept as it is, not raised to ten minutes", async () => {
+  const s = await person(w, "s@example.com", "member");
+  const m = await machine(s.memberId);
+  assert.equal((await pair(m.token, codeBody({ expiresAt: iso(w.clock.t + 1) }))).status, 200);
+  assert.equal((await w.db.all<{ e: number }>(`SELECT expires_ms AS e FROM machine_pairings WHERE machine_id = ?`, [m.id]))[0]!.e, w.clock.t + 1);
+});

@@ -454,6 +454,7 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 10 * 3600_000), NOW_MS)[2],
                          host.iso_ms(NOW_MS + 600_000))
         self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 600_001), NOW_MS)[2], host.iso_ms(NOW_MS + 600_000))
+        self.assertEqual(host.pairing_line(line(expires_ms=NOW_MS + 1), NOW_MS)[2], host.iso_ms(NOW_MS + 1))  # (never raised)
         for bad in (dict(code="abcd-ef12"), dict(code="ABCDEF12"), dict(code="ABCD-EF12\n"), dict(host_fingerprint="a b"),
                     dict(host_fingerprint="x" * 129), dict(host_fingerprint=""), dict(expires_ms=NOW_MS),
                     dict(expires_ms=float(NOW_MS + 1)), dict(expires_ms=True)):

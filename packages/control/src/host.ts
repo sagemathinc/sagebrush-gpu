@@ -113,7 +113,11 @@ export const HOST_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))
          ON CONFLICT (machine_id, incarnation) DO UPDATE SET code = excluded.code, host_fingerprint = excluded.host_fingerprint,
-           expires_ms = excluded.expires_ms, updated_ms = excluded.updated_ms,
+           -- (a resend of the same code never extends it: it keeps the earlier expiry, Codex on #503)
+           expires_ms = CASE WHEN excluded.code IS NOT NULL AND excluded.code IS machine_pairings.code
+             THEN MIN(machine_pairings.expires_ms, excluded.expires_ms) ELSE excluded.expires_ms END,
+           updated_ms = CASE WHEN excluded.code IS NOT NULL AND excluded.code IS machine_pairings.code
+             THEN machine_pairings.updated_ms ELSE excluded.updated_ms END,
            -- (paired again keeps the first time: a resend after a lost answer changes nothing)
            paired_ms = CASE WHEN excluded.paired_ms IS NULL THEN NULL ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END`,
         c.mch, c.inc, code, fingerprint, expires, code === null ? t : null, t, c.mch, c.inc,

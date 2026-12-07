@@ -29,6 +29,7 @@ import {
   type ProjectRole,
   type StartFailure,
   type StopReason,
+  PAIRING_TTL_MAX_MS,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { endSavingStmts, notRestoredSql, queueSave } from "./commands.ts";
@@ -108,6 +109,8 @@ export interface Row extends StopRow {
   /** The current incarnation's pairing (host.ts): the code the host shows and its expiry, or paired. */
   pairing_code: string | null;
   pairing_expires_ms: number | null;
+  /** When the current code was last reported: the view serves it at most PAIRING_TTL_MAX_MS past that (G4). */
+  pairing_updated_ms: number | null;
   paired_ms: number | null;
 }
 
@@ -135,6 +138,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,
        (SELECT p.code FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_code,
        (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
+       (SELECT p.updated_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_updated_ms,
        (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,
        l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.setup_required, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
@@ -303,11 +307,13 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     terminalAvailable: r.state === "running" && r.enrolled === 1 && ready,
     jupyterAvailable: r.state === "running" && r.enrolled === 1 && ready,
     error: null,
-    // (the code while the host waits for the member's approval, to the member only, while it's live)
-    pairing:
-      own && r.pairing_code !== null && r.pairing_expires_ms !== null && r.pairing_expires_ms > nowMs && (r.state === "starting" || r.state === "running" || r.state === "saving")
-        ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms) }
-        : null,
+    // (the code while the host waits for the member's approval, to the member only, while it's live: never past ten
+    // minutes from its report, whatever expiry a row stored before that limit carries (G4; Codex on #503))
+    pairing: (() => {
+      if (!own || r.pairing_code === null || r.pairing_expires_ms === null || !(r.state === "starting" || r.state === "running" || r.state === "saving")) return null;
+      const until = r.pairing_updated_ms === null ? r.pairing_expires_ms : Math.min(r.pairing_expires_ms, r.pairing_updated_ms + PAIRING_TTL_MAX_MS);
+      return until > nowMs ? { code: r.pairing_code, expiresAt: toIso(until) } : null;
+    })(),
     paired: r.paired_ms !== null,
     // (recorded at first running from the provider's report; shown only while the machine runs with its agent
     // enrolled, as the terminal is: a stopped pod's published port may be another pod's by then)

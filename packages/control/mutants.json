@@ -14080,5 +14080,29 @@
   "old": "asked <= t + PAIRING_TTL_MAX_MS + PAIRING_CLOCK_SKEW_MS",
   "new": "asked <= t + PAIRING_TTL_MAX_MS * 6",
   "note": "pairing: an expiry an hour ahead accepted (G4)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "THEN MIN(machine_pairings.expires_ms, excluded.expires_ms) ELSE excluded.expires_ms END,",
+  "new": "THEN excluded.expires_ms ELSE excluded.expires_ms END,",
+  "note": "pairing: a resent code extends its life (Codex on #503)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "Math.min(r.pairing_expires_ms, r.pairing_updated_ms + PAIRING_TTL_MAX_MS)",
+  "new": "r.pairing_expires_ms",
+  "note": "pairing: a stored longer expiry served past ten minutes (Codex on #503)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "      expires = Math.min(asked, t + PAIRING_TTL_MAX_MS);",
+  "new": "      expires = Math.max(asked, t + PAIRING_TTL_MAX_MS);",
+  "note": "pairing: a short expiry raised to ten minutes"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "THEN machine_pairings.updated_ms ELSE excluded.updated_ms END,",
+  "new": "THEN excluded.updated_ms ELSE excluded.updated_ms END,",
+  "note": "pairing: a resent code's report time moved (Codex on #503)"
  }
 ]

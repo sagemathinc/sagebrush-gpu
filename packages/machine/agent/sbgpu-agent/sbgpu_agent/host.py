@@ -8,7 +8,7 @@ At the start, after the member's user and the restore, as the life cycle's membe
    approves it (a saved identity needs one live holder at a time, which nothing enforces yet);
 3. `sagebrush-agent host --user pair --no-tty --fleet <fingerprint> --service <origin>` as the member, when the
    member has a fleet: its stdout read line by line until it exits, at most PAIR_DEADLINE_S in all.  A code line is
-   relayed to control (POST /v1/agent/pairing, its expiry held to at most an hour) and the host's fingerprint
+   relayed to control (POST /v1/agent/pairing, its expiry held to at most ten minutes) and the host's fingerprint
    written to /etc/motd; the paired line is reported as paired.  At the deadline the command's whole process group
    is killed and the pairing fails.  With no fleet the host runs unpaired, serving nothing;
 4. `sagebrush-agent host --user run` as the member, in its own session.  Its status lines (stderr, joined with
@@ -144,7 +144,7 @@ def _v1(o):
 
 
 def pairing_line(line, now_ms):
-    """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to an hour from now), or
+    """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to ten minutes from now), or
     None for any other line."""
     try:
         o = json.loads(line)
