@@ -53,6 +53,8 @@ export const START_HANDLERS: Handlers = {
   async startMachine(ctx: Ctx) {
     const { deps } = ctx;
     const body = parse(ctx.body);
+    // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
+    if (ctx.harness && body.payer === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const projectId = ctx.params.projectId as string;
     const container = deps.container;
     const launch = deps.config.containerLaunch;

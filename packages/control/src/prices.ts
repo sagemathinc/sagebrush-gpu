@@ -192,6 +192,8 @@ export const PRICE_HANDLERS: Handlers = {
       await deps.db.all<{ id: string; team_id: string | null }>(`SELECT id, team_id FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, ctx.userId as string])
     )[0];
     if (!me) throw new HttpError("forbidden", "only members of the project can start machines");
+    // (a DEV harness session spends only its own allocation: a team charge is the policy's refusal, as at the start)
+    const harnessTeam = ctx.harness === true && body.chargeTo === "team";
     const keys = await keysOf(deps.db, pr.row.org_id, pr.row.billing_mode);
     const pol = placementPolicy(pr.policy, pr.marginBps);
     // (listed once: the policy's ranked offers, and every offer listed, for the price cap and the cheapest one outside)
@@ -247,7 +249,7 @@ export const PRICE_HANDLERS: Handlers = {
     let reason: QuoteRefusal | null = null;
     if (nowMs < pr.row.starts_ms) reason = "projectNotStarted";
     else if (nowMs >= pr.row.ends_ms) reason = "projectEnded";
-    else if ((body.gpuType !== null && !pr.policy.allowedGpuTypes.includes(body.gpuType)) || holder === null || (!mn && !moneyFailed)) reason = "policy";
+    else if (harnessTeam || (body.gpuType !== null && !pr.policy.allowedGpuTypes.includes(body.gpuType)) || holder === null || (!mn && !moneyFailed)) reason = "policy";
     else if (allowed.length > 0 && underCap.length === 0) reason = "priceCap";
     else if (live.length === 0 && underCap.length > 0 && underCap.every((o) => keys.paused.has(o.provider))) reason = "credentialUnusable";
     else if (withStock.length === 0) reason = "noCapacity";
