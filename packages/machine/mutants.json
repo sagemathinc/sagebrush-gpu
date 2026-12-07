@@ -7858,5 +7858,17 @@
   "old": "        _run_ok(run, [python, \"-m\", \"venv\", \"--system-site-packages\", \"--without-pip\", new], env, stopping)\n        try:\n",
   "new": "        _run_ok(run, [python, \"-m\", \"venv\", \"--system-site-packages\", new], env, stopping)\n        try:\n",
   "note": "wheel: ensurepip's venv even with the image's pip (its setuptools shadows the image's: Codex at 0eab0a3 on #667)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "        headers = {\"content-type\": \"application/json\", \"accept\": \"application/json\", \"user-agent\": USER_AGENT}\n",
+  "new": "        headers = {\"content-type\": \"application/json\", \"accept\": \"application/json\"}\n",
+  "note": "agent: control requests carry urllib's default User-Agent (Cloudflare 1010 refuses them before control)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/control.py",
+  "old": "USER_AGENT = \"sbgpu-agent/\" + AGENT_VERSION\n",
+  "new": "USER_AGENT = \"Python-urllib/3.12\"\n",
+  "note": "agent: the User-Agent is urllib's default signature"
  }
 ]

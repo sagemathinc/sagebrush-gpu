@@ -27,11 +27,10 @@ import threading
 import time
 
 from sbgpu_agent import boottime, eradication, host, hoststop, owned, proctree, vmboot
-from sbgpu_agent.control import RESPONSE_MAX, Control, ControlError, https_transport
+from sbgpu_agent.control import AGENT_VERSION, RESPONSE_MAX, Control, ControlError, https_transport
 from sbgpu_agent.relayclient import Fatal, RelayClient
 from sbgpu_agent.terminal import Terminals, drain_sessions
 
-AGENT_VERSION = "0.0.1"
 EXIT_STOPPED = 0
 EXIT_REFUSED = 3
 BOOT_JSON_MAX = 4096
