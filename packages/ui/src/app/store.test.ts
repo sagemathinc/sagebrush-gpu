@@ -234,16 +234,6 @@ test("signOut", async () => {
   assert.equal(store.projectId.value, null);
 });
 
-test("jupyterLink returns the one-time URL", async () => {
-  const { demo, store } = await signedIn();
-  await store.openProject(demo.projectId);
-  await store.start("L4");
-  const id = store.machines.value[0]?.id as string;
-  assert.equal(await store.jupyterLink(id), null); // not running yet
-  demo.backend.advance(90_000);
-  assert.match((await store.jupyterLink(id)) ?? "", /^https:\/\/m-mch_[0-9a-z]+\.machines\.invalid\/\?code=/);
-});
-
 /** A store whose fetches are counted per "METHOD path". */
 async function counted(email?: string) {
   const demo = seedDemo();
@@ -434,22 +424,6 @@ test("a poll that finds the session over clears every protected object too", asy
   assert.deepEqual(t.store.quotes.value, {});
 });
 
-test("jupyterLink opens only the machine's own https origin", async () => {
-  const t = await controllable();
-  await t.store.openProject(t.demo.projectId);
-  await t.store.start("L4");
-  t.demo.backend.advance(90_000);
-  const id = t.store.machines.value[0]!.id;
-  assert.match((await t.store.jupyterLink(id)) ?? "", new RegExp(`^https://m-${id}\\.machines\\.invalid/\\?code=`));
-  assert.equal(t.store.error.value, null);
-  // A server that answers with someone else's address: refused, and said so.
-  const real = t.store.client.call.bind(t.store.client);
-  (t.store.client as { call: typeof real }).call = (async (name: string, args: unknown) =>
-    name === "openJupyterLink" ? { url: "https://evil.example/", expiresAt: "2027-02-01T09:02:30.000Z" } : real(name as never, args as never)) as typeof real;
-  assert.equal(await t.store.jupyterLink(id), null);
-  assert.match(t.store.error.value ?? "", /isn't the machine's own address/);
-});
-
 const unauthenticated = () => Response.json({ error: { code: "unauthenticated", message: "session expired" } }, { status: 401 });
 
 /** Open A, start a poll of A whose spend answer is held (and replaced by `answer`), then open B. */
@@ -556,19 +530,17 @@ test("an action's success from a replaced session changes nothing in the new one
   assert.equal(t.store.error.value, "the new session's own message");
 });
 
-test("an action's success after navigating away returns nothing (no link to open)", async () => {
-  const t = await controllable();
+test("an action's success after navigating away returns nothing (no result to use)", async () => {
+  const t = await controllable(seedDemo().emails.manager);
   await t.store.openProject(t.demo.projectId);
-  await t.store.start("L4");
-  t.demo.backend.advance(90_000);
-  const id = t.store.machines.value[0]!.id;
-  t.hold(/\/jupyter-link$/, true);
-  const link = t.store.jupyterLink(id);
+  t.hold(/\/spend\.csv/, true);
+  const csv = t.store.spendCsv("day");
   await new Promise((r) => setTimeout(r, 0));
-  await t.store.openProject(t.otherId);
+  await t.store.openProject(t.otherId); // (the manager isn't in it: that sets its own message)
+  const before = t.store.error.value;
   t.release();
-  assert.equal(await link, null);
-  assert.equal(t.store.error.value, null);
+  assert.equal(await csv, null);
+  assert.equal(t.store.error.value, before, "the stale result neither shows nor reports anything");
 });
 
 test("staff refresh loads people, teams and every machine; members don't ask", async () => {

@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
-import { MACHINE_DOMAIN, TEST_MACHINE_DOMAIN } from "./config.ts";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, jupyterUrl, machineActions, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -94,9 +93,8 @@ test("every machine state, stop reason and refusal has its own text", () => {
 test("machine actions per state", () => {
   const on = (m: Machine) => Object.entries(machineActions(m)).filter(([, v]) => v).map(([k]) => k);
   assert.deepEqual(on(machine({ state: "starting", terminalAvailable: false, jupyterAvailable: false })), ["stop"]);
-  assert.deepEqual(on(machine()), ["openTerminal", "openJupyter", "save", "stop"]);
-  assert.deepEqual(on(machine({ terminalAvailable: false, jupyterAvailable: false })), ["save", "stop"]);
-  assert.deepEqual(on(machine({ save: { ...machine().save, state: "saving" } })), ["openTerminal", "openJupyter", "stop"]);
+  assert.deepEqual(on(machine()), ["save", "stop"]);
+  assert.deepEqual(on(machine({ save: { ...machine().save, state: "saving" } })), ["stop"]);
   assert.deepEqual(on(machine({ state: "saving" })), []);
   // (no Save now while the start isn't through: installing, restoring or awaiting the member's key; control refuses it then)
   for (const startStage of ["installing", "restoring", "awaiting_key"] as const) {
@@ -110,8 +108,6 @@ test("machine actions per state", () => {
   assert.deepEqual(on(machine({ state: "stopped" })), ["restart", "delete"]);
   assert.deepEqual(on(machine({ state: "failed" })), ["stop", "delete"]);
   assert.deepEqual(on(machine({ state: "deleted" })), []);
-  // Terminal and Jupyter need a running machine, whatever the flags say.
-  assert.deepEqual(on(machine({ state: "stopped", terminalAvailable: true, jupyterAvailable: true })), ["restart", "delete"]);
 });
 
 test("save percent", () => {
@@ -183,49 +179,6 @@ test("ago", () => {
   assert.equal(ago("2027-02-01T09:59:00.000Z", t), "1 min ago");
   assert.equal(ago("2027-02-01T07:40:00.000Z", t), "2 h 20 min ago");
   assert.equal(ago("2027-02-01T10:05:00.000Z", t), "just now"); // a clock a little behind
-});
-
-test("jupyterUrl: only exactly the machine's own https origin", () => {
-  const id = "mch_0000000000000000000a";
-  const domain = "machines.example.org";
-  const ok = `https://m-${id}.${domain}/?code=abc`;
-  assert.equal(jupyterUrl(ok, id, domain), ok);
-  // Case doesn't matter in a host name: it compares as lowercase.
-  assert.equal(jupyterUrl(`https://M-${id.toUpperCase()}.Machines.Example.ORG/lab`, id, domain), `https://m-${id}.${domain}/lab`);
-  for (const bad of [
-    `https://m-${id}.attacker.example/steal?code=secret`, // the right label, someone else's domain
-    `https://m-${id}.${domain}.attacker.example/`,
-    `https://x.m-${id}.${domain}/`,
-    `https://${domain}/`,
-    `javascript:alert(1)//m-${id}.${domain}`,
-    `data:text/html,<script>1</script>`,
-    `http://m-${id}.${domain}/`,
-    `https://evil.example/`,
-    `https://m-mch_000000000000000000zz.${domain}/`, // another machine
-    `https://m-${id}x.${domain}/`,
-    `https://user:pw@m-${id}.${domain}/`,
-    `https://m-${id}.${domain}@evil.example/`, // userinfo trick: the host is evil.example
-    `https://user@m-${id}.${domain}/`,
-    `https://:pw@m-${id}.${domain}/`,
-    `https://m-${id}.${domain}:8443/`,
-    `//m-${id}.${domain}/`, // relative: no base, so it doesn't parse
-    `/lab`,
-    "https://",
-    "",
-  ]) {
-    assert.equal(jupyterUrl(bad, id, domain), null, bad);
-  }
-  assert.equal(jupyterUrl(42, id, domain), null);
-  assert.equal(jupyterUrl(null, id, domain), null);
-  assert.equal(jupyterUrl(new URL(ok), id, domain), null); // only the API's string, never an object
-  assert.equal(jupyterUrl(ok, id, ""), null); // no configured domain: nothing opens
-  assert.equal(jupyterUrl(`https://m-${id}./`, id, ""), null); // ...not even a bare label
-  assert.equal(jupyterUrl(ok, id, "Machines.Example.ORG"), ok); // the configured domain's case doesn't matter
-  // Without a domain argument, the build's MACHINE_DOMAIN (the test default here).
-  assert.equal(MACHINE_DOMAIN, TEST_MACHINE_DOMAIN);
-  assert.equal(TEST_MACHINE_DOMAIN, "machines.invalid");
-  assert.equal(jupyterUrl(`https://m-${id}.machines.invalid/x`, id), `https://m-${id}.machines.invalid/x`);
-  assert.equal(jupyterUrl(ok, id), null);
 });
 
 test("meterView under byok: the rate without a service part", () => {
@@ -347,7 +300,7 @@ test("G13r: the start stage labels the card, and a machine isn't ready while its
   const waiting = machine({ startStage: "awaiting_key", save: { ...machine().save, state: "awaiting_key" } });
   assert.equal(machineStateLabel(restoring), "Restoring your files");
   assert.equal(machineStateLabel(waiting), "Waiting for your device");
-  // no terminal, no Jupyter, no Save now (it would save a partial home over the last snapshot): Stop only
+  // no Save now (it would save a partial home over the last snapshot): Stop only
   assert.deepEqual(on(restoring), ["stop"]);
   assert.deepEqual(on(waiting), ["stop"]);
   // a restore's progress is never shown as a save's
@@ -373,7 +326,7 @@ test("G13r: a failed restore says the files couldn't be restored and the machine
   // (another failed save is not a failed restore: Save now stays, to retry it)
   const other = machine({ save: { ...machine().save, state: "failed", error: "upload failed" } });
   assert.equal(restoreView(other), null);
-  assert.deepEqual(on(other), ["openTerminal", "openJupyter", "save", "stop"]);
+  assert.deepEqual(on(other), ["save", "stop"]);
   assert.equal(machineStateLabel(other), "Running");
   // (once stopped, the card no longer claims a restore)
   assert.equal(restoreView({ ...failed, state: "stopped" }), null);
