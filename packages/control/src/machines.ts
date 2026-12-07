@@ -250,10 +250,9 @@ export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_to
  */
 export const SSH_ENDPOINT_SHOWN = false;
 /**
- * Whether a ready machine offers Jupyter. False until the Jupyter path exists (DESIGN.md 4: the relay's `jupyter`
- * channel, the agent's proxy to the loopback Jupyter, the machine's own origin and its cookie swap): until then
- * openJupyterLink has no handler, and a true showed a button that answered "not implemented yet" (gpu4, Dec 7). The
- * PR that ships that path turns this on.
+ * Whether a ready machine offers Jupyter: never. William dropped the Jupyter UI (Dec 6; DESIGN.md 4.2 is superseded),
+ * and openJupyterLink left the contract (Dec 7). The machine is an ordinary Sagebrush agent host, opened in Sagebrush's
+ * hosts frontend. Kept false so the view's field stays honest until it's removed with the view's other GPU-UI fields.
  */
 export const JUPYTER_PATH = false;
 

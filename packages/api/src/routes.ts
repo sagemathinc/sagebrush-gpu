@@ -33,7 +33,6 @@ import type {
   Allocation,
   LedgerEntry,
   Machine,
-  MachineSession,
   Me,
   Member,
   Organization,
@@ -189,8 +188,6 @@ export interface Endpoints {
   restartMachine: { method: "POST"; path: "/v1/machines/:machineId/start"; params: { machineId: MachineId }; query: {}; body: {}; response: Machine };
   saveMachine: { method: "POST"; path: "/v1/machines/:machineId/save"; params: { machineId: MachineId }; query: {}; body: SaveMachineRequest; response: Machine };
   deleteMachine: { method: "DELETE"; path: "/v1/machines/:machineId"; params: { machineId: MachineId }; query: {}; body: undefined; response: Ok };
-  openMachineSession: { method: "POST"; path: "/v1/machines/:machineId/session"; params: { machineId: MachineId }; query: {}; body: {}; response: MachineSession };
-  openJupyterLink: { method: "POST"; path: "/v1/machines/:machineId/jupyter-link"; params: { machineId: MachineId }; query: {}; body: {}; response: { url: string; expiresAt: IsoTime } };
 
   // agent (on the machine)
   agentAnnounce: { method: "POST"; path: "/v1/agent/announce"; params: {}; query: {}; body: AgentAnnounceRequest; response: AgentAnnounceResponse };
@@ -330,8 +327,6 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   restartMachine: { method: "POST", path: "/v1/machines/:machineId/start", access: machineMember, note: `${OWN}; startDuringRestore while a restore claims one of the areas it would pin` },
   saveMachine: { method: "POST", path: "/v1/machines/:machineId/save", access: machineMember, note: `${OWN}; an optional name (isSnapshotName) names the snapshot this save produces, and a failed save names nothing` },
   deleteMachine: { method: "DELETE", path: "/v1/machines/:machineId", access: machineMember, note: OWN },
-  openMachineSession: { method: "POST", path: "/v1/machines/:machineId/session", access: machineMember, note: "the machine's own member only" },
-  openJupyterLink: { method: "POST", path: "/v1/machines/:machineId/jupyter-link", access: machineMember, note: "the machine's own member only" },
 
   agentAnnounce: {
     method: "POST",
