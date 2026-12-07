@@ -26,7 +26,7 @@
    and that a saved token (R2 Read only) gets the read-only R2 smoke (R2_SMOKE=read) while other tokens get the
    write round trip (#229).
 """
-import json, os, re, shutil, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile, textwrap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dev-deploy.yml")
@@ -554,6 +554,36 @@ def harness_extra_problems(src):
         c = db(); harness_user(c); c.executescript(account)
         c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_x', 'prj_other', 'usr_h', 'other@example.com', 'owner', 'active', 1)")
         cases.append(("a membership linked to the harness user under another address", c, 1))
+        # (the runbook's clean-up of such an account, run as written after another owner is made: the guard then reads 0,
+        # and the bootstrap, run twice, leaves the harness one active plain class membership with $3.00, removed elsewhere,
+        # with no organization role (Codex 7476970209 on #606, 2))
+        rb = open(os.path.join(ROOT, "scripts", "DEV-DEPLOY-RUNBOOK.md")).read()
+        cm = re.search(r"An account from before.*?```sql\n(.*?)```", rb, re.S)
+        if not cm:
+            p.append("the runbook's clean-up SQL for an earlier --owner account is missing")
+        else:
+            c = db(); harness_user(c); member(c, "mbr_a", prj, "owner", "active", 20_000_000); member(c, "mbr_b", "prj_other", "owner", "active", 20_000_000)
+            c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_h', 'owner')")
+            c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_o', 'owner')")
+            for i, x in enumerate((prj, "prj_other")):
+                c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES (?, ?, 'usr_o', 'owner@example.com', 'owner', 'active', 1)", (f"mbr_o{i}", x))
+            c.commit()
+            c.executescript(textwrap.dedent(cm.group(1)))
+            c.executescript(account); c.executescript(account)
+            got = (c.execute(q).fetchone()[0],
+                   list(c.execute("SELECT m.project_id, m.role, m.status, m.team_id, a.amount FROM members m LEFT JOIN allocations a ON a.holder_id = m.id WHERE m.email = 'harness@dev.invalid' ORDER BY m.project_id")),
+                   c.execute("SELECT COUNT(*) FROM org_members WHERE user_id = 'usr_h'").fetchone()[0])
+            want = (0, [(prj, "member", "active", None, 3_000_000), ("prj_other", "owner", "removed", None, 20_000_000)], 0)
+            if got != want:
+                p.append(f"the runbook's clean-up, then the bootstrap twice: {got}, wanted {want}")
+            # (without another owner first, step 1 aborts: nothing half-done)
+            c2 = db(); harness_user(c2); member(c2, "mbr_a", prj, "owner", "active", 20_000_000); c2.commit()
+            try:
+                c2.executescript(textwrap.dedent(cm.group(1)))
+                p.append("the runbook's clean-up demoted the class project's last owner")
+            except sqlite3.DatabaseError:
+                pass
+            c.close(); c2.close()
         for name, c, want in cases:
             got = c.execute(q).fetchone()[0]
             if got != want:
