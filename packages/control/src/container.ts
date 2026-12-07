@@ -409,7 +409,7 @@ export function stopMachineStmt(machineId: string, incarnation: number): Stmt {
  * ACCRUAL_WAIT_MS), except cleanup ids a list read without them. Confirmed gone (each cleanup id
  * by its own status) marks it terminated and closes the accrual. Returns whether the claim was won.
  */
-export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = []): Promise<boolean> {
+export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[]): Promise<boolean> {
   const now = env.clock();
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x) && x !== r.provider_machine_id))];
   try {
@@ -439,9 +439,14 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
   if (!p) return true; // (no adapter: the row stays due)
   // (a create-deadline claim just won by this run, its pod not yet ended: the provider's last word on that pod, for the
   // alert. After the claim, so no enroll can overtake it (the token is revoked); once, by the run that won it; and
-  // only when the tick can spare one bounded provider call, else "unavailable" (Codex final round on #726, 1 and 2))
+  // only when the tick can spare one bounded provider call, else "unavailable" (Codex final round on #726, 1 and 2).
+  // The watchdog doesn't wait for it here: it runs alongside this and the next launches' ends and is awaited once at the
+  // end of the run, so it never delays a termination into the next tick (Codex at f9732d1). Its word may then already
+  // show the end begun.)
   if (reason === "create-deadline" && r.outcome === "creating" && r.provider_machine_id !== null && env.alert) {
-    await deadlineAlert(env, p, r, r.provider_machine_id);
+    const said = deadlineAlert(env, p, r, r.provider_machine_id);
+    if (later) later.push(said);
+    else await said;
   }
   // the cleanup ids: those held now and any an earlier attempt kept (unread: the row stays due)
   let cleanup: string[];
@@ -873,20 +878,26 @@ export const CONTAINER_WATCHDOG_SELECT = `SELECT v.machine_id, v.incarnation, v.
 export async function runContainerWatchdog(env: ContainerEnv): Promise<number> {
   let attempted = 0;
   const seen = new Set<string>();
-  for (;;) {
-    // (past those already taken this run that are still due: a batch more; each claim checks the budget)
-    const limit = seen.size + WATCHDOG_BATCH;
-    const batch = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), limit]);
-    const rows = batch.filter((r) => !seen.has(`${r.machine_id}/${r.incarnation}`));
-    if (rows.length === 0) break;
-    attempted += await watchdogRows(env, rows, seen);
-    if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+  // (the create-deadline alerts' status reads, each started with room for its bounded call: awaited once, at the end)
+  const later: Promise<void>[] = [];
+  try {
+    for (;;) {
+      // (past those already taken this run that are still due: a batch more; each claim checks the budget)
+      const limit = seen.size + WATCHDOG_BATCH;
+      const batch = await env.db.all<ContainerRow & { reason: string }>(CONTAINER_WATCHDOG_SELECT, [env.clock(), limit]);
+      const rows = batch.filter((r) => !seen.has(`${r.machine_id}/${r.incarnation}`));
+      if (rows.length === 0) break;
+      attempted += await watchdogRows(env, rows, seen, later);
+      if (batch.length < limit || env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
+    }
+  } finally {
+    await Promise.all(later);
   }
   return attempted;
 }
 
 /** One batch of the container watchdog's rows, each marked seen: how many it attempted. */
-async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow & { reason: string }>, seen: Set<string>): Promise<number> {
+async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow & { reason: string }>, seen: Set<string>, later: Promise<void>[]): Promise<number> {
   let attempted = 0;
   for (const row of rows) {
     if (env.elapsedMs() >= WATCHDOG_BUDGET_MS) break;
@@ -902,7 +913,7 @@ async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow 
         reason = "duplicate-name";
       }
     }
-    if (await terminateContainerAttempt(env, r, reason)) attempted++;
+    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;
   }
   return attempted;
 }

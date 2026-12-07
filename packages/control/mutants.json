@@ -14716,5 +14716,23 @@
   "old": "  } catch {\n    // (a log sink that fails changes nothing: the claim is already written)\n  }",
   "new": "  } finally {\n  }",
   "note": "create deadline: a failing log sink throws past the claim (SEC on #726)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (later) later.push(said);\n    else await said;",
+  "new": "    await said;",
+  "note": "create deadline: the watchdog waits for the alert's status read before ending the launch (Codex at f9732d1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  } finally {\n    await Promise.all(later);\n  }",
+  "new": "  } finally {\n  }",
+  "note": "create deadline: the run returns before its alerts' reads are done"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;",
+  "new": "    if (await terminateContainerAttempt(env, r, reason)) attempted++;",
+  "note": "create deadline: the watchdog's ends wait for each alert's read"
  }
 ]

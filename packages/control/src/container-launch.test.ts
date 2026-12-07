@@ -1200,6 +1200,40 @@ test("create deadline: with no room left in the tick, the alert reads no status 
   for (const m of [a, b]) assert.equal((await launch(m)).terminate_reason, "create-deadline");
 });
 
+test("create deadline: the alert's status read never holds up the ends: a slow read and the next due launch are still ended in the same tick (Codex at f9732d1)", async () => {
+  const a = await machine();
+  const b = await machine();
+  await launchContainer(env(), req(a));
+  await launchContainer(env(), req(b));
+  // (6 s left in the tick; each end takes 2.5 s; the first alert's read takes 4 s and answers only once both are ended,
+  // or after a while: a watchdog that waited for it would spend 6.5 s and leave the second launch to the next tick)
+  let spent = 0;
+  let reads = 0;
+  let release = () => {};
+  const gate = new Promise<void>((res) => { release = res; setTimeout(res, 200); });
+  const status = rp.status.bind(rp);
+  const terminate = rp.terminate.bind(rp);
+  rp.status = async (id: string) => {
+    if (reads++ === 0) { await gate; spent += 4000; }
+    return status(id);
+  };
+  rp.terminate = async (id: string) => {
+    spent += 2500;
+    await terminate(id);
+    if (rp.terminated.length >= 2) release();
+  };
+  const lines: string[] = [];
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  const e = { ...env(), elapsedMs: () => WATCHDOG_BUDGET_MS - 6000 + spent, alert: (l: string) => lines.push(l) };
+  assert.equal(await runContainerWatchdog(e), 2);
+  for (const m of [a, b]) {
+    const l = await launch(m);
+    assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"], m);
+  }
+  assert.equal(lines.length, 2, "both alerted, the first read awaited before the run returned");
+  assert.ok(lines.some((l) => l.startsWith(`control: alert: launch ${a}/1 `) && !l.endsWith("says unavailable")), lines.join("\n"));
+});
+
 test("create deadline: a state the adapter doesn't know reads unknown, never a JavaScript value (Codex backlog on #726)", async () => {
   const { m, lines } = await deadlineAlert({ state: Object.prototype.toString as never, rawStatus: "toString" });
   assert.deepEqual(lines, [deadlineLine(m, "unknown (toString)")]);
