@@ -46,12 +46,12 @@ harness_secret_ok() {
   [[ "$HARNESS_SECRET" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]{43,128}$ ]]
 }
 # (what the harness address holds beyond step 6d's one membership: any organization role, or any active membership (by
-# its address, or linked to its user under another)
+# its address, or linked to its user under another), in a team
 # other than a member of the class project with at most $3.00. 0 on a fresh or ordinary account; the argument is the
 # class project's fixed id)
 harness_extra_sql() {
   echo "SELECT (SELECT COUNT(*) FROM org_members o JOIN users u ON u.id = o.user_id WHERE u.email = 'harness@dev.invalid')
-    + (SELECT COUNT(*) FROM members m WHERE (m.email = 'harness@dev.invalid' OR m.user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')) AND m.status = 'active' AND (m.project_id <> '$1' OR m.role <> 'member'
+    + (SELECT COUNT(*) FROM members m WHERE (m.email = 'harness@dev.invalid' OR m.user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')) AND m.status = 'active' AND (m.project_id <> '$1' OR m.role <> 'member' OR m.team_id IS NOT NULL
          OR EXISTS (SELECT 1 FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id AND a.amount > 3000000))) AS n"
 }
 if [ -n "${HARNESS_SECRET:-}" ] && ! harness_secret_ok; then
@@ -754,7 +754,14 @@ INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated
 EOF
     wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: run again)"
     rm -f "$TMP/harness.sql"
-    echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, at \$3.00 at most (unchanged if already there)"
+    # (said as it is: an owner may have removed the harness member, and a removal is kept, so then it has no class access)
+    HAVE_MBR=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM members WHERE project_id = '$DEV_PROJECT_ID' AND email = 'harness@dev.invalid' AND status = 'active'" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness account's class membership"
+    if [ "$HAVE_MBR" = 1 ]; then
+      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, at \$3.00 at most (unchanged if already there)"
+    else
+      echo "  harness: HARNESS_SECRET put (not shown); NO class access: harness@dev.invalid's membership in $DEV_PROJECT_ID was removed (kept removed; restore it by hand, scripts/DEV-DEPLOY-RUNBOOK.md)"
+    fi
     fi
   fi
 fi

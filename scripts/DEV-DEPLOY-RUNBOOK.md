@@ -59,4 +59,5 @@ The script makes its own short-lived Cloudflare token. If the sign-in can't dele
     AND (role <> 'owner' OR EXISTS (SELECT 1 FROM org_members o WHERE o.org_id = org_members.org_id AND o.role = 'owner' AND o.user_id <> org_members.user_id));
   ```
   Then rerun the deploy; step 6d checks again before it puts the secret.
+- **A class membership an owner changed:** in a team, the deploy refuses as above (step 1 of the clean-up clears it). Removed, the deploy keeps it removed and says `NO class access`; to bring the harness back, set that membership `status = 'active'` (no team, at most $3.00) and rerun.
 - **Audit:** every attempt is a `harness_signins` row (time, run id, result: ok, refused, limited): `SELECT * FROM harness_signins ORDER BY id DESC LIMIT 20`.

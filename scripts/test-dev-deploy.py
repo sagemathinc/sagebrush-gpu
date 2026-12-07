@@ -554,6 +554,10 @@ def harness_extra_problems(src):
         c = db(); harness_user(c); c.executescript(account)
         c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_x', 'prj_other', 'usr_h', 'other@example.com', 'owner', 'active', 1)")
         cases.append(("a membership linked to the harness user under another address", c, 1))
+        c = db(); harness_user(c); c.executescript(account)
+        c.execute("INSERT INTO teams (id, project_id, name, created_ms) VALUES ('tm_x', ?, 'T', 1)", (prj,))
+        c.execute("UPDATE members SET team_id = 'tm_x' WHERE email = 'harness@dev.invalid'")
+        cases.append(("its class membership put in a team by an owner", c, 1))
         # (the runbook's clean-up of such an account, run as written after another owner is made: the guard then reads 0,
         # and the bootstrap, run twice, leaves the harness one active plain class membership with $3.00, removed elsewhere,
         # with no organization role (Codex 7476970209 on #606, 2))
@@ -653,6 +657,22 @@ def listing_problems(runbook):
                 p.append(f"the {fail} query failing: exit {r.returncode}, {lines}")
     return p
 
+def harness_report_problems(src):
+    """Step 6d's report after the account SQL, run as written against a mock wrangler (Codex at f6f4f30 on #606, 2): an
+    active class membership reads as the account; one an owner removed (kept removed) reads NO class access."""
+    a = src.find('    rm -f "$TMP/harness.sql"\n'); b = src.find("    fi\n  fi\nfi\n", a)
+    if not (0 <= a < b):
+        return ["step 6d's report after the account SQL is missing"]
+    p = []
+    common = ("set -uo pipefail\nDBNAME=fixture\nGEN=fixture.json\nTMP=/nonexistent\nDEV_PROJECT_ID=prj_dev00000000000000001\n"
+              "die() { echo REFUSED; exit 17; }\n"
+              'wrangler() { printf \'[{"results":[{"n":%s}]}]\' "$MODE"; }\n')
+    for mode, want in (("1", "a member of prj_dev"), ("0", "NO class access")):
+        r = subprocess.run(["bash", "-c", common + src[a:b]], env={"PATH": os.environ["PATH"], "MODE": mode}, capture_output=True, text=True)
+        if r.returncode != 0 or want not in r.stdout or (mode == "0" and "a member of prj_dev" in r.stdout):
+            p.append(f"the report with {mode} active class membership(s): exit {r.returncode}, {r.stdout.strip()!r}")
+    return p
+
 def stdin_handoff_problems(src):
     """Step 6d's put, run as written with a mock wrangler: wrangler gets exactly the fixture's bytes on stdin, and
     neither its arguments nor its environment hold them (Codex's later rounds on #606)."""
@@ -695,6 +715,7 @@ def main():
     fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
     fails += [f"harness extra: {x}" for x in harness_extra_problems(src)]
     fails += [f"harness guard: {x}" for x in harness_guard_problems(src)]
+    fails += [f"harness report: {x}" for x in harness_report_problems(src)]
     guard = '[ "$HARNESS_EXTRA" = 0 ] || die'
     if guard not in src or not harness_guard_problems(src.replace(guard, ": ||")):
         fails.append("harness guard mutant not refused: the refusal removed")
