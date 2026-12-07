@@ -109,7 +109,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
   const m = r.json as unknown as Machine;
   assert.deepEqual(m, {
     id, projectId: w.projectId, memberId: a.memberId, allocationId: await allocOf(a.memberId), gpuType: "L4", gpuCount: 1, provider: "runpod", dataCenter: "EU-SE-1",
-    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startStage: null, restorePercent: null, startFailure: null,
+    pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startStage: null, restorePercent: null, startFailure: null, team: null,
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,

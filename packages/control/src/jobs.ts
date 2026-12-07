@@ -3,6 +3,7 @@
 // one. The ledger's accrual and the hard stops join this list with the scheduler.
 
 import { pruneStaffAlerts } from "./staff-alerts.ts";
+import { runTeamLeaseExpiry } from "./team-save.ts";
 import { runVmWatchdog, type JobEnv } from "./vm.ts";
 import { runHeartbeatWatchdog } from "./heartbeat.ts";
 import { runContainerHardStop, runContainerLifetime } from "./hard-stop.ts";
@@ -45,6 +46,9 @@ export const pruneAuthStates: ScheduledJob = {
   },
 };
 
+/** Team leases past their holder's session bound (team-save.ts): expired, the backstop to the release at the launch's end. */
+export const teamLeaseExpiry: ScheduledJob = { name: "team lease expiry", run: ({ db, now }) => runTeamLeaseExpiry(db, now) };
+
 /** VM mode's watchdog (vm.ts): launches that must end, terminated until the provider confirms it. */
 export const vmWatchdog: ScheduledJob = { name: "vm watchdog", run: runVmWatchdog };
 
@@ -70,7 +74,7 @@ export const credentialRecheck: ScheduledJob = {
     credentialCheck && credentialSecrets ? runCredentialRecheck({ db, now, credentialCheck, credentialSecrets, alert }) : Promise.resolve(0),
 };
 
-export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, pruneStaffAlerts, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, vmWatchdog]);
+export const SCHEDULED_JOBS: readonly ScheduledJob[] = Object.freeze([pruneSessions, pruneAuthStates, pruneStaffAlerts, staleStarts, saveDeadlines, heartbeatWatchdog, containerLifetime, containerHardStop, teamLeaseExpiry, vmWatchdog]);
 
 /** Jobs the Worker runs last, after the container watchdog, the sweep and the top-ups: their provider calls never take the cleanup's time. */
 export const AFTER_CLEANUP_JOBS: readonly ScheduledJob[] = Object.freeze([credentialRecheck]);

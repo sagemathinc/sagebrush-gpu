@@ -17,6 +17,7 @@
 // the eradication report in place of the gate's, and its fresh read comes before the window: a
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
+import { takeTeamLeaseStmts } from "./team-save.ts";
 import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
@@ -476,6 +477,8 @@ async function containerEnroll(ctx: Ctx, signer: { privateKey: Parameters<typeof
       took,
       { sql: `UPDATE machines SET state = 'running' WHERE id = ? AND incarnation = ? AND state = 'starting'`, params: [t.machine_id, t.incarnation] },
       took,
+      // (the team folder's lease, when this machine can take it: never fails the enroll, team-save.ts)
+      ...takeTeamLeaseStmts(t.machine_id, t.incarnation, at),
     ]);
   } catch {
     // the loser, classified by what's there now: used by someone else is a second use; anything else refused
