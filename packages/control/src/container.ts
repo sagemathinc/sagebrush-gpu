@@ -896,9 +896,23 @@ async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow 
         reason = "duplicate-name";
       }
     }
-    // (a launch at its create deadline: what the provider last said of its pod, so the alert names the cause: a pod
-    // still pending (an image pull, no host) or one running whose agent never reached control)
-    if (reason === "create-deadline" && r.provider_machine_id !== null && env.alert) env.alert(await createDeadlineLine(env, r, r.provider_machine_id));
+    // (a launch at its create deadline, once (still creating, before its claim): what the provider last said of its
+    // pod, so the alert names the cause: a pod still pending (an image pull, no host) or one running whose agent
+    // never reached control. Best effort: nothing here may stop the claim below (SEC on #726))
+    if (reason === "create-deadline" && r.outcome === "creating" && r.provider_machine_id !== null && env.alert) {
+      const id = r.provider_machine_id;
+      let line: string;
+      try {
+        line = await createDeadlineLine(env, r, id);
+      } catch {
+        line = deadlineText(r, id, "unavailable");
+      }
+      try {
+        env.alert(line);
+      } catch {
+        // (a log sink that fails is no reason to leave the launch unclaimed)
+      }
+    }
     if (await terminateContainerAttempt(env, r, reason)) attempted++;
   }
   return attempted;
@@ -911,9 +925,11 @@ async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow 
 async function createDeadlineLine(env: ContainerEnv, r: ContainerRow, id: string): Promise<string> {
   const p = await providerFor(env, r.machine_id, r.incarnation);
   const s = p ? await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable") : "unavailable";
-  const said = s === "unavailable" || s.providerMachineId !== id ? "unavailable" : `${s.state} (${statusWord(s.rawStatus)})`;
-  return `control: alert: launch ${r.machine_id}/${r.incarnation} (pod ${id}) reached its create deadline with no enroll from its agent; the provider says ${said}`;
+  return deadlineText(r, id, s === "unavailable" || s.providerMachineId !== id ? "unavailable" : `${s.state} (${statusWord(s.rawStatus)})`);
 }
+
+const deadlineText = (r: ContainerRow, id: string, said: string) =>
+  `control: alert: launch ${r.machine_id}/${r.incarnation} (pod ${id}) reached its create deadline with no enroll from its agent; the provider says ${said}`;
 
 /** A provider's status string as one short word for a log line: letters, digits, "_", "." and "-", at most 32. */
 const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32) || "none";

@@ -14677,12 +14677,6 @@
  },
  {
   "file": "src/container.ts",
-  "old": "    if (reason === \"create-deadline\" && r.provider_machine_id !== null && env.alert) env.alert(await createDeadlineLine(env, r, r.provider_machine_id));\n",
-  "new": "",
-  "note": "create deadline: no alert naming the provider's status"
- },
- {
-  "file": "src/container.ts",
   "old": "const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, \"\").slice(0, 32) || \"none\";",
   "new": "const statusWord = (x: string) => x || \"none\";",
   "note": "create deadline: the provider's status string logged as it came"
@@ -14692,5 +14686,29 @@
   "old": "s === \"unavailable\" || s.providerMachineId !== id ? \"unavailable\"",
   "new": "s === \"unavailable\" ? \"unavailable\"",
   "note": "create deadline: another pod's status reported as this one's"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      try {\n        line = await createDeadlineLine(env, r, id);\n      } catch {\n        line = deadlineText(r, id, \"unavailable\");\n      }",
+  "new": "      line = await createDeadlineLine(env, r, id);",
+  "note": "create deadline: a failing diagnostic stops the claim (SEC on #726)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "reason === \"create-deadline\" && r.outcome === \"creating\" && r.provider_machine_id",
+  "new": "reason === \"create-deadline\" && r.provider_machine_id",
+  "note": "create deadline: alerted again on every tick of a claimed launch"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "      try {\n        env.alert(line);\n      } catch {\n        // (a log sink that fails is no reason to leave the launch unclaimed)\n      }",
+  "new": "      env.alert(line);",
+  "note": "create deadline: a failing log sink stops the claim"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "        env.alert(line);\n",
+  "new": "",
+  "note": "create deadline: no alert naming the provider's status"
  }
 ]

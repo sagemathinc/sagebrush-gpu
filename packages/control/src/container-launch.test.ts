@@ -1144,6 +1144,52 @@ test("create deadline: a status naming another pod reads unavailable", async () 
   assert.deepEqual(other.lines, [deadlineLine(other.m, "unavailable")]);
 });
 
+test("create deadline: the diagnostic is best effort: a provider lookup that throws still leaves the launch claimed and ended, and says unavailable (SEC on #726)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  const e = env();
+  const all = e.db.all.bind(e.db);
+  let thrown = 0;
+  e.db.all = (async (sql: string, params?: unknown[]) => {
+    // (the diagnostic's own provider lookup, the first one in this tick, fails; the claim's lookups don't)
+    if (thrown === 0 && sql.includes("SELECT provider, account_kind, account_org_id, credential_id")) {
+      thrown++;
+      throw new Error("injected D1 failure");
+    }
+    return all(sql, params as never);
+  }) as typeof e.db.all;
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog({ ...e, alert: (l: string) => lines.push(l) }), 1);
+  assert.equal(thrown, 1);
+  assert.deepEqual(lines, [deadlineLine(m, "unavailable")]);
+  const l = await launch(m);
+  assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"]);
+});
+
+test("create deadline: a failing alert sink still leaves the launch claimed and ended", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog({ ...env(), alert: () => { throw new Error("log down"); } }), 1);
+  assert.deepEqual([(await launch(m)).outcome, (await launch(m)).terminate_reason], ["terminated", "create-deadline"]);
+});
+
+test("create deadline: alerted once: a claimed launch revisited on a later tick isn't alerted again", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  // (the provider's status can't be read: the claim is written, but the pod can't be confirmed gone)
+  rp.statusFails = true;
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  assert.equal((await launch(m)).outcome, "terminate", "claimed, not yet confirmed gone");
+  w.clock.t += 60_000;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  assert.deepEqual(lines.filter((l) => l.includes("reached its create deadline")), [deadlineLine(m, "unavailable")]);
+  rp.statusFails = false;
+});
+
 test("create deadline: an empty provider status word reads none", async () => {
   const { m, lines } = await deadlineAlert({ state: "provisioning", rawStatus: "" });
   assert.deepEqual(lines, [deadlineLine(m, "provisioning (none)")]);
