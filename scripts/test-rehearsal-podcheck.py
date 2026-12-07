@@ -263,6 +263,52 @@ def refusal_problems(src):
     return [] if ok else [f"a refused run doesn't print its stamped FAIL line: {rcs} {lines}"]
 
 
+def output_problems(src):
+    """A whole run through main(): every line, the provisioning polls included, is flushed as it's printed; and a stdout
+    that breaks (its reader gone) still lets the cleanup stop, delete and sign out, exiting 0."""
+    p = []
+    m = load(src)
+    m.POLL_S = 0  # (the fake answers at once; never the real clock's 15 s)
+    flushed = []
+
+    class Counting(io.StringIO):
+        def flush(self):
+            flushed.append(self.getvalue().count("\n"))
+
+    class Broken(io.StringIO):
+        def write(self, s):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    real = sys.stdout
+    with tempfile.TemporaryDirectory() as d:
+        env = {k: os.environ.get(k) for k in ("RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "RUN_ID")}
+        os.environ.update(RUNNER_TEMP=d, GITHUB_STEP_SUMMARY=os.path.join(d, "summary.md"), RUN_ID="47865640681")
+        try:
+            fk = FakeDev()
+            sys.stdout = out = Counting()
+            rcs = [m.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), m.main(["run"], transport=fk)]
+            sys.stdout = Broken()
+            rcs.append(m.main(["cleanup"], transport=fk))
+        except Exception as e:
+            return [f"main() raises {type(e).__name__}"]
+        finally:
+            sys.stdout = real
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    lines = out.getvalue().splitlines()
+    if not any("machine: state=" in l for l in lines) or flushed[:len(lines)] != list(range(1, len(lines) + 1)):
+        p.append(f"a line (a provisioning poll?) isn't flushed as it's printed: {len(lines)} lines, flushes {flushed[:12]}")
+    if rcs != [0, 0, 0] or not fk.deleted:
+        p.append(f"a broken stdout stops the cleanup: {rcs}, deleted={fk.deleted}")
+    return p
+
+
 def driver_problems(src):
     """Every rule the driver breaks against the fake DEV."""
     p = []
@@ -439,6 +485,7 @@ check("the transport turns no answer into status 0 (SEC's Q1c)", mod.http("GET",
 mod.ORIGIN = old_origin
 check("the transport sends its own User-Agent and the app's Origin", sent_headers(mod).get("user-agent") == "sbgpu-podcheck/1"
       and sent_headers(mod).get("origin") == "https://gpu-dev.sagebrush.space", sent_headers(mod))
+check("every line (the polls too) is flushed as printed; a broken stdout never stops the cleanup", output_problems(dsrc) == [], output_problems(dsrc))
 check("a refused run prints its stamped FAIL line and exits 1", refusal_problems(dsrc) == [], refusal_problems(dsrc))
 check("the stamp is the clock's UTC time (two moments across UTC midnight, TZ=EST5)", stamp_problems(dsrc) == [], stamp_problems(dsrc))
 check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
@@ -522,6 +569,8 @@ DMUT = [
     ("a frozen stamp", "time.gmtime(_now())", "time.gmtime(0)"),
     ("local time labelled UTC", "time.gmtime(_now())", "time.localtime(_now())"),
     ("no FAIL line printed", '        say(f"podcheck: FAIL: {e}")\n', '        pass\n'),
+    ("a broken stdout raises (the cleanup stops before the stop)", "    except (OSError, ValueError):\n        pass\n", "    except ZeroDivisionError:\n        pass\n"),
+    ("polls left buffered", "line}\", flush=True)", "line}\", flush=not line.startswith(\"machine: state=\"))"),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
@@ -529,7 +578,7 @@ for name, old, new in DMUT:
         check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
         continue
     mt = dsrc.replace(old, new)
-    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) != [], "accepted")
+    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) + output_problems(mt) != [], "accepted")
 
 print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

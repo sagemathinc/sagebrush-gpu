@@ -51,8 +51,12 @@ _now = time.time  # (the stamp's clock; a test sets its own)
 
 
 def say(line):
-    """One output line, stamped with UTC time and flushed at once: the run's log times each step (provisioning, the stop)."""
-    print(f"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}", flush=True)
+    """One output line, stamped with UTC time and flushed at once: the run's log times each step (provisioning, the stop).
+    Best effort: a closed or broken stdout never stops a run, and above all never a cleanup's stop and delete."""
+    try:
+        print(f"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}", flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def http(method, path, body=None, cookie=None, auth=None):
