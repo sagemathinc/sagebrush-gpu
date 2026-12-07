@@ -274,3 +274,40 @@ test("reads can't spend a start's provider quota (Codex final 1 on #502): with t
   assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200);
   assert.equal(rp.queries.length, 2, "two listings in all");
 });
+
+test("a start never inherits a stale or pending read (Codex on #502 at c65afa6): stock back after a sold-out quote starts; a start beside a read still listing makes its own call", async () => {
+  // (2) quoted while sold out, stock back a second later: the start lists afresh and is admitted
+  rp.offers = [offer({ stock: "none" })];
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).reason, "noCapacity");
+  rp.offers = [offer()];
+  w.clock.t += 1_000;
+  const before = rp.queries.length;
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
+  assert.equal(rp.queries.length, before + 1, "one fresh listing");
+  // (3) a read whose listing hasn't answered yet: a start doesn't wait on it, and lists by itself
+  clearListings();
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const listed = rp.listOffers.bind(rp);
+  let first = true;
+  rp.listOffers = async (q) => {
+    if (first) {
+      first = false;
+      rp.queries.push(q);
+      await held;
+      return rp.offers;
+    }
+    return listed(q);
+  };
+  const t = await student();
+  const slowRead = quote(t.cookie, { gpuType: "L4" });
+  await new Promise((r) => setTimeout(r, 5));
+  const u = await student();
+  const began = Date.now();
+  assert.equal((await start(u.cookie, { gpuType: "L4" })).res.status, 200, "admitted without the pending read");
+  // (never waiting out the pending call's listing deadline, seconds: its own call answers at once)
+  assert.ok(Date.now() - began < 2_000, `the start waited ${Date.now() - began} ms`);
+  release();
+  await slowRead;
+});

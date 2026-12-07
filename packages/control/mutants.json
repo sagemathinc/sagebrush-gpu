@@ -12727,8 +12727,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
-  "new": "...SPEND_HANDLERS,",
+  "old": "...PRICE_HANDLERS, ...START_HANDLERS,",
+  "new": "...PRICE_HANDLERS,",
   "note": "the start route not wired"
  },
  {
@@ -14178,27 +14178,45 @@
   "note": "prices: asOf not the listing's time"
  },
  {
-  "file": "src/placement.ts",
-  "old": "if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs || (e.failed && !o.reuseFailures)) {",
-  "new": "if (true) {",
-  "note": "listing: every read and start lists afresh (SEC H1, Codex final 1)"
- },
- {
-  "file": "src/placement.ts",
-  "old": "|| (e.failed && !o.reuseFailures)) {",
-  "new": ") {",
-  "note": "listing: a start answers from a failed listing"
- },
- {
-  "file": "src/start-route.ts",
-  "old": "sharedPlacement(deps.placement, { reuseFailures: false }).deps",
-  "new": "deps.placement",
-  "note": "listing: a start makes its own call (reads spend its quota)"
- },
- {
   "file": "src/prices.ts",
   "old": "    const m = entrySplit(providerCostPerHour, 60, marginBps);\n    return { providerCost: checkedMul(m.providerCost, 60), margin: checkedMul(m.margin, 60), total: checkedMul(m.total, 60) };",
   "new": "    const m = entrySplit(providerCostPerHour, 3600, marginBps);\n    return m;",
   "note": "prices: a price other than admission's"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...PRICE_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "prices: the price routes not wired"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "const usable = live && (use === \"read\" || (use === \"start\" && e!.settled && !e!.failed));",
+  "new": "const usable = false;",
+  "note": "listing: every read and start lists afresh (SEC H1, Codex final 1)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "(use === \"start\" && e!.settled && !e!.failed)",
+  "new": "(use === \"start\" && !e!.failed)",
+  "note": "listing: a start waits on a read still listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, \"fresh\").deps, pol, body.gpuCount, body.gpuType);\n",
+  "new": "",
+  "note": "listing: a start trusts a stale sold-out listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "sharedPlacement(deps.placement, \"start\").deps",
+  "new": "sharedPlacement(deps.placement, \"fresh\").deps",
+  "note": "listing: a start makes its own call (reads spend its quota)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;",
+  "new": "const live = e !== undefined;",
+  "note": "listing: a listing reused past its window"
  }
 ]

@@ -138,7 +138,7 @@ function priced(o: Offer, marginBps: number): PricedOffer | null {
 function readPlacement(ctx: Ctx): { deps: PlacementDeps; listedAt: () => number } {
   if (!ctx.deps.placement) throw new HttpError("unavailable", "prices aren't configured here");
   // (the read routes reuse a failed listing too, so a provider that's down isn't called harder: SEC's H1 on #502)
-  return sharedPlacement(ctx.deps.placement, { reuseFailures: true });
+  return sharedPlacement(ctx.deps.placement, "read");
 }
 
 /** The quote's body in its exact shape, else a 400. */

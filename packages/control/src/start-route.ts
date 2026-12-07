@@ -71,9 +71,12 @@ export const START_HANDLERS: Handlers = {
     } catch {
       throw new HttpError("policy", "this project's policy can't be read");
     }
-    // (the shared listing: one provider call per query in LISTING_TTL_MS with the price reads, so they can't spend the quota a
-    // start needs; a failed one is listed again; its offers carry the listing's own time, for admission's freshness check)
-    const placement = await listPlacement(sharedPlacement(deps.placement, { reuseFailures: false }).deps, placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps), body.gpuCount, body.gpuType);
+    // (the shared listing: a start reuses one that already succeeded within LISTING_TTL_MS, so the price reads can't spend
+    // the provider quota it needs; never one still running or failed. With no offer for it there, it lists afresh before
+    // refusing, as stock may be back. The offers carry their listing's own time, for admission's freshness check)
+    const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
+    let placement = await listPlacement(sharedPlacement(deps.placement, "start").deps, pol, body.gpuCount, body.gpuType);
+    if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
     const best = placement.offers[0];
     if (!best) {
       const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";
