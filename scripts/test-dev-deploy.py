@@ -576,6 +576,17 @@ def harness_extra_problems(src):
             want = (0, [(prj, "member", "active", None, 3_000_000), ("prj_other", "owner", "removed", None, 20_000_000)], 0)
             if got != want:
                 p.append(f"the runbook's clean-up, then the bootstrap twice: {got}, wanted {want}")
+            # (another project owner but no other organization owner, as Codex reproduced at 4f921ab: the organization keeps its
+            # owner (the harness), and the guard still refuses, so the deploy never goes on over it)
+            c3 = db(); harness_user(c3); member(c3, "mbr_a", prj, "owner", "active", 20_000_000)
+            c3.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_h', 'owner')")
+            c3.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_o0', ?, 'usr_o', 'owner@example.com', 'owner', 'active', 1)", (prj,))
+            c3.commit()
+            c3.executescript(textwrap.dedent(cm.group(1)))
+            owners = c3.execute("SELECT COUNT(*) FROM org_members WHERE org_id = 'o' AND role = 'owner'").fetchone()[0]
+            if owners != 1 or c3.execute(q).fetchone()[0] == 0:
+                p.append(f"the runbook's clean-up with no other organization owner: {owners} owner(s), guard {c3.execute(q).fetchone()[0]}; wanted the harness kept as its one owner and the guard refusing")
+            c3.close()
             # (without another owner first, step 1 aborts: nothing half-done)
             c2 = db(); harness_user(c2); member(c2, "mbr_a", prj, "owner", "active", 20_000_000); c2.commit()
             try:

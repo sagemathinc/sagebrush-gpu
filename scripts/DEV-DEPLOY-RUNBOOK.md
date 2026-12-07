@@ -45,7 +45,7 @@ The script makes its own short-lived Cloudflare token. If the sign-in can't dele
   3. Only then delete it from the Worker, with the deploy's own pinned wrangler (installed with its lockfile's integrity, no install scripts) and the DEV token: `npm ci --ignore-scripts --prefix scripts/wrangler && scripts/wrangler/node_modules/.bin/wrangler secret delete HARNESS_SECRET --name sbgpu-control`.
 
   The route is then off, and stays off until a fresh mint (Rotate, above) and a deploy put it back on purpose. The Worker keeps running. New sign-ins stop at once, but sessions already issued work until their TTL (at most an hour). For an immediate cut, also end them in DEV's D1: `DELETE FROM sessions WHERE kind = 'harness'`.
-- **An account from before `--owner` refused the address:** step 6d refuses to put the secret while `harness@dev.invalid` holds any organization role, or any active membership other than a member of the class project with at most $3.00. Clean it up by hand in DEV's D1. First make another account the active owner of every project the harness owns (a project keeps one owner, so step 1 aborts otherwise). Then run this, as written, with `wrangler d1 execute <DEV db> --remote --file <it>`: it keeps the harness's class membership as a plain member (the bootstrap leaves a removed member removed, so removing it there would leave the harness with no class access), and removes everything else:
+- **An account from before `--owner` refused the address:** step 6d refuses to put the secret while `harness@dev.invalid` holds any organization role, or any active membership other than a member of the class project with at most $3.00. Clean it up by hand in DEV's D1. First make another account the active owner of every project the harness owns (a project keeps one owner, so step 1 aborts otherwise), and an owner (`org_members` role `owner`) of every organization it owns (step 3 keeps the harness's owner row of an organization with no other owner, and the deploy keeps refusing until there is one). Then run this, as written, with `wrangler d1 execute <DEV db> --remote --file <it>`: it keeps the harness's class membership as a plain member (the bootstrap leaves a removed member removed, so removing it there would leave the harness with no class access), and removes everything else:
   ```sql
   -- 1. The class project: a plain member with no team, at most $3.00 (lowering is refused if it has spent more: then lower it by hand to what it spent, at most)
   UPDATE members SET role = 'member', team_id = NULL WHERE project_id = 'prj_dev00000000000000001' AND email = 'harness@dev.invalid' AND status = 'active';
@@ -54,8 +54,9 @@ The script makes its own short-lived Cloudflare token. If the sign-in can't dele
   -- 2. Every other project: removed (by its address, or linked to its user under another)
   UPDATE members SET status = 'removed' WHERE project_id <> 'prj_dev00000000000000001' AND status = 'active'
     AND (email = 'harness@dev.invalid' OR user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid'));
-  -- 3. No organization role
-  DELETE FROM org_members WHERE user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid');
+  -- 3. No organization role (an owner row only where another owner remains: an organization is never left without one)
+  DELETE FROM org_members WHERE user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')
+    AND (role <> 'owner' OR EXISTS (SELECT 1 FROM org_members o WHERE o.org_id = org_members.org_id AND o.role = 'owner' AND o.user_id <> org_members.user_id));
   ```
   Then rerun the deploy; step 6d checks again before it puts the secret.
 - **Audit:** every attempt is a `harness_signins` row (time, run id, result: ok, refused, limited): `SELECT * FROM harness_signins ORDER BY id DESC LIMIT 20`.
