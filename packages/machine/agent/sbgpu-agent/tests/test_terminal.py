@@ -363,7 +363,18 @@ async def test_late_group_caught():
     """A job that makes a new group in the session after the first census is still
     stopped (the census repeats until the session is empty); and at the agent's exit drain_sessions does the same.
     Every wait is on its condition, under one generous cap (LOADED_S): a loaded host (load 84, tests4 via gpu4) took
-    seconds just to start the trapper's python, past the old 3-8 s caps; an idle one finishes as fast as before."""
+    seconds just to start the trapper's python, past the old 3-8 s caps; an idle one finishes as fast as before.
+    The sweep's cap is raised well past LOADED_S meanwhile, so only the 50 ms repeat (never the cap's 1 s census)
+    can catch the late group in time (tests4 on #575)."""
+    saved = T.TERMINAL_LIMITS["sweepCapMs"]
+    T.TERMINAL_LIMITS["sweepCapMs"] = int(LOADED_S * 1000) * 4
+    try:
+        await _late_group_caught()
+    finally:
+        T.TERMINAL_LIMITS["sweepCapMs"] = saved
+
+
+async def _late_group_caught():
     for how in ("kill", "exit"):
         if os.path.exists(LATE_PID):
             os.unlink(LATE_PID)
@@ -563,12 +574,13 @@ SETSID = shell("setsid.sh", "%s -I -S %s %s &\nwhile :; do sleep 0.05; done\n" %
 
 
 def alive(pid):
+    """`pid` running (a zombie, or gone, is not; gone between the check and the read is gone too)."""
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            return f.read().split(b")")[-1].split()[0] != b"Z"
+    except (ProcessLookupError, FileNotFoundError):
         return False
-    with open("/proc/%d/stat" % pid, "rb") as f:
-        return f.read().split(b")")[-1].split()[0] != b"Z"
 
 
 @aio
