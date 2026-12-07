@@ -483,7 +483,8 @@ def mint_line_problems(runbook):
         # (the mock: notes which environment it was asked to set, then exits 0, exits 1, or is killed by SIGTERM)
         open(gh, "w").write(f'#!/bin/sh\nwhile [ "$1" != --env ]; do shift; done\necho "$2" >> {calls}\n'
                             'eval "how=\\$MOCK_$(echo "$2" | tr - _)"\n'
-                            'case "$how" in term) kill -TERM $$;; 1) exit 1;; esac\ncat > /dev/null\nexit 0\n')
+                            'case "$how" in term) kill -TERM $$;; 1) exit 1;; esac\n'
+                            f'v=$(cat); case "$v" in *[!A-Za-z0-9_-]*) echo BADCHARS >> {calls};; esac; echo "len${{#v}}" >> {calls}\nexit 0\n')
         os.chmod(gh, 0o755)
         for dev, reh, want_fail in [("0", "0", False), ("1", "0", True), ("0", "1", True), ("term", "0", True), ("0", "term", True)]:
             if os.path.exists(calls):
@@ -492,8 +493,15 @@ def mint_line_problems(runbook):
                                env={"PATH": d + os.pathsep + os.environ["PATH"], "MOCK_dev": dev, "MOCK_dev_rehearsal": reh})
             if (r.returncode != 0) != want_fail:
                 p.append(f"dev {dev}, dev-rehearsal {reh}: the mint line exited {r.returncode}")
-            if (open(calls).read().split() if os.path.exists(calls) else []) != ["dev", "dev-rehearsal"]:
+            got = open(calls).read().split() if os.path.exists(calls) else []
+            if [x for x in got if not x.startswith(("len", "BAD"))] != ["dev", "dev-rehearsal"]:
                 p.append(f"dev {dev}, dev-rehearsal {reh}: not both environments were updated")
+            # (every update that read its stdin got the same kind of value: 43 base64url characters)
+            if any(x.startswith("BAD") for x in got) or any(x != "len43" for x in got if x.startswith("len")):
+                p.append(f"dev {dev}, dev-rehearsal {reh}: an update got something other than 43 base64url characters: {got}")
+        # (the value is minted inside that one process: no pipeline feeds it, so no upstream failure can shorten it)
+        if "secrets.token_urlsafe(32)" not in m.group(1) or "sys.stdin" in m.group(1) or not re.search(r'`cd "\$\(mktemp -d\)" && python3 -I -c', runbook):
+            p.append("the mint line must mint its value inside one isolated python (secrets.token_urlsafe(32)), from an empty directory, with no pipeline")
     return p
 
 def harness_extra_problems(src):
@@ -543,11 +551,41 @@ def harness_extra_problems(src):
         c = db(); harness_user(c); c.executescript(account); member(c, "mbr_b", "prj_other", "member", "active", 0); cases.append(("a member elsewhere too", c, 1))
         c = db(); harness_user(c); member(c, "mbr_a", prj, "member", "active", 3_000_001); cases.append(("a class member above $3.00", c, 1))
         c = db(); harness_user(c); c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_h', 'viewer')"); cases.append(("an organization viewer", c, 1))
+        c = db(); harness_user(c); c.executescript(account)
+        c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_x', 'prj_other', 'usr_h', 'other@example.com', 'owner', 'active', 1)")
+        cases.append(("a membership linked to the harness user under another address", c, 1))
         for name, c, want in cases:
             got = c.execute(q).fetchone()[0]
             if got != want:
                 p.append(f"harness_extra_sql, {name}: {got}, wanted {want}")
             c.close()
+    return p
+
+def harness_guard_problems(src):
+    """Step 6d's guard and its put, run as written against a mock wrangler (the TESTS probe on #606): the put happens only
+    when the count reads 0; a count above 0, or one that can't be read, stops the deploy before it. And the secret's
+    shape check at its boundaries, in the C locale and in C.utf8."""
+    p = []
+    shape = re.search(r"^harness_secret_ok\(\) \{\n.*?^\}\n", src, re.S | re.M)
+    extra = re.search(r"^harness_extra_sql\(\) \{\n.*?^\}\n", src, re.S | re.M)
+    a, b = src.find("    HARNESS_EXTRA=$(wrangler"), src.find("    # (its account needs")
+    if not shape or not extra or not (0 <= a < b):
+        return ["step 6d's shape check, its guard or its put is missing"]
+    env = {"PATH": os.environ["PATH"]}
+    for loc in ("C", "C.UTF-8"):
+        for value, want in [("A" * 42, False), ("A" * 43, True), ("Z_9-" * 32, True), ("A" * 129, False), ("\u00e9" * 43, False), ("A" * 42 + "=", False), ("A" * 42 + "\n", False)]:
+            r = subprocess.run(["bash", "-c", shape.group(0) + 'HARNESS_SECRET=$1; harness_secret_ok', "-", value], env={**env, "LC_ALL": loc}, capture_output=True)
+            if (r.returncode == 0) != want:
+                p.append(f"the shape check, {loc}, {len(value)} characters: {'taken' if r.returncode == 0 else 'refused'}")
+    common = ("set -uo pipefail\nDBNAME=fixture\nGEN=fixture.json\nDEV_PROJECT_ID=prj_dev00000000000000001\nHARNESS_SECRET=inert_fixture\n"
+              "die() { echo REFUSED; exit 17; }\n"
+              'wrangler() { if [ "$1" = d1 ]; then if [ "$MODE" = bad ]; then printf %s invalid; else printf \'[{"results":[{"n":%s}]}]\' "$MODE"; fi; '
+              "else cat >/dev/null; echo PUT >&2; fi; }\n" + extra.group(0))
+    for mode in ("0", "3", "bad"):
+        r = subprocess.run(["bash", "-c", common + src[a:b]], env={**env, "MODE": mode}, capture_output=True, text=True)
+        put = "PUT" in r.stderr
+        if put != (mode == "0") or (r.returncode == 0) != (mode == "0"):
+            p.append(f"the guard with the count {mode}: exit {r.returncode}, {'put' if put else 'not put'}")
     return p
 
 def stdin_handoff_problems(src):
@@ -591,6 +629,10 @@ def main():
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
     fails += [f"harness extra: {x}" for x in harness_extra_problems(src)]
+    fails += [f"harness guard: {x}" for x in harness_guard_problems(src)]
+    guard = '[ "$HARNESS_EXTRA" = 0 ] || die'
+    if guard not in src or not harness_guard_problems(src.replace(guard, ": ||")):
+        fails.append("harness guard mutant not refused: the refusal removed")
     # (the secret's shape is checked with its alphabet spelled out, in the C locale: no range, which another locale may
     # widen; and the check before the put, so a refused account never gets the route)
     checks = re.findall(r'^.*HARNESS_SECRET.*=~.*$', src, re.M)
@@ -602,6 +644,9 @@ def main():
     runbook = open(os.path.join(ROOT, "scripts", "DEV-DEPLOY-RUNBOOK.md")).read()
     fails += [f"mint line: {x}" for x in mint_line_problems(runbook)]
     mint = 'sys.exit(int(any([subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode != 0 for e in ("dev", "dev-rehearsal")])))'
+    # (and a short value, as a failed entropy pipe would give: refused before either update)
+    if not mint_line_problems(runbook.replace("secrets.token_urlsafe(32)", "secrets.token_urlsafe(16)").replace('re.fullmatch(rb"[A-Za-z0-9_-]{43}", v) or sys.exit(1); ', "")):
+        fails.append("mint line mutant not refused: a 22-character value published")
     for name, r2 in [("max of the codes (a signal reads as 0)", runbook.replace(mint, 'sys.exit(max(subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode for e in ("dev", "dev-rehearsal")))')),
                      ("a short-circuit any", runbook.replace(mint, 'sys.exit(int(any(subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode != 0 for e in ("dev", "dev-rehearsal"))))'))]:
         if r2 == runbook or not mint_line_problems(r2):
@@ -609,6 +654,10 @@ def main():
     # (the kill switch's order: the environment's copy, then every unfinished deploy run, then the Worker's)
     ks = runbook[runbook.find("**Kill switch"):]
     order = [ks.find("gh secret delete HARNESS_SECRET --env dev"), ks.find("gh run cancel"), ks.find("wrangler secret delete HARNESS_SECRET")]
+    # (the unfinished runs listed by status on GitHub's side, every unfinished status, past the default page)
+    listing = ks[:ks.find("gh run cancel")]
+    if not all(x in listing for x in ("--status", "--limit", "requested", "queued", "pending", "waiting", "in_progress")) or "select(.status" in listing:
+        fails.append("the kill switch must list unfinished deploy runs by status on GitHub's side (every unfinished status, with --limit)")
     if -1 in order or order != sorted(order):
         fails.append("the runbook's kill switch must delete the environment's copy, cancel unfinished deploy runs, then delete the Worker's")
     put = 'printf %s "$HARNESS_SECRET" | wrangler secret put'
