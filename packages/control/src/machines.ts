@@ -20,6 +20,9 @@ import {
   newId,
   parseSaveMachineRequest,
   checkedAdd,
+  signToken,
+  TOKEN_TTL_SECONDS,
+  type PairAttestationClaims,
   isProviderId,
   projectRoleAtLeast,
   toIso,
@@ -34,7 +37,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import { endSavingStmts, notRestoredSql, queueSave } from "./commands.ts";
 import { stopMachineStmt } from "./container.ts";
 import { stmt, type Db } from "./db.ts";
-import { HttpError, json } from "./http.ts";
+import { HttpError, base64url, json } from "./http.ts";
 import { exactSum } from "./projects.ts";
 
 /** Machines a page, at most. */
@@ -108,6 +111,7 @@ export interface Row extends StopRow {
   /** The current incarnation's pairing (host.ts): the code the host shows and its expiry, or paired. */
   pairing_code: string | null;
   pairing_expires_ms: number | null;
+  pairing_host_fingerprint: string | null;
   paired_ms: number | null;
 }
 
@@ -135,6 +139,7 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.machine_id = m.id) AS spent_total,
        (SELECT p.code FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_code,
        (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
+       (SELECT p.host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_host_fingerprint,
        (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,
        l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.setup_required, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
@@ -311,8 +316,8 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:
-      own && r.pairing_code !== null && r.pairing_expires_ms !== null && r.pairing_expires_ms > nowMs && (r.state === "starting" || r.state === "running" || r.state === "saving")
-        ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms) }
+      own && r.pairing_code !== null && r.pairing_expires_ms !== null && r.pairing_host_fingerprint !== null && r.pairing_expires_ms > nowMs && (r.state === "starting" || r.state === "running" || r.state === "saving")
+        ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms), hostFingerprint: r.pairing_host_fingerprint, attestation: null }
         : null,
     paired: r.paired_ms !== null,
     // (recorded at first running from the provider's report; shown only while the machine runs with its agent
@@ -344,6 +349,38 @@ export function hourlySplit(rate: number, marginBps: number): PriceSplit {
   const unit = BigInt(BPS_PER_UNIT);
   const margin = Number((BigInt(rate) * BigInt(marginBps) * 2n + unit) / (2n * unit));
   return { providerCost: rate, margin, total: checkedAdd(rate, margin) };
+}
+
+/**
+ * The pair attestation for a view's pairing (Open in Sagebrush, P1'): control's signed word, for Sagebrush's approve page
+ * and the fleet service, that this code and host key are this machine's, at this incarnation, for this member (by WorkOS
+ * `sub`). Only a view that shows its pairing has one, and that's the member's own machine (machineView); none without
+ * an attestation key, without the caller's identity under the configured issuer, or when reading it fails. It lives no longer than the code, nor than a pair attestation may.
+ */
+async function attest(ctx: Ctx, v: Machine): Promise<void> {
+  const p = v.pairing;
+  if (!p) return;
+  const signer = await ctx.deps.pairSigner();
+  const a = ctx.deps.config.auth;
+  if (!signer || !a) return;
+  // (the member as the configured WorkOS issuer names them, never an earlier issuer's subject; a failed read is no
+  // attestation, so the hand-typed flow still answers)
+  let sub: string | undefined;
+  try {
+    sub = (await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ? AND iss = ?`, [ctx.userId as string, a.workos.issuer]))[0]?.sub;
+  } catch {
+    return;
+  }
+  if (sub === undefined) return;
+  const iat = Math.floor(ctx.deps.now() / 1000);
+  const exp = Math.min(Math.floor(Date.parse(p.expiresAt) / 1000), iat + TOKEN_TTL_SECONDS["pair-attestation"]);
+  if (!(exp > iat)) return;
+  const claims: PairAttestationClaims = { v: 1, kind: "pair-attestation", jti: base64url(ctx.deps.randomBytes(16)), iat, exp, mch: v.id, inc: v.incarnation, code: p.code, hfp: p.hostFingerprint, sub };
+  try {
+    p.attestation = await signToken(claims, signer.privateKey, signer.kid);
+  } catch {
+    // (claims the token language refuses, say a sub out of its bounds: no attestation, the hand-typed flow)
+  }
 }
 
 const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, "assistant");
@@ -534,14 +571,18 @@ export const MACHINE_HANDLERS: Handlers = {
     const more = page.length === MACHINES_PAGE_SIZE && (await db.all(`SELECT 1 FROM machines m WHERE ${where} LIMIT 1`, by(page.at(-1)!.id))).length > 0;
     // (the caller's own machines, for the pairing code: theirs alone, whoever lists)
     const self = mine ?? (await memberOf(db, projectId, ctx.userId as string));
-    return json(200, { items: page.map((r) => machineView(r, r.member_id === self, ctx.deps.now())), next: more ? page.at(-1)!.id : null });
+    const items = page.map((r) => machineView(r, r.member_id === self, ctx.deps.now()));
+    for (const v of items) await attest(ctx, v);
+    return json(200, { items, next: more ? page.at(-1)!.id : null });
   },
 
   async getMachine(ctx: Ctx) {
     const r = await visible(ctx);
     const full = await rowOf(ctx.deps.db, r.id);
     if (!full) throw new HttpError("notFound", "no such machine");
-    return json(200, machineView(full, await isOwn(ctx, full), ctx.deps.now()));
+    const v = machineView(full, await isOwn(ctx, full), ctx.deps.now());
+    await attest(ctx, v);
+    return json(200, v);
   },
 
   async saveMachine(ctx: Ctx) {
