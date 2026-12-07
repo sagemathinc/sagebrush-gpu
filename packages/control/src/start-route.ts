@@ -105,6 +105,7 @@ export const START_HANDLERS: Handlers = {
       incarnation: a.incarnation,
       agentSha256: launch.agentSha256,
       setupRequired: launch.setupRequired,
+      teamSave: launch.teamSave,
       credentialKind: a.credentialKind,
       ...(a.credentialKind === "org" ? { credential: a.credential } : {}),
       rate: a.rate,

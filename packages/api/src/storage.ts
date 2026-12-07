@@ -24,7 +24,7 @@
 // - Credentials live 15 minutes and are refreshed before each PUT; a final save's live as long as the
 //   final-save reserve, at most an hour. With no per-credential revocation, the TTL is the bound (S4).
 
-import { isId, type MachineId, type MemberId, type ProjectId, type SnapshotId } from "./ids.ts";
+import { isId, type MachineId, type MemberId, type ProjectId, type SnapshotId, type TeamId } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
 
 export const STORAGE_PURPOSES = Object.freeze(["restore", "save", "final", "forget"] as const);
@@ -153,9 +153,9 @@ export function storagePrefix(projectId: ProjectId, memberId: MemberId, machineI
 export const STORAGE_LAYOUT_DIRS = Object.freeze(["data/", "index/", "snapshots/", "keys/"] as const);
 export const STORAGE_LAYOUT_OBJECTS = Object.freeze(["config"] as const);
 
-/** A credential's paths for a machine's prefix: rustic's directories and its config object, nothing else under it. */
+/** A credential's paths for a machine's or a team's prefix: rustic's directories and its config object, nothing else under it. */
 export function storageLayout(prefix: string): { prefixPaths: string[]; objectPaths: string[] } {
-  if (!isStoragePrefix(prefix)) throw new RangeError("a storage layout needs a machine's prefix");
+  if (!isStoragePrefix(prefix) && !isTeamStoragePrefix(prefix)) throw new RangeError("a storage layout needs a machine's or a team's prefix");
   return { prefixPaths: STORAGE_LAYOUT_DIRS.map((d) => prefix + d), objectPaths: STORAGE_LAYOUT_OBJECTS.map((o) => prefix + o) };
 }
 
@@ -164,6 +164,28 @@ export function isStoragePrefix(x: unknown): x is string {
   if (typeof x !== "string" || !PREFIX.test(x)) return false;
   const [, project, , member, machine] = x.split("/");
   return isId("project", project) && isId("member", member) && isId("machine", machine);
+}
+
+/**
+ * A team's repository prefix (layout C's team folder, 0050): teams/<project>/<team>/, always ending in "/", under its
+ * own top-level prefix, apart from every member's p/, so one indefinite lock rule covers every team's objects (SEC's
+ * T1). Both ids in their exact formats, else a RangeError: no id can make a prefix reaching p/ or another team.
+ */
+export function teamStoragePrefix(projectId: ProjectId, teamId: TeamId): string {
+  if (!isId("project", projectId) || !isId("team", teamId)) throw new RangeError("a team's storage prefix needs a project id and a team id");
+  return `teams/${projectId}/${teamId}/`;
+}
+
+/** The R2 lock rule's prefix: every team's repository, and nothing else. */
+export const TEAM_STORAGE_ROOT = "teams/";
+
+const TEAM_PREFIX = /^teams\/prj_[0-9a-z]{20}\/team_[0-9a-z]{20}\/$/;
+
+/** Whether `x` is a team's prefix exactly as teamStoragePrefix makes one. */
+export function isTeamStoragePrefix(x: unknown): x is string {
+  if (typeof x !== "string" || !TEAM_PREFIX.test(x)) return false;
+  const [, project, team] = x.split("/");
+  return isId("project", project) && isId("team", team);
 }
 
 function under(prefix: string): string {
@@ -186,4 +208,59 @@ export function manifestKey(prefix: string, snapshotId: SnapshotId): string {
 /** The prefix's HEAD: the latest committed snapshot's id, written last with a conditional PUT. */
 export function headKey(prefix: string): string {
   return `${under(prefix)}HEAD`;
+}
+
+// ---------------------------------------------------------------- the team folder (0050)
+
+/**
+ * The team folder's credentials (layout C, one writer at a time through control's lease): team-restore reads and lists
+ * the team's repository; team-save also puts, never deletes, and only the lease holder's machine gets it, only while
+ * this deployment's lock check on teams/ has passed (SEC's T1 condition 4). Both on teams/<project>/<team>/ only.
+ */
+export const TEAM_STORAGE_PURPOSES = Object.freeze(["team-restore", "team-save"] as const);
+export type TeamStoragePurpose = (typeof TEAM_STORAGE_PURPOSES)[number];
+export const TEAM_STORAGE_PURPOSE_ACTIONS: Readonly<Record<TeamStoragePurpose, readonly StorageAction[]>> = Object.freeze({
+  "team-restore": Object.freeze(["get", "head", "list"] as const),
+  "team-save": Object.freeze(["get", "head", "list", "put"] as const),
+});
+/** The machine states each team purpose is minted in: the team folder is restored and saved while running, and saved at the stop. */
+export const TEAM_STORAGE_PURPOSE_STATES: Readonly<Record<TeamStoragePurpose, readonly ("running" | "saving")[]>> = Object.freeze({
+  "team-restore": Object.freeze(["running", "saving"] as const),
+  "team-save": Object.freeze(["running", "saving"] as const),
+});
+
+/** POST /v1/agent/team-storage-credentials. */
+export interface AgentTeamStorageCredentialsRequest {
+  incarnation: number;
+  purpose: TeamStoragePurpose;
+}
+/** The same shape as a member's credential, on the team's prefix, with the team's purpose. */
+export type AgentTeamStorageCredentialsResponse = Omit<AgentStorageCredentialsResponse, "purpose"> & { purpose: TeamStoragePurpose };
+
+export function isAgentTeamStorageCredentialsRequest(x: unknown): x is AgentTeamStorageCredentialsRequest {
+  if (!isPlainObject(x)) return false;
+  const own = Reflect.ownKeys(x);
+  if (own.length !== 2 || !own.includes("incarnation") || !own.includes("purpose")) return false;
+  return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
+    && typeof x.purpose === "string" && (TEAM_STORAGE_PURPOSES as readonly string[]).includes(x.purpose);
+}
+
+/** POST /v1/agent/team-restore-point: the team's latest recorded snapshot (null for a new team) and the repository's key id. */
+export interface AgentTeamRestorePointResponse {
+  snapshotId: string | null;
+  /** The repository's key id (64 hex): the host opens with exactly this key. */
+  keyId: string;
+}
+
+/** POST /v1/agent/team-save-status: the lease holder's good team save. */
+export interface AgentTeamSaveStatusRequest {
+  incarnation: number;
+  snapshotId: string;
+}
+export function isAgentTeamSaveStatusRequest(x: unknown): x is AgentTeamSaveStatusRequest {
+  if (!isPlainObject(x)) return false;
+  const own = Reflect.ownKeys(x);
+  if (own.length !== 2 || !own.includes("incarnation") || !own.includes("snapshotId")) return false;
+  return typeof x.incarnation === "number" && Number.isSafeInteger(x.incarnation) && x.incarnation >= 1
+    && typeof x.snapshotId === "string" && SHA256.test(x.snapshotId);
 }

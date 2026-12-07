@@ -26,6 +26,7 @@ export function machine(over: Partial<Machine> = {}): Machine {
     startStage: null,
     restorePercent: null,
     startFailure: null,
+    team: null,
     save: { state: "idle", lastSavedAt: null, progress: null, error: null, snapshotId: null },
     spent: { providerCost: 0, margin: 0, total: 0 },
     createdAt: "2027-02-01T09:00:00.000Z",
