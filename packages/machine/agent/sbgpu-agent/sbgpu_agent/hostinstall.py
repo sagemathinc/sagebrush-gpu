@@ -12,6 +12,7 @@ Each step is reported as it starts (the heartbeat's `setup`), and a failure is o
 closed, and no host serves.  The steps' timings are returned for the boot log (versions, hashes, timings only: B7)."""
 import hashlib
 import http.client
+import json
 import os
 import shutil
 import signal
@@ -36,7 +37,15 @@ DETAILS = ("usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_me
            "not_a_bundle", "engine_pin", "node_broken", "io")
 PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bundle.tgz"),
           ("engine", "fetch_engine", "engine"))
-MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20}  # (each well above its size today)
+MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20,  # (each well above its size today)
+             "wheel": 256 << 20}
+# (the pod's Python package: the pinned sagebrush wheel in a venv the CPython kernel child runs from (the Open-in-Sagebrush
+#  plan; sec2's S1-S4). Root-owned: it keeps our pin intact per start, not the pod from its member (William, Dec 2))
+VENV = "/opt/sb-venv"
+WHEEL_MODULE = "sagebrush.remote.fd"  # (the kernel child the host runs: host.kernel_config's kernel_cmd)
+WHEEL_MARK = "sb-wheel.json"  # (in the venv: the pin it was installed from, so a start uses only its own pin's venv)
+CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them: the kernel's LD_LIBRARY_PATH too)
+NOBODY = 65534  # (the import check's user when the install runs as root: the wheel's own code, never as root)
 NEED_BYTES = 2 << 30  # (free space under PREFIX's parent and the work directory before anything is fetched)
 TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat", "flock")  # (user-install.sh's; flock: its prefix lock)
 FETCH_TRIES = 3
@@ -170,15 +179,17 @@ def _private_dir(path, euid):
         raise InstallError("preflight", "preflight")
 
 
-def run_group(argv, env, timeout, stopping=None, clock=time.monotonic, poll=FETCH_POLL_S):
+def run_group(argv, env, timeout, stopping=None, clock=time.monotonic, poll=FETCH_POLL_S, user=None, cwd=None):
     """`argv` in its own session (stdin closed, output captured), like subprocess.run, started through owned.Popen so
     PID 1's orphan reaper never takes its exit status (a failure would read as 0: Codex at edaf33d, 1).  Past
     `timeout`, its whole group is sent TERM (user-install.sh removes its staging), then KILL after TERM_GRACE_S, and
     TimeoutExpired is raised; on a stop (`stopping()`, looked at every `poll` seconds) the same, and Stopped is raised
     (Codex final round at 253a1f2, 4).  Never a process outside that group, and never a group once its leader is
-    reaped and the group is empty (owned._end's rule: the id may be another's)."""
+    reaped and the group is empty (owned._end's rule: the id may be another's).  `user`: a uid it runs as (that uid
+    as its group too, with no supplementary groups); `cwd`: its working directory."""
+    drop = {} if user is None else {"user": user, "group": user, "extra_groups": []}
     p = owned.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    start_new_session=True)
+                    start_new_session=True, cwd=cwd, **drop)
     try:
         t0 = clock()
         while True:
@@ -219,11 +230,13 @@ def _signal_group(pgid, sig):
 
 def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PARENT, link=LINK, get=fetch,
             run=run_group, clock=time.monotonic, sleep=time.sleep, which=shutil.which,
-            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid, stopping=None):
+            free=lambda p: shutil.disk_usage(p).free, euid=os.geteuid, stopping=None, venv=VENV, host=True):
     """The host installed from `pins` ({"node"|"bundle"|"engine": {"url", "sha256"}}).  `report(setup)` hears each step
     as it starts ({"state": "installing", "step", "error": None, "detail": None}).  Returns {step: seconds}.  A failure
     is InstallError (its .setup() the heartbeat's failed `setup`); the work directory is removed in every case.  A stop
-    (`stopping()`) ends the bundle's extraction or its installer at once: Stopped."""
+    (`stopping()`) ends the bundle's extraction or its installer at once: Stopped.  `host=False`: the host is already
+    there (an image that holds it, or an earlier start's install whose wheel failed), so only a v3 pin's wheel is
+    installed, in the same steps' words (Codex final round at bb69072, 2)."""
     timings = {}
     t = [clock()]
 
@@ -251,23 +264,18 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         if not work.startswith(work_parent.rstrip("/") + "/sbgpu-install-"):
             raise InstallError("preflight", "preflight")
         paths = {}
-        for name, step, file in PIECES:
+        for name, step, file in PIECES if host else ():
             begin(step)
             dest = os.path.join(work, file)
-            for attempt in range(FETCH_TRIES):
-                if attempt:
-                    sleep(2 ** attempt)
-                try:
-                    got = get(pins[name]["url"], dest, MAX_BYTES[name])
-                    break
-                except (OSError, ValueError, http.client.HTTPException):
-                    got = None
-            if got is None:
-                raise InstallError(step, "fetch_failed")
-            if got != pins[name]["sha256"]:
-                raise InstallError(step, "hash_mismatch")
+            _fetch_checked(get, pins[name], dest, MAX_BYTES[name], step, sleep)
             paths[name] = dest
         begin("install")
+        if not host:
+            if "wheel" in pins:
+                install_wheel(pins["wheel"], work, get=get, run=run, which=which, sleep=sleep, stopping=stopping,
+                              venv=venv, euid=euid)
+            timings["install"] = round(clock() - t[0], 3)
+            return timings
         x = os.path.join(work, "x")
         try:
             os.mkdir(x, 0o700)
@@ -305,10 +313,159 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
             os.replace(tmp, link)
         except OSError:
             raise InstallError("install", "install_failed")
+        if "wheel" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)
+            if stopping is not None and stopping():
+                raise Stopped()
+            install_wheel(pins["wheel"], work, get=get, run=run, which=which, sleep=sleep, stopping=stopping, venv=venv,
+                          euid=euid)
         timings["install"] = round(clock() - t[0], 3)
         return timings
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _fetch_checked(get, pin, dest, cap, step, sleep):
+    """pin's file into dest (fetch's rules), retried FETCH_TRIES times; its sha256 must be the pin's."""
+    got = None
+    for attempt in range(FETCH_TRIES):
+        if attempt:
+            sleep(2 ** attempt)
+        try:
+            got = get(pin["url"], dest, cap)
+            break
+        except (OSError, ValueError, http.client.HTTPException):
+            got = None
+    if got is None:
+        raise InstallError(step, "fetch_failed")
+    if got != pin["sha256"]:
+        raise InstallError(step, "hash_mismatch")
+
+
+def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep=time.sleep, stopping=None, venv=VENV,
+                  euid=os.geteuid, cuda_lib=CUDA_LIB):
+    """The pinned sagebrush wheel into `venv` (sec2's S1-S4).  It's fetched into the root-only work directory under its
+    own file name and checked against the pin (S2); a venv is built beside `venv` from the image's python3 with its
+    system packages visible (torch, CUDA), and the wheel installed into it by that python's own pip, from that one
+    file only (--no-deps --no-index --only-binary :all:: a wheel runs no code at install), over any sagebrush the image
+    has, whatever its version (--ignore-installed: Codex final round at bb69072, 3).  Its files are then readable by
+    the member who runs it (root-owned, never writable but by root, whatever the boot's umask: ibid., 1), and the
+    kernel module must import, from this venv, as nobody from / (ibid., 3 and 4).  Only then is the pin recorded in it
+    (WHEEL_MARK) and does it replace `venv` (S3), the old one put back if that fails (ibid., 6): a failure leaves no
+    partial venv in its place.  Any failure is InstallError("install", <word>)."""
+    from sbgpu_agent import pins as pins_mod
+    name = pin["url"].rsplit("/", 1)[-1]
+    if not pins_mod.wheel_name_ok(name, pin["version"]):
+        raise InstallError("install", "install_failed")
+    d = os.path.join(work, "wheel")
+    try:
+        os.mkdir(d, 0o700)
+    except OSError:
+        raise InstallError("install", "install_failed")
+    path = os.path.join(d, name)
+    _fetch_checked(get, pin, path, MAX_BYTES["wheel"], "install", sleep)
+    python = which("python3")
+    if python is None:
+        raise InstallError("install", "install_failed")
+    new, old = venv + ".new", venv + ".old"
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE": os.devnull}
+    shutil.rmtree(new, ignore_errors=True)  # (a crashed earlier attempt's; a fixed path, never one derived from the env)
+    vpy = os.path.join(new, "bin", "python")
+    # (the module imported for real, so a missing dependency fails here; from this venv's site-packages, not the image's)
+    check = ("import importlib, os, sys; m = importlib.import_module(%r); "
+             "sys.exit(0 if os.path.realpath(m.__file__).startswith(os.path.realpath(sys.argv[1]) + '/') else 3)"
+             % WHEEL_MODULE)
+    try:
+        for argv in ([python, "-m", "venv", "--system-site-packages", "--without-pip", new],
+                     [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",
+                      "--no-cache-dir", "--disable-pip-version-check", "--no-input", path]):
+            _run_ok(run, argv, env, stopping)
+        try:
+            _relocate_scripts(new, venv)
+            _readable(new)
+        except OSError:
+            raise InstallError("install", "install_failed")
+        # (with the library path the kernel gets (host.kernel_config): a module that loads CUDA's libraries by name imports
+        #  here as it will there (Codex at 0b74971))
+        check_env = dict(env, LD_LIBRARY_PATH=cuda_lib) if os.path.isdir(cuda_lib) else env
+        _run_ok(run, [vpy, "-I", "-c", check, new], check_env, stopping, **({"user": NOBODY, "cwd": "/"} if euid() == 0 else {"cwd": "/"}))
+        try:
+            _write_mark(new, pin)
+            shutil.rmtree(old, ignore_errors=True)
+            moved = False
+            if os.path.lexists(venv):
+                os.rename(venv, old)
+                moved = True
+            try:
+                os.rename(new, venv)
+            except OSError:
+                if moved:
+                    os.rename(old, venv)
+                raise
+        except OSError:
+            raise InstallError("install", "install_failed")
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+
+
+def _run_ok(run, argv, env, stopping, **kw):
+    """One install command, which must exit 0; else install_failed."""
+    try:
+        r = run(argv, env=env, timeout=INSTALL_TIMEOUT_S, stopping=stopping, **kw)
+    except (OSError, subprocess.SubprocessError):
+        raise InstallError("install", "install_failed")
+    if r.returncode != 0:
+        raise InstallError("install", "install_failed")
+
+
+def _readable(top):
+    """Every directory under `top` (itself too) 0755 and every file 0644, or 0755 if its owner may run it; links left
+    as they are.  The venv's modes then don't depend on the umask it was built under."""
+    def fix(path, st):
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(path, 0o755)
+        elif stat.S_ISREG(st.st_mode):
+            os.chmod(path, 0o755 if st.st_mode & stat.S_IXUSR else 0o644)
+    fix(top, os.lstat(top))
+    for root, dirs, files in os.walk(top):
+        for n in dirs + files:
+            p = os.path.join(root, n)
+            fix(p, os.lstat(p))
+
+
+def _relocate_scripts(new, venv):
+    """The venv's own commands (pip's console scripts, as `sagebrush`; venv's activate scripts) name the staging path
+    `new` they were made under: each regular file in its bin/ has that path replaced by `venv`, where it will run once
+    promoted (Codex at 86fb7b5, 2).  `new` is `venv` + ".new", a path no other text there holds."""
+    b = os.path.join(new, "bin")
+    old, final = new.encode(), venv.encode()
+    for n in os.listdir(b):
+        p = os.path.join(b, n)
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        with open(p, "rb") as f:
+            data = f.read()
+        if old in data:
+            with open(p, "wb") as f:
+                f.write(data.replace(old, final))
+
+
+def _write_mark(new, pin):
+    with open(os.path.join(new, WHEEL_MARK), "w") as f:
+        json.dump({"version": pin["version"], "sha256": pin["sha256"]}, f)
+    os.chmod(os.path.join(new, WHEEL_MARK), 0o644)
+
+
+def wheel_ready(pin, venv=VENV):
+    """Whether `venv` holds this pin's wheel (its WHEEL_MARK names the same version and sha256) and its python."""
+    try:
+        with open(os.path.join(venv, WHEEL_MARK)) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(m, dict) and m.get("version") == pin["version"] and m.get("sha256") == pin["sha256"]
+            and os.path.isfile(os.path.join(venv, "bin", "python")))
 
 
 def _word(stderr):
