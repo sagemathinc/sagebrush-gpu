@@ -398,6 +398,24 @@ with tempfile.TemporaryDirectory() as d:
     check("main(): exit 0 throughout, the summary carries the machine, the verdict and the labelled cost",
           rcs == [0, 0, 0] and MID in summary and "install: **PASS**" in summary and "control's ledger" in summary and SECRET not in summary,
           f"{rcs} {summary!r}")
+    # (what Actions shows: every line main() prints is stamped with UTC time and flushed as it's printed)
+    seen = []
+
+    class Stdout(io.StringIO):
+        def flush(self):
+            seen.append(self.getvalue().count("\n"))
+
+    buf, real = Stdout(), sys.stdout
+    sys.stdout = buf
+    try:
+        fk = FakeDev(allocation=3_000_000)  # (refused before any poll: main() sleeps in real time)
+        mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)
+    finally:
+        sys.stdout = real
+    lines = buf.getvalue().splitlines()
+    check("main(): every output line is stamped with UTC time (HH:MM:SSZ) and flushed at once",
+          len(lines) >= 3 and all(re.match(r"[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z ", l) for l in lines) and seen[:len(lines)] == list(range(1, len(lines) + 1)),
+          f"{lines[:3]} {seen[:5]}")
     fk = FakeDev(allocation=3_000_000)
     rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
     check("main(): a refused run exits 1, its cleanup 0", rcs == [0, 1, 0], str(rcs))
