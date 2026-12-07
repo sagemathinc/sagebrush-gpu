@@ -513,7 +513,7 @@ The ledger holds back part of the allocation for a final save before the hard st
      - The relayed line is never used for billing, retention or a staff-facing "restored" fact.
    - Later, optionally: an engine op that writes a new snapshot pointing at an old one's tree, so a restore shows as a new snapshot without a start. Not now.
 
-**Owners and order:** gpu3 owns (1)-(4) end to end (the agent report, the index, `listSnapshots`, `nameSnapshot`, the keep list in the grant), with gpu1 reviewing the control parts. It starts now (William stopped the Jupyter path on Dec 6, 6:48 PM PST, which was first), and lands by Dec 13. (5) is gpu3 in control and the agent (about a day; nothing on the host), Dec 14-16, with SEC review of the claim (sec2) and fleet2 reviewing the restore.json side. Each piece takes its route off the not-yet list in the PR that implements it.
+**Owners and order** (@sagebrush's ruling, Dec 7): gpu1 owns `member_snapshots`, `listSnapshots` and `nameSnapshot`. gpu3 owns the save-status `kind` and `bytes`, and the agent's stop-with-final-save-then-start for a running machine. William's priority change (Dec 6) puts Sagebrush notebooks on a remote kernel and `.py` editing first (a DEV demo by Dec 19), so this runs on spare capacity after that. Each piece takes its route off the not-yet list in the PR that implements it.
 
 ## 6. Team git (later)
 
