@@ -320,6 +320,8 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
   - a request carrying a bare `_xsrf`, or a duplicate of either, is refused with 400.
 
   A sibling host on the same registrable domain can set `Domain=` cookies, so a plain host-only `_xsrf` could be tossed; a `__Host-` cookie can't.
+
+  To check when building (sec2): JupyterLab's frontend reads `_xsrf` from `document.cookie` to set `X-XSRFToken`, so after the rename its POSTs may fail with 403. If so, the rename stays (it's the security property), and the Worker supplies the token another way, e.g. by passing Jupyter's own xsrf page-config value through. Never a bare `_xsrf`. The result is recorded here.
 - **No CORS, no framing** (sec2, Dec 7). Every `Access-Control-*` header from Jupyter is stripped, and `OPTIONS` is answered 403, so no Jupyter setting can open CORS to another origin that carries the member's cookie. Every machine-host response gets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (overriding Jupyter's `'self'`; the UI opens Jupyter in a new tab, so nothing frames it) and `X-Content-Type-Options: nosniff`.
 - **The 403 page reflects nothing** from the request: no path, no code. The enter code never reaches a log: the Worker logs paths without their query string, and so must Cloudflare's request logging if it's enabled.
 
