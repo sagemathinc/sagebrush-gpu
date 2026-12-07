@@ -16,7 +16,7 @@ import type { CredentialAssuranceRequest, ProviderCredential, ProviderPause, Put
 import type { OrphanReport } from "./orphans.ts";
 import type { StaffAlertsResponse } from "./alerts.ts";
 import type { ListSnapshotsResponse, NameSnapshotRequest, RestoreSnapshotRequest, SaveMachineRequest, Snapshot } from "./snapshots.ts";
-import type { AgentRestorePointRequest, AgentRestorePointResponse, AgentStorageCredentialsRequest, AgentStorageCredentialsResponse } from "./storage.ts";
+import type { AgentRestorePointRequest, AgentRestorePointResponse, AgentStorageCredentialsRequest, AgentStorageCredentialsResponse, AgentTeamRestorePointResponse, AgentTeamSaveStatusRequest, AgentTeamStorageCredentialsRequest, AgentTeamStorageCredentialsResponse } from "./storage.ts";
 import type { AgentPairingRequest, FleetSetting, SshKeys } from "./host.ts";
 import type {
   AgentAbortRequest,
@@ -166,6 +166,7 @@ export interface Endpoints {
   updateTeam: { method: "PATCH"; path: "/v1/projects/:projectId/teams/:teamId"; params: { projectId: ProjectId; teamId: TeamId }; query: {}; body: UpdateTeamRequest; response: Team };
   deleteTeam: { method: "DELETE"; path: "/v1/projects/:projectId/teams/:teamId"; params: { projectId: ProjectId; teamId: TeamId }; query: {}; body: undefined; response: Ok };
   setTeamAllocation: { method: "PUT"; path: "/v1/projects/:projectId/teams/:teamId/allocation"; params: { projectId: ProjectId; teamId: TeamId }; query: {}; body: SetAllocationRequest; response: Allocation };
+  breakTeamLease: { method: "POST"; path: "/v1/projects/:projectId/teams/:teamId/lease/break"; params: { projectId: ProjectId; teamId: TeamId }; query: {}; body: undefined; response: Ok };
 
   // prices and spend
   listGpuTypes: { method: "GET"; path: "/v1/projects/:projectId/gpu-types"; params: { projectId: ProjectId }; query: {}; body: undefined; response: { items: PriceListItem[]; asOf: IsoTime; paused: ProviderPause[] } };
@@ -199,6 +200,9 @@ export interface Endpoints {
   agentSaveStatus: { method: "POST"; path: "/v1/agent/save-status"; params: {}; query: {}; body: AgentSaveStatusRequest; response: Ok };
   agentStorageCredentials: { method: "POST"; path: "/v1/agent/storage-credentials"; params: {}; query: {}; body: AgentStorageCredentialsRequest; response: AgentStorageCredentialsResponse };
   agentRestorePoint: { method: "POST"; path: "/v1/agent/restore-point"; params: {}; query: {}; body: AgentRestorePointRequest; response: AgentRestorePointResponse };
+  agentTeamStorageCredentials: { method: "POST"; path: "/v1/agent/team-storage-credentials"; params: {}; query: {}; body: AgentTeamStorageCredentialsRequest; response: AgentTeamStorageCredentialsResponse };
+  agentTeamRestorePoint: { method: "POST"; path: "/v1/agent/team-restore-point"; params: {}; query: {}; body: AgentRestorePointRequest; response: AgentTeamRestorePointResponse };
+  agentTeamSaveStatus: { method: "POST"; path: "/v1/agent/team-save-status"; params: {}; query: {}; body: AgentTeamSaveStatusRequest; response: Ok };
   agentPairing: { method: "POST"; path: "/v1/agent/pairing"; params: {}; query: {}; body: AgentPairingRequest; response: Ok };
   agentProvision: { method: "POST"; path: "/v1/agent/provision"; params: {}; query: {}; body: AgentProvisionRequest; response: AgentProvisionResponse };
   agentAbort: { method: "POST"; path: "/v1/agent/abort"; params: {}; query: {}; body: AgentAbortRequest; response: {} };
@@ -296,6 +300,7 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   updateTeam: { method: "PATCH", path: "/v1/projects/:projectId/teams/:teamId", access: manager },
   deleteTeam: { method: "DELETE", path: "/v1/projects/:projectId/teams/:teamId", access: manager },
   setTeamAllocation: { method: "PUT", path: "/v1/projects/:projectId/teams/:teamId/allocation", access: manager },
+  breakTeamLease: { method: "POST", path: "/v1/projects/:projectId/teams/:teamId/lease/break", access: manager, note: "team-save.ts: the team folder's writer lease ended by a manager (an audit row names who); the holder's machine keeps running but gets no team-save credential, and its stop copies its unsaved team edits into its home" },
 
   listGpuTypes: { method: "GET", path: "/v1/projects/:projectId/gpu-types", access: member, note: "paused[].detail only for manager and above, by role" },
   quote: { method: "POST", path: "/v1/projects/:projectId/quote", access: member },
@@ -340,6 +345,9 @@ export const ROUTES: { readonly [K in EndpointName]: RouteSpec<Endpoints[K]> } =
   agentSaveStatus: { method: "POST", path: "/v1/agent/save-status", access: { auth: "agent" } },
   agentRestorePoint: { method: "POST", path: "/v1/agent/restore-point", access: { auth: "agent" }, note: "storage.ts: the snapshot a start's restore must restore: the machine's latest save control recorded done, or null; never the repository's newest (SEC's P2)" },
   agentStorageCredentials: { method: "POST", path: "/v1/agent/storage-credentials", access: { auth: "agent" }, note: "storage.ts: one purpose per credential, minted only in that purpose's machine states; a restore reads and lists; a save or final save also puts, never deletes (forget, the only purpose that deletes, is never minted yet), within the backup engine's layout under the machine's own prefix" },
+  agentTeamStorageCredentials: { method: "POST", path: "/v1/agent/team-storage-credentials", access: { auth: "agent" }, note: "storage.ts: the team folder's credentials on teams/<project>/<team>/: team-restore reads and lists for a machine of a live team with a repository; team-save also puts (never deletes), only for the lease holder's machine, only while the deploy's lock check on teams/ has passed" },
+  agentTeamRestorePoint: { method: "POST", path: "/v1/agent/team-restore-point", access: { auth: "agent" }, note: "storage.ts: the team's latest snapshot control recorded from a lease holder's good save (never a listing's newest), or null, and the repository's key id; 409 while the team has no repository" },
+  agentTeamSaveStatus: { method: "POST", path: "/v1/agent/team-save-status", access: { auth: "agent" }, note: "storage.ts: the lease holder's good team save, recorded only while the lease names that machine and incarnation; 409 otherwise" },
   agentPairing: { method: "POST", path: "/v1/agent/pairing", access: { auth: "agent" }, note: "host.ts: the host's pairing code (at most an hour) until the agent reports the pod paired; that incarnation only, while starting, running or saving" },
   agentProvision: { method: "POST", path: "/v1/agent/provision", access: { auth: "agent" }, note: "the member's single-use provisioned token, and the agent's reports on it (AgentProvisionRequest)" },
   agentAbort: { method: "POST", path: "/v1/agent/abort", access: { auth: "public" }, note: "authenticated by the boot token in the body; uses it up and terminates the machine" },

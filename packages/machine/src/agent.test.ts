@@ -34,7 +34,9 @@ const ENROLL_FIELDS: Record<keyof AgentEnrollRequest, true> = {
   bootToken: true, agentVersion: true, agentSha256: true, providerMachineId: true, mode: true,
   eradication: true, gpu: true, hostname: true, gate: true,
 };
-const HEARTBEAT_FIELDS: Record<keyof AgentHeartbeatRequest, true> = {
+// (the fields every heartbeat carries; setup (0049) and team (0050) are optional, sent only when there's an install or
+// a team folder to report)
+const HEARTBEAT_FIELDS: Record<Exclude<keyof AgentHeartbeatRequest, "setup" | "team">, true> = {
   incarnation: true, uptimeS: true, activity: true, idleSince: true, save: true,
 };
 const ACTIVITY_FIELDS: Record<keyof AgentHeartbeatRequest["activity"], true> = {
