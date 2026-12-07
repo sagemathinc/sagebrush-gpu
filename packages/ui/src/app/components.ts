@@ -15,7 +15,6 @@ import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
 import { ManagePage } from "./manage-page.ts";
 import { OrgPage } from "./org-page.ts";
-import { TerminalPanel } from "./terminal-panel.ts";
 import { signInHref } from "./signin.ts";
 
 export { html };
@@ -241,15 +240,10 @@ export function StartPanel({ store }: { store: Store }): VNode {
 // ---------------------------------------------------------------- machines
 
 export function MachineCard({ store, machine: m, labels, now }: { store: Store; machine: Machine; labels: ProjectLabels; now: number }): VNode {
-  const [terminalOpen, setTerminalOpen] = useState(false);
   const actions = machineActions(m);
   const pct = savePercent(m);
   const restore = restoreView(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
-  const openJupyter = async () => {
-    const url = await store.jupyterLink(m.id);
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
-  };
   const remove = () => {
     if (window.confirm("Delete this machine? Your saved workspace is kept.")) void store.remove(m.id);
   };
@@ -280,15 +274,12 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
     ${m.error ? html`<p class="warn small">${m.error}</p>` : null}
     <div class="actions">
-      ${actions.openTerminal && !terminalOpen ? html`<button onClick=${() => setTerminalOpen(true)}>Open terminal</button>` : null}
-      ${actions.openJupyter ? html`<button onClick=${openJupyter} disabled=${busy("jupyter")}>Open Jupyter</button>` : null}
       ${actions.save ? html`<button class="secondary" onClick=${() => store.save(m.id)} disabled=${busy("save")}>Save now</button>` : null}
       ${actions.save ? html`<${SaveWithName} store=${store} machineId=${m.id} />` : null}
       ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Stop</button>` : null}
       ${actions.restart ? html`<button onClick=${() => store.restart(m.id)} disabled=${busy("restart")}>Start again</button>` : null}
       ${actions.delete ? html`<button class="danger" onClick=${remove} disabled=${busy("delete")}>Delete</button>` : null}
     </div>
-    ${terminalOpen && actions.openTerminal ? html`<${TerminalPanel} store=${store} machineId=${m.id} onClose=${() => setTerminalOpen(false)} />` : null}
   </li>`;
 }
 
