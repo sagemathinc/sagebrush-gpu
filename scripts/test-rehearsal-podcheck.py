@@ -12,7 +12,7 @@
    leave the cookie or machine file behind; keep a cookie file anything but 0600.
 3. Each rule's mutant (of the workflow's text or the driver's source) must be refused.
 """
-import importlib.util, io, os, re, stat, sys, tempfile, types
+import importlib.util, io, os, re, stat, sys, tempfile, time, types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "rehearsal-podcheck.yml")
@@ -210,6 +210,59 @@ def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_i
     return res, "\n".join(out), os.path.join(d, "podcheck")
 
 
+def stamp_problems(src):
+    """The stamp is the clock's UTC time: two moments 15 s apart across UTC midnight, read with TZ=EST5 (so local
+    time differs), must print exactly 23:59:45Z and 00:00:00Z."""
+    m = load(src)
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "EST5"
+    time.tzset()
+    out, real = io.StringIO(), sys.stdout
+    try:
+        clock = iter([86400.0 - 15, 86400.0])
+        m._now = lambda: next(clock)
+        sys.stdout = out
+        m.say("provisioning")
+        m.say("booting")
+    except Exception as e:
+        return [f"say() raises {type(e).__name__}"]
+    finally:
+        sys.stdout = real
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+    got = out.getvalue().splitlines()
+    return [] if got == ["23:59:45Z provisioning", "00:00:00Z booting"] else [f"the stamp isn't the clock's UTC time: {got}"]
+
+
+def refusal_problems(src):
+    """main() on a refused run (an allocation of USD 3.00) prints its stamped FAIL line and exits 1."""
+    m = load(src)
+    m.POLL_S = 0  # (a mutant that lets the run go on polls the fake, never the real clock's 15 s)
+    out, real = io.StringIO(), sys.stdout
+    with tempfile.TemporaryDirectory() as d:
+        env = {k: os.environ.get(k) for k in ("RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "RUN_ID")}
+        os.environ.update(RUNNER_TEMP=d, GITHUB_STEP_SUMMARY=os.path.join(d, "summary.md"), RUN_ID="47865640681")
+        sys.stdout = out
+        try:
+            fk = FakeDev(allocation=3_000_000)
+            rcs = [m.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), m.main(["run"], transport=fk)]
+        except Exception as e:
+            return [f"main() raises {type(e).__name__}"]
+        finally:
+            sys.stdout = real
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    lines = out.getvalue().splitlines()
+    ok = rcs == [0, 1] and any(re.match(r"[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z podcheck: FAIL: allocation:", l) for l in lines)
+    return [] if ok else [f"a refused run doesn't print its stamped FAIL line: {rcs} {lines}"]
+
+
 def driver_problems(src):
     """Every rule the driver breaks against the fake DEV."""
     p = []
@@ -386,6 +439,8 @@ check("the transport turns no answer into status 0 (SEC's Q1c)", mod.http("GET",
 mod.ORIGIN = old_origin
 check("the transport sends its own User-Agent and the app's Origin", sent_headers(mod).get("user-agent") == "sbgpu-podcheck/1"
       and sent_headers(mod).get("origin") == "https://gpu-dev.sagebrush.space", sent_headers(mod))
+check("a refused run prints its stamped FAIL line and exits 1", refusal_problems(dsrc) == [], refusal_problems(dsrc))
+check("the stamp is the clock's UTC time (two moments across UTC midnight, TZ=EST5)", stamp_problems(dsrc) == [], stamp_problems(dsrc))
 check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
 check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 1_000_000)
 
@@ -413,8 +468,9 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         sys.stdout = real
     lines = buf.getvalue().splitlines()
-    check("main(): every output line is stamped with UTC time (HH:MM:SSZ) and flushed at once",
-          len(lines) >= 3 and all(re.match(r"[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z ", l) for l in lines) and seen[:len(lines)] == list(range(1, len(lines) + 1)),
+    check("main(): every output line is stamped (HH:MM:SSZ) and flushed at once; a refusal prints its FAIL line",
+          len(lines) >= 3 and all(re.match(r"[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z ", l) for l in lines) and seen[:len(lines)] == list(range(1, len(lines) + 1))
+          and any(l[10:].startswith("podcheck: FAIL: allocation:") for l in lines),
           f"{lines[:3]} {seen[:5]}")
     fk = FakeDev(allocation=3_000_000)
     rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
@@ -463,6 +519,9 @@ DMUT = [
     ("urllib's default User-Agent (refused at DEV's edge)", '    req.add_header("user-agent", USER_AGENT)\n', ''),
     ("a can't-start quote started", ' or (quote or {}).get("canStart") is False:', ':'),
     ("no reason printed", '{len(offers)} offer(s){self.why(quote)}")', '{len(offers)} offer(s)")'),
+    ("a frozen stamp", "time.gmtime(_now())", "time.gmtime(0)"),
+    ("local time labelled UTC", "time.gmtime(_now())", "time.localtime(_now())"),
+    ("no FAIL line printed", '        say(f"podcheck: FAIL: {e}")\n', '        pass\n'),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
@@ -470,7 +529,7 @@ for name, old, new in DMUT:
         check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
         continue
     mt = dsrc.replace(old, new)
-    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) != [], "accepted")
+    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) != [], "accepted")
 
 print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
