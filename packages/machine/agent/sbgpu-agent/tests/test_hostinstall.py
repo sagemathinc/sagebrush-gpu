@@ -939,6 +939,24 @@ class WheelTest(unittest.TestCase):
         with open(os.path.join(self.venv, "bin", "sagebrush"), "rb") as f:
             self.assertEqual(f.readline(), b"#!" + os.path.join(self.venv, "bin", "python").encode() + b"\n")
 
+    def test_the_venv_brings_its_own_pip_and_falls_back_to_the_images(self):
+        # (Codex at cd68f54: an image whose python3 has no pip (ours keeps pip in its tools venv) still installs the
+        #  wheel, with the venv's own pip from ensurepip; without ensurepip, a venv without pip as before)
+        self.go()
+        venvs = [a for a, _ in self.argvs if a[1:3] == ["-m", "venv"]]
+        self.assertEqual(venvs, [[venvs[0][0], "-m", "venv", "--system-site-packages", self.venv + ".new"]])
+        self.assertTrue(any(n.startswith("pip") for n in os.listdir(os.path.join(self.venv, "bin"))))
+        self.argvs = []
+
+        def no_ensurepip(argv, env, timeout, stopping=None, **kw):
+            if argv[1:3] == ["-m", "venv"] and "--without-pip" not in argv:
+                os.makedirs(argv[-1], exist_ok=True)  # (a partial venv left behind: removed before the retry)
+                return subprocess.CompletedProcess(argv, 1, b"", b"ensurepip is not available")
+            return self.run_(argv, env, timeout, stopping, **kw)
+        self.go(run=no_ensurepip)
+        self.assertEqual([a[-2] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]], ["--without-pip"])
+        self.assertTrue(hostinstall.wheel_ready(self.pin, self.venv))
+
     def test_no_python3_is_install_failed(self):
         with self.assertRaises(hostinstall.InstallError) as caught:
             self.go(which=lambda name: None)

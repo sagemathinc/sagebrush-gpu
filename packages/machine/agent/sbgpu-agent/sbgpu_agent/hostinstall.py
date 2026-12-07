@@ -375,10 +375,16 @@ def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep
              "sys.exit(0 if os.path.realpath(m.__file__).startswith(os.path.realpath(sys.argv[1]) + '/') else 3)"
              % WHEEL_MODULE)
     try:
-        for argv in ([python, "-m", "venv", "--system-site-packages", "--without-pip", new],
-                     [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",
-                      "--no-cache-dir", "--disable-pip-version-check", "--no-input", path]):
-            _run_ok(run, argv, env, stopping)
+        # (the venv with its own pip, from the interpreter's bundled ensurepip, offline: an image whose python3 has no
+        #  pip of its own, as ours with pip only in its tools venv (Codex at cd68f54); without ensurepip, the venv with
+        #  none, and the image's own pip through its system packages, as before)
+        try:
+            _run_ok(run, [python, "-m", "venv", "--system-site-packages", new], env, stopping)
+        except InstallError:
+            shutil.rmtree(new, ignore_errors=True)
+            _run_ok(run, [python, "-m", "venv", "--system-site-packages", "--without-pip", new], env, stopping)
+        _run_ok(run, [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",
+                      "--no-cache-dir", "--disable-pip-version-check", "--no-input", path], env, stopping)
         try:
             _relocate_scripts(new, venv)
             _readable(new)
