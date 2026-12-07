@@ -238,6 +238,28 @@ test("back-off (0030): the attempt is recorded before the call; a machine no lon
   assert.deepEqual((await w.db.all<{ id: string }>(`SELECT provider_machine_id AS id FROM sweep_attempts`)).map((r) => r.id), []);
 });
 
+test("back-off: a run whose whole list holds no pod of ours forgets the attempts (their pods are gone), so a machine's DELETE is held no longer (0054; Codex's narrow check on #476 at 71012d7); an unreadable list still forgets nothing", async () => {
+  const mz = newId("machine");
+  rp.add("pod-z", name(mz));
+  rp.terminateFails.add("pod-z");
+  await assert.rejects(runContainerSweep(env()));
+  assert.deepEqual((await w.db.all<{ m: string }>(`SELECT machine_id AS m FROM sweep_attempts WHERE provider_machine_id = 'pod-z'`)).map((r) => r.m), [mz], "the attempt names its machine");
+  // (the pod ends; the next lists are empty)
+  rp.terminateFails.clear();
+  rp.pods.clear();
+  w.clock.t += 1;
+  rp.listFails = true;
+  await assert.rejects(runContainerSweep(env()), /couldn't be read/);
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts`)).length, 1, "an unreadable empty list proves nothing: kept");
+  rp.listFails = false;
+  await runContainerSweep(env());
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts`), [], "a whole empty list: forgotten");
+  // (a row stamped in this run's own listing millisecond is still kept: another run's, about a pod not listed yet)
+  await w.db.batch([stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES ('runpod', 'pod-new', 1, ?, ?)`, w.clock.t, mz)]);
+  await runContainerSweep(env());
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts`)).length, 1, "claimed at the list's moment: kept");
+});
+
 test("at most a batch of orphans ended a run; the rest wait for the next, and the run says so", async () => {
   for (let i = 0; i <= SWEEP_END_BATCH; i++) rp.add(`pod-${i}`, name(newId("machine")));
   await assert.rejects(runContainerSweep(env()), /^Error: more orphans than one run ends$/);

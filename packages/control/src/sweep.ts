@@ -165,11 +165,15 @@ export async function runContainerSweep(env: SweepEnv): Promise<number> {
   if (st.foreign > 0) env.alert(`${st.foreign} pod(s) of another installation; left as they are`);
   if (st.waiting > 0) env.alert(`${st.waiting} orphan pod(s) waiting to be tried again (back-off; most attempts ${st.mostAttempts}${st.mostAttempts >= 1 && backoffMs(st.mostAttempts) >= SWEEP_BACKOFF_CAP_MS ? ", at the hourly cap" : ""})`);
   // Forgotten only when proved no orphan: not listed live in any list (and every list this run meant to
-  // read was read whole: a pod on an account it couldn't list isn't proved gone), or kept by its launch
-  // (once a pod of ours was listed; a run with none leaves the rows for the next that has one). A row
-  // claimed since this run listed is another run's, about a pod a list may not show yet: kept (Codex Y05
-  // r2 F1), and so is one stamped in the very millisecond of the list, which can't be told apart.
-  const tried = st.tried;
+  // read was read whole: a pod on an account it couldn't list isn't proved gone), or kept by its launch.
+  // A run whose lists, read whole, held no pod of ours forgets too: every row's pod is then gone (else a
+  // machine's DELETE, held by its row since 0054, stayed refused after its last pod was gone: Codex's narrow
+  // check on #476 at 71012d7). A row claimed since this run listed is another run's, about a pod a list may
+  // not show yet: kept (Codex Y05 r2 F1), and so is one stamped in the very millisecond of the list, which
+  // can't be told apart.
+  const tried = st.tried ?? (st.allListed
+    ? new Map((await env.db.all<{ provider_machine_id: string }>(`SELECT provider_machine_id FROM sweep_attempts WHERE provider = ?`, [SWEEP_PROVIDER])).map((r) => [r.provider_machine_id, r]))
+    : null);
   const gone = tried === null ? [] : [...(tried as Map<string, unknown>).keys()].filter((id) => (st.allListed && !st.live.has(id)) || st.kept.has(id));
   for (const id of gone) {
     await env.db.run(`DELETE FROM sweep_attempts WHERE provider = ? AND provider_machine_id = ? AND last_ms < ?`, [SWEEP_PROVIDER, id, listedAt]);
