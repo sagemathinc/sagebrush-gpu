@@ -7,6 +7,7 @@ import { machineName, nameFields } from "@sbgpu/providers";
 /** A pod name as control builds it here (installation "test", incarnation 1); anything else is kept as given (a name that is not ours). */
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
 
+import { runContainerSweep } from "./sweep.ts";
 import { stmt } from "./db.ts";
 import {
   CONNECT_WINDOW_MS,
@@ -1342,6 +1343,28 @@ test("Codex at 2c60b1a (2): a stop completed before the create returned, then a 
     rp.statusFails = false;
     rp.duringLaunch = null;
   }
+});
+
+test("Codex via #476: a slow create answering RUNNING after a stop terminated its launch, whose own cleanup then fails, is ended by the minute's orphan sweep: alerted, never billed to the member", async () => {
+  const m = await machine();
+  rp.duringLaunch = () =>
+    w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
+  // (every terminate the start's own cleanup tries fails: the late pod is left running)
+  rp.terminateFaults = ["throw", "throw", "throw", "throw"];
+  const outcome = await launchContainer(env(), req(m)).then((o) => o, (e: unknown) => e);
+  rp.duringLaunch = null;
+  rp.terminateFaults = [];
+  const late = [...rp.pods.values()].filter((p) => p.machineId === m);
+  assert.equal(late.length, 1, `the late pod is still running after the start's cleanup failed (${String(outcome)})`);
+  assert.equal((await launch(m)).outcome, "terminated");
+  // (the next scheduled sweep, at most a minute on: the pod of a terminated launch is ended by its id, alerted)
+  w.clock.t += 60_000;
+  const alerts: string[] = [];
+  assert.equal(await runContainerSweep({ ...env(), alert: (line) => void alerts.push(line) }), 1);
+  assert.ok(![...rp.pods.values()].some((p) => p.machineId === m), "the sweep ended the late pod");
+  assert.ok(alerts.some((l) => l.includes("launch-terminated") || l.includes("terminated")), alerts.join("\n"));
+  // (never the member's cost: no accrual is open for that machine)
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [m]), []);
 });
 
 test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
