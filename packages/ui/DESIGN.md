@@ -34,9 +34,10 @@ cookie sessions). It uses only the public API, the same API Sagebrush uses.
   quote. Unavailable types are shown greyed out with a reason (no capacity, over the price cap,
   allocation too low for the minimum slice). Start, then progress: requested, booting,
   restoring the workspace, running the setup script, ready.
-- **Machines:** state, GPU, provider, uptime, cost so far. Actions: Open terminal (embedded
-  xterm.js over the machine relay), Open Jupyter (a new tab through the relay), Save now (with
-  progress), Stop (save progress, then stopped), Restart, Delete.
+- **Machines:** state, GPU, provider, uptime, cost so far. Actions: Open in Sagebrush (the one
+  way to work on the machine: it lands in Sagebrush's hosts frontend, with notebooks on the host's
+  kernel, files and terminals; machine DESIGN section 0), Save now (with progress), Stop (save
+  progress, then stopped), Restart, Delete. There is no GPU terminal or Jupyter UI.
 - **History:** past sessions with cost and stop reason.
 
 ### Manager and assistant (project page, manager view)
@@ -97,7 +98,11 @@ cookie sessions). It uses only the public API, the same API Sagebrush uses.
 - `emails.ts`: parse and validate an invite list.
 - `labels.ts`: display labels, with articles and plurals for role words.
 
-## Terminal and Jupyter (the machine relay's protocol)
+## Terminal and Jupyter (SUPERSEDED, not to be built)
+
+The GPU UI has no terminal or Jupyter of its own: a GPU machine is an ordinary Sagebrush agent host,
+and Sagebrush's hosts frontend is its UI (machine DESIGN section 0; "Open in Sagebrush", Dec 7 2026).
+The protocol notes below are kept as a reviewed record only. The Save now line still holds.
 
 - The terminal is xterm.js over a WebSocket to the relay on the UI's own site:
   `/api/relay/v1/page?machine=<id>&chan=terminal`. The first frame is
