@@ -199,9 +199,9 @@ test("back-off (0030): a new orphan is tried at once; each refused attempt doubl
   }
   assert.deepEqual(asked, [0, 1, 3, 7, 15, 31, 63, 123]);
   const row = await w.db.all<{ attempts: number; last_ms: number; machine_id: string }>(`SELECT attempts, last_ms, machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`);
-  // (with the pod's machine, from its name, so deleteMachine waits for it all this time (0053; Codex on #476 at 796de50))
+  // (with the pod's machine, from its name, so deleteMachine waits for it all this time (0054; Codex on #476 at 796de50))
   assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 8, last_ms: t0 + 123 * 60_000, machine_id: mx }]);
-  // (a row from before 0053, with no machine: the next claim writes it)
+  // (a row from before 0054, with no machine: the next claim writes it)
   await w.db.batch([stmt(`UPDATE sweep_attempts SET machine_id = NULL, last_ms = ? WHERE provider_machine_id = 'pod-x'`, w.clock.t - SWEEP_BACKOFF_CAP_MS)]);
   await runContainerSweep(env()).catch(() => {});
   assert.deepEqual((await w.db.all<{ machine_id: string }>(`SELECT machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`)).map((r) => r.machine_id), [mx], "refreshed at its next claim");

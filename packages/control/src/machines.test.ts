@@ -1395,12 +1395,12 @@ test("get, save and stop: a delete committed between the visibility read and the
   }
 });
 
-test("delete: while the orphan sweep is still ending a pod of the machine (its attempt row names it, 0053) it's invalidState and stays, past the settle; once the sweep forgets the row, deleted (Codex on #476 at 796de50)", async () => {
+test("delete: while the orphan sweep is still ending a pod of the machine (its attempt row names it, 0054) it's invalidState and stays, past the settle; once the sweep forgets the row, deleted (Codex on #476 at 796de50)", async () => {
   const a = await person(w, "a@example.com", "member");
   const id = await ended(a.memberId);
   const other = await ended(a.memberId);
   // (the sweep's attempt on a late pod of `id`, its back-off grown past the settle; another pod with no machine (from
-  // before 0053), and one of another machine: neither holds `id`'s delete)
+  // before 0054), and one of another machine: neither holds `id`'s delete)
   await w.db.batch([
     stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES ('runpod', 'pod-late', 4, ?, ?)`, T0, id),
     stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'pod-old', 1, ?)`, T0),

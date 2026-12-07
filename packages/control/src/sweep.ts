@@ -44,7 +44,7 @@ const SWEEP_PROVIDER = "runpod";
 /**
  * An orphan's attempt claimed, re-checking the back-off in the database: 1 change when this run may
  * call the provider, 0 when another run's claim (or the back-off) says to wait. Params: provider,
- * the provider's machine id, now, the cap, the base, and control's machine (from the pod's name: 0053, so
+ * the provider's machine id, now, the cap, the base, and control's machine (from the pod's name: 0054, so
  * deleteMachine waits while the sweep is still ending that machine's pod; a claim refreshes it).
  */
 export const SWEEP_CLAIM = `INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES (?1, ?2, 1, ?3, ?6)

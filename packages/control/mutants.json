@@ -14589,12 +14589,12 @@
   "file": "src/sweep.ts",
   "old": "machine_id) VALUES (?1, ?2, 1, ?3, ?6)",
   "new": "machine_id) VALUES (?1, ?2, 1, ?3, NULL)",
-  "note": "sweep: an attempt without its machine (deleteMachine can't wait for it: 0053)"
+  "note": "sweep: an attempt without its machine (deleteMachine can't wait for it: 0054)"
  },
  {
   "file": "src/sweep.ts",
   "old": ",\n         machine_id = excluded.machine_id",
   "new": "",
-  "note": "sweep: a row from before 0053 never gets its machine"
+  "note": "sweep: a row from before 0054 never gets its machine"
  }
 ]

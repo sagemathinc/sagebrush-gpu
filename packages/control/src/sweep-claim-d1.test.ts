@@ -26,5 +26,5 @@ test("on D1: an orphan is claimed once, a second claim at the same time is refus
   assert.equal((await claim(T + SWEEP_BACKOFF_BASE_MS)).changes, 1, "once it has passed: claimed");
   assert.equal((await claim(T + SWEEP_BACKOFF_BASE_MS + 2 * SWEEP_BACKOFF_BASE_MS - 1)).changes, 0, "the second wait doubles");
   const row = await db.all<{ attempts: number; last_ms: number; machine_id: string }>(`SELECT attempts, last_ms, machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-d1'`);
-  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 2, last_ms: T + SWEEP_BACKOFF_BASE_MS, machine_id: "mch_" + "d".repeat(20) }], "with the pod's machine (0053)");
+  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 2, last_ms: T + SWEEP_BACKOFF_BASE_MS, machine_id: "mch_" + "d".repeat(20) }], "with the pod's machine (0054)");
 });

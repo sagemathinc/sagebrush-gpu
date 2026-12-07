@@ -554,7 +554,7 @@ const CURSOR = /^mch_[0-9a-z]{20}$/;
 
 /**
  * How long after its last launch ended a machine can be deleted: a late create's reply (LAUNCH_CALL_DEADLINE_MS) and
- * the orphan sweep's first tries (every minute), with room. After that, the sweep's own row for the pod holds the delete (0053).
+ * the orphan sweep's first tries (every minute), with room. After that, the sweep's own row for the pod holds the delete (0054).
  */
 export const DELETE_SETTLE_MS = 5 * 60_000;
 
@@ -658,7 +658,7 @@ export const MACHINE_HANDLERS: Handlers = {
     // (nor within DELETE_SETTLE_MS of a launch's end: a create still pending when its launch was ended can answer
     // with a pod afterwards, which no row records, and only the orphan sweep ends it if its own end fails (Codex on
     // #476 at 8facb68); the machine stays visible until then. From the sweep's first attempt on such a pod, its
-    // sweep_attempts row names the machine (0053), and the delete waits until the sweep has proved the pod gone and
+    // sweep_attempts row names the machine (0054), and the delete waits until the sweep has proved the pod gone and
     // forgotten the row, however long its back-off grows (Codex on #476 at 796de50))
     const { changes } = await ctx.deps.db.run(
       `UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')
