@@ -553,12 +553,6 @@ export interface StopMachineRequest {
   save?: boolean;
 }
 
-export interface MachineSession {
-  token: string;
-  relayUrl: string;
-  expiresAt: IsoTime;
-}
-
 // ---------------------------------------------------------------- agent
 
 export const AGENT_MODES = ["container", "vm"] as const;

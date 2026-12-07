@@ -138,7 +138,6 @@ test("a machine boots, accrues per minute, saves and stops", async () => {
   let m = await startL4(c, d.projectId);
   assert.equal(m.state, "starting");
   assert.equal(m.terminalAvailable, false);
-  await rejects(c.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "invalidState");
   await rejects(startL4(c, d.projectId), "concurrencyCap", 429); // one machine per member
 
   d.backend.advance(89_000);
@@ -149,8 +148,6 @@ test("a machine boots, accrues per minute, saves and stops", async () => {
   assert.equal(m.terminalAvailable, true);
   assert.equal(m.startedAt, "2027-02-01T09:01:30.000Z");
   assert.equal(m.maxSessionEndsAt, "2027-02-01T17:01:30.000Z");
-  const session = await c.call("openMachineSession", { params: { machineId: m.id }, body: {} });
-  assert.equal(session.expiresAt, "2027-02-01T09:02:30.000Z");
 
   d.backend.advance(60 * MIN - 90_000); // one hour since the start
   m = await c.call("getMachine", { params: { machineId: m.id } });
@@ -329,7 +326,6 @@ test("members see and act on their own machines only", async () => {
 
   const ta = await d.as(d.emails.assistant);
   assert.deepEqual((await ta.call("listMachines", { params: p, query: { all: "1" } })).items.map((x) => x.id), [m.id]);
-  await rejects(ta.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "forbidden");
   await rejects(ta.call("stopMachine", { params: { machineId: m.id }, body: { save: false } }), "forbidden");
   await rejects(ta.call("stopAllMachines", { params: p, body: { save: false } }), "forbidden");
   await rejects(ta.call("setMemberAllocation", { params: { ...p, memberId: "mbr_00000000000000000001" }, body: { amount: 1 } }), "forbidden");
@@ -1224,14 +1220,12 @@ test("G13r (demo restore on): provisioning, booting, then running but restoring;
   demo.backend.advance(45_000);
   m = await get();
   assert.deepEqual([m.state, m.startStage, m.restorePercent, m.save.state, m.terminalAvailable], ["running", "restoring", 0, "restoring", false]);
-  await rejects(c.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "invalidState");
   await rejects(c.call("saveMachine", { params: { machineId: m.id }, body: {} }), "invalidState");
   demo.backend.advance((RESTORE_SECONDS * 1000) / 2);
   assert.equal((await get()).restorePercent, 50);
   demo.backend.advance((RESTORE_SECONDS * 1000) / 2);
   m = await get();
   assert.deepEqual([m.state, m.startStage, m.restorePercent, m.save.state, m.save.progress, m.terminalAvailable], ["running", null, null, "idle", null, true]);
-  await c.call("openMachineSession", { params: { machineId: m.id }, body: {} });
 });
 
 test("G13r: a stop while restoring saves nothing (no partial home), and a failed restore leaves it running, not ready", async () => {
@@ -1251,16 +1245,12 @@ test("G13r: a stop while restoring saves nothing (no partial home), and a failed
   await rejects(c.call("saveMachine", { params: { machineId: m.id }, body: {} }), "invalidState");
 });
 
-test("G13r (tests4 H1 on #304): a failed restore is not restored: a stop saves nothing, and no session or Jupyter link", async () => {
+test("G13r (tests4 H1 on #304): a failed restore is not restored: a stop saves nothing", async () => {
   const demo = setup(RESTORE_SECONDS);
   const c = await demo.as(demo.emails.member);
   let m = await startL4(c, demo.projectId);
   demo.backend.advance(90_000 + 1_000);
-  // (while restoring: no Jupyter link either)
-  await rejects(c.call("openJupyterLink", { params: { machineId: m.id }, body: {} }), "invalidState");
   demo.backend.failRestore(m.id);
-  await rejects(c.call("openMachineSession", { params: { machineId: m.id }, body: {} }), "invalidState");
-  await rejects(c.call("openJupyterLink", { params: { machineId: m.id }, body: {} }), "invalidState");
   m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
   // (no final save: a partial home must never become the newest snapshot)
   assert.deepEqual([m.state, m.finalSaveIncomplete], ["stopping", false]);

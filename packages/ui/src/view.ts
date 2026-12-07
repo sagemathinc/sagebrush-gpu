@@ -2,7 +2,6 @@
 // are tested without a DOM. Components only lay these out.
 
 import type { BillingMode, ErrorCode, Machine, Micros, ProjectLabels, ProviderId, ProviderPause, QuoteRefusal, SpendMeter, StartFailure, StopReason } from "@sbgpu/api";
-import { MACHINE_DOMAIN } from "./config.ts";
 import { withArticle } from "./labels.ts";
 import { computeMeter, formatDuration, type MeterBand } from "./meter.ts";
 import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
@@ -209,8 +208,6 @@ export function pauseView(pause: ProviderPause, showReason: boolean, nowMs: numb
 }
 
 export interface MachineActions {
-  openTerminal: boolean;
-  openJupyter: boolean;
   save: boolean;
   stop: boolean;
   restart: boolean;
@@ -223,12 +220,10 @@ export function machineActions(m: Machine): MachineActions {
   // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
   // said of the save that failed (a repeat is answered, never queued twice))
   const held = m.state === "saving" && m.saveHeldUntil != null;
-  // (not ready while the host installs, the home is restoring, awaits the device, or its restore failed: no terminal, no Jupyter, and
-  // no Save now, which would save a partial home over the member's last good snapshot)
+  // (not ready while the host installs, the home is restoring, awaits the device, or its restore failed: no Save now, which would
+  // save a partial home over the member's last good snapshot)
   const ready = running && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
   return {
-    openTerminal: ready && m.terminalAvailable,
-    openJupyter: ready && m.jupyterAvailable,
     save: (ready && m.save.state !== "saving") || held,
     // (a start that never came up has already been ended: nothing to stop)
     stop: m.state === "starting" || running || (m.state === "failed" && m.startFailure == null),
@@ -326,21 +321,3 @@ export function ago(iso: string, nowMs: number): string {
   return `${formatDuration(seconds)} ago`;
 }
 
-/**
- * The machine's Jupyter link, or null if it isn't one to open: it must parse as an
- * absolute https URL with no user info and no port, on exactly the machine's own host,
- * m-<machine id>.<machine domain> (the trusted build-time MACHINE_DOMAIN), so the one-time
- * code goes only to the machine relay's per-machine origin, never to the UI's or anyone else's.
- */
-export function jupyterUrl(raw: unknown, machineId: string, machineDomain: string = MACHINE_DOMAIN): string | null {
-  if (typeof raw !== "string" || machineDomain === "") return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.port !== "") return null;
-  if (url.hostname !== `m-${machineId}.${machineDomain}`.toLowerCase()) return null;
-  return url.href;
-}
