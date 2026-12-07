@@ -40,11 +40,12 @@ esac
 
 
 def alive(pid):
-    """`pid` running (a zombie, or gone, is not)."""
+    """`pid` running (a zombie, or gone, is not).  Gone between the open and the read is gone too: the read then
+    raises ProcessLookupError (seen in CI on #575)."""
     try:
         with open("/proc/%d/stat" % pid) as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -685,7 +686,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def make_wheel(path, version="0.10.7", module_ok=True, body=b"print('kernel child')\n"):
+def make_wheel(path, version="0.10.7", module_ok=True, body=b"print('kernel child')\n", script=False):
     """A minimal, valid sagebrush wheel: sagebrush/remote/fd.py (`body`, or none), its dist-info and a RECORD with
     hashes."""
     import base64
@@ -694,6 +695,9 @@ def make_wheel(path, version="0.10.7", module_ok=True, body=b"print('kernel chil
     if module_ok:
         files["sagebrush/remote/fd.py"] = body
     di = "sagebrush-%s.dist-info" % version
+    if script:  # (a console command, as the real wheel's `sagebrush`)
+        files["sagebrush/cli.py"] = b"def main():\n    print('PINNED_BUILD')\n"
+        files[di + "/entry_points.txt"] = b"[console_scripts]\nsagebrush = sagebrush.cli:main\n"
     files[di + "/METADATA"] = ("Metadata-Version: 2.1\nName: sagebrush\nVersion: %s\n" % version).encode()
     files[di + "/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: cp310-abi3-manylinux_2_17_x86_64\n"
     rec = []
@@ -908,6 +912,19 @@ class WheelTest(unittest.TestCase):
             f.write("pass\n")
         r = subprocess.run(k["kernel_cmd"] + ["--gateway-fd", "3"], cwd=cwd, env=k["kernel_env"], capture_output=True)
         self.assertEqual((r.returncode, r.stdout), (0, b"kernel child\n"), r.stderr)
+
+    def test_the_wheels_console_command_runs_from_the_promoted_venv(self):
+        # (Codex at 86fb7b5, 2: pip writes the staging interpreter into each script; promoted, they must name the venv)
+        from sbgpu_agent import host
+        self.sha = make_wheel(self.src, script=True)
+        self.pin["sha256"] = self.sha
+        self.go()
+        self.assertFalse(os.path.exists(self.venv + ".new"))
+        k = host.kernel_config(venv=self.venv, environ={}, load=lambda: {"wheel": self.pin})
+        r = subprocess.run(["sagebrush", "--version"], env=k["kernel_env"], capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"PINNED_BUILD\n"), r.stderr)
+        with open(os.path.join(self.venv, "bin", "sagebrush"), "rb") as f:
+            self.assertEqual(f.readline(), b"#!" + os.path.join(self.venv, "bin", "python").encode() + b"\n")
 
     def test_no_python3_is_install_failed(self):
         with self.assertRaises(hostinstall.InstallError) as caught:

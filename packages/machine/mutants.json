@@ -7766,7 +7766,7 @@
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
   "old": "m = importlib.import_module(%r); ",
-  "new": "import importlib.util; m = importlib.util.find_spec(%r); m.__file__ = sys.argv[1] + \"/x\"; ",
+  "new": "import importlib.util; m = importlib.util.find_spec(%r); m.__file__ = sys.argv[1] + '/x'; ",
   "note": "wheel: the module found, never imported (ibid., 4)"
  },
  {
@@ -7813,7 +7813,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
-  "old": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,256}\")",
+  "old": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,4096}\")",
   "new": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:-]{1,256}\")",
   "note": "kernel: the empty or MIG GPU mask dropped (ibid., 5)"
  },
@@ -7822,5 +7822,17 @@
   "old": "KERNEL_START = (\"import runpy, sys; del sys.path[0]; runpy",
   "new": "KERNEL_START = (\"import runpy, sys; runpy",
   "note": "kernel: a sagebrush.py in the working directory shadows the package (ibid., 7)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _relocate_scripts(new, venv)\n",
+  "new": "",
+  "note": "wheel: console scripts keep the staging interpreter (Codex at 86fb7b5, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,4096}\")",
+  "new": "CUDA_MASK = re.compile(r\"[0-9A-Za-z,:/._-]{0,256}\")",
+  "note": "kernel: a full multi-GPU UUID mask dropped (Codex at 86fb7b5, 1)"
  }
 ]

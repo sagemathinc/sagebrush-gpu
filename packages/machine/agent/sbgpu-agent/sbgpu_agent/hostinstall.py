@@ -379,6 +379,7 @@ def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep
                       "--no-cache-dir", "--disable-pip-version-check", "--no-input", path]):
             _run_ok(run, argv, env, stopping)
         try:
+            _relocate_scripts(new, venv)
             _readable(new)
         except OSError:
             raise InstallError("install", "install_failed")
@@ -426,6 +427,24 @@ def _readable(top):
         for n in dirs + files:
             p = os.path.join(root, n)
             fix(p, os.lstat(p))
+
+
+def _relocate_scripts(new, venv):
+    """The venv's own commands (pip's console scripts, as `sagebrush`; venv's activate scripts) name the staging path
+    `new` they were made under: each regular file in its bin/ has that path replaced by `venv`, where it will run once
+    promoted (Codex at 86fb7b5, 2).  `new` is `venv` + ".new", a path no other text there holds."""
+    b = os.path.join(new, "bin")
+    old, final = new.encode(), venv.encode()
+    for n in os.listdir(b):
+        p = os.path.join(b, n)
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        with open(p, "rb") as f:
+            data = f.read()
+        if old in data:
+            with open(p, "wb") as f:
+                f.write(data.replace(old, final))
 
 
 def _write_mark(new, pin):

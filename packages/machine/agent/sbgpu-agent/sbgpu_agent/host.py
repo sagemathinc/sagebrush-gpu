@@ -130,8 +130,9 @@ CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has t
 #  user site (pip install --user) stays visible.  The host appends --gateway-fd 3 --dir <workdir>: sys.argv[1:])
 KERNEL_START = ("import runpy, sys; del sys.path[0]; runpy.run_module(%r, run_name='__main__', alter_sys=True)"
                 % hostinstall.WHEEL_MODULE)
-# (the provider's GPU mask, verbatim: a device list, UUIDs, MIG names (MIG-<uuid>/<gi>/<ci>), or empty for none)
-CUDA_MASK = re.compile(r"[0-9A-Za-z,:/._-]{0,256}")
+# (the provider's GPU mask, verbatim: a device list, UUIDs, MIG names (MIG-<uuid>/<gi>/<ci>), or empty for none; room for
+#  a full UUID list on the largest nodes (one GPU-<uuid> is 40 characters: Codex at 86fb7b5, 1))
+CUDA_MASK = re.compile(r"[0-9A-Za-z,:/._-]{0,4096}")
 
 
 def kernel_config(venv=None, environ=None, isdir=os.path.isdir, load=None, ready=None):

@@ -2092,10 +2092,11 @@ class KernelConfigTest(unittest.TestCase):
         self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin",
                                            "LD_LIBRARY_PATH": host.CUDA_LIB, "CUDA_VISIBLE_DEVICES": "0,1"})
         # (the provider's mask verbatim, the empty one (no GPU) and a MIG name too: Codex final round at bb69072, 5)
-        for cvd in ("", "MIG-GPU-01234567-89ab-cdef-0123-456789abcdef/1/0", "GPU-01234567-89ab-cdef-0123-456789abcdef,1"):
+        eight = ",".join("GPU-0123456%d-89ab-cdef-0123-456789abcdef" % i for i in range(8))  # (327 characters: Codex at 86fb7b5, 1)
+        for cvd in ("", "MIG-GPU-01234567-89ab-cdef-0123-456789abcdef/1/0", "GPU-01234567-89ab-cdef-0123-456789abcdef,1", eight):
             self.assertEqual(self.k({"CUDA_VISIBLE_DEVICES": cvd})["kernel_env"]["CUDA_VISIBLE_DEVICES"], cvd)
         # (no CUDA dir, no CUDA_VISIBLE_DEVICES, or a malformed one: left out, never invented)
-        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": "0" * 257}):
+        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": "0" * 4097}):
             self.assertEqual(self.k(env)["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin"}, env)
 
     def test_host_json_carries_the_kernel_fields_only_with_the_venv(self):
