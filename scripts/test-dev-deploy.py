@@ -470,11 +470,38 @@ def harness_bootstrap_problems(src):
             db.close()
     return p
 
+def mint_line_problems(runbook):
+    """The runbook's mint/rotation line, its Python run as written against a mock gh: both environments always updated,
+    and the line exits non-zero if either update fails, by an exit code or killed by a signal (Codex 7475360161 on #606)."""
+    m = re.search(r"python3 -I -c '([^']*)'`", runbook)
+    if not m or 'gh", "secret", "set", "HARNESS_SECRET"' not in m.group(1):
+        return ["the runbook's mint line is missing"]
+    p = []
+    with tempfile.TemporaryDirectory() as d:
+        calls = os.path.join(d, "calls")
+        gh = os.path.join(d, "gh")
+        # (the mock: notes which environment it was asked to set, then exits 0, exits 1, or is killed by SIGTERM)
+        open(gh, "w").write(f'#!/bin/sh\nwhile [ "$1" != --env ]; do shift; done\necho "$2" >> {calls}\n'
+                            'eval "how=\\$MOCK_$(echo "$2" | tr - _)"\n'
+                            'case "$how" in term) kill -TERM $$;; 1) exit 1;; esac\ncat > /dev/null\nexit 0\n')
+        os.chmod(gh, 0o755)
+        for dev, reh, want_fail in [("0", "0", False), ("1", "0", True), ("0", "1", True), ("term", "0", True), ("0", "term", True)]:
+            if os.path.exists(calls):
+                os.remove(calls)
+            r = subprocess.run([sys.executable, "-I", "-c", m.group(1)], input=b"v" * 43, cwd=d, capture_output=True,
+                               env={"PATH": d + os.pathsep + os.environ["PATH"], "MOCK_dev": dev, "MOCK_dev_rehearsal": reh})
+            if (r.returncode != 0) != want_fail:
+                p.append(f"dev {dev}, dev-rehearsal {reh}: the mint line exited {r.returncode}")
+            if (open(calls).read().split() if os.path.exists(calls) else []) != ["dev", "dev-rehearsal"]:
+                p.append(f"dev {dev}, dev-rehearsal {reh}: not both environments were updated")
+    return p
+
 def stdin_handoff_problems(src):
     """Step 6d's put, run as written with a mock wrangler: wrangler gets exactly the fixture's bytes on stdin, and
     neither its arguments nor its environment hold them (Codex's later rounds on #606)."""
     fixture = "hArNeSsSeCrEt_" + "s" * 40  # (a well-formed test value)
-    m = re.search(r'^\s*(printf %s "\$HARNESS_SECRET" \| wrangler secret put HARNESS_SECRET [^\n]*)$', src, re.M)
+    # (any line piping into the put, so a changed producer or an exported value is run through the mock, not just unmatched)
+    m = re.search(r'^\s*([^\n]*\| *(?:[A-Z_]+="?[^ ]*"? )*wrangler secret put HARNESS_SECRET [^\n]*)$', src, re.M)
     if not m:
         return ["step 6d's put of HARNESS_SECRET on stdin is missing"]
     with tempfile.TemporaryDirectory() as d:
@@ -509,12 +536,24 @@ def main():
             fails.append(f"workflow mutant not refused: {name}")
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
+    runbook = open(os.path.join(ROOT, "scripts", "DEV-DEPLOY-RUNBOOK.md")).read()
+    fails += [f"mint line: {x}" for x in mint_line_problems(runbook)]
+    mint = 'sys.exit(int(any([subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode != 0 for e in ("dev", "dev-rehearsal")])))'
+    for name, r2 in [("max of the codes (a signal reads as 0)", runbook.replace(mint, 'sys.exit(max(subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode for e in ("dev", "dev-rehearsal")))')),
+                     ("a short-circuit any", runbook.replace(mint, 'sys.exit(int(any(subprocess.run(["gh", "secret", "set", "HARNESS_SECRET", "--env", e, "-R", "sagemathinc/sagebrush-gpu"], input=v).returncode != 0 for e in ("dev", "dev-rehearsal"))))'))]:
+        if r2 == runbook or not mint_line_problems(r2):
+            fails.append(f"mint line mutant not refused: {name}")
+    # (the kill switch's order: the environment's copy, then every unfinished deploy run, then the Worker's)
+    ks = runbook[runbook.find("**Kill switch"):]
+    order = [ks.find("gh secret delete HARNESS_SECRET --env dev"), ks.find("gh run cancel"), ks.find("wrangler secret delete HARNESS_SECRET")]
+    if -1 in order or order != sorted(order):
+        fails.append("the runbook's kill switch must delete the environment's copy, cancel unfinished deploy runs, then delete the Worker's")
     put = 'printf %s "$HARNESS_SECRET" | wrangler secret put'
     for name, s2 in [("empty stdin", src.replace(put, 'printf %s "" | wrangler secret put')),
                      ("a trailing newline", src.replace(put, 'echo "$HARNESS_SECRET" | wrangler secret put')),
                      ("the value exported to wrangler", src.replace(put, 'printf %s "$HARNESS_SECRET" | HARNESS_SECRET="$HARNESS_SECRET" wrangler secret put'))]:
-        if not stdin_handoff_problems(s2):
-            fails.append(f"stdin handoff mutant not refused: {name}")
+        if s2 == src or stdin_handoff_problems(s2) in ([], ["step 6d's put of HARNESS_SECRET on stdin is missing"]):
+            fails.append(f"stdin handoff mutant not refused by the mock: {name}")
     pkg = open(os.path.join(ROOT, "scripts", "wrangler", "package.json")).read()
     lock = open(os.path.join(ROOT, "scripts", "wrangler", "package-lock.json")).read()
     got = wrangler_problems(src, pkg, lock)
