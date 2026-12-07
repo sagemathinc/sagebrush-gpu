@@ -1212,14 +1212,14 @@ export class MockBackend {
         } else {
           this.#clearStart(rec);
           m.terminalAvailable = true;
-          m.jupyterAvailable = true;
+          m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
         }
       } else if (m.state === "running" && m.startStage === "restoring" && rec.restoreEnd != null) {
         const left = rec.restoreEnd - t;
         if (left <= 0) {
           this.#clearStart(rec);
           m.terminalAvailable = true;
-          m.jupyterAvailable = true;
+          m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
         } else {
           const span = this.#restoreSeconds * 1000;
           const done = Math.floor(((span - left) * SAVE_BYTES) / span);

@@ -60,24 +60,44 @@ function sources(dir: string): string[] {
   return out;
 }
 
-/** Words after which a `/` starts a regex literal rather than a division. */
+/** Words after which a `/` starts a regex literal rather than a division (not when they're a property: `x.in`). */
 const REGEX_AFTER_WORDS = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+
+/** A string literal's value, its escapes decoded as JavaScript would (Codex backlog, round 1 on #531). */
+function unescapeLiteral(raw: string): string {
+  return raw.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])/g, (_, e: string) => {
+    if (e.startsWith("u{")) return String.fromCodePoint(parseInt(e.slice(2, -1), 16));
+    if (e.startsWith("u") && e.length === 5) return String.fromCharCode(parseInt(e.slice(1), 16));
+    if (e.startsWith("x") && e.length === 3) return String.fromCharCode(parseInt(e.slice(1), 16));
+    const simple: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0", "\n": "", "\r\n": "" };
+    return simple[e] ?? e;
+  });
+}
+
+/** `.call`, then comments or whitespace, an optional `?.`, optional type arguments, and the `(`. */
+const CALL = /\.\s*(?:\/\*[\s\S]*?\*\/\s*)*call\s*(?:\/\*[\s\S]*?\*\/\s*)*(?:\?\.\s*)?(?:<[^<>()]*>\s*)?\(/y;
 
 /**
  * The route names the UI passes to `.call(...)`. A small lexer skips comments, strings and regex literals, so any
  * quote style counts and text that merely mentions a call doesn't (Codex 2 on #473; the repo's TypeScript 7 has no
- * compiler API to walk the tree). It reads code inside template interpolations, allows whitespace before the `(`,
- * and treats a `/` after a punctuator or a keyword such as `return` as a regex (Codex backlog, round 2 on #473). A
- * first argument that isn't a plain string literal is reported, so a computed route name can't slip past.
+ * compiler API to walk the tree). It reads code inside template interpolations; takes comments, whitespace, `?.` and
+ * type arguments before the `(`; decodes the literal's escapes; and tells a regex from a division by the token before
+ * the `/` (a punctuator or a keyword such as `return` starts a regex; a value, a property name or a postfix `++`
+ * divides). A first argument that isn't a plain string literal on its own (a variable, a template with `${}`, or a
+ * literal followed by more expression) is reported, so a computed route name can't slip past. Known gap: a regex right
+ * after a control-flow header, `if (x) /re/`, is read as a division.
  */
 function uiCalls(file: string, out: Set<string>, computed: string[], text: string = readFileSync(file, "utf8")): void {
   const n = text.length;
   let i = 0;
   let line = 1;
-  // the last significant token outside comments and literals: a punctuator character, or a whole word
+  // the token before the current position: a punctuator character, a word, or "v" for a value (a literal or a property)
   let prev = "";
+  let prevPrev = "";
+  const setPrev = (t: string) => { prevPrev = prev; prev = t; };
+  const newlines = (from: number, to: number) => { for (let k = from; k < to; k++) if (text[k] === "\n") line++; };
   const skipQuoted = (q: string): string => {
-    // i is at the opening quote; returns the literal's text (escapes kept raw), with i just past the closing quote
+    // i is at the opening quote; returns the literal's raw text, with i just past the closing quote
     const start = ++i;
     while (i < n && text[i] !== q) {
       if (text[i] === "\\") i++;
@@ -85,6 +105,20 @@ function uiCalls(file: string, out: Set<string>, computed: string[], text: strin
       i++;
     }
     return text.slice(start, i++);
+  };
+  const skipSpaceAndComments = (): void => {
+    for (;;) {
+      if (i < n && /\s/.test(text[i]!)) { if (text[i] === "\n") line++; i++; continue; }
+      if (text[i] === "/" && text[i + 1] === "/") { while (i < n && text[i] !== "\n") i++; continue; }
+      if (text[i] === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2);
+        const stop = end < 0 ? n : end + 2;
+        newlines(i, stop);
+        i = stop;
+        continue;
+      }
+      return;
+    }
   };
   // i is at the opening backtick: scans the template, reading each ${...} as code; returns whether it had any
   const skipTemplate = (): boolean => {
@@ -95,6 +129,7 @@ function uiCalls(file: string, out: Set<string>, computed: string[], text: strin
       else if (text[i] === "$" && text[i + 1] === "{") {
         interpolated = true;
         i += 2;
+        setPrev("{"); // (an interpolation starts like a block: a / there starts a regex, Codex 3 on #531)
         code(true);
         i++; // the closing }
       } else {
@@ -119,7 +154,34 @@ function uiCalls(file: string, out: Set<string>, computed: string[], text: strin
     i++;
     while (i < n && /[a-z]/i.test(text[i]!)) i++;
   };
-  const regexAllowed = () => prev === "" || (prev.length === 1 && "(,=:[!&|?{};+-*%<>~^".includes(prev)) || REGEX_AFTER_WORDS.has(prev);
+  const regexAllowed = (): boolean => {
+    if (prev === "") return true;
+    if (prev.length === 1 && "(,=:[!&|?{};*%<>~^".includes(prev)) return true;
+    // (+ or - starts an expression, unless it's the second half of a postfix ++ or --: tests4 on #531)
+    if ((prev === "+" || prev === "-") && prevPrev !== prev) return true;
+    return REGEX_AFTER_WORDS.has(prev);
+  };
+  // the first argument of a call whose "(" is just behind i
+  const firstArgument = (): void => {
+    const at = line;
+    skipSpaceAndComments();
+    const q = text[i];
+    if (q === "'" || q === '"') {
+      const name = unescapeLiteral(skipQuoted(q));
+      skipSpaceAndComments();
+      // (only a literal on its own is a static route name: "a".replace(...) is computed, Codex backlog on #531)
+      if (text[i] === ")" || text[i] === ",") out.add(name);
+      else computed.push(`${file}:${at}`);
+    } else if (q === "`") {
+      const start = i + 1;
+      const interpolated = skipTemplate();
+      const name = text.slice(start, i - 1);
+      skipSpaceAndComments();
+      if (!interpolated && (text[i] === ")" || text[i] === ",")) out.add(unescapeLiteral(name));
+      else computed.push(`${file}:${at}`);
+    } else computed.push(`${file}:${at}`);
+    setPrev("v");
+  };
   // code until the end, or (inTemplate) until the } that closes a template interpolation
   function code(inTemplate: boolean): void {
     let depth = 0;
@@ -127,40 +189,37 @@ function uiCalls(file: string, out: Set<string>, computed: string[], text: strin
       const c = text[i]!;
       if (c === "\n") { line++; i++; continue; }
       if (/\s/.test(c)) { i++; continue; }
-      if (c === "/" && text[i + 1] === "/") { while (i < n && text[i] !== "\n") i++; continue; }
-      if (c === "/" && text[i + 1] === "*") {
-        i += 2;
-        while (i < n && !(text[i] === "*" && text[i + 1] === "/")) { if (text[i] === "\n") line++; i++; }
-        i += 2;
-        continue;
-      }
-      if (c === "'" || c === '"') { skipQuoted(c); prev = "a"; continue; }
-      if (c === "`") { skipTemplate(); prev = "a"; continue; }
-      if (c === "/" && regexAllowed()) { skipRegex(); prev = "a"; continue; }
+      if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) { skipSpaceAndComments(); continue; }
+      if (c === "'" || c === '"') { skipQuoted(c); setPrev("v"); continue; }
+      if (c === "`") { skipTemplate(); setPrev("v"); continue; }
+      if (c === "/" && regexAllowed()) { skipRegex(); setPrev("v"); continue; }
       if (c === "{") depth++;
       if (c === "}") {
         if (inTemplate && depth === 0) return;
         depth--;
       }
-      const call = /^\.\s*call\s*\(/.exec(text.slice(i, i + 64));
-      if (call) {
-        for (const ch of call[0]) if (ch === "\n") line++;
-        i += call[0].length;
-        while (i < n && /\s/.test(text[i]!)) { if (text[i] === "\n") line++; i++; }
-        const q = text[i];
-        const at = line;
-        if (q === "'" || q === '"') out.add(skipQuoted(q));
-        else if (q === "`") {
-          const start = i + 1;
-          if (skipTemplate()) computed.push(`${file}:${at}`);
-          else out.add(text.slice(start, i - 1));
-        } else computed.push(`${file}:${at}`);
-        prev = "a";
+      if (c === ".") {
+        CALL.lastIndex = i;
+        const call = CALL.exec(text);
+        if (call) {
+          newlines(i, i + call[0].length);
+          i += call[0].length;
+          firstArgument();
+          continue;
+        }
+        // (a word right after a dot is a property, never a keyword: `counters.in / 2` divides, Codex 2 on #531)
+        const prop = /^\.\s*[A-Za-z_$][\w$]*/.exec(text.slice(i, i + 256));
+        if (prop) { newlines(i, i + prop[0].length); i += prop[0].length; setPrev("v"); continue; }
+      }
+      const word = /^[A-Za-z_$][\w$]*/.exec(text.slice(i, i + 256));
+      if (word) { setPrev(word[0]); i += word[0].length; continue; }
+      if (/[0-9]/.test(c)) {
+        const num = /^[0-9][\w.]*/.exec(text.slice(i, i + 64))!;
+        setPrev("v");
+        i += num[0].length;
         continue;
       }
-      const word = /^[A-Za-z_$][\w$]*/.exec(text.slice(i, i + 64));
-      if (word) { prev = word[0]; i += word[0].length; continue; }
-      prev = c;
+      setPrev(c === ")" || c === "]" ? "v" : c);
       i++;
     }
   }
@@ -198,5 +257,13 @@ test("the UI-call scan: any quote style counts; comments, strings and regexes do
   assert.deepEqual(scan("const t = `id: ${await this.client.call(\"quote\")}`;"), { called: ["quote"], computed: 0 });
   assert.deepEqual(scan('f() { return /[.call("getOrphanReport")]/; }'), { called: [], computed: 0 });
   assert.deepEqual(scan("const a = b / c; d.call('getMe'); const e = f / g;"), { called: ["getMe"], computed: 0 }, "division isn't a regex");
+  // (round 1 on #531, and tests4 on #531)
+  assert.deepEqual(scan('const x = counters.in / Number(client.call("getOrphanReport"));'), { called: ["getOrphanReport"], computed: 0 }, "a property named in divides");
+  assert.deepEqual(scan('const t = `${value}${/[.call("getOrphanReport")]/}`;'), { called: [], computed: 0 }, "a regex inside an interpolation");
+  assert.deepEqual(scan('let y = 1; y++ / 2; client.call("getMe");'), { called: ["getMe"], computed: 0 }, "a postfix ++ then a division");
+  assert.deepEqual(scan('client.call<Me>("getMe"); client.call /* c */ ("quote"); client.call?.("addOrgCredit"); client.call(/* c */ "listGpuTypes");'), { called: ["addOrgCredit", "getMe", "listGpuTypes", "quote"], computed: 0 });
+  assert.deepEqual(scan(`client.call${" ".repeat(59)}("getOrphanReport");`), { called: ["getOrphanReport"], computed: 0 }, "any whitespace before the paren");
+  assert.deepEqual(scan('client.call("\\u0061gentProvision");'), { called: ["agentProvision"], computed: 0 }, "escapes are decoded");
+  assert.deepEqual(scan('client.call("getMe".replace("getMe", "agentProvision"));'), { called: [], computed: 1 }, "a literal followed by more expression is computed");
   assert.deepEqual(scan("const n = 'getMe'; client.call(n); client.call(`get${n}`);"), { called: [], computed: 2 }, "a computed route name, plain or templated, is reported");
 });

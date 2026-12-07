@@ -521,7 +521,11 @@ export interface Machine {
   stoppedAt: IsoTime | null;
   /** When the max session length stops it, if it is still running. */
   maxSessionEndsAt: IsoTime | null;
-  /** Running only: get a page token (POST .../session) to open these through the relay. */
+  /**
+   * Whether the machine is ready (running, enrolled, its home restored). Read by no UI since the GPU UI's terminal and
+   * Jupyter left (Dec 7); both happen in Sagebrush's hosts frontend. jupyterAvailable is always false (control's
+   * JUPYTER_PATH). Both fields go when the "Open in Sagebrush" card lands.
+   */
   terminalAvailable: boolean;
   jupyterAvailable: boolean;
   error: string | null;

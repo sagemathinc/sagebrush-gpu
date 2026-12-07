@@ -146,6 +146,7 @@ test("a machine boots, accrues per minute, saves and stops", async () => {
   m = await c.call("getMachine", { params: { machineId: m.id } });
   assert.equal(m.state, "running");
   assert.equal(m.terminalAvailable, true);
+  assert.equal(m.jupyterAvailable, false, "never Jupyter, as control (JUPYTER_PATH off; Codex 1 on #531)");
   assert.equal(m.startedAt, "2027-02-01T09:01:30.000Z");
   assert.equal(m.maxSessionEndsAt, "2027-02-01T17:01:30.000Z");
 
