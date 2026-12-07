@@ -50,7 +50,7 @@ function parseJson(text: unknown): unknown {
  * 1 to MAX_PINNED_KEYS well-formed kids, every value a closed public Ed25519 JWK (the one in
  * use or not). Else null.
  */
-function parsePins(publicKeys: unknown): Map<string, { x: string }> | null {
+export function parsePins(publicKeys: unknown): Map<string, { x: string }> | null {
   const pinned = parseJson(publicKeys);
   if (typeof pinned !== "object" || pinned === null || Array.isArray(pinned)) return null;
   const kids = Object.keys(pinned);

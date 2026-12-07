@@ -2412,5 +2412,29 @@
   "old": "  if (own.length !== 1) return false;\n  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
   "new": "  const d = Object.getOwnPropertyDescriptor(x, \"incarnation\");",
   "note": "a restore point body with extra keys"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "  if (typeof o.hfp !== \"string\" || !/^[!-~]{1,128}$/.test(o.hfp)) return \"hfp\";\n",
+  "new": "",
+  "note": "pair-attestation: any hfp"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "  if (typeof o.code !== \"string\" || !PAIRING_CODE_PATTERN.test(o.code)) return \"code\";\n",
+  "new": "",
+  "note": "pair-attestation: any code"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "  if (typeof sub !== \"string\" || !/^[!-~]{1,200}$/.test(sub)) return PAIR_PERSON_CLAIM;\n",
+  "new": "",
+  "note": "pair-attestation: any sub"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "  \"pair-attestation\": 10 * 60,",
+  "new": "  \"pair-attestation\": 60 * 60,",
+  "note": "pair-attestation: an hour's life"
  }
 ]
