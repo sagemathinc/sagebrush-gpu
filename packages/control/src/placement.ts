@@ -73,9 +73,15 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
  */
 export const LISTING_TTL_MS = 30_000;
 const listings = new Map<string, { atMs: number; offers: Promise<Offer[]>; settled: boolean; failed: boolean }>();
-/** For tests: forget every reused listing. */
+/** Each provider and query's last listing that succeeded, for a start's fallback when its own fresh call fails. */
+const lastGood = new Map<string, { atMs: number; offers: Offer[] }>();
+/**
+ * Forget every reused listing: for tests, and after a provider refused a start's offer (next-offer), so neither a retry's
+ * fallback nor a quote offers that place again from a listing that predates the refusal (Codex at 05efd60 on #502, 1).
+ */
 export function clearListings(): void {
   listings.clear();
+  lastGood.clear();
 }
 
 /**
@@ -84,10 +90,14 @@ export function clearListings(): void {
  *   reads make one call and a provider that's down isn't called harder;
  * - "start": only a listing that already succeeded within LISTING_TTL_MS, never one still running (a slow or hung call
  *   must not hold a start) nor a failed one;
- * - "fresh": always a new call, which replaces the shared one (a start whose shared listing had no offer for it, Codex
- *   on #502: stock may be back).
+ * - "fresh": always a new call, which replaces the shared one. A start lists this way: admission and billing then use the
+ *   provider's current rate and stock, never a cached one up to LISTING_TTL_MS old (Codex at 05efd60 on #502: a sold-out
+ *   place retried, a valid cap refused after a price drop, and a start billed at the older, higher rate);
+ * - "fallback": only the last listing that succeeded within LISTING_TTL_MS, and never a call: a start's fallback when its
+ *   fresh call failed (a rate-limited or unreachable provider), so a start just after a quote still starts. The start
+ *   route marks a start admitted this way (an alert naming the machine), so a charge at its rate can be reconciled.
  */
-export type ListingUse = "read" | "start" | "fresh";
+export type ListingUse = "read" | "start" | "fresh" | "fallback";
 
 /**
  * The placement deps with each provider's listing shared for LISTING_TTL_MS, as `use` allows. The deps' clock answers
@@ -102,14 +112,22 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
       listOffers: (q) => {
         const now = deps.clock();
         const key = JSON.stringify([p, q]);
+        if (use === "fallback") {
+          const g = lastGood.get(key);
+          if (!g || !(now - g.atMs < LISTING_TTL_MS && now >= g.atMs)) return Promise.reject(new Error("no recent listing"));
+          oldest = Math.min(oldest, g.atMs);
+          return Promise.resolve(g.offers.slice());
+        }
         let e = listings.get(key);
         const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;
         const usable = live && (use === "read" || (use === "start" && e!.settled && !e!.failed));
         if (!usable) {
           const fresh = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
           fresh.offers.then(
-            () => {
+            (offers) => {
               fresh.settled = true;
+              const g = lastGood.get(key);
+              if (!g || g.atMs <= fresh.atMs) lastGood.set(key, { atMs: fresh.atMs, offers });
             },
             () => {
               fresh.settled = true;

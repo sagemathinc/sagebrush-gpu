@@ -5,9 +5,10 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { type PriceListItem, type Quote } from "@sbgpu/api";
-import { type Offer, type OfferQuery } from "@sbgpu/providers";
+import { ProviderError, nameFields, type Offer, type OfferQuery, type ProviderMachineStatus } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import { hourPrice } from "./prices.ts";
+import { parseAlert } from "./staff-alerts.ts";
 import { LISTING_TTL_MS, clearListings } from "./placement.ts";
 import { T0, call, person, signIn, world, type World } from "./testing/world.ts";
 
@@ -23,11 +24,16 @@ class FakeLister {
     if (this.listFails) throw new Error("down");
     return this.offers;
   }
-  async launch(): Promise<{ providerMachineId: string }> {
-    return { providerMachineId: `pod${Math.random()}` };
+  /** The data centers whose creates the provider refuses as sold out (next-offer). */
+  soldOut = new Set<string>();
+  launched: string[] = [];
+  async launch(spec: { dataCenter: string }): Promise<{ providerMachineId: string }> {
+    if (this.soldOut.has(spec.dataCenter)) throw new ProviderError("runpod", "no_capacity", "no instances available");
+    this.launched.push(spec.dataCenter);
+    return { providerMachineId: `pod${Math.random().toString(36).slice(2, 10)}` };
   }
-  async status(): Promise<never> {
-    throw new Error("unused");
+  async status(id: string): Promise<ProviderMachineStatus> {
+    return { provider: "runpod", providerMachineId: id, ...nameFields("x"), state: "terminated" } as unknown as ProviderMachineStatus;
   }
   async terminate(): Promise<void> {}
   async listMachines(): Promise<[]> {
@@ -213,7 +219,7 @@ test("byok: offers on a provider whose key is paused are dropped; the quote says
   assert.deepEqual([refused.res.status, refused.json.error?.code, (refused.json.error as { provider?: string }).provider], [409, "credentialUnusable", "runpod"], "a start answers the same, naming the provider (it used to throw building that body)");
 });
 
-test("one provider listing serves the price list and quotes for LISTING_TTL_MS (SEC's H1): N reads, one call; asOf is the listing's time; a start shares a fresh listing but never a failed one", async () => {
+test("one provider listing serves the price list and quotes for LISTING_TTL_MS (SEC's H1): N reads, one call; asOf is the listing's time; a start lists fresh", async () => {
   const s = await student();
   const t0 = w.clock.t;
   for (let i = 0; i < 5; i++) await quote(s.cookie, { gpuType: "L4" });
@@ -232,17 +238,17 @@ test("one provider listing serves the price list and quotes for LISTING_TTL_MS (
   w.clock.t += LISTING_TTL_MS;
   assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
   assert.equal(rp.queries.length, 3);
-  // (a start shares the fresh listing too (Codex final 1 on #502): no call of its own, so reads can't spend its quota)
+  // (a start lists fresh, never from the shared listing: the provider's current rate and stock (Codex at 05efd60 on #502))
   assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
-  assert.equal(rp.queries.length, 3, "the start reused the listing");
-  // (but a failed listing isn't a start's answer: it lists again)
+  assert.equal(rp.queries.length, 4, "the start made its own call");
+  // (and a failed read isn't a start's answer: it lists again)
   w.clock.t += LISTING_TTL_MS;
   rp.listFails = true;
   assert.equal((await quote(s.cookie, { gpuType: "L4", gpuCount: 1 })).reason, "noCapacity");
   rp.listFails = false;
   const t = await student();
   assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200, "listed again after the failure");
-  assert.equal(rp.queries.length, 5);
+  assert.equal(rp.queries.length, 6);
 });
 
 test("a quote's price is admission's own (Codex final 2 on #502): at 790,000 and a 30% margin, a start capped at the quoted total is admitted", async () => {
@@ -256,7 +262,7 @@ test("a quote's price is admission's own (Codex final 2 on #502): at 790,000 and
   assert.equal((await start(s.cookie, { gpuType: "L4", maxPricePerHour: total })).res.status, 200);
 });
 
-test("reads can't spend a start's provider quota (Codex final 1 on #502): with two listings allowed, a price list and quotes for one and two GPUs, then another member's start of one, is admitted", async () => {
+test("reads can't spend a start's provider quota (Codex final 1 on #502): with two listings allowed, a price list and quotes for one and two GPUs, then another member's start of one is admitted on the reads' listing (its own fresh call refused), and marked", async () => {
   const listed = rp.listOffers.bind(rp);
   rp.listOffers = async (q) => {
     if (rp.queries.length >= 2) {
@@ -271,8 +277,82 @@ test("reads can't spend a start's provider quota (Codex final 1 on #502): with t
   assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
   assert.equal((await quote(s.cookie, { gpuType: "L4", gpuCount: 2 })).canStart, true);
   const t = await student();
-  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200);
-  assert.equal(rp.queries.length, 2, "two listings in all");
+  const r = await start(t.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.equal(rp.queries.length, 3, "two listings, and the start's own fresh call, refused");
+  // (the start on the cached listing is marked for reconciling: a staff alert that the staff record keeps by the machine
+  // and its incarnation, with the listing's time and the admitted rate in its line)
+  const id = (r.json as { id: string }).id;
+  const marks = w.alerts.filter((l) => l.includes("started on a cached listing"));
+  assert.equal(marks.length, 1, w.alerts.join("\n"));
+  const rec = parseAlert(marks[0]!);
+  assert.deepEqual([rec.machineId, rec.incarnation], [id, 1]);
+  assert.match(marks[0]!, new RegExp(`admitted at ${COST} micro-USD/h`));
+});
+
+test("Codex at 05efd60 on #502 (1): a start after a quote whose first-ranked place has since sold out starts at the other place, at once", async () => {
+  rp.offers = [offer({ providerCostPerHour: 480_000 }), offer({ providerCostPerHour: 480_000, dataCenter: "US-TX-3", country: "US" })];
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  w.clock.t += 1_000;
+  const first = rp.offers[0]!.dataCenter;
+  rp.offers = rp.offers.map((o) => (o.dataCenter === first ? { ...o, stock: "none" as const } : o));
+  const r = await start(s.cookie, { gpuType: "L4", maxPricePerHour: 624_000 });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(rp.launched, [rp.offers.find((o) => o.dataCenter !== first)!.dataCenter]);
+});
+
+test("Codex at 05efd60 on #502 (1): a place the provider refuses as sold out drops the shared listings, so the retry lists afresh and starts elsewhere", async () => {
+  rp.offers = [offer({ providerCostPerHour: 480_000, dataCenter: "EU-SE-1" }), offer({ providerCostPerHour: 490_000, dataCenter: "US-TX-3", country: "US" })];
+  const s = await student();
+  rp.soldOut.add("EU-SE-1");
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503, "noCapacity: the provider refused that place");
+  // (the listing still shows it, but the provider now reports it sold out: the retry's fresh listing is what counts)
+  rp.offers = [offer({ providerCostPerHour: 480_000, dataCenter: "EU-SE-1", stock: "none" }), offer({ providerCostPerHour: 490_000, dataCenter: "US-TX-3", country: "US" })];
+  const before = rp.queries.length;
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  assert.equal(rp.queries.length, before + 1, "the quote lists afresh: the shared listing was dropped");
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(rp.launched, ["US-TX-3"]);
+});
+
+test("Codex at 05efd60 on #502 (2, 3): after a price drop within the listing window, a start capped below the old price is admitted, at the new rate, and billed at it", async () => {
+  rp.offers = [offer({ providerCostPerHour: 790_000 })];
+  await policy({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 2_000_000 });
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).offers[0]!.pricePerHour.total, hourPrice(790_000, 3000)!.total);
+  rp.offers = [offer({ providerCostPerHour: 440_000 })];
+  w.clock.t += 1_000;
+  // (2) a cap of 600,000 is above the new all-in price (572,000), below the old one
+  const r = await start(s.cookie, { gpuType: "L4", maxPricePerHour: 600_000 });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  // (3) admitted, and so billed, at the provider's current rate: never the cached one
+  const id = (r.json as { id: string }).id;
+  const m = (await w.db.all<{ c: number }>(`SELECT admitted_cost_per_hour AS c FROM machines WHERE id = ?`, [id]))[0]!;
+  assert.equal(m.c, 440_000);
+  const lr = (await w.db.all<{ c: number }>(`SELECT provider_cost_per_hour AS c FROM launch_rates WHERE machine_id = ?`, [id]))[0]!;
+  assert.equal(lr.c, 440_000);
+  // (a start on a fresh listing is never marked)
+  assert.deepEqual(w.alerts.filter((l) => l.includes("cached listing")), []);
+});
+
+test("the start's fallback: only when its fresh call fails, only a listing that succeeded within LISTING_TTL_MS, never one older; else noCapacity", async () => {
+  const s = await student();
+  // (no earlier listing: a failed fresh call is noCapacity)
+  rp.listFails = true;
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503);
+  // (a listing that succeeded (past the failed one's window), then the provider down: the start uses it within the window)
+  rp.listFails = false;
+  w.clock.t += LISTING_TTL_MS;
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  rp.listFails = true;
+  w.clock.t += LISTING_TTL_MS - 1;
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
+  // (one past the window: not used)
+  const t = await student();
+  w.clock.t += 2;
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 503);
 });
 
 test("a start never inherits a stale or pending read (Codex on #502 at c65afa6): stock back after a sold-out quote starts; a start beside a read still listing makes its own call", async () => {

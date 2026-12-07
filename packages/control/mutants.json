@@ -14338,5 +14338,35 @@
   "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
   "new": "",
   "note": "harness: a NUL in a run id stored"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "let placement = await listPlacement(sharedPlacement(deps.placement, \"fresh\").deps, pol, body.gpuCount, body.gpuType);",
+  "new": "let placement = await listPlacement(sharedPlacement(deps.placement, \"start\").deps, pol, body.gpuCount, body.gpuType);",
+  "note": "prices: a start lists from the shared listing again (stale rate and stock)"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "note": "prices: a sold-out refusal keeps the shared listings"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
+  "new": "    if (false) {",
+  "note": "prices: a start never falls back when its fresh call fails"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (fallback) {\n      deps.alert(",
+  "new": "    if (false) {\n      deps.alert(",
+  "note": "prices: a start on the fallback listing isn't marked"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "          if (!g || !(now - g.atMs < LISTING_TTL_MS && now >= g.atMs)) return Promise.reject(new Error(\"no recent listing\"));",
+  "new": "          if (!g) return Promise.reject(new Error(\"no recent listing\"));",
+  "note": "prices: the fallback uses a listing of any age"
  }
 ]

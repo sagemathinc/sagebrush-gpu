@@ -19,7 +19,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
-import { listPlacement, sharedPlacement } from "./placement.ts";
+import { clearListings, listPlacement, sharedPlacement } from "./placement.ts";
 import { admitStart } from "./start.ts";
 
 /** The disk every container launch asks for, in GB. */
@@ -73,12 +73,19 @@ export const START_HANDLERS: Handlers = {
     } catch {
       throw new HttpError("policy", "this project's policy can't be read");
     }
-    // (the shared listing: a start reuses one that already succeeded within LISTING_TTL_MS, so the price reads can't spend
-    // the provider quota it needs; never one still running or failed. With no offer for it there, it lists afresh before
-    // refusing, as stock may be back. The offers carry their listing's own time, for admission's freshness check)
+    // (a fresh listing: admission and billing use the provider's current rate and stock, never a cached one (Codex at
+    // 05efd60 on #502). The offers carry their listing's own time, for admission's freshness check)
     const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
-    let placement = await listPlacement(sharedPlacement(deps.placement, "start").deps, pol, body.gpuCount, body.gpuType);
-    if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
+    let placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
+    // (only when the fresh call itself failed: the last listing that succeeded within LISTING_TTL_MS, marked below)
+    let fallback = false;
+    if (!placement.offers[0] && placement.unavailableProviders.length > 0) {
+      const cached = await listPlacement(sharedPlacement(deps.placement, "fallback").deps, pol, body.gpuCount, body.gpuType);
+      if (cached.offers[0]) {
+        placement = cached;
+        fallback = true;
+      }
+    }
     const best = placement.offers[0];
     if (!best) {
       const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";
@@ -96,6 +103,13 @@ export const START_HANDLERS: Handlers = {
     // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
     if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));
     if (!a.ok) throw new HttpError(a.code, `this start was refused (${a.why})`);
+    // (admitted on the fallback listing: its rate may be up to LISTING_TTL_MS stale, so the start is marked for reconciling)
+    if (fallback) {
+      deps.alert(
+        `machine ${a.machineId}/${a.incarnation}: started on a cached listing from ${new Date(best.listedAtMs).toISOString()} (its fresh listing failed); ` +
+          `admitted at ${a.rate.providerCostPerHour} micro-USD/h, which may be stale: reconcile against the provider's rate`,
+      );
+    }
     const env: ContainerEnv = {
       installation: deps.config.installation,
       db: deps.db,
@@ -129,7 +143,11 @@ export const START_HANDLERS: Handlers = {
         maxProviderCostPerHour: a.launch.maxProviderCostPerHour,
       },
     });
-    if (outcome === "next-offer") throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
+    if (outcome === "next-offer") {
+      // (that place is sold out: the shared listings that offered it are dropped, so a retry lists afresh)
+      clearListings();
+      throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
+    }
     const row = await rowOf(deps.db, a.machineId);
     if (!row) throw new HttpError("internal", "the admitted machine can't be read");
     return json(200, machineView(row, true, deps.now()));
