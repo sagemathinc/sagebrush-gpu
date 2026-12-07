@@ -123,7 +123,7 @@ def problems(text):
         if ind == 4 and s.startswith("env:"):
             p.append("no job-level env")
     # the secrets: exactly the deploy token and the harness's sign-in secret (SEC's E2), each once, in the Deploy step's env
-    hits = [k for k, (_, _, s) in enumerate(lines) if "secrets." in s]
+    hits = [k for k, (_, _, s) in enumerate(lines) if "secrets." in s or "secrets[" in s]
     want = {f"{n}: ${{{{ secrets.{n} }}}}" for n in SECRETS}
     if len(hits) != len(SECRETS) or {lines[k][2] for k in hits} != want:
         p.append(f"secrets. must appear exactly once for each of {', '.join(SECRETS)} (found {len(hits)})")
@@ -158,6 +158,7 @@ def mutants(text):
     sub("no environment gate", "    environment: dev\n", "")
     sub("an unpinned action", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4", "actions/upload-artifact@v4")
     sub("credentials persisted (one checkout)", "          persist-credentials: false\n", "", n=2)
+    sub("the harness secret by bracket in the smoke step", "          WORKOS_CLIENT_ID: client_", "          HARNESS_SECRET: ${{ secrets['HARNESS_SECRET'] }}\n          WORKOS_CLIENT_ID: client_")
     sub("the harness secret in the smoke step too", "          WORKOS_CLIENT_ID: client_", "          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}\n          WORKOS_CLIENT_ID: client_")
     sub("the secret in the build job", "          MACHINE_DOMAIN: machines-dev", f"          {SECRET}: ${{{{ secrets.{SECRET} }}}}\n          MACHINE_DOMAIN: machines-dev")
     sub("the build job in the environment", "  build:\n    runs-on: ubuntu-latest\n", "  build:\n    environment: dev\n    runs-on: ubuntu-latest\n")
@@ -411,7 +412,7 @@ def harness_bootstrap_problems(src):
         if r.returncode != 0:
             return [f"the harness SQL generator failed: {r.stderr[-200:]}"]
         sql = open(out).read()
-        for budget, want in [(10_000_000, 3_000_000), (3_000_000, 3_000_000), (2_999_999, None), (0, None)]:
+        for budget, want in [(10_000_000, 3_000_000), (3_000_000, 3_000_000), (2_999_999, 0), (0, 0)]:
             db = sqlite3.connect(":memory:")
             db.execute("PRAGMA foreign_keys = ON")
             for f in migrations:
@@ -427,6 +428,19 @@ def harness_bootstrap_problems(src):
             if list(db.execute(q)) != first or db.execute("SELECT COUNT(*) FROM users").fetchone()[0] != 1:
                 p.append(f"budget {budget}: a rerun changed the harness account")
             db.close()
+        # (a removed harness member stays removed, with no allocation made for it, whatever the budget's room)
+        db = sqlite3.connect(":memory:")
+        for f in migrations:
+            db.executescript(open(os.path.join(ROOT, "packages", "control", "migrations", f)).read())
+        db.execute("INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES ('o', 'fixture', 'resold', 3000, 1, 0)")
+        db.execute("INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, 'o', 'fixture', 1, 999999, 10000000, 1)", (prj,))
+        db.execute("INSERT INTO users (id, email, created_ms) VALUES ('usr_x', 'harness@dev.invalid', 1)")
+        db.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_x', ?, 'usr_x', 'harness@dev.invalid', 'member', 'removed', 1)", (prj,))
+        db.commit()
+        db.executescript(sql)
+        if list(db.execute("SELECT status FROM members WHERE id = 'mbr_x'")) != [("removed",)] or list(db.execute("SELECT 1 FROM allocations")):
+            p.append("a removed harness member was revived or given an allocation")
+        db.close()
     return p
 
 def dry(args, env_extra, unset=()):
@@ -496,7 +510,8 @@ def main():
             ("--ci: an API token too", ["--ci"], {**ci, "CLOUDFLARE_API_TOKEN": "x"}, 1, ["CLOUDFLARE_API_TOKEN must be unset"]),
             ("--ci: a bad client id", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_x;id"}, 1, ["isn't a WorkOS client id"]),
             ("--ci with the harness's secret: put on stdin, never shown", ["--ci"], {**ci, "HARNESS_SECRET": HARNESS}, 0, ["would put HARNESS_SECRET (on stdin, not shown)", "6d. the DEV rehearsal harness"]),
-            ("--ci with a malformed harness secret: refused, not shown", ["--ci"], {**ci, "HARNESS_SECRET": "bad-secret=="}, 1, ["HARNESS_SECRET is malformed"]),
+            ("--ci with a malformed harness secret: refused before anything, not shown", ["--ci"], {**ci, "HARNESS_SECRET": "bad-secret=="}, 1, ["HARNESS_SECRET is malformed"]),
+            ("--ci --owner the harness's own address: refused", ["--ci", "--owner", "harness@dev.invalid"], ci, 2, ["reserved for the rehearsal harness"]),
             ("--ci: a bad owner", ["--ci", "--owner", "x';--@a.b"], ci, 2, ["not an email address"]),
             ("host: the saved token file, read-only R2 smoke", [], {"DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, [f"from {tokfile}", "R2_SMOKE=read"]),
             ("host: an environment token, the write round trip", [], {"CLOUDFLARE_API_TOKEN": "x", "DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, ["CLOUDFLARE_API_TOKEN from the environment", "R2_SMOKE=write"]),
@@ -518,6 +533,8 @@ def main():
             rc, out = dry(args, env)
             if HARNESS in out or "bad-secret==" in out:
                 fails.append(f"dry run {name}: the harness secret's value appears in the output")
+            if "malformed harness secret" in name and "deploy the Worker" in out:
+                fails.append(f"dry run {name}: refused only after the deploy step began")
             if rc != want_rc:
                 fails.append(f"dry run {name}: exit {rc}, wanted {want_rc}\n{out[-600:]}")
             for w in want:
