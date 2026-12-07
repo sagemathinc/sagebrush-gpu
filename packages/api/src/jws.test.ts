@@ -22,7 +22,7 @@ const CLAIMS: { [K in TokenKind]: ClaimsOf<K> } = {
     grants: [{ area: "member", mode: "rw", quotaBytes: 50e9 }, { area: "project-data", mode: "ro" }],
     mode: { kind: "normal" },
   } as ClaimsOf<"workspace">,
-  "pair-attestation": { ...base("pair-attestation"), code: "ABCD-1234", hfp: "SHA256:abc", sub: "user_01HXYZABCDEFGHJKMNPQRSTVWX" } as ClaimsOf<"pair-attestation">,
+  "pair-attestation": { ...base("pair-attestation"), code: "ABCD-1234", hfp: "SHA256:abc", sub: "user_01HXYZABCDEFGHJKMNPQRSTVWX", aud: "https://dev.sagebrush.space" } as ClaimsOf<"pair-attestation">,
   restore: {
     v: 1, kind: "restore", jti, iat: NOW - 10, exp: NOW - 10 + TOKEN_TTL_SECONDS.restore,
     env: "production", prj, area: { kind: "member", mbr }, op: "BBBBBBBBBBBBBBBBBBBBBB", actor: mbr,

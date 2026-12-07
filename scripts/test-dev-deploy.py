@@ -953,10 +953,20 @@ def main():
         fails.append("LAUNCH_VARS is set once, from the checker, and never replaced before the generator (Codex's backlog on #402)")
     if 'git --no-replace-objects show "$HEAD_SHA:scripts/dev-launch.json" > "$PINS_FILE"' not in src:
         fails.append("a dry run's local read has replace objects off")
-    if '"$R2_BUCKET" "$LAUNCH_VARS" <<\'EOF\' || return 1' not in src:
+    if '"$R2_BUCKET" "$LAUNCH_VARS" "$PAIR_AUD" <<\'EOF\' || return 1' not in src:
         fails.append("a failed generator makes gen_config fail (never a stale config deployed; Codex on #402)")
-    if '"$R2_BUCKET" "$LAUNCH_VARS" <<\'EOF\'' not in src:
+    if '"$R2_BUCKET" "$LAUNCH_VARS" "$PAIR_AUD" <<\'EOF\'' not in src:
         fails.append("the generator must be passed the launch vars")
+    # (P1': the pair attestations' aud is DEV's fleet service origin, exactly, as a var; the pair key is its own, under its
+    # own kid, never the agent key, with only its public half printed; --ci reports it but never requires it)
+    if "\nPAIR_AUD=https://dev.sagebrush.space " not in src or '"PAIR_ATTESTATION_AUD": pair_aud,' not in src:
+        fails.append("PAIR_ATTESTATION_AUD is DEV's fleet service origin, set as a var")
+    if 'pkid = "dev-pair-" + time.strftime' not in src or 'assert pjwk["x"] != json.loads(put.get("AGENT_SIGNING_JWK", "{}")).get("x")' not in src:
+        fails.append("the pair key is generated as its own key under its own kid")
+    if 'print("  pair-attestation public keys (for the fleet service\'s pins):", json.dumps(pub))' not in src or 'pub = {pkid: {"kty": "OKP", "crv": "Ed25519", "x": pjwk["x"]}}' not in src:
+        fails.append("only the pair key's public half is printed")
+    if '"$NAMES $PAIR_NAMES")' not in src or 'NAMES="WORKOS_API_KEY' not in src or "PAIR_ATTESTATION" in src[src.find('NAMES="WORKOS_API_KEY'):src.find("\n", src.find('NAMES="WORKOS_API_KEY'))]:
+        fails.append("a host deploy requires the pair key; --ci doesn't")
     if src.count('[ "$GEN_WRITTEN" = 0 ] || rm -f "$GEN"') != 2 or 'GEN_WRITTEN=1' not in src:
         fails.append("only a run that wrote the generated config removes it")
     gi = src.find('python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID"')

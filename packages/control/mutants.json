@@ -14382,6 +14382,108 @@
   "note": "harness: a NUL in a run id stored"
  },
  {
+  "file": "src/worker.ts",
+  "old": "  if (!isServiceOrigin(aud)) return null;\n",
+  "new": "",
+  "note": "pair signer: no aud configured, still signs"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return { ...s, aud };",
+  "new": "  return { ...s, aud: \"https://sagebrush.space\" };",
+  "note": "pair signer: aud not the configured one"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "sub, aud: signer.aud };",
+  "new": "sub, aud: ctx.deps.config.appOrigin };",
+  "note": "pair attestation: aud is control's origin, not the verifier's"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    const fresh = sharedPlacement(deps.placement, \"fresh\");",
+  "new": "    const fresh = sharedPlacement(deps.placement, \"start\");",
+  "note": "prices: a start lists from the shared listing again (stale rate and stock)"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "note": "prices: a sold-out refusal keeps the shared listings"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
+  "new": "    if (false) {",
+  "note": "prices: a start never falls back when its fresh call fails"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "started on a cached listing from ${new Date(best.listedAtMs).toISOString()}",
+  "new": "started from ${new Date(best.listedAtMs).toISOString()}",
+  "note": "prices: a start on the fallback listing isn't marked"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "          if (!g || !(now - g.atMs < LISTING_TTL_MS && now >= g.atMs)) return Promise.reject(new Error(\"no recent listing\"));",
+  "new": "          if (!g) return Promise.reject(new Error(\"no recent listing\"));",
+  "note": "prices: the fallback uses a listing of any age"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "note": "prices: a listing that lands after a drop is kept"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "if (!g || g.seq < e.seq) lastGood.set(",
+  "new": "if (true) lastGood.set(",
+  "note": "prices: an older listing overwrites a newer one"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "          if (use !== \"fresh\") listings.set(key, e);\n",
+  "new": "          listings.set(key, e);\n",
+  "note": "prices: a start's failed fresh call replaces the shared listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "`INSERT INTO cached_starts (machine_id",
+  "new": "`INSERT INTO cached_starts_none (machine_id",
+  "note": "prices: a start on the fallback listing isn't recorded"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "    if (false) {",
+  "note": "prices: a start admits a listing past its deadline"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "        .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));",
+  "new": ";",
+  "note": "prices: a failed cached-start record aborts the admitted start"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "note": "prices: an answer placement rejected becomes the fallback"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation) {",
+  "note": "prices: an answer late by control's clock becomes the fallback"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "    if (placement.offers[0] && deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "note": "prices: a late empty answer blocks the fallback"
+ },
+ {
   "file": "src/harness.ts",
   "old": "    AND m.role = 'member' AND m.team_id IS NULL\n",
   "new": "    AND m.role = 'member'\n",

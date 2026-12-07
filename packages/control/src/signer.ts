@@ -19,6 +19,13 @@ export interface AgentSigner {
 /** Where a request gets the signer: null when it isn't ready (missing, malformed, mismatched). */
 export type AgentSignerSource = () => Promise<AgentSigner | null>;
 
+/** The pair-attestation signer (P1'): its own key, and the one verifier its attestations are for (their `aud`). */
+export interface PairSigner extends AgentSigner {
+  aud: string;
+}
+
+export type PairSignerSource = () => Promise<PairSigner | null>;
+
 /** The most published keys a deployment pins (current and next, plus retired ones kept for verifiers). */
 export const MAX_PINNED_KEYS = 8;
 const MAX_JWK_CHARS = 1024;

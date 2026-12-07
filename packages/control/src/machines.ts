@@ -375,7 +375,7 @@ async function attest(ctx: Ctx, v: Machine): Promise<void> {
   const iat = Math.floor(ctx.deps.now() / 1000);
   const exp = Math.min(Math.floor(Date.parse(p.expiresAt) / 1000), iat + TOKEN_TTL_SECONDS["pair-attestation"]);
   if (!(exp > iat)) return;
-  const claims: PairAttestationClaims = { v: 1, kind: "pair-attestation", jti: base64url(ctx.deps.randomBytes(16)), iat, exp, mch: v.id, inc: v.incarnation, code: p.code, hfp: p.hostFingerprint, sub };
+  const claims: PairAttestationClaims = { v: 1, kind: "pair-attestation", jti: base64url(ctx.deps.randomBytes(16)), iat, exp, mch: v.id, inc: v.incarnation, code: p.code, hfp: p.hostFingerprint, sub, aud: signer.aud };
   try {
     p.attestation = await signToken(claims, signer.privateKey, signer.kid);
   } catch {

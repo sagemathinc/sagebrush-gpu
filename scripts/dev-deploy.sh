@@ -97,9 +97,10 @@ DBNAME=sbgpu-control
 DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never created here); R2_BUCKET overrides it
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
+PAIR_AUD=https://dev.sagebrush.space      # PAIR_ATTESTATION_AUD: the DEV fleet service's origin, the pair attestations' verifier
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=2166eee4b9e5d07d963c46e2355eae89250559e2b376fcdd536015e13ced2cfe   # SEC-carried (DEV only; r10: no fixed pin)
+GPU_D1_SUMS_SHA=db80c788841d2605daf7d578059a74e0bc86025860488d3f0ffa44f8ff2b066c   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -449,9 +450,9 @@ for l in open(sys.argv[1]):
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
-  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" <<'EOF' || return 1
+  python3 -I - "$CONTROL/wrangler.json" "$GEN" "$DB_ID" "$ORIGIN" "$MACHINE_DOMAIN" "$INSTALLATION" "$WORKOS_CLIENT_ID" "$DOMAIN" "$DISCOVERY" "$R2_BUCKET" "$LAUNCH_VARS" "$PAIR_AUD" <<'EOF' || return 1
 import json, re, sys
-src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars = sys.argv[1:]
+src, out, db_id, origin, machine_domain, installation, client_id, domain, discovery, r2_bucket, launch_vars, pair_aud = sys.argv[1:]
 disc = json.loads(discovery)
 issuer, jwks = disc.get("issuer"), disc.get("jwks_uri")
 assert isinstance(issuer, str) and re.fullmatch(r"https://api\.workos\.com/user_management/client_[A-Za-z0-9]{1,100}", issuer), "discovery: unexpected issuer"
@@ -471,6 +472,8 @@ c["vars"] = {
     "WORKOS_CLIENT_ID": client_id,
     "WORKOS_ISSUER": issuer,
     "WORKOS_JWKS_URL": jwks,
+    # (the fleet service's origin, which the pair attestations name as their aud: a public value, so a var)
+    "PAIR_ATTESTATION_AUD": pair_aud,
 }
 # (the container-launch vars from scripts/dev-launch.json, checked in the preflight: off, or the pinned release)
 launch = json.loads(launch_vars)
@@ -488,7 +491,7 @@ EOF
 }
 if [ "$DRY" = 1 ]; then
   echo "  would write $GEN from wrangler.json: database_id, vars (APP_ORIGIN=$ORIGIN, MACHINE_DOMAIN=$MACHINE_DOMAIN,"
-  echo "  SBGPU_INSTALLATION=$INSTALLATION, the container-launch vars from scripts/dev-launch.json, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document),"
+  echo "  SBGPU_INSTALLATION=$INSTALLATION, the container-launch vars from scripts/dev-launch.json, WORKOS_CLIENT_ID from $([ "$CI" = 1 ] && echo DEV_WORKOS_CLIENT_ID || echo "$SECRETS/workos"), ISSUER/JWKS_URL from its discovery document, PAIR_ATTESTATION_AUD=$PAIR_AUD),"
   echo "  R2: check the existing DEV bucket ${R2_BUCKET:-$DEV_R2_BUCKET} (wrangler r2 bucket info) and bind it as STORAGE_BUCKET"
   echo "  route $DOMAIN (custom domain), then: wrangler deploy --config $(basename "$GEN") (wrangler@$WRANGLER_VERSION)"
 else
@@ -511,13 +514,18 @@ fi
 R2_BUCKET=${R2_BUCKET:-}
 step "6. Worker secrets (only those not set yet; existing ones are never rotated)"
 NAMES="WORKOS_API_KEY STATE_KEY REFRESH_KEYS CREDENTIAL_KEKS CREDENTIAL_FINGERPRINT_KEY AGENT_SIGNING_JWK AGENT_SIGNING_KID AGENT_PUBLIC_KEYS RELAY_TOKEN_KEYS RUNPOD_API_KEY"
+# (the pair-attestation key, P1': its own, set by a deploy from the host; --ci reports it but doesn't require it, since
+# without it the Worker signs no attestations and the hand-typed pairing flow still works)
+PAIR_NAMES="PAIR_ATTESTATION_JWK PAIR_ATTESTATION_KID PAIR_ATTESTATION_PUBLIC_KEYS"
 if [ "$DRY" = 1 ] && [ "$CI" = 1 ]; then
   echo "  would list the Worker's secret names and fail unless all are set: $NAMES (--ci writes none of them; HARNESS_SECRET is 6d's)"
+  echo "  would report whether the pair-attestation key is set: $PAIR_NAMES"
 elif [ "$DRY" = 1 ]; then
   echo "  would list the Worker's secret names, then set only the missing ones with wrangler secret bulk, from one 0600 file:"
   echo "    WORKOS_API_KEY ($SECRETS/workos), RUNPOD_API_KEY ($SECRETS/runpod),"
   echo "    STATE_KEY, REFRESH_KEYS, CREDENTIAL_KEKS, CREDENTIAL_FINGERPRINT_KEY, the agent signing key, kid and public keys,"
-  echo "    and RELAY_TOKEN_KEYS (the same public keys) (generated here)"
+  echo "    and RELAY_TOKEN_KEYS (the same public keys) (generated here),"
+  echo "    and the pair-attestation key, kid and public keys (a separate key, generated here; its public keys printed)"
   echo "  Stripe secrets: SKIPPED (not needed for the E2E: billing pages answer unavailable without them)"
 else
   HAVE=$(wrangler secret list --config "$(basename "$GEN")" --format json | python3 -c 'import json,sys; print(" ".join(s["name"] for s in json.load(sys.stdin)))') \
@@ -528,6 +536,8 @@ else
     MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$HAVE" "$NAMES")
     [ -z "$MISSING" ] || die "--ci: the Worker lacks secrets: $MISSING (run scripts/dev-deploy.sh once from the host, which sets them)"
     echo "  secrets: all $(echo $NAMES | wc -w) set; none written by --ci except HARNESS_SECRET (step 6d, when the workflow passes it)"
+    PAIR_MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$HAVE" "$PAIR_NAMES")
+    echo "  pair-attestation key: $([ -z "$PAIR_MISSING" ] && echo set || echo "NOT set (no attestations; the hand-typed flow): $PAIR_MISSING")"
   else
   umask 077
   python3 -I - "$TMP/secrets.json" "$SECRETS" "$HAVE" <<'EOF' || die "preparing secrets"
@@ -564,6 +574,23 @@ if not (trio & have):
     put["RELAY_TOKEN_KEYS"] = put["AGENT_PUBLIC_KEYS"]
 elif not trio <= have:
     raise SystemExit("the agent signing secrets (with RELAY_TOKEN_KEYS) are partly set: set or delete all four together")
+# (the pair-attestation key (P1'): a separate Ed25519 key under its own kid, never the agent key; the Worker refuses one
+# that the agent's or the relay's pins hold. Only its public keys are printed, for the fleet service's pins)
+ptrio = {"PAIR_ATTESTATION_JWK", "PAIR_ATTESTATION_KID", "PAIR_ATTESTATION_PUBLIC_KEYS"}
+if not (ptrio & have):
+    gen = "const {generateKeyPairSync}=require('crypto');process.stdout.write(JSON.stringify(generateKeyPairSync('ed25519').privateKey.export({format:'jwk'})))"
+    pjwk = json.loads(subprocess.run(["node", "-e", gen], capture_output=True, text=True, check=True).stdout)
+    assert pjwk.get("kty") == "OKP" and pjwk.get("crv") == "Ed25519" and pjwk.get("d") and pjwk.get("x")
+    assert pjwk["x"] != json.loads(put.get("AGENT_SIGNING_JWK", "{}")).get("x"), "the pair key is the agent key"
+    pkid = "dev-pair-" + time.strftime("%Y%m%d")
+    assert pkid != put.get("AGENT_SIGNING_KID")
+    pub = {pkid: {"kty": "OKP", "crv": "Ed25519", "x": pjwk["x"]}}
+    put["PAIR_ATTESTATION_JWK"] = json.dumps({"kty": "OKP", "crv": "Ed25519", "d": pjwk["d"], "x": pjwk["x"]})
+    put["PAIR_ATTESTATION_KID"] = pkid
+    put["PAIR_ATTESTATION_PUBLIC_KEYS"] = json.dumps(pub)
+    print("  pair-attestation public keys (for the fleet service's pins):", json.dumps(pub))
+elif not ptrio <= have:
+    raise SystemExit("the pair-attestation secrets are partly set: set or delete all three together")
 # (the two credential keys belong together too: a fingerprint key without its KEKs can't seal)
 pair = {"CREDENTIAL_KEKS", "CREDENTIAL_FINGERPRINT_KEY"}
 if (pair & have) and not pair <= have:
@@ -580,9 +607,9 @@ EOF
   # (read back: every secret the Worker needs is set, by name; values are never read)
   NOW=$(wrangler secret list --config "$(basename "$GEN")" --format json | python3 -c 'import json,sys; print(" ".join(s["name"] for s in json.load(sys.stdin)))') \
     || die "listing the Worker's secret names after setting them"
-  MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$NOW" "$NAMES")
+  MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$NOW" "$NAMES $PAIR_NAMES")
   [ -z "$MISSING" ] || die "secrets still missing after wrangler secret bulk: $MISSING"
-  echo "  secrets: all $(echo $NAMES | wc -w) set ($NAMES)"
+  echo "  secrets: all $(echo $NAMES $PAIR_NAMES | wc -w) set ($NAMES $PAIR_NAMES)"
   rm -f "$TMP/secrets.json"
   fi
   echo "  Stripe secrets: SKIPPED (not needed for the E2E: billing pages answer unavailable without them)"
