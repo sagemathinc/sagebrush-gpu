@@ -23,7 +23,7 @@ import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
-import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { loadAgentPublicKeys, loadAgentSigner, parsePins, type AgentSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
 import { errorBody, type ErrorCode } from "@sbgpu/api";
@@ -41,6 +41,12 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   AGENT_SIGNING_JWK?: unknown;
   AGENT_SIGNING_KID?: unknown;
   AGENT_PUBLIC_KEYS?: unknown;
+  /** The relay's pinned public keys (the agent signing key's, kept while tokens it signed may still be live). */
+  RELAY_TOKEN_KEYS?: unknown;
+  /** The pair-attestation key (P1'): its private JWK, its kid, and its public pins, as the agent signer's three. */
+  PAIR_ATTESTATION_JWK?: unknown;
+  PAIR_ATTESTATION_KID?: unknown;
+  PAIR_ATTESTATION_PUBLIC_KEYS?: unknown;
   /** Container launches: "on" or "off" (the default), and the release they pin (see configFromEnv). */
   SBGPU_CONTAINER_LAUNCH?: unknown;
   SBGPU_INSTALLATION?: unknown;
@@ -151,6 +157,57 @@ export interface ContainerSources {
   orgProvider: OrgProviderSource;
 }
 
+/** The public half of a private Ed25519 JWK as configured, or null. */
+function jwkX(jwk: unknown): string | null {
+  try {
+    const x = (JSON.parse(String(jwk)) as { x?: unknown }).x;
+    return typeof x === "string" ? x : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The pair-attestation key (P1'), never the agent signer's (SEC's nit on #532): a pair key whose kid or public key is the
+ * agent key's is refused, so a copy-paste at deploy can't make one key sign both, and there are no attestations.
+ */
+export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null> {
+  const s = await loadAgentSigner(env.PAIR_ATTESTATION_JWK, env.PAIR_ATTESTATION_KID, env.PAIR_ATTESTATION_PUBLIC_KEYS);
+  if (!s) return null;
+  if (s.kid === env.AGENT_SIGNING_KID) return null;
+  const x = jwkX(env.PAIR_ATTESTATION_JWK);
+  if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;
+  // (nor any key the agents' or the relay's pins hold, a retiring one included, under its own kid or another: an
+  // attestation must never verify as an agent token, nor as a token the relay trusts. Pins that don't parse: no signer,
+  // rather than an unchecked one)
+  for (const pins of [env.AGENT_PUBLIC_KEYS === undefined ? new Map<string, { x: string }>() : parsePins(env.AGENT_PUBLIC_KEYS), relayPins(env.RELAY_TOKEN_KEYS)]) {
+    if (!pins || pins.has(s.kid) || [...pins.values()].some((p) => p.x === x)) return null;
+  }
+  return s;
+}
+
+/**
+ * The relay's pinned keys as the relay itself reads them (machine relay.ts): kid to an Ed25519 public JWK, its other
+ * members (`ext`, `key_ops`, `alg`, as an exported JWK carries) ignored. Null for anything the relay would refuse too.
+ */
+function relayPins(text: unknown): Map<string, { x: string }> | null {
+  if (text === undefined) return new Map();
+  let o: unknown;
+  try {
+    o = JSON.parse(String(text));
+  } catch {
+    return null;
+  }
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return null;
+  const m = new Map<string, { x: string }>();
+  for (const [kid, k] of Object.entries(o as Record<string, unknown>)) {
+    const j = k as Record<string, unknown> | null;
+    if (typeof j !== "object" || j === null || j.kty !== "OKP" || j.crv !== "Ed25519" || typeof j.x !== "string") return null;
+    m.set(kid, { x: j.x });
+  }
+  return m;
+}
+
 /** The API's dependencies in this Worker, from its environment and config (by default RunPod with our key, the release's pods). */
 export function apiDeps(
   env: WorkerEnv,
@@ -184,6 +241,7 @@ export function apiDeps(
     })(),
     waitUntil,
     agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
+    pairSigner: () => loadPairSigner(env),
     agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
     // (each alert logged, and recorded for staff as ids only: staff-alerts.ts)
     alert: recordingAlert(log, d1Db(env.DB), now, waitUntil),

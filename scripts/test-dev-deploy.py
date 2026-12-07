@@ -323,7 +323,8 @@ else: sys.stdout.write(body)
 if fmt: sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{content_type}", ctype).replace("%{redirect_url}", loc).replace("\\n", "\n"))
 """
 
-CLIENT = "client_01ABC"
+# (Sagebrush's DEV WorkOS client, the checked-in pin: dev-deploy.sh takes no other)
+CLIENT = json.load(open(os.path.join(ROOT, "scripts", "workos-environments.json")))["dev"]
 GOOD = {
     "/": {"code": 200, "body": "<!doctype html><html><body>app</body></html>"},
     "/v1/me": {"code": 401, "ctype": "application/json", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
@@ -809,7 +810,9 @@ def main():
         tokfile = os.path.join(t, "cf-token"); open(tokfile, "w").write(fake + "\n")
         none = os.path.join(t, "absent")
         HARNESS = "hArNeSsSeCrEt_" + "q" * 40  # (a well-formed test value; the rows check it never appears in any output)
-        ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": "client_01ABC", "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
+        # (a file listing another client as dev, offered through the environment: never read, so that client is refused)
+        envs = os.path.join(t, "workos-environments.json"); open(envs, "w").write('{"dev": "client_01OTHER", "prod": "client_01PROD"}')
+        ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": CLIENT, "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
         rows = [
             ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: ", "the container-launch vars from scripts/dev-launch.json"]),
             ("--ci with --owner", ["--ci", "--owner", "Ada@Example.com"], ci, 0, ["ada@example.com"]),
@@ -822,6 +825,8 @@ def main():
             ("--ci with the harness's secret: put on stdin, never shown", ["--ci"], {**ci, "HARNESS_SECRET": HARNESS}, 0, ["would check harness@dev.invalid holds nothing beyond its class membership", "put HARNESS_SECRET (on stdin, not shown)", "6d. the DEV rehearsal harness"]),
             ("--ci with a malformed harness secret: refused before anything, not shown", ["--ci"], {**ci, "HARNESS_SECRET": "bad-secret=="}, 1, ["HARNESS_SECRET is malformed"]),
             ("--ci --owner the harness's own address: refused", ["--ci", "--owner", "harness@dev.invalid"], ci, 2, ["reserved for the rehearsal harness"]),
+            ("--ci: another WorkOS client, with a pin file naming it offered by the environment", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_01OTHER", "WORKOS_ENVS_FILE": envs}, 1, ["isn't Sagebrush's DEV WorkOS client"]),
+            ("--ci: another WorkOS environment's client", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_01OTHER"}, 1, ["isn't Sagebrush's DEV WorkOS client"]),
             ("--ci: a bad owner", ["--ci", "--owner", "x';--@a.b"], ci, 2, ["not an email address"]),
             ("host: the saved token file, read-only R2 smoke", [], {"DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, [f"from {tokfile}", "R2_SMOKE=read"]),
             ("host: an environment token, the write round trip", [], {"CLOUDFLARE_API_TOKEN": "x", "DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, ["CLOUDFLARE_API_TOKEN from the environment", "R2_SMOKE=write"]),

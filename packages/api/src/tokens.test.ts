@@ -34,6 +34,7 @@ const base = (kind: TokenKind) => ({ v: 1, kind, jti, iat: NOW - 10, exp: NOW - 
 const agent = () => base("agent");
 const page = () => ({ ...base("page"), mbr });
 const jl = () => ({ ...base("jupyter-link"), mbr });
+const att = () => ({ ...base("pair-attestation"), code: "ABCD-1234", hfp: "SHA256:abc", sub: "user_01HXYZABCDEFGHJKMNPQRSTVWX" });
 const ws = (o: Record<string, unknown> = {}) => ({
   ...base("workspace"),
   mbr,
@@ -90,7 +91,7 @@ test("valid claims of each kind pass", () => {
 });
 
 test("one kind can never pass as another", () => {
-  const all: Record<TokenKind, unknown> = { agent: agent(), workspace: ws(), page: page(), "jupyter-link": jl(), restore: restore() };
+  const all: Record<TokenKind, unknown> = { agent: agent(), workspace: ws(), page: page(), "jupyter-link": jl(), restore: restore(), "pair-attestation": att() };
   for (const a of TOKEN_KINDS) for (const b of TOKEN_KINDS) assert.equal(ok(all[a], b), a === b, `${a} as ${b}`);
   // even with the kind field rewritten, the key set differs (page vs jupyter-link share keys
   // but not kind)
@@ -118,7 +119,7 @@ test("the claims language is closed", () => {
 
 test("times: safe integers, iat < exp, per-kind caps, skew and expiry", () => {
   for (const k of TOKEN_KINDS) {
-    const c = { ...(k === "workspace" ? ws() : k === "agent" ? agent() : k === "restore" ? restore() : { ...base(k), mbr }), iat: NOW, exp: NOW + TOKEN_TTL_SECONDS[k] };
+    const c = { ...(k === "workspace" ? ws() : k === "agent" ? agent() : k === "restore" ? restore() : k === "pair-attestation" ? att() : { ...base(k), mbr }), iat: NOW, exp: NOW + TOKEN_TTL_SECONDS[k] };
     assert.equal(reason(c, k), "ok", k);
     assert.equal(reason({ ...c, exp: c.exp + 1 }, k), "lifetime over the cap", k);
   }
@@ -285,4 +286,20 @@ test("token kinds", () => {
   for (const k of TOKEN_KINDS) assert.ok(isTokenKind(k));
   assert.equal(isTokenKind("boot"), false);
   assert.equal(isTokenKind("session"), false);
+});
+
+test("pair-attestation: the code, the host fingerprint and the member's WorkOS sub, exactly (no email); anything else refused", () => {
+  assert.equal(reason(att(), "pair-attestation"), "ok");
+  for (const [bad, why] of [
+    [{ ...att(), code: "abcd-1234" }, "code"],
+    [{ ...att(), code: "ABCD1234" }, "code"],
+    [{ ...att(), hfp: "" }, "hfp"],
+    [{ ...att(), hfp: "a b" }, "hfp"],
+    [{ ...att(), sub: "" }, "sub"],
+    [{ ...att(), sub: "user 1" }, "sub"],
+    [{ ...att(), sub: "u".repeat(201) }, "sub"],
+    [{ ...att(), email: "m@example.com" }, "keys"],
+  ] as const) assert.equal(reason(bad, "pair-attestation"), why, JSON.stringify(bad));
+  // (a pairing code's whole life, no longer)
+  assert.equal(TOKEN_TTL_SECONDS["pair-attestation"], 600);
 });

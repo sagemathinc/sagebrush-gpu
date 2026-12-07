@@ -2,7 +2,7 @@ import { HARNESS_PROJECT } from "./harness.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newId } from "@sbgpu/api";
+import { newId, type Key } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { SECURITY_HEADERS } from "./http.ts";
 import { inspect } from "node:util";
@@ -672,6 +672,53 @@ test("BYO: the scheduled orphan sweep lists each organization's own account with
     assert.deepEqual(keysSeen, [KEY], `${launch}: the org's key opened for the sweep`);
     assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
   }
+});
+
+test("the Worker's pair signer is the separate pair key (P1'): absent with only the agent key, and refused if it's the agent key under another name", async () => {
+  const make = async (kid: string) => {
+    const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as { privateKey: Key; publicKey: Key };
+    const priv = (await crypto.subtle.exportKey("jwk", kp.privateKey)) as Record<string, unknown>;
+    const pub = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as Record<string, unknown>;
+    return { jwk: JSON.stringify({ kty: priv.kty, crv: priv.crv, d: priv.d, x: priv.x }), kid, pins: JSON.stringify({ [kid]: { kty: pub.kty, crv: pub.crv, x: pub.x } }), pub };
+  };
+  const a = await make("agent-only");
+  const p = await make("pair-only");
+  const env = { DB: recordingD1().d1, ...BASE_VARS, AGENT_SIGNING_JWK: a.jwk, AGENT_SIGNING_KID: a.kid, AGENT_PUBLIC_KEYS: a.pins,
+    PAIR_ATTESTATION_JWK: p.jwk, PAIR_ATTESTATION_KID: p.kid, PAIR_ATTESTATION_PUBLIC_KEYS: p.pins };
+  const deps = (e: object) => apiDeps(e as never, configFromEnv(BASE_VARS), () => 7, () => {}, () => {});
+  assert.equal((await deps(env).pairSigner())?.kid, "pair-only");
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: undefined, PAIR_ATTESTATION_KID: undefined, PAIR_ATTESTATION_PUBLIC_KEYS: undefined }).pairSigner(), null, "only the agent key: none");
+  // (the agent's own key configured as the pair key, under its kid or another: refused)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: a.pins }).pairSigner(), null);
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: { kty: a.pub.kty, crv: a.pub.crv, x: a.pub.x } }) }).pairSigner(), null);
+  // (a distinct pair key that merely reuses the agent's kid: refused too)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [a.kid]: { kty: p.pub.kty, crv: p.pub.crv, x: p.pub.x } }) }).pairSigner(), null);
+  // (a retiring agent key, still in AGENT_PUBLIC_KEYS but no longer the signing key, as the pair key under its own kid
+  // or another: refused, so no attestation ever verifies against the agents' pins)
+  const r = await make("agent-retiring");
+  const agentPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a retiring agent key");
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "a retiring agent key renamed");
+  // (a distinct pair key under a retiring agent key's kid: refused; the same pair key beside the retiring pin: kept)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a retiring agent kid");
+  assert.equal((await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins }).pairSigner())?.kid, "pair-only");
+  // (agent pins that don't parse: no signer, never an unchecked one)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: "{" }).pairSigner(), null, "unparseable agent pins");
+  // (a former agent key the relay still trusts, gone from AGENT_PUBLIC_KEYS, as the pair key under its kid or renamed:
+  // refused, so no attestation verifies as a token the relay accepts; the real pair key beside it is kept)
+  const relayPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a key the relay still trusts");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "renamed");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a relay kid");
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: relayPins }).pairSigner())?.kid, "pair-only");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: "{" }).pairSigner(), null, "unparseable relay pins");
+  // (the relay's pins as an exported JWK carries them, ext and key_ops included, which the relay accepts: read as the relay
+  // reads them, so a separate pair key still signs, and the same key under them is still refused (Codex at d2fc74e))
+  const exported = async (k: { pub: Record<string, unknown> }) => ({ ...k.pub, ext: true, key_ops: ["verify"] });
+  const full = JSON.stringify({ relay: await exported(a) });
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: full }).pairSigner())?.kid, "pair-only", "a full exported relay JWK");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: await exported(p) }) }).pairSigner(), null, "the pair key itself among the relay's full JWKs");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: { kty: "RSA", n: "x", e: "AQAB" } }) }).pairSigner(), null, "a key the relay refuses");
 });
 
 // ---------------------------------------------------------------- the DEV harness sign-in is never in PROD (SEC's condition 1)

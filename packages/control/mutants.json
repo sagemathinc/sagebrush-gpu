@@ -14076,6 +14076,48 @@
   "note": "the view ignores JUPYTER_PATH"
  },
  {
+  "file": "src/machines.ts",
+  "old": "const exp = Math.min(Math.floor(Date.parse(p.expiresAt) / 1000), iat + TOKEN_TTL_SECONDS[\"pair-attestation\"]);",
+  "new": "const exp = iat + TOKEN_TTL_SECONDS[\"pair-attestation\"];",
+  "note": "attestation: outlives its code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "sub = (await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ? AND iss = ?`, [ctx.userId as string, a.workos.issuer]))[0]?.sub;",
+  "new": "sub = \"user_anyone\";",
+  "note": "attestation: names a person not the member's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    for (const v of items) await attest(ctx, v);\n",
+  "new": "",
+  "note": "attestation: the list never carries it"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hostFingerprint: r.pairing_host_fingerprint, attestation: null",
+  "new": "hostFingerprint: \"\", attestation: null",
+  "note": "pairing view: no host fingerprint"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    pairSigner: () => loadPairSigner(env),",
+  "new": "    pairSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),",
+  "note": "worker: the pair signer wired to the agent key"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  if (s.kid === env.AGENT_SIGNING_KID) return null;\n",
+  "new": "",
+  "note": "worker: a pair key under the agent's kid accepted"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;\n",
+  "new": "",
+  "note": "worker: the agent's own key accepted as the pair key"
+ },
+ {
   "file": "src/prices.ts",
   "old": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && !keys.unusable.has(o.provider) && o.stock !== \"none\");",
   "new": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && o.stock !== \"none\");",

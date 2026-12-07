@@ -120,6 +120,14 @@ step() { echo; echo "== $*"; }
 act() { if [ "$DRY" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from inside the sagebrush-gpu checkout"
+# (GPU control signs in through Sagebrush's own WorkOS environment, per tier: a pair attestation names the member by WorkOS
+# sub, which is per environment, so another client would name another environment's person. The pins are public client ids,
+# read from the checkout only: nothing in the environment can name another file.)
+same_workos_env() {
+  local want
+  want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dev"])' "$ROOT/scripts/workos-environments.json") || return 1
+  [ "$1" = "$want" ]
+}
 cd "$ROOT" || die "cd $ROOT"
 GPU_D1="$ROOT/scripts/gpu-d1"
 CONTROL="$ROOT/packages/control"
@@ -206,6 +214,7 @@ if [ "$CI" = 1 ]; then
   [ -n "$SAVED_ENV_TOKEN" ] || die "--ci: CLOUDFLARE_GPU_DEV_TOKEN is unset (the dev environment's secret)"
   [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || die "--ci: CLOUDFLARE_API_TOKEN must be unset (only the saved DEV token is used)"
   [[ "${DEV_WORKOS_CLIENT_ID:-}" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || die "--ci: DEV_WORKOS_CLIENT_ID isn't a WorkOS client id"
+  same_workos_env "$DEV_WORKOS_CLIENT_ID" || die "--ci: DEV_WORKOS_CLIENT_ID isn't Sagebrush's DEV WorkOS client (scripts/workos-environments.json)"
   echo "  CI: the saved DEV token from CLOUDFLARE_GPU_DEV_TOKEN (value not shown), WorkOS client $DEV_WORKOS_CLIENT_ID"
 else
   for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
@@ -435,6 +444,7 @@ for l in open(sys.argv[1]):
     if k=="WORKOS_CLIENT_ID": print(v.strip())' "$SECRETS/workos") || return 1
   fi
   [[ "$WORKOS_CLIENT_ID" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || { echo "WORKOS_CLIENT_ID in $SECRETS/workos isn't a client id" >&2; return 1; }
+  same_workos_env "$WORKOS_CLIENT_ID" || { echo "WORKOS_CLIENT_ID isn't Sagebrush's DEV WorkOS client (scripts/workos-environments.json): a pair attestation's sub would name another environment's person" >&2; return 1; }
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
