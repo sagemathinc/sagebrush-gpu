@@ -3,6 +3,7 @@ children of the test process only, as the test's own user (no user switch): a st
 
 import hashlib
 import json
+import shutil
 import os
 import stat
 import sys
@@ -1058,6 +1059,38 @@ class BootInstallTest(unittest.TestCase):
                               load=lambda: self.PINS, stopping=lambda: closing[0])
         self.assertEqual(seen, [])
 
+    def test_a_wheel_pin_reaches_the_install_and_a_v2_pin_has_none(self):
+        # (the pod's sagebrush wheel: boot_install passes a v3 pin's wheel on to the install; a v2 pin has none)
+        got = []
+
+        def install(p, report, get=None, stopping=None):
+            got.append(sorted(p))
+            return {}
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: self.PINS)
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: dict(self.PINS, wheel=wheel))
+        self.assertEqual(got, [["bundle", "engine", "node"], ["bundle", "engine", "node", "wheel"]])
+
+    def test_with_the_host_there_a_pinned_wheel_not_yet_in_the_venv_is_installed_alone(self):
+        # (Codex final round at bb69072, 2: an earlier start whose wheel failed after the host's link, or an image that
+        #  holds the host: the wheel is still installed (host=False), unless the venv holds that very pin)
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        there = lambda p: p == host.AGENT  # noqa: E731
+        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+                                               ready=lambda pin: False))
+        self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+                                            ready=lambda pin: pin == wheel))
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                                            ready=lambda pin: self.fail("no wheel pinned")))
+        self.assertEqual(got, [])
+
     def test_the_install_hands_its_stop_to_every_download(self):
         # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
         got = []
@@ -1105,7 +1138,7 @@ class BootInstallTest(unittest.TestCase):
     def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
         seen = []
         self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
-                                            install=lambda *a, **k: self.fail("installed")))
+                                            install=lambda *a, **k: self.fail("installed"), load=lambda: self.PINS))
         self.assertEqual(seen, [])
 
     def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
@@ -2026,3 +2059,58 @@ class RunTest(unittest.TestCase):
         self.assertEqual(host.run_status('{"v":1,"restoring":{"done_bytes":1,"total_bytes":null}}'), "restoring")
         for other in ('{"v":2,"state":"PAIRED"}', '{"v":1,"state":1}', '{"v":1,"warning":"w"}', "[]", "x", ""):
             self.assertIsNone(host.run_status(other))
+
+
+class KernelConfigTest(unittest.TestCase):
+    """host.json's kernel fields: the CPython kernel child from the pod's sagebrush venv when it holds this start's
+    pinned wheel, an environment of exactly PATH, the CUDA library path and the provider's CUDA_VISIBLE_DEVICES
+    (sec2's S4: never a token)."""
+    WHEEL = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+
+    def k(self, environ=None, pins=None, ready=True, isdir=lambda p: False):
+        return host.kernel_config(venv="/opt/sb-venv", environ=environ or {}, isdir=isdir,
+                                  load=lambda: pins if pins is not None else {"wheel": self.WHEEL},
+                                  ready=lambda pin, venv: ready and pin == self.WHEEL and venv == "/opt/sb-venv")
+
+    def test_no_venv_no_kernel_fields(self):
+        self.assertEqual(host.kernel_config(venv="/nonexistent/sb-venv", environ={}, load=lambda: {"wheel": self.WHEEL}), {})
+
+    def test_only_a_venv_holding_this_starts_pinned_wheel(self):
+        # (Codex final round at bb69072, 2: a v2 pin, or a venv left by another pin, gives the host's own kernel)
+        self.assertEqual(self.k(pins={}), {})
+        self.assertEqual(self.k(ready=False), {})
+
+        def bad():
+            raise host.pins.PinError("x")
+        self.assertEqual(host.kernel_config(venv="/opt/sb-venv", environ={}, load=bad, ready=lambda *a: True), {})
+
+    def test_the_venv_gives_the_kernel_child_and_a_narrow_env(self):
+        environ = {"CUDA_VISIBLE_DEVICES": "0,1", "SBGPU_AGENT_TOKEN": "secret", "HOME": "/root", "PATH": "/evil"}
+        k = self.k(environ, isdir=lambda p: p == host.CUDA_LIB)
+        self.assertEqual(k["kernel_cmd"], ["/opt/sb-venv/bin/python", "-c", host.KERNEL_START])
+        self.assertIn("'sagebrush.remote.fd'", host.KERNEL_START)
+        self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin",
+                                           "LD_LIBRARY_PATH": host.CUDA_LIB, "CUDA_VISIBLE_DEVICES": "0,1"})
+        # (the provider's mask verbatim, the empty one (no GPU) and a MIG name too: Codex final round at bb69072, 5)
+        eight = ",".join("GPU-0123456%d-89ab-cdef-0123-456789abcdef" % i for i in range(8))  # (327 characters: Codex at 86fb7b5, 1)
+        for cvd in ("", "MIG-GPU-01234567-89ab-cdef-0123-456789abcdef/1/0", "GPU-01234567-89ab-cdef-0123-456789abcdef,1", eight):
+            self.assertEqual(self.k({"CUDA_VISIBLE_DEVICES": cvd})["kernel_env"]["CUDA_VISIBLE_DEVICES"], cvd)
+        # (no CUDA dir, no CUDA_VISIBLE_DEVICES, or a malformed one: left out, never invented)
+        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": "0" * 4097}):
+            self.assertEqual(self.k(env)["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin"}, env)
+
+    def test_host_json_carries_the_kernel_fields_only_with_the_venv(self):
+        import pwd
+        me = pwd.getpwuid(os.getuid())
+        member = type("M", (), {"uid": me.pw_uid, "gid": me.pw_gid, "name": me.pw_name})()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        state = os.path.join(d, "state")
+        host.write_host_json(member, state_dir=state, kernel=lambda: {})
+        with open(os.path.join(state, "host.json")) as f:
+            self.assertEqual(set(json.load(f)), {"listen", "backup_exclude", "local_link"})
+        k = {"kernel_cmd": ["/opt/sb-venv/bin/python", "-m", "sagebrush.remote.fd"], "kernel_env": {"PATH": "/x"}}
+        host.write_host_json(member, state_dir=state, kernel=lambda: k)
+        with open(os.path.join(state, "host.json")) as f:
+            o = json.load(f)
+        self.assertEqual((o["kernel_cmd"], o["kernel_env"]), (k["kernel_cmd"], k["kernel_env"]))
