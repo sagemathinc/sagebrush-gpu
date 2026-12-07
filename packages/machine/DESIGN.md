@@ -315,6 +315,8 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 - **Re-checks per request** (gpu1's condition 1): the Worker checks the member is active and the machine running at the session's incarnation, with no revoke in flight (one D1 read). The object checks the session's hash, expiry and incarnation against its accepted incarnation and `revokedThrough`. So a session from an earlier incarnation, or after a stop, is dead.
 - **Headers stripped before the object:** `Cookie`, `Authorization`, any `x-sb-*`, the hop-by-hop headers (`Connection`, `Upgrade`, `TE`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-*`) and `Host`. The agent sets `Host` to the loopback Jupyter and adds Jupyter's token itself; the browser never sees that token.
 - **Set-Cookie on the way back:** only Jupyter's own XSRF cookie (`_xsrf`) passes, rewritten to host-only with `Path=/` and no `Domain`. Every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so).
+- **No CORS, no framing** (sec2, Dec 7). Every `Access-Control-*` header from Jupyter is stripped, and `OPTIONS` is answered 403, so no Jupyter setting can open CORS to another origin that carries the member's cookie. Every machine-host response gets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (overriding Jupyter's `'self'`; the UI opens Jupyter in a new tab, so nothing frames it) and `X-Content-Type-Options: nosniff`.
+- **The 403 page reflects nothing** from the request: no path, no code. The enter code never reaches a log: the Worker logs paths without their query string, and so must Cloudflare's request logging if it's enabled.
 
 **4. The internal entry** (`MachineRelay`, gpu1's conditions):
 - **Reachable only from the Worker's own call** (a Durable Object stub fetch with an internal request shape no browser request can produce: an internal URL scheme and path the public routes never pass on). It never depends on a header the Worker might forward. The public relay routes keep accepting only the documented `peer` and `page` upgrades.
@@ -328,6 +330,8 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
   Everything passes through the machine's byte bucket as the terminal's frames do (4, caps). An id the object didn't open, or one already closed, is a protocol error that closes the agent's `jupyter` channel, not the whole leg.
 - **Revoke** (a stop, the member removed, a new incarnation) closes every Jupyter id and WebSocket at once, and the object's Jupyter sessions die with the incarnation.
 - **Logs and receipts:** method, the path without its query string, status and byte counts only, never bodies or headers.
+
+**The agent's side** (sec2, Dec 7). Jupyter keeps its own token check on (the agent adds the token) and listens on 127.0.0.1 only, never 0.0.0.0. The agent's proxy refuses any `Host` or absolute-URI target other than the loopback Jupyter, so it can't reach the metadata server or the LAN.
 
 **5. Frames on the agent leg, channel `jupyter`** (gpu3's design note, Dec 7, fills in the HTTP meaning; the shape so far):
 
@@ -344,7 +348,10 @@ agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
 **6. The machine hosts (deploy):**
 - DNS and a Worker route for `*.<machine-domain>` (DEV: `machines-dev.sagebrush.space`).
 - A certificate covering `m-<mch>.<machine-domain>`. That's a second-level wildcard, which Cloudflare's free Universal SSL doesn't cover (it covers one level only), so it needs an advanced certificate. That is a cost, for William.
-- **Open, for SEC and William:** `m-*.machines-dev.sagebrush.space` is a different origin from the UI but the same *site* (`sagebrush.space`). So `SameSite` doesn't keep the UI's session cookie out of requests a notebook makes to the UI's host. Control's Origin check refuses every state change from another origin, and no response is readable cross-origin without CORS, which control never sends. A separate registrable domain for machine hosts would make it a different site too.
+- **A separate registrable domain for the machine hosts before PROD** (sec2's recommendation, Dec 7; William's call, since it's a domain purchase). DEV starts on `machines-dev.sagebrush.space`.
+  - **Why same-site is tolerable today:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
+  - **Why separate anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule. It also removes the certificate cost: `m-<mch>.<own-domain>` is one level under its own apex, which free Universal SSL covers. Later, the domain can go on the Public Suffix List, so each machine host is its own site.
+  - **While the domain is shared (DEV), a standing rule for every `sagebrush.space` service:** a new state-changing or upgrade endpoint must check `Origin` exactly, and no WebAuthn rpId may be the apex. (Recorded in 7, Threats.)
 
 ### 4.3 The machine image (classroom GPU, item 2)
 
@@ -537,6 +544,7 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 
 | threat | answer |
 |---|---|
+| A machine host shares the UI's site (DEV, until it has its own domain; 4.2): a notebook's own content runs same-site | every `sagebrush.space` service checks `Origin` exactly on each state-changing or upgrade endpoint; all their session cookies are `__Host-`; no WebAuthn rpId may be `sagebrush.space` itself (sec2, Dec 7) |
 | A tampered agent (CDN or transit) | the hash pinned per launch from a CI-signed manifest that control verifies; enroll compares the agent's hash with the launch record; HTTPS only; installed only after a full match |
 | A copied boot token | single use, at most 120 s from first running (containers), bound to the launch and the provider machine id (a cross-check, not attestation); a reuse attempt flags the machine; VM mode refused until it can meet the same window |
 | RunPod's pod API key, readable by root | the launcher is PID 1 and execs the agent with an allowlisted environment; the agent checks before any access, and aborts on doubt (1.4); the probe (1.5) gates admission |
