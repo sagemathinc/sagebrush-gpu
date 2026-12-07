@@ -30,3 +30,11 @@ Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent a
 If the script stops with "run: cf auth login", do step 1 and run it again.
 
 The script makes its own short-lived Cloudflare token. If the sign-in can't delete it at the end, the script says so with the time it expires by itself (90 minutes after the start); nothing to do.
+
+## The DEV rehearsal harness (its sign-in and account)
+
+- **What it is:** `POST https://gpu-dev.sagebrush.space/v1/auth/harness` signs in the one test account `harness@dev.invalid` for an hour (control's harness.ts; DEV only, the Worker refuses it anywhere else). Its secret `HARNESS_SECRET` lives in the GitHub environments `dev` (the deploy, which puts it as the Worker secret on stdin) and `dev-rehearsal` (the rehearsal workflow). Both are main only, and the secret is minted there once, never seen by anyone.
+- **Rotate:** mint again into both environments in one pipeline that neither prints nor stores it, then push to main (the deploy puts the new one):
+  `head -c 32 /dev/urandom | basenc --base64url -w0 | tr -d '=' | tee >(gh secret set HARNESS_SECRET --env dev -R sagemathinc/sagebrush-gpu) | gh secret set HARNESS_SECRET --env dev-rehearsal -R sagemathinc/sagebrush-gpu >/dev/null`
+- **Kill switch:** delete `HARNESS_SECRET` from the `dev` environment and the Worker (`wrangler secret delete HARNESS_SECRET` with DEV's generated config). The route is then off, and the Worker keeps running. New sign-ins stop at once, but sessions already issued work until their TTL (at most an hour). For an immediate cut, also end them in DEV's D1: `DELETE FROM sessions WHERE kind = 'harness'`.
+- **Audit:** every attempt is a `harness_signins` row (time, run id, result: ok, refused, limited): `SELECT * FROM harness_signins ORDER BY id DESC LIMIT 20`.

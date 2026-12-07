@@ -428,6 +428,9 @@ c["vars"] = {
     "APP_ORIGIN": origin,
     "MACHINE_DOMAIN": machine_domain,
     "SBGPU_INSTALLATION": installation,
+    # (the DEV rehearsal harness's sign-in: on, but served only once HARNESS_SECRET is a Worker secret (step 6d); the
+    # Worker refuses this flag anywhere but DEV's origin and installation)
+    "SBGPU_HARNESS": "on",
     "WORKOS_CLIENT_ID": client_id,
     "WORKOS_ISSUER": issuer,
     "WORKOS_JWKS_URL": jwks,
@@ -487,7 +490,7 @@ else
     # (the workflow never writes secrets: they were set by a deploy from the host, and must all be there)
     MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$HAVE" "$NAMES")
     [ -z "$MISSING" ] || die "--ci: the Worker lacks secrets: $MISSING (run scripts/dev-deploy.sh once from the host, which sets them)"
-    echo "  secrets: all $(echo $NAMES | wc -w) set; none written (--ci)"
+    echo "  secrets: all $(echo $NAMES | wc -w) set; none written (--ci) but HARNESS_SECRET (6d)"
   else
   umask 077
   python3 -I - "$TMP/secrets.json" "$SECRETS" "$HAVE" <<'EOF' || die "preparing secrets"
@@ -669,6 +672,45 @@ EOF
       || die "the DEV test org bootstrap failed (every row is idempotent and the balances are set once: run again)"
     rm -f "$TMP/bootstrap.sql"
     echo "  bootstrap: org $DEV_ORG_ID (resold), project $DEV_PROJECT_ID; org $DEV_BYO_ORG_ID (byok), project $DEV_BYO_PROJECT_ID; owner $OWNER (sign in again on $ORIGIN)"
+  fi
+fi
+
+# ---------------------------------------------------------------- 6d. the DEV rehearsal harness (HARNESS_SECRET set only)
+# The harness's sign-in secret comes from the dev GitHub environment (main only), minted there once and never seen by
+# anyone. Its shape is checked, then it is put as the Worker secret on stdin: never an argument, never echoed (SEC's
+# E2). Then its one account, idempotently: the harness@dev.invalid user, an active member of the DEV class project, and
+# its $3.00 allocation, which control's admission enforces like any member's. Without the secret nothing here runs, and
+# the route stays off (scripts/DEV-DEPLOY-RUNBOOK.md: the kill switch).
+if [ -n "${HARNESS_SECRET:-}" ]; then
+  step "6d. the DEV rehearsal harness: its sign-in secret and its account"
+  [[ "$HARNESS_SECRET" =~ ^[A-Za-z0-9_-]{43,128}$ ]] || die "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)"
+  if [ "$DRY" = 1 ]; then
+    echo "  would put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$3.00 allocation"
+  else
+    printf %s "$HARNESS_SECRET" | wrangler secret put HARNESS_SECRET --config "$(basename "$GEN")" >/dev/null || die "putting HARNESS_SECRET"
+    python3 -I - "$TMP/harness.sql" "$DEV_PROJECT_ID" "$(date -u +%s)000" <<'EOF' || die "writing the harness account SQL"
+import re, sys
+out, prj, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+assert re.fullmatch(r"prj_[0-9a-z]{20}", prj)
+email = "harness@dev.invalid"; alloc = 3_000_000
+q = lambda v: "'" + str(v).replace("'", "''") + "'"
+open(out, "w").write(f"""
+INSERT INTO users (id, email, name, created_ms)
+  SELECT 'usr_' || lower(hex(randomblob(10))), {q(email)}, 'DEV rehearsal harness', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {q(email)});
+INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms)
+  SELECT 'mbr_' || lower(hex(randomblob(10))), {q(prj)}, id, {q(email)}, 'DEV rehearsal harness', 'member', 'active', NULL, {now} FROM users
+  WHERE email = {q(email)} AND EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)})
+    AND NOT EXISTS (SELECT 1 FROM members WHERE project_id = {q(prj)} AND email = {q(email)});
+INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms)
+  SELECT 'alc_' || lower(hex(randomblob(10))), {q(prj)}, 'member', m.id, {alloc}, {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {q(email)}
+    AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id)
+    -- (only within the project's budget: a full one is left as it is, never an aborted deploy (0003's trigger))
+    AND (SELECT COALESCE(SUM(amount), 0) FROM allocations WHERE project_id = {q(prj)}) + {alloc} <= (SELECT budget FROM projects WHERE id = {q(prj)});
+""")
+EOF
+    wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: run again)"
+    rm -f "$TMP/harness.sql"
+    echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00 (unchanged if already there; none if the project's budget is full)"
   fi
 fi
 

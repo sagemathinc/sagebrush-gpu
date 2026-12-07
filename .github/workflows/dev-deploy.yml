@@ -65,10 +65,13 @@ jobs:
         with:
           name: ui-web
           path: packages/ui/dist/web
-      # (the only step with the token; dev-deploy.sh checks, never writes, the Worker's secrets and the WorkOS redirect)
+      # (the only step with the token; dev-deploy.sh checks, never writes, the Worker's secrets and the WorkOS redirect,
+      # except HARNESS_SECRET: the DEV rehearsal harness's sign-in secret, from this main-only environment, which it puts
+      # on stdin only when set (SEC's E2, Dec 7))
       - name: Deploy
         env:
           CLOUDFLARE_GPU_DEV_TOKEN: ${{ secrets.CLOUDFLARE_GPU_DEV_TOKEN }}
+          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}
           DEV_WORKOS_CLIENT_ID: client_01M7CB1DZV2VJEV3A8PBP62ZVN
           OWNER: ${{ github.event_name == 'workflow_dispatch' && inputs.owner || '' }}
         run: |

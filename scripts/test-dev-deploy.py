@@ -31,6 +31,8 @@ import json, os, re, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dev-deploy.yml")
 SECRET = "CLOUDFLARE_GPU_DEV_TOKEN"
+# (every secret the workflow may read: the deploy token, and the DEV harness's sign-in secret, put on stdin by step 6d)
+SECRETS = (SECRET, "HARNESS_SECRET")
 SHA40 = re.compile(r"@[0-9a-f]{40}( #.*)?$")
 
 
@@ -120,21 +122,19 @@ def problems(text):
     for _, ind, s in lines:
         if ind == 4 and s.startswith("env:"):
             p.append("no job-level env")
-    # the secret: once, in the Deploy step's env
+    # the secrets: exactly the deploy token and the harness's sign-in secret (SEC's E2), each once, in the Deploy step's env
     hits = [k for k, (_, _, s) in enumerate(lines) if "secrets." in s]
-    if len(hits) != 1:
-        p.append(f"secrets. must appear exactly once (found {len(hits)})")
-    else:
-        k = hits[0]
+    want = {f"{n}: ${{{{ secrets.{n} }}}}" for n in SECRETS}
+    if len(hits) != len(SECRETS) or {lines[k][2] for k in hits} != want:
+        p.append(f"secrets. must appear exactly once for each of {', '.join(SECRETS)} (found {len(hits)})")
+    for k in hits:
         _, ind, s = lines[k]
-        if s != f"{SECRET}: ${{{{ secrets.{SECRET} }}}}":
-            p.append(f"the secret line must be exactly {SECRET}: ${{{{ secrets.{SECRET} }}}}")
         # its parent is env:, and env's parent is the step named Deploy
         parents = [l for l in lines[:k] if l[1] < ind]
         env = parents[-1] if parents else None
         step = [l for l in lines[:k] if env and l[1] < env[1]]
         if not env or env[2] != "env:" or not step or step[-1][2] != "- name: Deploy":
-            p.append("the secret must be in the Deploy step's env only")
+            p.append("the secrets must be in the Deploy step's env only")
     # no expressions inside run: scripts
     for k, (_, ind, s) in enumerate(lines):
         if s.startswith(("run:", "- run:")):
@@ -158,6 +158,7 @@ def mutants(text):
     sub("no environment gate", "    environment: dev\n", "")
     sub("an unpinned action", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4", "actions/upload-artifact@v4")
     sub("credentials persisted (one checkout)", "          persist-credentials: false\n", "", n=2)
+    sub("the harness secret in the smoke step too", "          WORKOS_CLIENT_ID: client_", "          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}\n          WORKOS_CLIENT_ID: client_")
     sub("the secret in the build job", "          MACHINE_DOMAIN: machines-dev", f"          {SECRET}: ${{{{ secrets.{SECRET} }}}}\n          MACHINE_DOMAIN: machines-dev")
     sub("the build job in the environment", "  build:\n    runs-on: ubuntu-latest\n", "  build:\n    environment: dev\n    runs-on: ubuntu-latest\n")
     sub("--ignore-scripts dropped", "pnpm install --frozen-lockfile --ignore-scripts", "pnpm install --frozen-lockfile")
@@ -448,6 +449,7 @@ def main():
             open(os.path.join(secrets, f), "w").write("unused\n")
         tokfile = os.path.join(t, "cf-token"); open(tokfile, "w").write(fake + "\n")
         none = os.path.join(t, "absent")
+        HARNESS = "hArNeSsSeCrEt_" + "q" * 40  # (a well-formed test value; the rows check it never appears in any output)
         ci = {SECRET: fake, "DEV_WORKOS_CLIENT_ID": "client_01ABC", "DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": none}
         rows = [
             ("--ci: the saved token from the env, read-only R2 smoke", ["--ci"], ci, 0, ["saved DEV deploy token from CLOUDFLARE_GPU_DEV_TOKEN", "R2_SMOKE=read", "--ci writes none", "container launch: ", "the container-launch vars from scripts/dev-launch.json"]),
@@ -457,6 +459,8 @@ def main():
             ("--ci: no token", ["--ci"], {**ci, SECRET: ""}, 1, ["CLOUDFLARE_GPU_DEV_TOKEN is unset"]),
             ("--ci: an API token too", ["--ci"], {**ci, "CLOUDFLARE_API_TOKEN": "x"}, 1, ["CLOUDFLARE_API_TOKEN must be unset"]),
             ("--ci: a bad client id", ["--ci"], {**ci, "DEV_WORKOS_CLIENT_ID": "client_x;id"}, 1, ["isn't a WorkOS client id"]),
+            ("--ci with the harness's secret: put on stdin, never shown", ["--ci"], {**ci, "HARNESS_SECRET": HARNESS}, 0, ["would put HARNESS_SECRET (on stdin, not shown)", "6d. the DEV rehearsal harness"]),
+            ("--ci with a malformed harness secret: refused, not shown", ["--ci"], {**ci, "HARNESS_SECRET": "bad-secret=="}, 1, ["HARNESS_SECRET is malformed"]),
             ("--ci: a bad owner", ["--ci", "--owner", "x';--@a.b"], ci, 2, ["not an email address"]),
             ("host: the saved token file, read-only R2 smoke", [], {"DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, [f"from {tokfile}", "R2_SMOKE=read"]),
             ("host: an environment token, the write round trip", [], {"CLOUDFLARE_API_TOKEN": "x", "DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, ["CLOUDFLARE_API_TOKEN from the environment", "R2_SMOKE=write"]),
@@ -464,6 +468,8 @@ def main():
         ]
         for name, args, env, want_rc, want in rows:
             rc, out = dry(args, env)
+            if HARNESS in out or "bad-secret==" in out:
+                fails.append(f"dry run {name}: the harness secret's value appears in the output")
             if rc != want_rc:
                 fails.append(f"dry run {name}: exit {rc}, wanted {want_rc}\n{out[-600:]}")
             for w in want:
