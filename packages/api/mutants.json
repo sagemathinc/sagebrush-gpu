@@ -2049,9 +2049,9 @@
  },
  {
   "file": "src/host.ts",
-  "old": "export const PAIRING_TTL_MAX_MS = 60 * 60_000;",
-  "new": "export const PAIRING_TTL_MAX_MS = 2 * 60 * 60_000;",
-  "note": "a two-hour pairing code"
+  "old": "export const PAIRING_TTL_MAX_MS = 10 * 60_000;",
+  "new": "export const PAIRING_TTL_MAX_MS = 60 * 60_000;",
+  "note": "a two-hour pairing code [re-anchored at #503: the cap is ten minutes now]"
  },
  {
   "file": "src/host.ts",

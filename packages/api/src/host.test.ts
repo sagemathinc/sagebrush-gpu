@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   FINGERPRINT_MAX,
+  PAIRING_CLOCK_SKEW_MS,
   PAIRING_TTL_MAX_MS,
   isFleet,
   isHostMachineId,
@@ -23,7 +24,7 @@ test("a host machine id: 32 lowercase hex", () => {
   for (const bad of ["0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0", " 0123456789abcdef0123456789abcde", "", 5, null]) {
     assert.equal(isHostMachineId(bad), false, String(bad));
   }
-  assert.deepEqual([PAIRING_TTL_MAX_MS, FINGERPRINT_MAX], [3_600_000, 128]);
+  assert.deepEqual([PAIRING_TTL_MAX_MS, PAIRING_CLOCK_SKEW_MS, FINGERPRINT_MAX], [600_000, 120_000, 128]);
 });
 
 test("a service origin: https, exactly URL's origin (no path, query, fragment, credentials or trailing slash)", () => {

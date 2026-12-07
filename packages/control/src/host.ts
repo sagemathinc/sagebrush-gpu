@@ -9,7 +9,7 @@
 //   saving, with an expiry within the hour (C4). The code is shown to the machine's own member only (C1;
 //   machines.ts).
 
-import { PAIRING_TTL_MAX_MS, isSshPublicKey, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
+import { PAIRING_CLOCK_SKEW_MS, PAIRING_TTL_MAX_MS, isSshPublicKey, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -96,9 +96,11 @@ export const HOST_HANDLERS: Handlers = {
     let fingerprint: string | null = null;
     let expires: number | null = null;
     if ("code" in r) {
-      // (an expiry ahead, within the hour)
-      expires = Date.parse(r.expiresAt);
-      if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within an hour");
+      // (an expiry ahead, within ten minutes; a pod clock ahead of ours by up to the allowed skew is clamped to ten
+      // minutes from our now, never refused: the host's code lives exactly ten minutes, sec2's H1 on #503)
+      const asked = Date.parse(r.expiresAt);
+      if (!(asked > t && asked <= t + PAIRING_TTL_MAX_MS + PAIRING_CLOCK_SKEW_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within ten minutes");
+      expires = Math.min(asked, t + PAIRING_TTL_MAX_MS);
       code = r.code;
       fingerprint = r.hostFingerprint;
     }
@@ -111,7 +113,11 @@ export const HOST_HANDLERS: Handlers = {
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))
          ON CONFLICT (machine_id, incarnation) DO UPDATE SET code = excluded.code, host_fingerprint = excluded.host_fingerprint,
-           expires_ms = excluded.expires_ms, updated_ms = excluded.updated_ms,
+           -- (a resend of the same code never extends it: it keeps the earlier expiry, Codex on #503)
+           expires_ms = CASE WHEN excluded.code IS NOT NULL AND excluded.code IS machine_pairings.code
+             THEN MIN(machine_pairings.expires_ms, excluded.expires_ms) ELSE excluded.expires_ms END,
+           updated_ms = CASE WHEN excluded.code IS NOT NULL AND excluded.code IS machine_pairings.code
+             THEN machine_pairings.updated_ms ELSE excluded.updated_ms END,
            -- (paired again keeps the first time: a resend after a lost answer changes nothing)
            paired_ms = CASE WHEN excluded.paired_ms IS NULL THEN NULL ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END`,
         c.mch, c.inc, code, fingerprint, expires, code === null ? t : null, t, c.mch, c.inc,

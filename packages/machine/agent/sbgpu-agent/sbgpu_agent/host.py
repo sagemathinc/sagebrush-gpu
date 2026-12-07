@@ -8,7 +8,7 @@ At the start, after the member's user and the restore, as the life cycle's membe
    approves it (a saved identity needs one live holder at a time, which nothing enforces yet);
 3. `sagebrush-agent host --user pair --no-tty --fleet <fingerprint> --service <origin>` as the member, when the
    member has a fleet: its stdout read line by line until it exits, at most PAIR_DEADLINE_S in all.  A code line is
-   relayed to control (POST /v1/agent/pairing, its expiry held to at most an hour) and the host's fingerprint
+   relayed to control (POST /v1/agent/pairing, its expiry held to at most ten minutes) and the host's fingerprint
    written to /etc/motd; the paired line is reported as paired.  At the deadline the command's whole process group
    is killed and the pairing fails.  With no fleet the host runs unpaired, serving nothing;
 4. `sagebrush-agent host --user run` as the member, in its own session.  Its status lines (stderr, joined with
@@ -47,7 +47,7 @@ MACHINE_ID = "/etc/machine-id"
 MOTD = "/etc/motd"
 PAIR_DEADLINE_S = 15 * 60  # (a code lives ten minutes; the command gets a quarter hour in all)
 LINE_MAX = 4096  # (bytes in one line of the command's stdout; a longer one ends the read)
-PAIRING_TTL_MAX_MS = 60 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS)
+PAIRING_TTL_MAX_MS = 10 * 60_000  # (@sbgpu/api host.ts PAIRING_TTL_MAX_MS: sec2's G4)
 CODE_RE = re.compile(r"[A-Z0-9]{4}-[A-Z0-9]{4}")  # (@sbgpu/api PAIRING_CODE_PATTERN)
 FINGERPRINT_RE = re.compile(r"[\x21-\x7e]{1,128}")  # (@sbgpu/api isFingerprint)
 # (an https origin as URL serializes it, @sbgpu/api isServiceOrigin: a lowercase domain of the characters URL keeps
@@ -144,7 +144,7 @@ def _v1(o):
 
 
 def pairing_line(line, now_ms):
-    """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to an hour from now), or
+    """The command's code line, checked: (code, host fingerprint, expiry as IsoTime held to ten minutes from now), or
     None for any other line."""
     try:
         o = json.loads(line)
