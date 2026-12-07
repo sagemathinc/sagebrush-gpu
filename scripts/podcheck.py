@@ -118,6 +118,19 @@ class Driver:
             raise Fail("signin: refused" if status != 200 else "signin: no session cookie")
         self._write("cookie", m.group(1))
 
+    @staticmethod
+    def why(quote):
+        """Control's own account of a quote that can't start (all non-secret): its reason, the cheapest offer just
+        outside the policy and why, and what a start would need."""
+        if not isinstance(quote, dict):
+            return ""
+        parts = [f"reason={quote.get('reason')}", f"canStart={quote.get('canStart')}", f"requiredToStart={usd(quote.get('requiredToStart'))}"]
+        out = quote.get("outside")
+        if isinstance(out, dict) and isinstance(out.get("offer"), dict):
+            o = out["offer"]
+            parts.append(f"outside={o.get('gpuType')} x{o.get('gpuCount')} at {usd((o.get('pricePerHour') or {}).get('total'))}/h ({out.get('reason')})")
+        return "; " + ", ".join(parts)
+
     def run(self):
         status, _, me = self.call("GET", "/v1/me")
         if status != 200:
@@ -138,8 +151,8 @@ class Driver:
         self.out(f"allocation: {usd(amount)}, remaining {usd(remaining)}")
         status, _, quote = self.call("POST", f"/v1/projects/{PROJECT}/quote", {})
         offers = (quote or {}).get("offers") or []
-        if status != 200 or not offers:
-            raise Fail(f"quote: HTTP {status} {self.code(quote)}, {len(offers)} offer(s)")
+        if status != 200 or not offers or (quote or {}).get("canStart") is False:
+            raise Fail(f"quote: HTTP {status} {self.code(quote)}, {len(offers)} offer(s){self.why(quote)}")
         offer = offers[0]
         price = (offer.get("pricePerHour") or {}).get("total")
         if not isinstance(price, int) or price <= 0 or price * BILLED_MINUTES > CAP * 60:
