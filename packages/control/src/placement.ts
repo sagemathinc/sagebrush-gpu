@@ -81,8 +81,8 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
 export const LISTING_TTL_MS = 30_000;
 interface Entry {
   atMs: number;
-  /** Its offers, once it answered. */
-  result?: Offer[];
+  /** Its offers, once it answered (undefined until then, or once placement rejected it). */
+  result?: Offer[] | undefined;
   /** Each provider call's number, in the order made: the newer of two results is the larger, whatever their clock times. */
   seq: number;
   /** The clearListings generation it was made in: a result that lands after a drop is never kept. */
