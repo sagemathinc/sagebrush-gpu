@@ -34,10 +34,11 @@ cookie sessions). It uses only the public API, the same API Sagebrush uses.
   quote. Unavailable types are shown greyed out with a reason (no capacity, over the price cap,
   allocation too low for the minimum slice). Start, then progress: requested, booting,
   restoring the workspace, running the setup script, ready.
-- **Machines:** state, GPU, provider, uptime, cost so far. Actions: Open in Sagebrush (the one
-  way to work on the machine: it lands in Sagebrush's hosts frontend, with notebooks on the host's
-  kernel, files and terminals; machine DESIGN section 0), Save now (with progress), Stop (save
-  progress, then stopped), Restart, Delete. There is no GPU terminal or Jupyter UI.
+- **Machines:** state, GPU, provider, uptime, cost so far. Actions: Save now (with progress),
+  Stop (save progress, then stopped), Restart, Delete. Notebooks, terminals, files and agents
+  are not this UI's: the machine is an ordinary Sagebrush agent host, opened in Sagebrush's
+  hosts frontend ("Open in Sagebrush", the approved plan of Dec 7). The card never embeds a
+  terminal or links to Jupyter.
 - **History:** past sessions with cost and stop reason.
 
 ### Manager and assistant (project page, manager view)
@@ -98,23 +99,10 @@ cookie sessions). It uses only the public API, the same API Sagebrush uses.
 - `emails.ts`: parse and validate an invite list.
 - `labels.ts`: display labels, with articles and plurals for role words.
 
-## Terminal and Jupyter (SUPERSEDED, not to be built)
+## Machine actions
 
-The GPU UI has no terminal or Jupyter of its own: a GPU machine is an ordinary Sagebrush agent host,
-and Sagebrush's hosts frontend is its UI (machine DESIGN section 0; "Open in Sagebrush", Dec 7 2026).
-The protocol notes below are kept as a reviewed record only. The Save now line still holds.
-
-- The terminal is xterm.js over a WebSocket to the relay on the UI's own site:
-  `/api/relay/v1/page?machine=<id>&chan=terminal`. The first frame is
-  `{"t":"hello","token":...}`, with a one-use page token of about 60 s from the control plane.
-  The token is never put in the URL.
-- Text JSON frames only; PTY bytes are base64. The page acks the bytes it has written into xterm
-  (`ack upto`, about every 64 KiB), and pastes are sent in `in` frames of at most 16 KiB decoded.
-- Reconnect: the session id is kept in sessionStorage per machine, and the page reattaches with
-  it. On `replay`, call `term.reset()`. On `no-session`, open a new session. On close code 4001,
-  retry with a fresh token, backing off 1, 2, 4 ... 30 s. On 4403, don't retry.
-- Jupyter opens in a new tab on its own per-machine origin, through a one-time link from the
-  control plane. It never runs in an iframe on the UI's origin. It comes after the terminal.
+- The GPU UI serves no terminal and no Jupyter (William, Dec 6; the GPU UI's own terminal client was removed
+  on Dec 7). Both happen in Sagebrush's hosts frontend, against the machine as an agent host.
 - Save now is `POST /v1/machines/{id}/save` on the API. Save progress is read from the machine
   object. The UI never talks to the agent directly.
 

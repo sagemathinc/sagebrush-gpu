@@ -13,13 +13,13 @@
 //   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
 //   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
 
-import { isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
+import { ERROR_STATUS, credentialUnusableBody, isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
 import { placementPolicy } from "@sbgpu/providers";
 import type { Ctx, Handlers } from "./app.ts";
 import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
-import { listPlacement } from "./placement.ts";
+import { listPlacement, sharedPlacement } from "./placement.ts";
 import { admitStart } from "./start.ts";
 
 /** The disk every container launch asks for, in GB. */
@@ -53,6 +53,8 @@ export const START_HANDLERS: Handlers = {
   async startMachine(ctx: Ctx) {
     const { deps } = ctx;
     const body = parse(ctx.body);
+    // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
+    if (ctx.harness && body.payer === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const projectId = ctx.params.projectId as string;
     const container = deps.container;
     const launch = deps.config.containerLaunch;
@@ -71,7 +73,12 @@ export const START_HANDLERS: Handlers = {
     } catch {
       throw new HttpError("policy", "this project's policy can't be read");
     }
-    const placement = await listPlacement(deps.placement, placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps), body.gpuCount, body.gpuType);
+    // (the shared listing: a start reuses one that already succeeded within LISTING_TTL_MS, so the price reads can't spend
+    // the provider quota it needs; never one still running or failed. With no offer for it there, it lists afresh before
+    // refusing, as stock may be back. The offers carry their listing's own time, for admission's freshness check)
+    const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
+    let placement = await listPlacement(sharedPlacement(deps.placement, "start").deps, pol, body.gpuCount, body.gpuType);
+    if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
     const best = placement.offers[0];
     if (!best) {
       const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";
@@ -86,6 +93,8 @@ export const START_HANDLERS: Handlers = {
       listed: best,
       ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
     });
+    // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
+    if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));
     if (!a.ok) throw new HttpError(a.code, `this start was refused (${a.why})`);
     const env: ContainerEnv = {
       installation: deps.config.installation,

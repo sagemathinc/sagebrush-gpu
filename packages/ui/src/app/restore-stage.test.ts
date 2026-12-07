@@ -16,7 +16,7 @@ after(async () => {
   await win.happyDOM.close();
 });
 
-test("restoring: the card shows the percent and offers Stop only; once the home is back, the terminal and Jupyter", async () => {
+test("restoring: the card shows the percent and offers Stop only; once the home is back, Save now", async () => {
   const t = await controllable(undefined, {}, { restoreSeconds: RESTORE_SECONDS });
   await t.store.openProject(t.demo.projectId);
   await t.store.start("L4");
@@ -30,8 +30,6 @@ test("restoring: the card shows the percent and offers Stop only; once the home 
   assert.ok(bar);
   assert.equal(bar.getAttribute("value"), "25");
   assert.equal(bar.getAttribute("max"), "100");
-  assert.equal(page.button("Open terminal"), null);
-  assert.equal(page.button("Open Jupyter"), null);
   assert.equal(page.button("Save now"), null);
   assert.notEqual(page.button("Stop"), null);
   page.unmount();
@@ -40,8 +38,6 @@ test("restoring: the card shows the percent and offers Stop only; once the home 
   page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   assert.doesNotMatch(page.text(), /Restoring/);
-  assert.notEqual(page.button("Open terminal"), null);
-  assert.notEqual(page.button("Open Jupyter"), null);
   assert.notEqual(page.button("Save now"), null);
   page.unmount();
 });
@@ -57,8 +53,6 @@ test("a failed restore: the card says the files couldn't be restored and the mac
   const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   assert.match(page.text(), /Not ready .*Your files couldn't be restored, so this machine isn't ready\./);
-  assert.equal(page.button("Open terminal"), null);
-  assert.equal(page.button("Open Jupyter"), null);
   assert.equal(page.button("Save now"), null);
   assert.notEqual(page.button("Stop"), null);
   page.unmount();
