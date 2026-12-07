@@ -1,0 +1,26 @@
+name: rehearsal-signin
+# The dev-rehearsal environment's HARNESS_SECRET, proved without anyone seeing it (sec2's E3, Dec 7): run on demand
+# from main only (Actions -> rehearsal-signin -> Run workflow), it signs DEV's harness account in once with that
+# environment's copy and prints only the HTTP status; anything but 200 fails the run. The secret is in env: on that one
+# step and reaches curl on stdin (-H @-), never in argv; the body and Set-Cookie go to /dev/null. Never runs for pull
+# requests or on a schedule, takes no inputs, checks nothing out. Checked by scripts/test-rehearsal-signin.py.
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  signin:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: dev-rehearsal
+    steps:
+      - name: Harness sign-in with dev-rehearsal's secret (the status only)
+        env:
+          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "rehearsal-signin: bad run id" >&2; exit 1 ;; esac
+          [ -n "$HARNESS_SECRET" ] || { echo "rehearsal-signin: HARNESS_SECRET is not set in dev-rehearsal" >&2; exit 1; }
+          status=$(printf 'authorization: Bearer %s\n' "$HARNESS_SECRET" | curl -sS --proto =https --max-time 30 --data '' -H @- -o /dev/null -D /dev/null -w '%{http_code}' "https://gpu-dev.sagebrush.space/v1/auth/harness?run=$RUN_ID") || status=000
+          echo "rehearsal-signin: HTTP $status"
+          [ "$status" = 200 ]
