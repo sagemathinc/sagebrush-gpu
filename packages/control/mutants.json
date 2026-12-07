@@ -14674,5 +14674,23 @@
   "old": "export const HARNESS_MAX_ALLOCATION = 1_000_000;",
   "new": "export const HARNESS_MAX_ALLOCATION = 3_000_000;",
   "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "(x.error === \"preflight\" && among(PREFLIGHT_DETAILS, x.detail))",
+  "new": "among(PREFLIGHT_DETAILS, x.detail)",
+  "note": "preflight: a preflight word taken with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (error = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "new": "    OR (detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "note": "preflight: 0055's CHECK takes a preflight word with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "WHEN OLD.state IN ('done', 'failed') OR",
+  "new": "WHEN",
+  "note": "preflight: 0055 makes the trigger again without its final-row guard"
  }
 ]

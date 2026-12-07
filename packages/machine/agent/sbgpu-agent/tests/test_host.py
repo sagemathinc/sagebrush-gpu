@@ -1030,6 +1030,32 @@ class LauncherTest(unittest.TestCase):
 class BootInstallTest(unittest.TestCase):
     """host.boot_install: the host installed from a stock image, its steps as the heartbeat's setup."""
 
+    def setUp(self):
+        # (the stock image's environment passes, unless a test says otherwise: this machine has no GPU)
+        from sbgpu_agent import hostinstall
+        real = hostinstall.environment_problem
+        hostinstall.environment_problem = lambda: None
+        self.addCleanup(setattr, hostinstall, "environment_problem", real)
+
+    def test_a_stock_image_lacking_a_gpu_piece_fails_the_start_with_its_word_flushed_before_anything(self):
+        # (William, Dec 7: the provider's default image, checked in code; SEC's I4: nothing installed, a fixed word)
+        from sbgpu_agent import hostinstall
+        for word in hostinstall.PREFLIGHT_DETAILS:
+            sent, flushed, installed = [], [], []
+            hooks = {"setup": sent.append, "setup_flush": lambda: flushed.append(1)}
+            with self.assertRaises(hostinstall.InstallError) as e:
+                host.boot_install(hooks, exists=lambda p: False, install=lambda *a, **k: installed.append(1),
+                                  load=lambda: {}, envcheck=lambda w=word: w)
+            self.assertEqual(e.exception.setup(), {"state": "failed", "step": "preflight", "error": "preflight", "detail": word})
+            self.assertEqual(sent, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": word}])
+            self.assertEqual(flushed, [1])
+            self.assertEqual(installed, [], "nothing installed after a failed check")
+
+    def test_the_check_runs_even_when_the_image_holds_the_host(self):
+        from sbgpu_agent import hostinstall
+        with self.assertRaises(hostinstall.InstallError):
+            host.boot_install({}, exists=lambda p: True, envcheck=lambda: "no_gpu")
+
     def test_a_stop_during_the_install_ends_it_with_no_done_and_no_member(self):
         # (Codex at b82343e, 1: the install checks the stop at each step; after a stop it reports nothing more and
         #  raises Stopping, so the life cycle makes no member and prepares no home)

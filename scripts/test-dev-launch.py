@@ -26,7 +26,13 @@ check("all set: launches on with the pinned release", v == {"SBGPU_CONTAINER_LAU
 check("setupRequired false: SBGPU_SETUP_REQUIRED off", dl.launch_vars({**OK, "setupRequired": False})["SBGPU_SETUP_REQUIRED"] == "off")
 
 bad = [
-    ("a tag, not a digest", {**OK, "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"}),
+    ("a tag outside runpod/pytorch", {**OK, "image": "sample/repo:1.0.2-cu1281-torch280-ubuntu2404"}),
+    ("another runpod repository", {**OK, "image": "runpod/base:1.0.2-cu1281-torch280-ubuntu2404"}),
+    ("runpod/pytorch:latest", {**OK, "image": "runpod/pytorch:latest"}),
+    ("a floating runpod/pytorch tag", {**OK, "image": "runpod/pytorch:2.8.0"}),
+    ("a versioned tag with a suffix", {**OK, "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404-cluster"}),
+    ("runpod/pytorch through a registry host", {**OK, "image": "docker.io/runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"}),
+    ("runpod/pytorch with no tag", {**OK, "image": "runpod/pytorch"}),
     ("a short digest", {**OK, "image": "runpod/pytorch@sha256:abc"}),
     ("an upper-case image", {**OK, "image": "RunPod/pytorch@sha256:" + "a" * 64}),
     ("plain http", {**OK, "agentUrl": "http://example.com/a.tgz"}),
@@ -53,6 +59,8 @@ bad = [
 # (valid references: a registry host with a port, and separators Docker allows)
 for img in ["registry.example.com:5000/team/repo@sha256:" + "a" * 64, "repo@sha256:" + "a" * 64, "a/b_c/d__e/f--g.h@sha256:" + "a" * 64]:
     check(f"a valid reference: {img[:40]}", dl.launch_vars({**OK, "image": img})["SBGPU_CONTAINER_IMAGE"] == img)
+# (RunPod's own PyTorch image at one fully versioned tag: its default template's, which hosts keep cached; SEC's I1)
+check("runpod/pytorch at a fully versioned tag is taken", dl.launch_vars({**OK, "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"})["SBGPU_CONTAINER_IMAGE"] == "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404")
 check("port 65535 is taken", dl.launch_vars({**OK, "agentUrl": "https://example.com:65535/a.tgz"})["SBGPU_CONTAINER_LAUNCH"] == "on")
 for name, pins in bad:
     try:
@@ -133,10 +141,10 @@ r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), o
 check("the committed scripts/dev-launch.json is valid", r.returncode == 0, r.stderr)
 
 # (the rehearsal's exact configuration, pinned here so a change to any pin is a deliberate test change too, never a
-# silent revert: launches on, the stock image's digest, agent-v0.3.0 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728) and its sha256, the install report required;
+# silent revert: launches on, RunPod's default PyTorch template image by its tag (William, Dec 7), agent-v0.3.0 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728) and its sha256, the install report required;
 # Codex on #446)
 REHEARSAL = {
-    "image": "runpod/pytorch@sha256:0a360022e8de4375af99430f84e8b38951acc397252163a37ceac7204d01be35",
+    "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
     "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.3.0/sbgpu-agent.tar.gz",
     "agentSha256": "8e92f2f5e7928ae526de19c28fa10d43f51f30969ee8c4c302664fdb56171bf3",
     "setupRequired": True,

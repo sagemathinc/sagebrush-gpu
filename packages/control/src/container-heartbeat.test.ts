@@ -490,6 +490,9 @@ test("setup: only its exact shape and closed words are taken (every step, error 
     st("installing", "download"), st("none", "install"), st("installing", "preflight", "no_space"), st("done", "install", "no_space"), st("done", "install", null, "io"),
     st("failed", "preflight"), st("failed", "preflight", "disk full"), st("failed", "install", "fetch_failed", "io"),
     st("failed", "install", "install_failed", "something else"), st("installing", "install", null, "io"), st("failed", "fetch_node", "deadline"),
+    // (the preflight's words (0055) only with error preflight, and the installer's only with install_failed)
+    st("failed", "install", "install_failed", "torch"), st("failed", "preflight", "preflight", "io"), st("failed", "preflight", "no_space", "torch"),
+    st("failed", "preflight", "preflight", "cuda"),
   ];
   for (const setup of bad) assert.equal(await beat(c.machineId, with_(setup, 60)), 400, JSON.stringify(setup));
   assert.deepEqual(await hbRows(c.machineId), []);
@@ -509,6 +512,53 @@ test("setup: only its exact shape and closed words are taken (every step, error 
     assert.equal(await beat(f.machineId, with_(st("failed", "install", "install_failed", detail), 10)), 200, detail);
     assert.equal((await setupOf(f.machineId))!.detail, detail);
   }
+  // (the boot preflight's own words, with error preflight: which check of the provider's stock image failed, 0055)
+  for (const detail of ["no_gpu", "driver", "python", "torch", "tools"]) {
+    const f = await required();
+    w.clock.t = T0 + 30_000;
+    assert.equal(await beat(f.machineId, with_(st("failed", "preflight", "preflight", detail), 10)), 200, detail);
+    assert.deepEqual(await setupOf(f.machineId), { state: "failed", step: "preflight", error: "preflight", detail, uptime_s: 10 });
+  }
+});
+
+test("0055 over a populated 0054: machine_setup's rows kept with their values; still forward only; the preflight's words only with error preflight", async () => {
+  const org = newId("org"), P = newId("project"), M = newId("member"), mch = newId("machine");
+  const u = await world({
+    upgrade: {
+      at: "0055",
+      seed(raw) {
+        raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
+        raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
+        raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
+        raw.prepare(
+          `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 3, 0)`,
+        ).run(mch, P, M);
+        const ins = raw.prepare(`INSERT INTO machine_setup (machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        ins.run(mch, 1, "failed", "install", "install_failed", "io", 40, 5, 6);
+        ins.run(mch, 2, "done", "install", null, null, 50, 7, 8);
+        ins.run(mch, 3, "installing", "fetch_node", null, null, 10, 9, 10);
+      },
+    },
+  });
+  const rows = async () => (await u.db.all<Record<string, unknown>>(`SELECT * FROM machine_setup WHERE machine_id = ? ORDER BY incarnation`, [mch])).map((r) => ({ ...r }));
+  assert.deepEqual(await rows(), [
+    { machine_id: mch, incarnation: 1, state: "failed", step: "install", error: "install_failed", detail: "io", uptime_s: 40, since_ms: 5, updated_ms: 6 },
+    { machine_id: mch, incarnation: 2, state: "done", step: "install", error: null, detail: null, uptime_s: 50, since_ms: 7, updated_ms: 8 },
+    { machine_id: mch, incarnation: 3, state: "installing", step: "fetch_node", error: null, detail: null, uptime_s: 10, since_ms: 9, updated_ms: 10 },
+  ]);
+  const set = (inc: number, sets: string, ...p: SqlValue[]) => u.db.batch([stmt(`UPDATE machine_setup SET ${sets} WHERE machine_id = ? AND incarnation = ?`, ...p, mch, inc)]);
+  // (the trigger, made again: a final row is never changed, nor a row's identity)
+  await assert.rejects(set(1, "uptime_s = 41"), /only moves forward/);
+  await assert.rejects(set(2, "state = 'failed', error = 'deadline'"), /only moves forward/);
+  await assert.rejects(set(3, "since_ms = 1"), /only moves forward/);
+  // (the CHECK: the preflight's words with error preflight, the installer's with install_failed, never crossed)
+  for (const [error, detail] of [["install_failed", "torch"], ["preflight", "io"], ["no_space", "no_gpu"], ["preflight", "cuda"]] as const) {
+    await assert.rejects(set(3, "state = 'failed', step = 'preflight', error = ?, detail = ?", error, detail), /CHECK/, `${error} ${detail}`);
+  }
+  await set(3, "state = 'failed', step = 'preflight', error = 'preflight', detail = 'torch'");
+  assert.deepEqual((await rows())[2], { machine_id: mch, incarnation: 3, state: "failed", step: "preflight", error: "preflight", detail: "torch", uptime_s: 10, since_ms: 9, updated_ms: 10 });
+  await assert.rejects(set(3, "detail = 'driver'"), /only moves forward/);
 });
 
 test("setup: a launch that doesn't require it (today's releases) ignores a container's setup: no row, ready as before", async () => {
