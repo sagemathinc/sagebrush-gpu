@@ -14290,5 +14290,11 @@
   "old": "kind === \"harness\" };",
   "new": "kind === \"nope\" };",
   "note": "harness: the session's kind never read"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (secret === undefined || secret === \"\") return null;\n",
+  "new": "",
+  "note": "harness: a removed secret stops the Worker, not just the route"
  }
 ]

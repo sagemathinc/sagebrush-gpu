@@ -691,6 +691,10 @@ test("the harness sign-in never exists in PROD: PROD's config names neither its 
   assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "other1", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }), /DEV only/);
   assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: "short" }), /HARNESS_SECRET/);
   assert.equal(configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }).harness?.secret, SECRET);
+  // (the kill switch: DEV with the flag on but the secret removed starts, without the route)
+  for (const gone of [undefined, ""]) {
+    assert.equal(configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", ...(gone === undefined ? {} : { HARNESS_SECRET: gone }) }).harness, undefined);
+  }
   assert.equal(configFromEnv({ ...prod }).harness, undefined, "PROD as configured: no harness");
   // (PROD's Worker as configured: the path is an unknown endpoint, with the secret or without)
   const worker = createWorker({ now: () => 123, log: () => {}, jobs: [] });

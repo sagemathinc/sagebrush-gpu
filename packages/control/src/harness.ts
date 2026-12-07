@@ -35,14 +35,16 @@ export interface HarnessConfig {
 
 /**
  * The harness config from the Worker's environment: null unless SBGPU_HARNESS=on. On, it must be DEV (its origin and
- * installation) with a well-formed HARNESS_SECRET, or this throws, so a deploy with the flag on anywhere else fails to
- * start rather than serve the route.
+ * installation), or this throws, so a deploy with the flag on anywhere else fails to start rather than serve the route.
+ * Without HARNESS_SECRET it's null too: removing the secret switches the route off (SEC's condition 3), never the Worker.
+ * A secret that is set but malformed is a deploy error, and throws.
  */
 export function harnessFromEnv(env: Record<string, unknown>, appOrigin: string, installation: unknown): HarnessConfig | null {
   if (env.SBGPU_HARNESS === undefined || env.SBGPU_HARNESS === "off") return null;
   if (env.SBGPU_HARNESS !== "on") throw new Error("SBGPU_HARNESS must be on or off");
   if (appOrigin !== HARNESS_ORIGIN || installation !== HARNESS_INSTALLATION) throw new Error("SBGPU_HARNESS is for DEV only");
   const secret = env.HARNESS_SECRET;
+  if (secret === undefined || secret === "") return null;
   if (typeof secret !== "string" || !SECRET.test(secret)) throw new Error("HARNESS_SECRET must be 43 to 128 base64url characters");
   return { secret };
 }
