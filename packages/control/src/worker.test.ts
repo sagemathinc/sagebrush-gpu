@@ -711,6 +711,13 @@ test("the Worker's pair signer is the separate pair key (P1'): absent with only 
   assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a relay kid");
   assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: relayPins }).pairSigner())?.kid, "pair-only");
   assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: "{" }).pairSigner(), null, "unparseable relay pins");
+  // (the relay's pins as an exported JWK carries them, ext and key_ops included, which the relay accepts: read as the relay
+  // reads them, so a separate pair key still signs, and the same key under them is still refused (Codex at d2fc74e))
+  const exported = async (k: { pub: Record<string, unknown> }) => ({ ...k.pub, ext: true, key_ops: ["verify"] });
+  const full = JSON.stringify({ relay: await exported(a) });
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: full }).pairSigner())?.kid, "pair-only", "a full exported relay JWK");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: await exported(p) }) }).pairSigner(), null, "the pair key itself among the relay's full JWKs");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: { kty: "RSA", n: "x", e: "AQAB" } }) }).pairSigner(), null, "a key the relay refuses");
 });
 
 // ---------------------------------------------------------------- the DEV harness sign-in is never in PROD (SEC's condition 1)

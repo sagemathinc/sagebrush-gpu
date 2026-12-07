@@ -180,11 +180,32 @@ export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null
   // (nor any key the agents' or the relay's pins hold, a retiring one included, under its own kid or another: an
   // attestation must never verify as an agent token, nor as a token the relay trusts. Pins that don't parse: no signer,
   // rather than an unchecked one)
-  for (const pinned of [env.AGENT_PUBLIC_KEYS, env.RELAY_TOKEN_KEYS]) {
-    const pins = pinned === undefined ? new Map<string, { x: string }>() : parsePins(pinned);
+  for (const pins of [env.AGENT_PUBLIC_KEYS === undefined ? new Map<string, { x: string }>() : parsePins(env.AGENT_PUBLIC_KEYS), relayPins(env.RELAY_TOKEN_KEYS)]) {
     if (!pins || pins.has(s.kid) || [...pins.values()].some((p) => p.x === x)) return null;
   }
   return s;
+}
+
+/**
+ * The relay's pinned keys as the relay itself reads them (machine relay.ts): kid to an Ed25519 public JWK, its other
+ * members (`ext`, `key_ops`, `alg`, as an exported JWK carries) ignored. Null for anything the relay would refuse too.
+ */
+function relayPins(text: unknown): Map<string, { x: string }> | null {
+  if (text === undefined) return new Map();
+  let o: unknown;
+  try {
+    o = JSON.parse(String(text));
+  } catch {
+    return null;
+  }
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return null;
+  const m = new Map<string, { x: string }>();
+  for (const [kid, k] of Object.entries(o as Record<string, unknown>)) {
+    const j = k as Record<string, unknown> | null;
+    if (typeof j !== "object" || j === null || j.kty !== "OKP" || j.crv !== "Ed25519" || typeof j.x !== "string") return null;
+    m.set(kid, { x: j.x });
+  }
+  return m;
 }
 
 /** The API's dependencies in this Worker, from its environment and config (by default RunPod with our key, the release's pods). */
