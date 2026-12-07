@@ -14,7 +14,9 @@ from sbgpu_agent import pins  # noqa: E402
 class PinsTest(unittest.TestCase):
     def test_the_shipped_pins_load(self):
         p = pins.load()
-        self.assertEqual(set(p), {"node", "agent", "bundle", "engine"})
+        self.assertEqual(set(p), {"node", "agent", "bundle", "engine", "wheel"})
+        # (v3: the pod's sagebrush wheel, a release asset of sagebrush's own repository)
+        self.assertTrue(p["wheel"]["url"].startswith("https://github.com/sagemathinc/sagebrush/releases/download/"))
         self.assertTrue(p["agent"]["url"].startswith("https://github.com/sagemathinc/sagebrush-agent/releases/download/"))
         # (the pod's bundle is the SDK-free one, named explicitly: sec2's W1)
         self.assertTrue(p["bundle"]["url"].endswith("/sagebrush-agent-pod-bundle-linux-x64.tgz"))
@@ -30,7 +32,8 @@ class PinsTest(unittest.TestCase):
             with self.assertRaises(pins.PinError):
                 pins.check(o)
         bad(lambda o: o.update(v=1))  # (the shape before the pod bundle)
-        bad(lambda o: o.update(v=3))
+        bad(lambda o: o.pop("wheel"))  # (v3 needs its wheel)
+        bad(lambda o: o.update(v=2))  # (and v2 has none)
         bad(lambda o: o.update(v=True))
         bad(lambda o: o.update(extra={}))
         bad(lambda o: o.pop("engine"))
@@ -92,3 +95,53 @@ class PinsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WheelPinTest(unittest.TestCase):
+    """v3: the pod's sagebrush wheel (sec2's S1-S4, D1-D3): an https URL under the allowed prefixes, its file name this
+    version's abi3 manylinux x86_64 wheel, and its sha256 the authority."""
+    NAME = "sagebrush-0.10.7-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+
+    def v3(self, **w):
+        o = json.load(open(pins.PATH))
+        o["v"] = 3
+        o["wheel"] = dict({"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/cd/ef/" + self.NAME,
+                           "sha256": "ab" * 32}, **w)
+        return o
+
+    def test_a_v3_pin_with_its_wheel_loads_and_v2_still_does(self):
+        out = pins.check(self.v3())
+        self.assertEqual(out["wheel"]["version"], "0.10.7")
+        out = pins.check(self.v3(url="https://github.com/sagemathinc/sagebrush/releases/download/v0.10.7/" + self.NAME))
+        self.assertTrue(out["wheel"]["url"].endswith(self.NAME))
+        v2 = json.load(open(pins.PATH))
+        v2["v"] = 2
+        del v2["wheel"]
+        self.assertNotIn("wheel", pins.check(v2))  # (v2: no wheel, no Python kernel)
+
+    def test_anything_but_an_exact_wheel_pin_is_refused(self):
+        for why, o in [
+            ("v2 with a wheel", dict(self.v3(), v=2)),
+            ("an extra key", self.v3(extra="x")),
+            ("http", self.v3(url="http://files.pythonhosted.org/packages/ab/" + self.NAME)),
+            ("another host", self.v3(url="https://files.pythonhosted.org.evil/packages/ab/" + self.NAME)),
+            ("another repo", self.v3(url="https://github.com/someone/sagebrush/releases/download/v0.10.7/" + self.NAME)),
+            ("an sdist", self.v3(url="https://files.pythonhosted.org/packages/ab/sagebrush-0.10.7.tar.gz")),
+            ("another version's wheel", self.v3(url="https://files.pythonhosted.org/packages/ab/" + self.NAME.replace("0.10.7", "0.10.8"))),
+            ("not abi3", self.v3(url="https://files.pythonhosted.org/packages/ab/" + self.NAME.replace("abi3", "cp310"))),
+            ("not x86_64", self.v3(url="https://files.pythonhosted.org/packages/ab/" + self.NAME.replace("x86_64", "aarch64"))),
+            ("a query", self.v3(url="https://files.pythonhosted.org/packages/ab/" + self.NAME + "?x=1")),
+            ("an escape", self.v3(url="https://files.pythonhosted.org/packages/%2e%2e/" + self.NAME)),
+            ("a dot-dot", self.v3(url="https://files.pythonhosted.org/packages/../x/" + self.NAME)),
+            ("a non-ASCII path", self.v3(url="https://files.pythonhosted.org/packages/\u00e9b/" + self.NAME)),
+            ("a bad version", self.v3(version="0.10")),
+            ("a tag-style version", self.v3(version="0.10.7-dev.1")),
+            ("a bad sha256", self.v3(sha256="AB" * 32)),
+            ("a short sha256", self.v3(sha256="ab" * 31)),
+        ]:
+            with self.assertRaises(pins.PinError, msg=why):
+                pins.check(o)
+        o = self.v3()
+        del o["wheel"]
+        with self.assertRaises(pins.PinError, msg="v3 without its wheel"):
+            pins.check(o)

@@ -1,0 +1,5 @@
+{
+  "_note": "Sagebrush's WorkOS client id per tier (public: it is in every sign-in link). GPU control must sign in through the SAME WorkOS environment, because a pair attestation names the member by WorkOS sub, which is per environment (Open in Sagebrush, P1'; ruled Dec 7 2026). dev-deploy.sh refuses a different DEV client; PROD-DEPLOY-CHECKLIST.md checks prod.",
+  "dev": "client_01M7CB1DZV2VJEV3A8PBP62ZVN",
+  "prod": "client_01M7CB1F60PV06FS8WW13AQ1BK"
+}

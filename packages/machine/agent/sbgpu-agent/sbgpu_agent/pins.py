@@ -21,17 +21,33 @@ URLS = {
 }
 
 
+# (the pod's Python package (v3 only): the sagebrush wheel the CPython kernel child runs from (the Open-in-Sagebrush plan,
+#  sec2's S1-S4 and D1-D3). Its URL can't be derived from its version (PyPI's file URLs carry a hash path), so it's held
+#  to these https prefixes, and its file name to the version and an abi3 manylinux x86_64 tag; the sha256 is the
+#  authority, never anything read at runtime)
+WHEEL_URL_PREFIXES = ("https://files.pythonhosted.org/packages/", "https://github.com/sagemathinc/sagebrush/releases/download/")
+WHEEL_VERSION = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?\Z")
+
+
+def wheel_name_ok(name, version):
+    """A sagebrush wheel's file name for exactly this version: cp3X-abi3, a manylinux tag, x86_64, *.whl (sec2's S2)."""
+    return bool(re.fullmatch(r"sagebrush-%s-cp3[0-9]{1,2}-abi3-manylinux[0-9A-Za-z_.]*_x86_64\.whl" % re.escape(version),
+                             name))
+
+
 class PinError(ValueError):
     pass
 
 
 def check(o):
-    """The pins, exactly: {"v": 2, "node"|"agent"|"bundle"|"engine": {"version", "url", "sha256"}}, each URL the one
+    """The pins, exactly: {"v": 2, "node"|"agent"|"bundle"|"engine": {"version", "url", "sha256"}}, or v3 with a
+    "wheel" besides (the pod's sagebrush wheel, its URL held to WHEEL_URL_PREFIXES), each other URL the one
     its version names, each sha256 64 lowercase hex; the agent, its pod bundle and its engine from one release.
     Anything else is PinError.  (The engine's pin must also be the bundle's own backup.sha256 (sec2's P3): checked
     when the pin is made, and again by user-install.sh at every install, which refuses another engine.)"""
-    if not isinstance(o, dict) or set(o) != {"v", "node", "agent", "bundle", "engine"} or o.get("v") != 2 or \
-            type(o["v"]) is not int:
+    keys = {"v", "node", "agent", "bundle", "engine"}
+    if not isinstance(o, dict) or type(o.get("v")) is not int or not (
+            (o["v"] == 2 and set(o) == keys) or (o["v"] == 3 and set(o) == keys | {"wheel"})):
         raise PinError("not exactly the pins")
     out = {}
     for name, url in URLS.items():
@@ -48,6 +64,19 @@ def check(o):
         out[name] = {"version": v, "url": u, "sha256": h}
     if not out["engine"]["version"] == out["bundle"]["version"] == out["agent"]["version"]:
         raise PinError("the agent, its bundle and its engine aren't one release's")
+    if o["v"] == 3:
+        w = o["wheel"]
+        if not isinstance(w, dict) or set(w) != {"version", "url", "sha256"}:
+            raise PinError("wheel: not exactly version, url, sha256")
+        v, u, h = w["version"], w["url"], w["sha256"]
+        if not (isinstance(v, str) and WHEEL_VERSION.match(v)):
+            raise PinError("wheel: a malformed version")
+        if not (isinstance(u, str) and u.startswith(WHEEL_URL_PREFIXES) and u.isascii()
+                and not any(c in u for c in "?#%\\ ") and "/../" not in u and wheel_name_ok(u.rsplit("/", 1)[-1], v)):
+            raise PinError("wheel: not a sagebrush wheel URL for its version")
+        if not (isinstance(h, str) and SHA256.match(h)):
+            raise PinError("wheel: a malformed sha256")
+        out["wheel"] = {"version": v, "url": u, "sha256": h}
     return out
 
 

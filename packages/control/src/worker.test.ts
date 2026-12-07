@@ -1,7 +1,8 @@
+import { HARNESS_PROJECT } from "./harness.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newId } from "@sbgpu/api";
+import { newId, type Key } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { SECURITY_HEADERS } from "./http.ts";
 import { inspect } from "node:util";
@@ -76,13 +77,15 @@ test("the deploy config: the Worker runs before every asset, the SPA fallback, a
   assert.doesNotMatch(text, /account_id/);
   for (const id of text.match(/"database_id":\s*"([^"]*)"/g) ?? []) assert.match(id, /"0{8}-0{4}-0{4}-0{4}-0{12}"/);
   // the app's origin is decided per environment (top level is DEV, env.prod is PROD); the machine domain is still
-  // example.com; WorkOS ids are the all-zero placeholder (the issuer and JWKS are the environment's, set at deploy)
+  // example.com; WorkOS ids are the all-zero placeholder (the issuer and JWKS are the environment's, set at deploy); the
+  // pair attestations' aud is the tier's fleet service origin, never control's (P1')
   const prod = (WRANGLER as unknown as { env: { prod: typeof WRANGLER } }).env.prod;
   assert.deepEqual(Object.keys((WRANGLER as unknown as { env: object }).env), ["prod"]);
-  for (const [vars, origin] of [[WRANGLER.vars, "https://gpu-dev.sagebrush.space"], [prod.vars, "https://gpu.sagebrush.space"]] as const) {
-    assert.deepEqual(Object.keys(vars).sort(), ["APP_ORIGIN", "MACHINE_DOMAIN", "WORKOS_CLIENT_ID", "WORKOS_ISSUER", "WORKOS_JWKS_URL"]);
+  for (const [vars, origin, aud] of [[WRANGLER.vars, "https://gpu-dev.sagebrush.space", "https://dev.sagebrush.space"], [prod.vars, "https://gpu.sagebrush.space", "https://sagebrush.space"]] as const) {
+    assert.deepEqual(Object.keys(vars).sort(), ["APP_ORIGIN", "MACHINE_DOMAIN", "PAIR_ATTESTATION_AUD", "WORKOS_CLIENT_ID", "WORKOS_ISSUER", "WORKOS_JWKS_URL"]);
     for (const [k, v] of Object.entries(vars)) {
       if (k === "APP_ORIGIN") assert.equal(v, origin, k);
+      else if (k === "PAIR_ATTESTATION_AUD") assert.equal(v, aud, k);
       else if (k.startsWith("WORKOS_")) assert.match(v, /client_0{26}$/, k);
       else assert.match(v, /example\.com$/, k);
     }
@@ -671,4 +674,143 @@ test("BYO: the scheduled orphan sweep lists each organization's own account with
     assert.deepEqual(keysSeen, [KEY], `${launch}: the org's key opened for the sweep`);
     assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
   }
+});
+
+test("the Worker's pair signer is the separate pair key (P1'): absent with only the agent key, and refused if it's the agent key under another name", async () => {
+  const make = async (kid: string) => {
+    const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as { privateKey: Key; publicKey: Key };
+    const priv = (await crypto.subtle.exportKey("jwk", kp.privateKey)) as Record<string, unknown>;
+    const pub = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as Record<string, unknown>;
+    return { jwk: JSON.stringify({ kty: priv.kty, crv: priv.crv, d: priv.d, x: priv.x }), kid, pins: JSON.stringify({ [kid]: { kty: pub.kty, crv: pub.crv, x: pub.x } }), pub };
+  };
+  const a = await make("agent-only");
+  const p = await make("pair-only");
+  const env = { DB: recordingD1().d1, ...BASE_VARS, AGENT_SIGNING_JWK: a.jwk, AGENT_SIGNING_KID: a.kid, AGENT_PUBLIC_KEYS: a.pins,
+    PAIR_ATTESTATION_JWK: p.jwk, PAIR_ATTESTATION_KID: p.kid, PAIR_ATTESTATION_PUBLIC_KEYS: p.pins, PAIR_ATTESTATION_AUD: "https://dev.sagebrush.space" };
+  const deps = (e: object) => apiDeps(e as never, configFromEnv(BASE_VARS), () => 7, () => {}, () => {});
+  assert.equal((await deps(env).pairSigner())?.kid, "pair-only");
+  assert.equal((await deps(env).pairSigner())?.aud, "https://dev.sagebrush.space");
+  // (no verifier, or not a bare https origin: no signer, so no attestation without its aud (SEC, P1'))
+  for (const aud of [undefined, "", "http://dev.sagebrush.space", "https://dev.sagebrush.space/", "https://dev.sagebrush.space/approve", "https://u:p@dev.sagebrush.space", "https://DEV.sagebrush.space", 1]) {
+    assert.equal(await deps({ ...env, PAIR_ATTESTATION_AUD: aud }).pairSigner(), null, String(aud));
+  }
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: undefined, PAIR_ATTESTATION_KID: undefined, PAIR_ATTESTATION_PUBLIC_KEYS: undefined }).pairSigner(), null, "only the agent key: none");
+  // (the agent's own key configured as the pair key, under its kid or another: refused)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: a.pins }).pairSigner(), null);
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: { kty: a.pub.kty, crv: a.pub.crv, x: a.pub.x } }) }).pairSigner(), null);
+  // (a distinct pair key that merely reuses the agent's kid: refused too)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [a.kid]: { kty: p.pub.kty, crv: p.pub.crv, x: p.pub.x } }) }).pairSigner(), null);
+  // (a retiring agent key, still in AGENT_PUBLIC_KEYS but no longer the signing key, as the pair key under its own kid
+  // or another: refused, so no attestation ever verifies against the agents' pins)
+  const r = await make("agent-retiring");
+  const agentPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a retiring agent key");
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "a retiring agent key renamed");
+  // (a distinct pair key under a retiring agent key's kid: refused; the same pair key beside the retiring pin: kept)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a retiring agent kid");
+  assert.equal((await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins }).pairSigner())?.kid, "pair-only");
+  // (agent pins that don't parse: no signer, never an unchecked one)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: "{" }).pairSigner(), null, "unparseable agent pins");
+  // (a former agent key the relay still trusts, gone from AGENT_PUBLIC_KEYS, as the pair key under its kid or renamed:
+  // refused, so no attestation verifies as a token the relay accepts; the real pair key beside it is kept)
+  const relayPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a key the relay still trusts");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "renamed");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a relay kid");
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: relayPins }).pairSigner())?.kid, "pair-only");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: "{" }).pairSigner(), null, "unparseable relay pins");
+  // (the relay's pins as an exported JWK carries them, ext and key_ops included, which the relay accepts: read as the relay
+  // reads them, so a separate pair key still signs, and the same key under them is still refused (Codex at d2fc74e))
+  const exported = async (k: { pub: Record<string, unknown> }) => ({ ...k.pub, ext: true, key_ops: ["verify"] });
+  const full = JSON.stringify({ relay: await exported(a) });
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: full }).pairSigner())?.kid, "pair-only", "a full exported relay JWK");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: await exported(p) }) }).pairSigner(), null, "the pair key itself among the relay's full JWKs");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: JSON.stringify({ relay: { kty: "RSA", n: "x", e: "AQAB" } }) }).pairSigner(), null, "a key the relay refuses");
+});
+
+// ---------------------------------------------------------------- the DEV harness sign-in is never in PROD (SEC's condition 1)
+
+test("the harness sign-in never exists in PROD: PROD's config names neither its flag nor its secret; with the flag on, PROD's config refuses to start; PROD's Worker answers its path 404", async () => {
+  const wrangler = JSON.parse(readFileSync(new URL("../wrangler.json", import.meta.url), "utf8")) as { vars: Record<string, string>; env: { prod: { vars: Record<string, string> } } };
+  const prod = wrangler.env.prod.vars;
+  for (const k of ["SBGPU_HARNESS", "HARNESS_SECRET"]) {
+    assert.equal(Object.hasOwn(prod, k), false, `PROD's vars name ${k}`);
+    assert.equal(Object.hasOwn(wrangler.vars, k), false, `the default vars name ${k}`);
+  }
+  const SECRET = "h".repeat(43);
+  // (the flag on with PROD's origin and any installation: a startup error, never the route)
+  for (const installation of [undefined, "gpudev", "gpuprod"]) {
+    assert.throws(() => configFromEnv({ ...prod, ...(installation ? { SBGPU_INSTALLATION: installation } : {}), SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }), /DEV only/, String(installation));
+  }
+  // (DEV's origin but another installation, and DEV with a short secret: refused too)
+  assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "other1", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }), /DEV only/);
+  assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: "short" }), /HARNESS_SECRET/);
+  assert.equal(configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }).harness?.secret, SECRET);
+  // (the kill switch: DEV with the flag on but the secret removed starts, without the route)
+  for (const gone of [undefined, ""]) {
+    assert.equal(configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", ...(gone === undefined ? {} : { HARNESS_SECRET: gone }) }).harness, undefined);
+  }
+  assert.equal(configFromEnv({ ...prod }).harness, undefined, "PROD as configured: no harness");
+  // (PROD's Worker as configured: the path is an unknown endpoint, with the secret or without)
+  const worker = createWorker({ now: () => 123, log: () => {}, jobs: [] });
+  const r = await worker.fetch(
+    new Request(`${prod.APP_ORIGIN}/v1/auth/harness`, { method: "POST", headers: { authorization: `Bearer ${SECRET}`, origin: prod.APP_ORIGIN } }),
+    { DB: recordingD1().d1, ...prod, HARNESS_SECRET: SECRET } as never,
+    { waitUntil() {} },
+  );
+  assert.equal(r.status, 404);
+  assert.equal(r.headers.get("set-cookie"), null);
+});
+
+test("DEV's Worker with the harness on dispatches its path to the sign-in (a wrong secret: its own 'refused'); off, or on without the secret, the same request is the app's 404", async () => {
+  const SECRET = "h".repeat(43);
+  const DEV = { ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev" };
+  const post = (vars: Record<string, string>) =>
+    createWorker({ now: () => 123, log: () => {}, jobs: [] }).fetch(
+      new Request(`${DEV.APP_ORIGIN}/v1/auth/harness`, { method: "POST", headers: { authorization: "Bearer wrong" } }),
+      { DB: recordingD1().d1, ...vars } as never,
+      { waitUntil() {} },
+    );
+  const on = await post({ ...DEV, SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET });
+  assert.equal(on.status, 403);
+  assert.deepEqual(await on.json(), { error: { code: "forbidden", message: "refused" } });
+  for (const vars of [DEV, { ...DEV, SBGPU_HARNESS: "on" }]) assert.equal((await post(vars)).status, 404, JSON.stringify(vars));
+});
+
+test("DEV's Worker signs the harness in end to end: 200, an hour's cookie that the API accepts, the session's kind and the 'ok' audit row (Codex C2 on #604)", async () => {
+  const { sqliteDb } = await import("./testing/sqlite.ts");
+  const db = sqliteDb();
+  // (a D1 binding over the migrated sqlite database: what the Worker's d1Db calls)
+  type Bound = { sql: string; params: SqlValueLike[]; all(): Promise<{ results: unknown[] }>; run(): Promise<{ meta: { changes: number } }> };
+  type SqlValueLike = string | number | null;
+  const d1 = {
+    prepare: (sql: string) => ({
+      bind: (...params: SqlValueLike[]): Bound => ({
+        sql, params,
+        all: async () => ({ results: await db.all(sql, params) }),
+        run: async () => ({ meta: { changes: (await db.run(sql, params)).changes } }),
+      }),
+    }),
+    batch: async (stmts: Bound[]) => (await db.batch(stmts.map((s) => ({ sql: s.sql, params: s.params })))).map((r) => ({ meta: { changes: r.changes } })),
+  };
+  // (the account as the DEV bootstrap leaves it: a plain member of DEV's class project)
+  const uid = newId("user");
+  await db.batch([
+    { sql: `INSERT INTO users (id, email, created_ms) VALUES (?, 'harness@dev.invalid', 0)`, params: [uid] },
+    { sql: `INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES ('org_dev00000000000000001', 'DEV', 'resold', 3000, 0, 0)`, params: [] },
+    { sql: `INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, 'org_dev00000000000000001', 'class', 0, 9000000000000, 3000000, 0)`, params: [HARNESS_PROJECT] },
+    { sql: `INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_dev00000000000000009', ?, ?, 'harness@dev.invalid', 'member', 'active', 0)`, params: [HARNESS_PROJECT, uid] },
+    { sql: `INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_dev00000000000000009', ?, 'member', 'mbr_dev00000000000000009', 3000000, 0)`, params: [HARNESS_PROJECT] },
+  ]);
+  const SECRET = "h".repeat(43);
+  const env = { DB: d1, ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET };
+  const worker = createWorker({ now: () => 1_000_000, log: () => {}, jobs: [] });
+  const r = await worker.fetch(new Request(`${env.APP_ORIGIN}/v1/auth/harness?run=r1`, { method: "POST", headers: { authorization: `Bearer ${SECRET}` } }), env as never, { waitUntil() {} });
+  assert.equal(r.status, 200);
+  const cookie = r.headers.get("set-cookie")!;
+  assert.match(cookie, /Max-Age=3600/i);
+  assert.deepEqual((await db.all<object>(`SELECT kind, expires_ms - created_ms AS ttl FROM sessions`)).map((x) => ({ ...x })), [{ kind: "harness", ttl: 3_600_000 }]);
+  assert.deepEqual((await db.all<object>(`SELECT run_id, result FROM harness_signins`)).map((x) => ({ ...x })), [{ run_id: "r1", result: "ok" }]);
+  const me = await worker.fetch(new Request(`${env.APP_ORIGIN}/v1/me`, { headers: { cookie: cookie.split(";")[0]! } }), env as never, { waitUntil() {} });
+  assert.equal(me.status, 200, "the cookie is a usable session");
 });

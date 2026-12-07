@@ -14,6 +14,7 @@
 // - A user's SSH public keys (the terminal fallback): set on their account, given to each of their
 //   machines in the enroll answer for ~/.ssh/authorized_keys. One key per entry, one line, no options.
 
+import { TOKEN_MAX_CHARS } from "./jws.ts";
 import { isIsoTime, type IsoTime } from "./time.ts";
 
 /** A machine's host machine id: 32 lowercase hex. */
@@ -37,6 +38,14 @@ export interface Fleet {
 export interface MachinePairing {
   code: string;
   expiresAt: IsoTime;
+  /** The host's key fingerprint, as the host reported it with the code. */
+  hostFingerprint: string;
+  /**
+   * Control's signed pair attestation for this code, host key, machine, incarnation and member (a "pair-attestation"
+   * token, P1'), for Sagebrush's approve page and only its tier's fleet service (its `aud`); null where no attestation
+   * key or verifier is configured (the hand-typed flow).
+   */
+  attestation: string | null;
 }
 
 export type AgentPairingRequest =
@@ -87,7 +96,15 @@ export function isFleet(x: unknown): x is Fleet {
 }
 
 export function isMachinePairing(x: unknown): x is MachinePairing {
-  return isPlainObject(x) && exactKeys(x, ["code", "expiresAt"]) && typeof x.code === "string" && PAIRING_CODE_PATTERN.test(x.code) && isIsoTime(x.expiresAt);
+  return (
+    isPlainObject(x) &&
+    exactKeys(x, ["code", "expiresAt", "hostFingerprint", "attestation"]) &&
+    typeof x.code === "string" &&
+    PAIRING_CODE_PATTERN.test(x.code) &&
+    isIsoTime(x.expiresAt) &&
+    isFingerprint(x.hostFingerprint) &&
+    (x.attestation === null || (typeof x.attestation === "string" && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(x.attestation) && x.attestation.length <= TOKEN_MAX_CHARS))
+  );
 }
 
 const isIncarnation = (x: unknown) => typeof x === "number" && Number.isSafeInteger(x) && x >= 1;

@@ -47,9 +47,25 @@ test("a fleet: exactly a fingerprint (1-128 printable ASCII, no space) and a ser
   }
 });
 
-test("a machine's pairing: exactly a code (XXXX-XXXX) and its expiry", () => {
-  assert.equal(isMachinePairing({ code: "AB12-CD34", expiresAt: T }), true);
-  for (const bad of [{ code: "ab12-cd34", expiresAt: T }, { code: "AB12CD34", expiresAt: T }, { code: "AB12-CD34", expiresAt: "soon" }, { code: "AB12-CD34" }, { code: "AB12-CD34", expiresAt: T, x: 1 }]) {
+test("a machine's pairing: exactly a code (XXXX-XXXX), its expiry, the host's fingerprint and the attestation or null", () => {
+  const p = { code: "AB12-CD34", expiresAt: T, hostFingerprint: "host:fp", attestation: null };
+  const tok = "eyJh.eyJi.c2ln";
+  assert.equal(isMachinePairing(p), true);
+  assert.equal(isMachinePairing({ ...p, attestation: tok }), true);
+  for (const bad of [
+    { code: "AB12-CD34", expiresAt: T },
+    { ...p, code: "ab12-cd34" },
+    { ...p, code: "AB12CD34" },
+    { ...p, expiresAt: "soon" },
+    { ...p, hostFingerprint: "" },
+    { ...p, attestation: "" },
+    { ...p, attestation: "eyJh.eyJi" },
+    { ...p, attestation: "eyJh.eyJi.c2ln!" },
+    { ...p, attestation: `${tok}${"A".repeat(4096)}` },
+    { ...p, attestation: 1 },
+    { code: "AB12-CD34", expiresAt: T, hostFingerprint: "host:fp" },
+    { ...p, x: 1 },
+  ]) {
     assert.equal(isMachinePairing(bad), false, JSON.stringify(bad));
   }
 });

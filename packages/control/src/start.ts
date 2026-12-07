@@ -97,9 +97,15 @@ export interface StartRequest {
   listed: ListedOffer;
   /** The most the member agreed to pay per hour, all in (the quote they saw); optional. */
   quoteMaxPerHour?: number;
+  /**
+   * The most of the allocation admission may count (the DEV harness session's $3.00, harness.ts): its amount is reckoned
+   * as at most this, inside admission's own money read, so a raise made while the start was listing can't fund it (the
+   * allocation CAS then refuses any change after the read). Optional; absent, the amount as it is.
+   */
+  capAllocation?: number;
 }
 
-const REQUEST_KEYS = new Set(["userId", "projectId", "payer", "gpuType", "gpuCount", "listed", "quoteMaxPerHour"]);
+const REQUEST_KEYS = new Set(["userId", "projectId", "payer", "gpuType", "gpuCount", "listed", "quoteMaxPerHour", "capAllocation"]);
 
 /** Why an admission was refused: a closed list (the route picks the words). */
 export type StartRefusal =
@@ -319,6 +325,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   if (typeof userId !== "string" || typeof projectId !== "string" || (payer !== "member" && payer !== "team")) return refuse("badRequest");
   if (!isGpuTypeId(gpuType) || !Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > 64) return refuse("badRequest");
   if (quoteMaxPerHour !== undefined && !isCount(quoteMaxPerHour)) return refuse("badRequest");
+  if (req.capAllocation !== undefined && !isCount(req.capAllocation)) return refuse("badRequest");
   // the offer: control's own listing, fresh, exactly what was asked for
   const o = listed?.offer;
   if (typeof listed !== "object" || listed === null || typeof o !== "object" || o === null || !isCount(listed.listedAtMs)) return refuse("badRequest");
@@ -381,6 +388,14 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     return refuse("hardStop");
   }
   if (!mn) return refuse("allocationTooLow");
+  // (a capped allocation (a harness start): whatever it holds above the cap is not this start's to spend)
+  if (req.capAllocation !== undefined && mn.amount > req.capAllocation) {
+    try {
+      mn = { ...mn, unspent: exactUnspent(mn.unspent, 0, [mn.amount - req.capAllocation]) };
+    } catch {
+      return refuse("hardStop");
+    }
+  }
   const periods = { ...HARD_STOP_PERIODS, reserveSeconds: 0 };
   try {
     periods.reserveSeconds = reserveSeconds(ctx.final_save_reserve_minutes, mn.saveEstimateSeconds);

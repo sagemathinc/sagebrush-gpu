@@ -27,12 +27,13 @@ import {
 } from "@sbgpu/api";
 import type { Db } from "./db.ts";
 import { SIGN_IN_HANDLERS, authConfigFromEnv, revalidate, type AuthConfig, type SessionRow } from "./auth.ts";
+import { HARNESS_PROJECT, harnessAccountOk, harnessFromEnv, type HarnessConfig } from "./harness.ts";
 import { HttpError, SECURITY_HEADERS, SESSION_COOKIE, base64url, cookieValue, json, sessionCookie, sha256Hex } from "./http.ts";
 import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
 import type { ContainerDeps } from "./container.ts";
 import { ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
-import type { AgentKeysSource, AgentSignerSource } from "./signer.ts";
+import type { AgentKeysSource, AgentSignerSource, PairSignerSource } from "./signer.ts";
 import { agentAuth } from "./agent-auth.ts";
 import { HEARTBEAT_HANDLERS, HEARTBEAT_MAX_BODY_BYTES } from "./heartbeat.ts";
 import { COMMAND_HANDLERS, SAVE_STATUS_MAX_BODY_BYTES } from "./commands.ts";
@@ -77,6 +78,8 @@ export interface AppConfig {
    * runs. Null when off (the default).
    */
   containerLaunch: ContainerLaunchConfig | null;
+  /** The DEV rehearsal harness's sign-in (harness.ts): only on DEV, with SBGPU_HARNESS=on. Absent everywhere else. */
+  harness?: HarnessConfig;
   /** The credential store's Worker secrets, as set (credential-seal.ts parses them strictly; missing or malformed: the store is unavailable). */
   credentialKeks?: string;
   credentialFingerprintKey?: string;
@@ -159,6 +162,7 @@ export function configFromEnv(env: Record<string, unknown>): AppConfig {
     auth: authConfigFromEnv(env),
     installation: installation ?? null,
     containerLaunch: containerLaunchFromEnv(env, appOrigin),
+    ...((h) => (h ? { harness: h } : {}))(harnessFromEnv(env, appOrigin, installation)),
     ...(keks !== undefined ? { credentialKeks: keks } : {}),
     ...(fp !== undefined ? { credentialFingerprintKey: fp } : {}),
     ...(reader !== undefined ? { alertsReaderSha256: reader } : {}),
@@ -182,6 +186,8 @@ export interface AppDeps {
   waitUntil(work: Promise<unknown>): void;
   /** The agent-token signer, proved ready per use; null when it isn't (VM enroll then refuses). */
   agentSigner: AgentSignerSource;
+  /** The pair-attestation key (Open in Sagebrush, P1'), its own: only the fleet service pins its public half. Null: no attestations. */
+  pairSigner: PairSignerSource;
   /** The pinned public keys by kid, for verifying agent tokens; null when the pins are malformed. */
   agentPublicKeys: AgentKeysSource;
   /** An operator alert: a fixed line (never a token, key, address or other value). */
@@ -282,24 +288,26 @@ export interface Ctx {
   sessionHash: string | null;
   /** The caller's effective role in the route's scope, when it has one. */
   projectRole: ProjectRole | null;
+  /** A DEV rehearsal harness session (harness.ts): a member's routes in its one project, and only its own allocation. */
+  harness?: boolean;
   orgRole: OrgRole | null;
   /** Set for agent routes: the verified agent token's claims. */
   agent: AgentClaims | null;
 }
 
 // (check: revalidate with WorkOS when due. Sign-out doesn't, so a WorkOS outage never keeps anyone signed in.)
-export async function sessionUser(deps: AppDeps, req: Request, check = true): Promise<{ userId: string; hash: string }> {
+export async function sessionUser(deps: AppDeps, req: Request, check = true): Promise<{ userId: string; hash: string; harness: boolean }> {
   const value = cookieValue(req, SESSION_COOKIE);
   // a malformed value hashes to nothing stored, so it fails the lookup below
   if (!value) throw new HttpError("unauthenticated", "sign in first");
   const hash = await sha256Hex(value);
   const rows = await deps.db.all<SessionRow>(
-    `SELECT user_id, refresh_version, refresh_sealed, validated_ms FROM sessions WHERE id_sha256 = ? AND revoked_ms IS NULL AND expires_ms > ?`,
+    `SELECT user_id, refresh_version, refresh_sealed, validated_ms, kind FROM sessions WHERE id_sha256 = ? AND revoked_ms IS NULL AND expires_ms > ?`,
     [hash, deps.now()],
   );
   if (rows.length !== 1) throw new HttpError("unauthenticated", "sign in first");
   if (check) await revalidate(deps, hash, rows[0]!);
-  return { userId: rows[0]!.user_id, hash };
+  return { userId: rows[0]!.user_id, hash, harness: (rows[0] as SessionRow & { kind?: string | null }).kind === "harness" };
 }
 
 /** The project a route's path names (directly, or through its machine). */
@@ -341,7 +349,15 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
   const s = await sessionUser(deps, ctx.req, route !== "signOut");
   ctx.userId = s.userId;
   ctx.sessionHash = s.hash;
+  if (s.harness) ctx.harness = true;
+  // (and only while its account is still within what the bootstrap gives it: an owner's later change (another project, a
+  // team, a raised allocation) ends what an issued session can do at once, not only the next sign-in (Codex at 7071432);
+  // but it can always sign out, which only ends the session (Codex at 4025c94, 1))
+  if (s.harness && route !== "signOut" && !(await harnessAccountOk(deps.db, s.userId, deps.config.harness?.project ?? HARNESS_PROJECT))) throw new HttpError("forbidden", "refused");
   if (access.scope === "none") return;
+  // (a DEV harness session (harness.ts): no organization route, and in a project a member's routes only, as a member
+  // whatever role its account was given; SEC's condition 2, Dec 7)
+  if (s.harness && access.scope === "org") throw new HttpError("forbidden", "your role doesn't allow this");
   if (access.scope === "org") {
     const r = await deps.db.all<{ role: OrgRole }>(`SELECT role FROM org_members WHERE org_id = ? AND user_id = ?`, [ctx.params.orgId ?? "", s.userId]);
     const role = r[0]?.role ?? null;
@@ -351,10 +367,15 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
     return;
   }
   const projectId = await projectOf(deps.db, access, ctx.params);
-  const role = projectId ? await effectiveProjectRole(deps.db, s.userId, projectId) : null;
+  // (a harness session's project is one it's an active member of: never one its account would reach as the
+  // organization's owner, TESTS C1 on #604)
+  const role = !projectId ? null
+    : s.harness ? ((await deps.db.all<{ role: ProjectRole }>(`SELECT role FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, s.userId]))[0]?.role ?? null)
+    : await effectiveProjectRole(deps.db, s.userId, projectId);
   if (!role) throw new HttpError("notFound", access.scope === "machine" ? "no such machine" : "no such project");
   if (!projectRoleAtLeast(role, access.minRole)) throw new HttpError("forbidden", "your role doesn't allow this");
-  ctx.projectRole = role;
+  if (s.harness && access.minRole !== "member") throw new HttpError("forbidden", "your role doesn't allow this");
+  ctx.projectRole = s.harness ? "member" : role;
 }
 
 // ---------------------------------------------------------------- handlers
