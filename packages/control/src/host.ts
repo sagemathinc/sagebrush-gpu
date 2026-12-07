@@ -9,7 +9,7 @@
 //   saving, with an expiry within the hour (C4). The code is shown to the machine's own member only (C1;
 //   machines.ts).
 
-import { PAIRING_TTL_MAX_MS, isSshPublicKey, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
+import { PAIRING_CLOCK_SKEW_MS, PAIRING_TTL_MAX_MS, isSshPublicKey, parseAgentPairingRequest, parsePutFleetRequest, parsePutSshKeysRequest, type AgentClaims, type Fleet, type Ok } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { stmt, type Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
@@ -96,9 +96,11 @@ export const HOST_HANDLERS: Handlers = {
     let fingerprint: string | null = null;
     let expires: number | null = null;
     if ("code" in r) {
-      // (an expiry ahead, within the hour)
-      expires = Date.parse(r.expiresAt);
-      if (!(expires > t && expires <= t + PAIRING_TTL_MAX_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within ten minutes");
+      // (an expiry ahead, within ten minutes; a pod clock ahead of ours by up to the allowed skew is clamped to ten
+      // minutes from our now, never refused: the host's code lives exactly ten minutes, sec2's H1 on #503)
+      const asked = Date.parse(r.expiresAt);
+      if (!(asked > t && asked <= t + PAIRING_TTL_MAX_MS + PAIRING_CLOCK_SKEW_MS)) throw new HttpError("badRequest", "expiresAt is ahead, within ten minutes");
+      expires = Math.min(asked, t + PAIRING_TTL_MAX_MS);
       code = r.code;
       fingerprint = r.hostFingerprint;
     }

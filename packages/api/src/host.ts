@@ -23,6 +23,9 @@ export const PAIRING_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 /** A pairing code lives at most this long: ten minutes, the host's own code life (sec2's G4, Dec 7: a code served after that
  * is a code nobody should still be approving). */
 export const PAIRING_TTL_MAX_MS = 10 * 60_000;
+/** The clock skew allowed on a relayed expiry: a pod's clock ahead of control's by up to this is clamped, not refused
+ * (sec2's H1 on #503: with a 10 min code life there's no other slack). */
+export const PAIRING_CLOCK_SKEW_MS = 2 * 60_000;
 /** A fleet fingerprint or a host fingerprint: 1 to 128 printable ASCII characters other than a space. */
 export const FINGERPRINT_MAX = 128;
 

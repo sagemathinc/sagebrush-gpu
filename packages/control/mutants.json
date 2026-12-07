@@ -14062,5 +14062,23 @@
   "old": "      if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();\n",
   "new": "",
   "note": "team: a concurrent duplicate gets 409, not the 429"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "      expires = Math.min(asked, t + PAIRING_TTL_MAX_MS);",
+  "new": "      expires = asked;",
+  "note": "pairing: a skewed expiry stored past ten minutes (sec2's H1 on #503)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "asked <= t + PAIRING_TTL_MAX_MS + PAIRING_CLOCK_SKEW_MS",
+  "new": "asked <= t + PAIRING_TTL_MAX_MS",
+  "note": "pairing: a pod clock 1 s ahead fails the start (sec2's H1 on #503)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "asked <= t + PAIRING_TTL_MAX_MS + PAIRING_CLOCK_SKEW_MS",
+  "new": "asked <= t + PAIRING_TTL_MAX_MS * 6",
+  "note": "pairing: an expiry an hour ahead accepted (G4)"
  }
 ]

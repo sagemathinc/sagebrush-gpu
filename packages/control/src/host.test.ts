@@ -126,7 +126,7 @@ test("C4: pairing is the token's own machine at its incarnation, while starting,
   // refused, nothing written
   for (const [why, body, code] of [
     ["another incarnation", codeBody({ incarnation: 2 }), "invalidState"],
-    ["an expiry past ten minutes", codeBody({ expiresAt: iso(w.clock.t + 600_001) }), "badRequest"],
+    ["an expiry past ten minutes and the allowed skew", codeBody({ expiresAt: iso(w.clock.t + 720_001) }), "badRequest"],
     ["an expiry passed", codeBody({ expiresAt: iso(w.clock.t) }), "badRequest"],
     ["a malformed code", codeBody({ code: "ab12-cd34" }), "badRequest"],
   ] as const) {
@@ -135,6 +135,12 @@ test("C4: pairing is the token's own machine at its incarnation, while starting,
   }
   assert.equal((await rows())[0]!.paired_ms, w.clock.t, "unchanged");
   assert.equal((await pair(m.token, codeBody({ expiresAt: iso(w.clock.t + 600_000) }))).status, 200, "the ten minutes' last millisecond");
+  // (sec2's H1: an agent clock 1 s ahead of ours, its expiry its own now + 10 min, is clamped to our now + 10 min, not
+  // refused; so is one at the very end of the allowed skew)
+  for (const ahead of [1_000, 120_000]) {
+    assert.equal((await pair(m.token, codeBody({ expiresAt: iso(w.clock.t + 600_000 + ahead) }))).status, 200, `${ahead} ms ahead`);
+    assert.equal((await rows())[0]!.expires_ms, w.clock.t + 600_000, `${ahead} ms ahead: stored clamped`);
+  }
   // (a machine stopping or stopped: the token itself no longer authenticates, or the state refuses)
   const s = await machine(a.memberId, "saving");
   assert.equal((await pair(s.token, codeBody())).status, 200, "saving");
