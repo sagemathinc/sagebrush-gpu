@@ -292,7 +292,7 @@ The agent's implementation is `sbgpu_agent/terminal.py` and `terminal_output.py`
 
 ### 4.2 Jupyter
 
-Jupyter runs on the machine on loopback only, with a random token known to the agent. The browser reaches it on **its own origin per machine** (`https://m-<mch>.<machine-domain>/`), in a new tab, never on the UI's origin, so a notebook's output can't call the API with the member's session. The provider's own Jupyter proxy (a bearer URL with no member binding) is not used (@sagebrush, Dec 7). Until this whole path ships, control's view offers no Jupyter (`JUPYTER_PATH` off in `machines.ts`), and `openJupyterLink` has no handler.
+Jupyter runs on the machine on loopback only, with a random token known to the agent. The browser reaches it on **its own origin per machine** (`https://m-<mch><suffix>/`), in a new tab, never on the UI's origin, so a notebook's output can't call the API with the member's session. The provider's own Jupyter proxy (a bearer URL with no member binding) is not used (@sagebrush, Dec 7). Until this whole path ships, control's view offers no Jupyter (`JUPYTER_PATH` off in `machines.ts`), and `openJupyterLink` has no handler.
 
 Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the relay's Jupyter entry (gpu4, gpu1 reviewing the relay); the agent's proxy to the loopback Jupyter and the frames' HTTP meaning (gpu3); DNS and the certificate for the machine hosts (deploy). Target: DEV by Dec 12 if possible, Feb 1 at the latest.
 
@@ -300,18 +300,18 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 
 **1. The link** (`POST /v1/machines/{id}/jupyter-link`, the machine's own member only):
 - Refused (`invalidState`, the demo's texts: "the machine is not running", "the machine isn't ready yet") unless the machine is running at its current incarnation, enrolled and ready (not installing, restoring or awaiting the key), the member is active, no revoke for it is in flight or unacknowledged (the lifecycle contract's (b), as for page tokens), and `JUPYTER_PATH` is on.
-- It mints a code of 32 random bytes (base64url), stored only as its sha256 in D1 with the machine, incarnation, member, user and an expiry 60 s ahead. It answers `{url: "https://m-<mch>.<machine-domain>/_sb/enter?c=<code>", expiresAt}`.
+- It mints a code of 32 random bytes (base64url), stored only as its sha256 in D1 with the machine, incarnation, member, user and an expiry 60 s ahead. It answers `{url: "https://m-<mch><suffix>/_sb/enter?c=<code>", expiresAt}`.
 - The UI opens the URL in a new tab with `noopener,noreferrer`.
 - Matches the demo (William, Dec 7: the mock backend is the spec): the same shape, own-machine rule, refusals and 60 s expiry. The one difference is the path. The demo's link is `/?code=…`; real control uses `/_sb/enter?c=…`, a path Jupyter never serves, so the Worker never has to tell a code from Jupyter's own query strings. The UI checks only the host (`jupyterUrl`), so it needs no change.
 
-**2. Entering** (`GET https://m-<mch>.<machine-domain>/_sb/enter?c=…`, the Worker):
+**2. Entering** (`GET https://m-<mch><suffix>/_sb/enter?c=…`, the Worker):
 - The code is consumed by one atomic update (unused, unexpired, for this host's machine), whatever happens next. A code that's used, expired, malformed or for another machine gets a plain 403 page saying to open Jupyter again from the machine's card.
 - The member and machine are re-checked as for the link (machine running at the code's incarnation, member active, no revoke in flight).
 - Then the Worker asks the machine's object to open a Jupyter session: 32 random bytes, kept only as a sha256 in the object's storage, with the member, the incarnation and an expiry 12 h ahead. It sets `__Host-sbj=<value>; Path=/; Secure; HttpOnly; SameSite=Lax` and answers 303 to `/lab` (so the code leaves the address bar), with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 
-**3. Every later request** to `m-<mch>.<machine-domain>` (the Worker):
+**3. Every later request** to `m-<mch><suffix>` (the Worker):
 - **No cookie or an unknown one:** a plain 403 page (open Jupyter from the card). Nothing reaches the object's channel.
-- **WebSocket upgrades** need `Origin: https://m-<mch>.<machine-domain>` exactly (cross-site WebSocket hijacking). So do non-GET requests; Jupyter's own XSRF check stays on as well.
+- **WebSocket upgrades** need `Origin: https://m-<mch><suffix>` exactly (cross-site WebSocket hijacking). So do non-GET requests; Jupyter's own XSRF check stays on as well.
 - **Re-checks per request** (gpu1's condition 1): the Worker checks the member is active and the machine running at the session's incarnation, with no revoke in flight (one D1 read). The object checks the session's hash, expiry and incarnation against its accepted incarnation and `revokedThrough`. So a session from an earlier incarnation, or after a stop, is dead.
 - **Headers stripped before the object:** `Cookie`, `Authorization`, any `x-sb-*`, the hop-by-hop headers (`Connection`, `Upgrade`, `TE`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-*`) and `Host`. The agent sets `Host` to the loopback Jupyter and adds Jupyter's token itself; the browser never sees that token.
 - **Set-Cookie on the way back:** only Jupyter's own XSRF cookie (`_xsrf`) passes, rewritten to host-only with `Path=/` and no `Domain`. Every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so).
@@ -346,11 +346,13 @@ agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
 ```
 
 **6. The machine hosts (deploy):**
-- DNS and a Worker route for `*.<machine-domain>` (DEV: `machines-dev.sagebrush.space`).
-- A certificate covering `m-<mch>.<machine-domain>`. That's a second-level wildcard, which Cloudflare's free Universal SSL doesn't cover (it covers one level only), so it needs an advanced certificate. That is a cost, for William.
-- **A separate registrable domain for the machine hosts before PROD** (sec2's recommendation, Dec 7; William's call, since it's a domain purchase). DEV starts on `machines-dev.sagebrush.space`.
+- **The host name is `m-<mch><suffix>`, with the suffix as config** (@sagebrush, Dec 7). It replaces `MACHINE_DOMAIN` (the Worker's and the UI build's) with `MACHINE_HOST_SUFFIX`, which starts with `.` or `-`. Every host stays ONE level under its zone's apex, so Cloudflare's free Universal SSL wildcard covers it, with no paid certificate:
+  - DEV: `-dev.sagebrush.space`, so hosts are `m-<mch>-dev.sagebrush.space`;
+  - PROD: `.<the machines' own domain>`, once @sagebrush settles it (possibly the existing `sagebrushusercontent.com` or `.dev`).
+- DNS and a Worker route for those hosts (deploy). The UI's `jupyterUrl` and the Worker's host match both build the name from the same suffix.
+- **A separate registrable domain for the machine hosts before PROD** (sec2's recommendation, Dec 7; being settled by @sagebrush with sec2 and William). DEV starts on `m-<mch>-dev.sagebrush.space`.
   - **Why same-site is tolerable today:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
-  - **Why separate anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule. It also removes the certificate cost: `m-<mch>.<own-domain>` is one level under its own apex, which free Universal SSL covers. Later, the domain can go on the Public Suffix List, so each machine host is its own site.
+  - **Why separate anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule. Later, the domain can go on the Public Suffix List, so each machine host is its own site.
   - **While the domain is shared (DEV), a standing rule for every `sagebrush.space` service:** a new state-changing or upgrade endpoint must check `Origin` exactly, and no WebAuthn rpId may be the apex. (Recorded in 7, Threats.)
 
 ### 4.3 The machine image (classroom GPU, item 2)
