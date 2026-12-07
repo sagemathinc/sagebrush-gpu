@@ -185,7 +185,8 @@ test("back-off (0030): a new orphan is tried at once; each refused attempt doubl
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 1000].map(backoffMs), [1, 2, 4, 8, 16, 32, 60, 60, 60].map((m) => m * 60_000));
   assert.equal(backoffMs(7), SWEEP_BACKOFF_CAP_MS);
   for (const n of [0, -1, 1.5, NaN]) assert.throws(() => backoffMs(n), RangeError, String(n));
-  rp.add("pod-x", name(newId("machine")));
+  const mx = newId("machine");
+  rp.add("pod-x", name(mx));
   rp.terminateFails.add("pod-x");
   const t0 = w.clock.t;
   const asked: number[] = [];
@@ -197,8 +198,13 @@ test("back-off (0030): a new orphan is tried at once; each refused attempt doubl
     if (rp.calls > before) asked.push(minute);
   }
   assert.deepEqual(asked, [0, 1, 3, 7, 15, 31, 63, 123]);
-  const row = await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`);
-  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 8, last_ms: t0 + 123 * 60_000 }]);
+  const row = await w.db.all<{ attempts: number; last_ms: number; machine_id: string }>(`SELECT attempts, last_ms, machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`);
+  // (with the pod's machine, from its name, so deleteMachine waits for it all this time (0054; Codex on #476 at 796de50))
+  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 8, last_ms: t0 + 123 * 60_000, machine_id: mx }]);
+  // (a row from before 0054, with no machine: the next claim writes it)
+  await w.db.batch([stmt(`UPDATE sweep_attempts SET machine_id = NULL, last_ms = ? WHERE provider_machine_id = 'pod-x'`, w.clock.t - SWEEP_BACKOFF_CAP_MS)]);
+  await runContainerSweep(env()).catch(() => {});
+  assert.deepEqual((await w.db.all<{ machine_id: string }>(`SELECT machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`)).map((r) => r.machine_id), [mx], "refreshed at its next claim");
   // another orphan seen meanwhile is tried at once, not behind the first one's back-off
   rp.add("pod-y", name(newId("machine")));
   const before = rp.calls;
@@ -230,6 +236,28 @@ test("back-off (0030): the attempt is recorded before the call; a machine no lon
   w.clock.t += 1;
   await runContainerSweep(env());
   assert.deepEqual((await w.db.all<{ id: string }>(`SELECT provider_machine_id AS id FROM sweep_attempts`)).map((r) => r.id), []);
+});
+
+test("back-off: a run whose whole list holds no pod of ours forgets the attempts (their pods are gone), so a machine's DELETE is held no longer (0054; Codex's narrow check on #476 at 71012d7); an unreadable list still forgets nothing", async () => {
+  const mz = newId("machine");
+  rp.add("pod-z", name(mz));
+  rp.terminateFails.add("pod-z");
+  await assert.rejects(runContainerSweep(env()));
+  assert.deepEqual((await w.db.all<{ m: string }>(`SELECT machine_id AS m FROM sweep_attempts WHERE provider_machine_id = 'pod-z'`)).map((r) => r.m), [mz], "the attempt names its machine");
+  // (the pod ends; the next lists are empty)
+  rp.terminateFails.clear();
+  rp.pods.clear();
+  w.clock.t += 1;
+  rp.listFails = true;
+  await assert.rejects(runContainerSweep(env()), /couldn't be read/);
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts`)).length, 1, "an unreadable empty list proves nothing: kept");
+  rp.listFails = false;
+  await runContainerSweep(env());
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sweep_attempts`), [], "a whole empty list: forgotten");
+  // (a row stamped in this run's own listing millisecond is still kept: another run's, about a pod not listed yet)
+  await w.db.batch([stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES ('runpod', 'pod-new', 1, ?, ?)`, w.clock.t, mz)]);
+  await runContainerSweep(env());
+  assert.equal((await w.db.all(`SELECT 1 FROM sweep_attempts`)).length, 1, "claimed at the list's moment: kept");
 });
 
 test("at most a batch of orphans ended a run; the rest wait for the next, and the run says so", async () => {
