@@ -12,6 +12,11 @@ import urllib.request
 
 RESPONSE_MAX = 1024 * 1024  # bytes of any control-plane answer
 TIMEOUT_S = 20
+AGENT_VERSION = "0.0.1"  # (the protocol version enroll reports; main.py's)
+# Every control request names the agent: Cloudflare in front of control refuses urllib's default "Python-urllib/x.y"
+# with its own 403 ("error code: 1010") before control sees the request, so with it no enroll ever arrived and every
+# container launch ran out its create deadline (the DEV pod check, Dec 7)
+USER_AGENT = "sbgpu-agent/" + AGENT_VERSION
 
 
 PROVISION_HANDOFFS = 3  # (@sbgpu/api AGENT_PROVISION_HANDOFFS)
@@ -234,7 +239,7 @@ class Control:
     def post(self, path, payload, auth=True, timeout=TIMEOUT_S):
         """One request; its answer an object whose keys are each said once (a repeated key, whose value JSON leaves
         to the parser, is no answer: ControlError)."""
-        headers = {"content-type": "application/json", "accept": "application/json"}
+        headers = {"content-type": "application/json", "accept": "application/json", "user-agent": USER_AGENT}
         if auth:
             if not self.token:
                 raise ControlError(None, "no agent token")

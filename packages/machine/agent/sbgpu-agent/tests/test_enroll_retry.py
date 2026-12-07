@@ -544,5 +544,38 @@ class EnrollRetrying(unittest.TestCase):
         self.assertEqual((r.code, r.not_ready), ("forbidden", False))
 
 
+class UserAgent(unittest.TestCase):
+    """Every control request names the agent (sbgpu-agent/<version>), never urllib's default Python-urllib/x.y, which
+    Cloudflare in front of control refuses with its own 403 (1010) before control sees it (the Dec 7 pod check)."""
+
+    def test_every_control_call_sends_the_agents_user_agent(self):
+        sent = []
+
+        def transport(method, url, headers, body, timeout):
+            sent.append(headers.get("user-agent"))
+            return 200, b'{"agentToken": "t", "snapshotId": null}'
+        c = Control("https://control.example.com", transport)
+        c.enroll({})
+        c.token = "agent-tok"
+        c.restore_point(7)
+        c.storage_credentials(7, "final")
+        self.assertEqual(sent, [control.USER_AGENT] * 3)
+        self.assertEqual(control.USER_AGENT, "sbgpu-agent/" + main.AGENT_VERSION)
+
+    def test_the_https_transport_sends_it_over_urllibs_default(self):
+        # (the real opener, which adds Python-urllib/x.y unless the request names its own; its handler records the
+        #  request as it would go out and answers nothing)
+        seen = {}
+
+        class Recorder(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                seen.update({k.lower(): v for k, v in req.header_items()})
+                raise urllib.error.URLError("recorded")
+        with unittest.mock.patch.object(control, "bounded_handlers", lambda wd: (Recorder(),)):
+            with self.assertRaises(ControlError):
+                Control("https://control.example.com").enroll({})
+        self.assertEqual(seen.get("user-agent"), control.USER_AGENT)
+
+
 if __name__ == "__main__":
     unittest.main()
