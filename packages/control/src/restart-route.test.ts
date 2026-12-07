@@ -275,3 +275,57 @@ test("restart: incarnation 1's launch reports are no longer this machine's: the 
   await w.db.batch([stmt(`UPDATE machines SET state = 'failed' WHERE id = ? AND incarnation = 1 AND state = 'starting'`, id)]);
   assert.deepEqual([(await row(id)).state, (await row(id)).incarnation], ["starting", 2], "a write guarded on incarnation 1 changes nothing");
 });
+
+test("restart: two restarts in one minute keep its first fragment's rate pinned (TESTS R1 on #668)", async () => {
+  const old = 6_000_000; // (the first incarnation's rate: far dearer than the new offer's)
+  const s = await student();
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 100_000_000 }), w.projectId)]);
+  rp.offers = [offer({ providerCostPerHour: old })];
+  clearListings();
+  // (incarnation 1 ran at the old rate and ended 10 s into a minute; that minute is billed at its first rate, the old one)
+  const minute = Math.floor(w.clock.t / 60_000) * 60_000 + 60_000;
+  const id = await stopped(s.cookie, undefined, minute + 10_000);
+  w.clock.t = minute + 20_000;
+  rp.offers = [offer()];
+  assert.equal((await restart(s.cookie, id)).res.status, 200);
+  w.clock.t = minute + 25_000;
+  await w.db.batch([
+    stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND end_ms IS NULL`, w.clock.t, id),
+    stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND incarnation = 2`, w.clock.t, id),
+    stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id),
+  ]);
+  assert.equal((await row(id)).incarnation, 2);
+  // (an allocation with exactly enough for the new rate's start but not the old rate's extra for that minute)
+  const listed = { offer: offer(), listedAtMs: w.clock.t };
+  const userId = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s.memberId]))[0]!.user_id;
+  const enough = async (amount: number) => {
+    // (a dry admission at this allocation amount: the money read sees `amount`, and the write never happens)
+    const real = w.db;
+    const dry = {
+      ...real,
+      async all<T>(sql: string, params?: unknown[]): Promise<T[]> {
+        const rows = await real.all<T>(sql, params as never);
+        return sql.includes("SELECT 'alloc' AS kind") ? rows.map((r) => ((r as { kind: string }).kind === "alloc" ? { ...r, amount } : r)) : rows;
+      },
+      async batch(): Promise<never> {
+        throw new Error("CHECK constraint failed: ok = 1");
+      },
+    };
+    const a = await admitRestart(dry as never, w.clock.t, { userId, machineId: id, listed });
+    return a.ok || a.why === "busy";
+  };
+  // (the least amount admitted without the pin: found by bisection on a minute later, where nothing is pinned)
+  const at = w.clock.t;
+  w.clock.t = minute + 60_000 + 1;
+  let lo = 0, hi = 1_000_000_000;
+  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (await enough(mid)) hi = mid; else lo = mid; }
+  const unpinned = hi;
+  w.clock.t = at;
+  const { planAccrual } = await import("./ledger.ts");
+  const ivs = await w.db.all<{incarnation:number; provider:string; provider_cost_per_hour:number; margin_bps:number; start_ms:number; end_ms:number}>(`SELECT * FROM machine_accruals WHERE machine_id = ? ORDER BY incarnation`, [id]);
+  const planned = planAccrual({id,orgId:w.orgId,projectId:w.projectId,allocationId:"probe",billedThroughMs:minute,intervals:ivs.map(iv=>({incarnation:iv.incarnation,provider:iv.provider,providerCostPerHour:iv.provider_cost_per_hour,marginBps:iv.margin_bps,startMs:iv.start_ms,endMs:iv.end_ms}))},minute+60_000);
+  assert.equal(planned.entries[0]!.providerCostPerHour, old);
+  // (in the pinned minute that amount isn't enough: the old rate's extra for it is held too)
+  assert.equal(await enough(unpinned), false, "the pinned minute's extra is held");
+  assert.equal(await enough(unpinned + 2 * Math.ceil(old / 60) + 10_000), true);
+});

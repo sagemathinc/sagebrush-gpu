@@ -426,13 +426,17 @@ async function decide(
   try {
     mn = money(await db.all<MoneyRow>(q.sql, q.params), nowMs);
     unspent = mn?.unspent ?? 0;
-    if (mn && restart && restart.admitted_cost_per_hour !== null && restart.admitted_margin_bps !== null) {
-      // (the pinned minute: its last incarnation's last accrual ended in this UTC minute, so the new one's first seconds
-      // may share it, charged at the old rate: the difference to the dearer rate is held too)
-      const last = (await db.all<{ end_ms: number | null }>(`SELECT MAX(end_ms) AS end_ms FROM machine_accruals WHERE machine_id = ? AND incarnation = ?`, [restart.id, restart.incarnation]))[0];
-      const pinned = last?.end_ms != null && Math.floor(last.end_ms / MINUTE_MS) >= Math.floor(nowMs / MINUTE_MS);
-      if (pinned) {
-        const extra = entrySplit(restart.admitted_cost_per_hour, 60, restart.admitted_margin_bps).total - entrySplit(o.providerCostPerHour, 60, marginBps).total;
+    if (mn && restart) {
+      // (the pinned minute: the ledger charges a minute at its FIRST fragment's rate, whichever incarnation that was. So
+      // the machine's earliest accrual that ended in this UTC minute sets it, and the difference to it, when dearer, is
+      // held too; two restarts in one minute keep the first's rate (TESTS R1 on #668))
+      const m0 = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
+      const first = (await db.all<{ c: number; b: number }>(
+        `SELECT provider_cost_per_hour AS c, margin_bps AS b FROM machine_accruals WHERE machine_id = ? AND end_ms >= ? ORDER BY start_ms, incarnation LIMIT 1`,
+        [restart.id, m0],
+      ))[0];
+      if (first) {
+        const extra = entrySplit(first.c, 60, first.b).total - entrySplit(o.providerCostPerHour, 60, marginBps).total;
         if (extra > 0) unspent = exactUnspent(unspent, 0, [extra]);
       }
     }
