@@ -69,6 +69,7 @@ async function world(handlers?: Handlers): Promise<World> {
     vm: null,
     container: null,
     agentSigner: async () => null,
+    pairSigner: async () => null,
     agentPublicKeys: async () => null,
     alert: () => {},
     credentialCheck: null,

@@ -14074,5 +14074,29 @@
   "old": "jupyterAvailable: JUPYTER_PATH && r.state === \"running\" && r.enrolled === 1 && ready,",
   "new": "jupyterAvailable: r.state === \"running\" && r.enrolled === 1 && ready,",
   "note": "the view ignores JUPYTER_PATH"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "const exp = Math.min(Math.floor(Date.parse(p.expiresAt) / 1000), iat + TOKEN_TTL_SECONDS[\"pair-attestation\"]);",
+  "new": "const exp = iat + TOKEN_TTL_SECONDS[\"pair-attestation\"];",
+  "note": "attestation: outlives its code"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ?`, [ctx.userId as string]))[0]?.sub;",
+  "new": "\"user_anyone\" as string | undefined;",
+  "note": "attestation: names a person not the member's"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    for (const v of items) await attest(ctx, v);\n",
+  "new": "",
+  "note": "attestation: the list never carries it"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hostFingerprint: r.pairing_host_fingerprint, attestation: null",
+  "new": "hostFingerprint: \"\", attestation: null",
+  "note": "pairing view: no host fingerprint"
  }
 ]

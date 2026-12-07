@@ -37,6 +37,10 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   AGENT_SIGNING_JWK?: unknown;
   AGENT_SIGNING_KID?: unknown;
   AGENT_PUBLIC_KEYS?: unknown;
+  /** The pair-attestation key (P1'): its private JWK, its kid, and its public pins, as the agent signer's three. */
+  PAIR_ATTESTATION_JWK?: unknown;
+  PAIR_ATTESTATION_KID?: unknown;
+  PAIR_ATTESTATION_PUBLIC_KEYS?: unknown;
   /** Container launches: "on" or "off" (the default), and the release they pin (see configFromEnv). */
   SBGPU_CONTAINER_LAUNCH?: unknown;
   SBGPU_INSTALLATION?: unknown;
@@ -180,6 +184,7 @@ export function apiDeps(
     })(),
     waitUntil,
     agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
+    pairSigner: () => loadAgentSigner(env.PAIR_ATTESTATION_JWK, env.PAIR_ATTESTATION_KID, env.PAIR_ATTESTATION_PUBLIC_KEYS),
     agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
     // (each alert logged, and recorded for staff as ids only: staff-alerts.ts)
     alert: recordingAlert(log, d1Db(env.DB), now, waitUntil),

@@ -181,6 +181,8 @@ export interface AppDeps {
   waitUntil(work: Promise<unknown>): void;
   /** The agent-token signer, proved ready per use; null when it isn't (VM enroll then refuses). */
   agentSigner: AgentSignerSource;
+  /** The pair-attestation key (Open in Sagebrush, P1'), its own: only the fleet service pins its public half. Null: no attestations. */
+  pairSigner: AgentSignerSource;
   /** The pinned public keys by kid, for verifying agent tokens; null when the pins are malformed. */
   agentPublicKeys: AgentKeysSource;
   /** An operator alert: a fixed line (never a token, key, address or other value). */

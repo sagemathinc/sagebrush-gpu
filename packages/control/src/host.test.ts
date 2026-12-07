@@ -4,7 +4,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { newId, signToken, type AgentClaims, type Key, type Machine } from "@sbgpu/api";
+import { newId, signToken, verifyToken, type AgentClaims, type Key, type Machine } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
@@ -190,7 +190,7 @@ test("C1: the pairing code is shown to the machine's own member only; staff see 
   await pair(m.token, codeBody());
   const view = async (cookie: string) => (await call(w, "GET", `/v1/machines/${m.id}`, { cookie })).json as unknown as Machine;
   const list = async (cookie: string, all = false) => ((await call(w, "GET", `/v1/projects/${w.projectId}/machines${all ? "?all=1" : ""}`, { cookie })).json.items as Machine[]).find((x) => x.id === m.id)!;
-  const shown = { code: "AB12-CD34", expiresAt: iso(w.clock.t + 10 * 60_000) };
+  const shown = { code: "AB12-CD34", expiresAt: iso(w.clock.t + 10 * 60_000), hostFingerprint: "host:fp", attestation: null };
   assert.deepEqual([(await view(s.cookie)).pairing, (await view(s.cookie)).paired], [shown, false], "its member");
   assert.deepEqual((await list(s.cookie)).pairing, shown, "its member's own list");
   for (const r of roles) {
@@ -223,7 +223,7 @@ test("C1: a code is shown only before its expiry; a staff member's own machine s
   const boss = await person(w, "boss@example.com", "manager");
   const b = await machine(boss.memberId);
   await pair(b.token, codeBody());
-  assert.deepEqual((await view(boss.cookie, b.id)).pairing, { code: "AB12-CD34", expiresAt: iso(T0 + 10 * 60_000) });
+  assert.deepEqual((await view(boss.cookie, b.id)).pairing, { code: "AB12-CD34", expiresAt: iso(T0 + 10 * 60_000), hostFingerprint: "host:fp", attestation: null });
   assert.equal((await view(s.cookie, b.id)).pairing ?? null, null, "another member never sees it");
 });
 
@@ -302,4 +302,43 @@ test("0041: a checked text with a NUL (and anything after it) is refused, though
   await refused(fleet, userId, "SHA256:x", "https://fleet.example.com\0/x");
   // (the same rows without the NUL are taken)
   await w.db.batch([stmt(pairing, m.id, "AB12-CD34", "host:fp"), stmt(fleet, userId, "SHA256:x", "https://fleet.example.com")]);
+});
+
+test("P1': the member's own pairing carries control's pair attestation (code, host key, machine, incarnation, the member's WorkOS sub), verifiable with the pinned public key; none for staff, without the member's identity, or without the key", async () => {
+  const AK = await keyPair();
+  const APINS = JSON.stringify({ att1: AK.pub });
+  const ASIGNER = (await loadAgentSigner(JSON.stringify(AK.priv), "att1", APINS))!;
+  const AKEYS = (await loadAgentPublicKeys(APINS))!;
+  w = await world({ agentSigner: async () => SIGNER, agentPublicKeys: async () => KEYS, pairSigner: async () => ASIGNER });
+  const s = await person(w, "s@example.com", "member");
+  const staff = await person(w, "boss@example.com", "manager");
+  const m = await machine(s.memberId);
+  await pair(m.token, codeBody());
+  const view = async (cookie: string) => (await call(w, "GET", `/v1/machines/${m.id}`, { cookie })).json as unknown as Machine;
+  // (no identity yet for the member: no attestation, the hand-typed flow)
+  assert.equal((await view(s.cookie)).pairing!.attestation, null);
+  const SUB = "user_01HXYZABCDEFGHJKMNPQRSTVWX";
+  await w.db.batch([stmt(`INSERT INTO identities (iss, sub, user_id, email, email_ticket, created_ms) SELECT 'https://api.workos.com/user_management/client_x', ?, id, email, 0, 0 FROM users WHERE email = 's@example.com'`, SUB)]);
+  const p = (await view(s.cookie)).pairing!;
+  assert.ok(p.attestation);
+  const now = Math.floor(w.clock.t / 1000);
+  const r = await verifyToken(p.attestation, AKEYS, "pair-attestation", now);
+  assert.ok(r.ok, JSON.stringify(r));
+  const c = r.ok ? r.claims : null;
+  assert.deepEqual([c!.code, c!.hfp, c!.mch, c!.inc, c!.sub, c!.iat], ["AB12-CD34", "host:fp", m.id, 1, SUB, now]);
+  assert.equal(c!.exp, Math.floor((w.clock.t + 10 * 60_000) / 1000), "never past the code's own expiry");
+  // (five minutes on, the code has five left: the attestation ends with it, not ten minutes on)
+  const codeEnds = w.clock.t + 10 * 60_000;
+  w.clock.t += 5 * 60_000;
+  const later = await verifyToken((await view(s.cookie)).pairing!.attestation, AKEYS, "pair-attestation", Math.floor(w.clock.t / 1000));
+  assert.equal(later.ok && later.claims.exp, Math.floor(codeEnds / 1000));
+  // (the agent key can't verify it, nor the pair key an agent token: separate keys)
+  assert.equal((await verifyToken(p.attestation, KEYS, "pair-attestation", now)).ok, false);
+  // (the list carries it too; staff never get the pairing, so never an attestation)
+  const listed = ((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: s.cookie })).json.items as Machine[]).find((x) => x.id === m.id)!;
+  assert.ok(listed.pairing?.attestation);
+  assert.equal((await view(staff.cookie)).pairing, null);
+  // (no attestation key: none, the code still shown)
+  w.deps.pairSigner = async () => null;
+  assert.deepEqual([(await view(s.cookie)).pairing!.code, (await view(s.cookie)).pairing!.attestation], ["AB12-CD34", null]);
 });

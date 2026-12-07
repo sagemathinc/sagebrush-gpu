@@ -37,6 +37,13 @@ export interface Fleet {
 export interface MachinePairing {
   code: string;
   expiresAt: IsoTime;
+  /** The host's key fingerprint, as the host reported it with the code. */
+  hostFingerprint: string;
+  /**
+   * Control's signed pair attestation for this code, host key, machine, incarnation and member (a "pair-attestation"
+   * token, P1'), for Sagebrush's approve page; null where no attestation key is configured (the hand-typed flow).
+   */
+  attestation: string | null;
 }
 
 export type AgentPairingRequest =
