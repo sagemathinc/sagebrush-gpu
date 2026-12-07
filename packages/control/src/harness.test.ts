@@ -251,3 +251,51 @@ test("Codex at 4025c94 on #606 (2): a raise made while a harness start lists can
   assert.deepEqual(launched, []);
   assert.deepEqual(await w.db.all(`SELECT 1 FROM machines`), []);
 });
+
+test("a harness restart is capped as its starts are: a raise made while it lists can't fund it (admission counts at most HARNESS_MAX_ALLOCATION)", async () => {
+  const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
+  let m = "";
+  let raise = false;
+  let cost = 100_000;
+  const launched: string[] = [];
+  const offer = { provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", stock: "high" };
+  const rp = {
+    async listOffers() {
+      // (on the restart's listing, an owner raises the harness's allocation to $20)
+      if (raise) await w.db.batch([stmt(`UPDATE allocations SET amount = 20000000 WHERE holder_id = ?`, m)]);
+      return [{ ...offer, providerCostPerHour: cost, observedAt: new Date(w.clock.t).toISOString() }];
+    },
+    async launch(spec: { machineId: string }) { launched.push(spec.machineId); return { providerMachineId: `pod${launched.length}` }; },
+    async status(id: string) { return { provider: "runpod", providerMachineId: id, state: "running" } as never; },
+    async terminate() {},
+    async listMachines() { return []; },
+  };
+  w = await world({
+    container: { provider: rp as never, expect: { image: IMAGE, launcher: ["/opt/sbgpu/launcher", "--boot"], bootEnv: "SBGPU_BOOT_TOKEN" } },
+    placement: { listers: { runpod: rp as never }, clock: () => w.clock.t },
+  });
+  H = { secret: SECRET, project: w.projectId };
+  w.deps.config = { ...w.deps.config, harness: H, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: "a".repeat(64), setupRequired: false, teamSave: false } };
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ?, budget = 100000000 WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 100_000_000 }), w.projectId)]);
+  m = await harnessAccount();
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
+  const cookie = cookieOf(await signIn(SECRET));
+  // (a cheap start, then stopped as the stop path leaves it)
+  const s = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4" } });
+  assert.equal(s.res.status, 200, JSON.stringify(s.json));
+  const id = (s.json as { id: string }).id;
+  w.clock.t += 120_000;
+  await w.db.batch([
+    stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND end_ms IS NULL`, w.clock.t, id),
+    stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, w.clock.t, id),
+    stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id),
+  ]);
+  w.clock.t += 120_000;
+  // (the restart lists at $20/h, which only the raised $20 could fund)
+  raise = true;
+  cost = 20_000_000;
+  const r = await call(w, "POST", `/v1/machines/${id}/start`, { cookie, body: {} });
+  assert.equal(r.json.error?.code, "allocationTooLow", JSON.stringify(r.json));
+  assert.deepEqual(launched.length, 1, "only the first start launched");
+  assert.deepEqual((await w.db.all<{ state: string; incarnation: number }>(`SELECT state, incarnation FROM machines WHERE id = ?`, [id])).map((x) => [x.state, x.incarnation]), [["stopped", 1]]);
+});

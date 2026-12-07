@@ -17,7 +17,7 @@ import { mockStorage } from "./storage.ts";
 import { containerLifetime } from "./jobs.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { WATCHDOG_BATCH, type JobEnv } from "./vm.ts";
-import { ORIGIN, T0, addMember, call, person, signIn, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, call, person, signIn, world, type World, nextIncarnation, nextIncarnationStmts } from "./testing/world.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -252,13 +252,13 @@ test("revocation leaves a starting machine for the start path (no workspace or p
   assert.deepEqual([(await launch(s.machineId)).outcome, await machineState(s.machineId)], ["terminated", "failed"]);
   // the machine moved on to another incarnation: the old launch's end leaves it running
   const o = await container();
-  await w.db.run(`UPDATE machines SET incarnation = 2 WHERE id = ?`, [o.machineId]);
+  await nextIncarnation(w.db, o.machineId);
   await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'abort', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [w.clock.t, o.machineId]);
   assert.equal(await runContainerWatchdog(cenv()), 1);
   assert.deepEqual([(await launch(o.machineId)).outcome, await machineState(o.machineId)], ["terminated", "running"]);
   // the same, with the newer incarnation already stopping: the old launch's end doesn't make it stopped
   const p = await container();
-  await w.db.run(`UPDATE machines SET incarnation = 2, state = 'stopping' WHERE id = ?`, [p.machineId]);
+  await w.db.batch(nextIncarnationStmts(p.machineId, "stopping"));
   await w.db.run(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'abort', next_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, [w.clock.t, p.machineId]);
   assert.equal(await runContainerWatchdog(cenv()), 1);
   assert.deepEqual([(await launch(p.machineId)).outcome, await machineState(p.machineId)], ["terminated", "stopping"]);

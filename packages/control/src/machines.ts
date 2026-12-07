@@ -336,7 +336,7 @@ export async function stopRowOf(db: Db, machineId: string): Promise<StopRow | nu
 }
 
 /** The caller's active member id in the project, or null. */
-async function memberOf(db: Db, projectId: string, userId: string): Promise<string | null> {
+export async function memberOf(db: Db, projectId: string, userId: string): Promise<string | null> {
   const r = await db.all<{ id: string }>(`SELECT id FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, userId]);
   return r[0]?.id ?? null;
 }
@@ -386,7 +386,7 @@ async function attest(ctx: Ctx, v: Machine): Promise<void> {
 const isStaff = (ctx: Ctx) => projectRoleAtLeast(ctx.projectRole as ProjectRole, "assistant");
 
 /** The machine, if the caller may see it: their own, or any in the project for staff (others: notFound, as if absent). */
-async function visible(ctx: Ctx): Promise<StopRow> {
+export async function visible(ctx: Ctx): Promise<StopRow> {
   const { db } = ctx.deps;
   const r = await stopRowOf(db, ctx.params.machineId as string);
   if (!r || r.state === "deleted") throw new HttpError("notFound", "no such machine");

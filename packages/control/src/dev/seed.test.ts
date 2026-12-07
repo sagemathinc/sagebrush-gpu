@@ -11,6 +11,7 @@ import { d1Db, type D1Like, type Db } from "../db.ts";
 import { admitStart } from "../start.ts";
 import { addOrgCredit } from "../projects.ts";
 import { sqliteDb } from "../testing/sqlite.ts";
+import { nextIncarnationStmts } from "../testing/world.ts";
 import { stmt } from "../db.ts";
 import { closeAccrual, openAccrual } from "../ledger.ts";
 import { DEMO, DEMO_POLICY, seedDemo } from "./seed.ts";
@@ -134,7 +135,7 @@ test("the demo seed: a repeat after an idle stretch (the machine stopped, then r
   const db = sqliteDb();
   await seedDemo(db, NOW);
   // (the running machine stops now and resumes a day later; the repeat comes a minute after that)
-  await db.batch([...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
+  await db.batch([...closeAccrual(DEMO.machines.running, 1, now), ...nextIncarnationStmts(DEMO.machines.running, "running"),
     ...openAccrual(DEMO.machines.running, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + 1440 * MIN })]);
   assert.equal(await seedDemo(db, now + 1441 * MIN), false);
   const billed = await db.all<{ n: number; through: number }>(`SELECT (SELECT COUNT(*) FROM ledger_entries WHERE machine_id = ?) AS n, (SELECT billed_through_ms FROM machines WHERE id = ?) AS through`, [DEMO.machines.running, DEMO.machines.running]);
@@ -147,7 +148,7 @@ for (const days of [3699, 3700]) test(`the demo seed: a repeat after ${days} idl
   const idle = days * 1440 * MIN;
   await db.batch([
     stmt(`UPDATE projects SET ends_ms = ? WHERE id = ?`, now + idle + 1440 * MIN, DEMO.projectId),
-    ...closeAccrual(DEMO.machines.running, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, DEMO.machines.running),
+    ...closeAccrual(DEMO.machines.running, 1, now), ...nextIncarnationStmts(DEMO.machines.running, "running"),
     ...openAccrual(DEMO.machines.running, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + idle }),
   ]);
   if (days === 3700) await assert.rejects(seedDemo(db, now + idle + MIN), /didn't catch up/);
@@ -174,7 +175,7 @@ test("the demo seed: an idle stretch crossed by another project's machine (same 
     ...closeAccrual(DEMO.machines.running, 1, now),
   ]);
   await seedDemo(db, now);
-  await db.batch([...closeAccrual(mch, 1, now), stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, mch),
+  await db.batch([...closeAccrual(mch, 1, now), ...nextIncarnationStmts(mch, "running"),
     ...openAccrual(mch, { incarnation: 2, provider: "runpod", providerCostPerHour: DEMO.rate.providerCostPerHour, marginBps: DEMO.rate.marginBps, startMs: now + 1440 * MIN })]);
   assert.equal(await seedDemo(db, now + 1441 * MIN), false);
   const through = (await db.all<{ t: number }>(`SELECT billed_through_ms AS t FROM machines WHERE id = ?`, [mch]))[0]!.t;
