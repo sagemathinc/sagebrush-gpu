@@ -756,7 +756,7 @@ class WheelTest(unittest.TestCase):
         self.assertEqual(r.stdout, b"kernel child\n")
         self.assertFalse(os.path.exists(self.venv + ".new"))
         # (S2: the install is from that one checked file only: no deps, no index, binaries only; the env carries no token)
-        pip = [a for a, _ in self.argvs if "pip" in a][0]
+        pip = [a for a, _ in self.argvs if "pip" in a and "install" in a][0]
         for flag in ("--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed"):
             self.assertIn(flag, pip)
         self.assertTrue(pip[-1].startswith(os.path.join(self.work, "wheel") + "/") and pip[-1].endswith(self.NAME))
@@ -939,37 +939,44 @@ class WheelTest(unittest.TestCase):
         with open(os.path.join(self.venv, "bin", "sagebrush"), "rb") as f:
             self.assertEqual(f.readline(), b"#!" + os.path.join(self.venv, "bin", "python").encode() + b"\n")
 
-    def test_the_venv_brings_its_own_pip_and_falls_back_to_the_images(self):
-        # (Codex at cd68f54: an image whose python3 has no pip (ours keeps pip in its tools venv) still installs the
-        #  wheel, with the venv's own pip from ensurepip; without ensurepip, a venv without pip as before)
+    def test_the_images_pip_first_and_ensurepip_only_without_it(self):
+        # (an image with its own pip: the venv without pip, as before, so ensurepip's setuptools never shadows the
+        #  image's (Codex at 0eab0a3 on #667); an image without (ours keeps pip in its tools venv: Codex at cd68f54):
+        #  the venv made again with ensurepip's pip)
         self.go()
-        venvs = [a for a, _ in self.argvs if a[1:3] == ["-m", "venv"]]
-        self.assertEqual(venvs, [[venvs[0][0], "-m", "venv", "--system-site-packages", self.venv + ".new"]])
-        self.assertTrue(any(n.startswith("pip") for n in os.listdir(os.path.join(self.venv, "bin"))))
+        venvs = [a[3:] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]]
+        self.assertEqual(venvs, [["--system-site-packages", "--without-pip", self.venv + ".new"]])
+        self.assertFalse(any(n.startswith("pip") for n in os.listdir(os.path.join(self.venv, "bin"))))
         self.argvs = []
 
-        def no_ensurepip(argv, env, timeout, stopping=None, **kw):
-            if argv[1:3] == ["-m", "venv"] and "--without-pip" not in argv:
-                os.makedirs(argv[-1], exist_ok=True)  # (a partial venv left behind: removed before the retry)
-                return subprocess.CompletedProcess(argv, 1, b"", b"ensurepip is not available")
+        def no_image_pip(argv, env, timeout, stopping=None, **kw):
+            if argv[1:] == ["-m", "pip", "--version"] and not os.path.exists(os.path.join(self.venv + ".new", "bin", "pip")):
+                os.makedirs(os.path.join(self.venv + ".new", "partial"), exist_ok=True)
+                return subprocess.CompletedProcess(argv, 1, b"", b"No module named pip")
             return self.run_(argv, env, timeout, stopping, **kw)
-        self.go(run=no_ensurepip)
-        self.assertEqual([a[-2] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]], ["--without-pip"])
+        self.go(run=no_image_pip)
+        venvs = [a[3:] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]]
+        self.assertEqual(venvs, [["--system-site-packages", "--without-pip", self.venv + ".new"],
+                                 ["--system-site-packages", self.venv + ".new"]])
+        self.assertTrue(any(n.startswith("pip") for n in os.listdir(os.path.join(self.venv, "bin"))))
+        self.assertFalse(os.path.exists(os.path.join(self.venv, "partial")))  # (the first attempt removed before the second)
         self.assertTrue(hostinstall.wheel_ready(self.pin, self.venv))
 
-    def test_a_stop_as_the_first_venv_fails_runs_no_fallback(self):
-        # (Codex at 05055f6 on #667: the stop wins; no --without-pip venv, no pip, no failed install)
+    def test_a_stop_as_the_pip_check_fails_makes_no_second_venv(self):
+        # (Codex at 05055f6 on #667: the stop wins; no ensurepip venv, no pip install, no failed install)
         stopped = [False]
 
         def fail_and_stop(argv, env, timeout, stopping=None, **kw):
-            self.argvs.append((argv, env))
-            if argv[1:3] == ["-m", "venv"]:
+            if argv[1:] == ["-m", "pip", "--version"]:
+                self.argvs.append((argv, env))
                 stopped[0] = True
                 return subprocess.CompletedProcess(argv, 1, b"", b"")
             return self.run_(argv, env, timeout, stopping, **kw)
         with self.assertRaises(hostinstall.Stopped):
             self.go(run=fail_and_stop, stopping=lambda: stopped[0])
-        self.assertEqual([a for a, _ in self.argvs if "--without-pip" in a or "pip" in a[1:3]], [])
+        self.assertEqual([a[3:] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]],
+                         [["--system-site-packages", "--without-pip", self.venv + ".new"]])
+        self.assertEqual([a for a, _ in self.argvs if "install" in a], [])
         self.assertFalse(os.path.exists(self.venv))
 
     def test_no_python3_is_install_failed(self):

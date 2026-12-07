@@ -7852,5 +7852,11 @@
   "old": "            if stopping is not None and stopping():\n                raise Stopped()\n            shutil.rmtree(new, ignore_errors=True)\n",
   "new": "            shutil.rmtree(new, ignore_errors=True)\n",
   "note": "wheel: a stop as the first venv fails still runs the fallback (Codex at 05055f6 on #667)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        _run_ok(run, [python, \"-m\", \"venv\", \"--system-site-packages\", \"--without-pip\", new], env, stopping)\n        try:\n",
+  "new": "        _run_ok(run, [python, \"-m\", \"venv\", \"--system-site-packages\", new], env, stopping)\n        try:\n",
+  "note": "wheel: ensurepip's venv even with the image's pip (its setuptools shadows the image's: Codex at 0eab0a3 on #667)"
  }
 ]
