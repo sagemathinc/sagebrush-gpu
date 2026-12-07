@@ -54,7 +54,7 @@ export const START_HANDLERS: Handlers = {
   async startMachine(ctx: Ctx) {
     const { deps } = ctx;
     const body = parse(ctx.body);
-    // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
+    // (a DEV harness session spends only its own $1.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && body.payer === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const projectId = ctx.params.projectId as string;
     const container = deps.container;
@@ -93,7 +93,7 @@ export const START_HANDLERS: Handlers = {
       gpuCount: body.gpuCount,
       listed: best,
       ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
-      // (a DEV harness session spends at most its $3.00, even if an owner raises its allocation while this start lists)
+      // (a DEV harness session spends at most its $1.00, even if an owner raises its allocation while this start lists)
       ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
     });
     // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)

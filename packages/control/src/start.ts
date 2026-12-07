@@ -98,7 +98,7 @@ export interface StartRequest {
   /** The most the member agreed to pay per hour, all in (the quote they saw); optional. */
   quoteMaxPerHour?: number;
   /**
-   * The most of the allocation admission may count (the DEV harness session's $3.00, harness.ts): its amount is reckoned
+   * The most of the allocation admission may count (the DEV harness session's $1.00, harness.ts): its amount is reckoned
    * as at most this, inside admission's own money read, so a raise made while the start was listing can't fund it (the
    * allocation CAS then refuses any change after the read). Optional; absent, the amount as it is.
    */

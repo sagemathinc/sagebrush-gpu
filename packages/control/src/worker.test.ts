@@ -793,7 +793,7 @@ test("DEV's Worker signs the harness in end to end: 200, an hour's cookie that t
     { sql: `INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES ('org_dev00000000000000001', 'DEV', 'resold', 3000, 0, 0)`, params: [] },
     { sql: `INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, 'org_dev00000000000000001', 'class', 0, 9000000000000, 3000000, 0)`, params: [HARNESS_PROJECT] },
     { sql: `INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_dev00000000000000009', ?, ?, 'harness@dev.invalid', 'member', 'active', 0)`, params: [HARNESS_PROJECT, uid] },
-    { sql: `INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_dev00000000000000009', ?, 'member', 'mbr_dev00000000000000009', 3000000, 0)`, params: [HARNESS_PROJECT] },
+    { sql: `INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_dev00000000000000009', ?, 'member', 'mbr_dev00000000000000009', 1000000, 0)`, params: [HARNESS_PROJECT] },
   ]);
   const SECRET = "h".repeat(43);
   const env = { DB: d1, ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET };

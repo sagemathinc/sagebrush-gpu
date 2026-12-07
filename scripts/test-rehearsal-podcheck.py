@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""The DEV pod check's own checks (run by scripts/check.sh, no network, no credentials): SEC's P1-P5 for
+.github/workflows/rehearsal-podcheck.yml and scripts/podcheck.py.
+
+1. The workflow, read line by line: workflow_dispatch only with no inputs, main only, environment dev-rehearsal,
+   permissions contents: read alone, one non-cancelling concurrency group, timeouts, the only action actions/checkout
+   pinned to a full SHA without persisted credentials, the secret once (the sign-in step's env, piped to the script's
+   stdin), no ${{ }} in a run: script, and the cleanup step if: always().
+2. The driver against a fake DEV (no network): every path, and what it must never do: start a machine when the
+   allocation reads above USD 1.00 or the offer can't fit; delete a machine control hasn't read stopped or failed;
+   touch any machine but the one it started, or any project but DEV's class project; print the secret or the cookie;
+   leave the cookie or machine file behind; keep a cookie file anything but 0600.
+3. Each rule's mutant (of the workflow's text or the driver's source) must be refused.
+"""
+import importlib.util, io, os, re, stat, sys, tempfile, types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORKFLOW = os.path.join(ROOT, ".github", "workflows", "rehearsal-podcheck.yml")
+DRIVER = os.path.join(ROOT, "scripts", "podcheck.py")
+SHA40 = re.compile(r"@[0-9a-f]{40}( #.*)?$")
+SECRET = "S" * 20 + "_-" + "t" * 21  # (43 base64url characters; a test value)
+COOKIE_VALUE = "ck_" + "v" * 40
+MID = "mch_" + "a" * 20
+PRJ = "prj_dev00000000000000001"
+
+fails = 0
+
+
+def check(name, ok, detail=""):
+    global fails
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {detail}"))
+    if not ok:
+        fails += 1
+
+
+# ---------------------------------------------------------------- 1. the workflow's text
+
+def code(text):
+    return [(len(r) - len(r.lstrip(" ")), r.strip()) for r in text.splitlines() if r.strip() and not r.strip().startswith("#")]
+
+
+def workflow_problems(text):
+    p = []
+    c = code(text)
+    if [s for i, s in c if i == 0] != ["name: rehearsal-podcheck", "on:", "permissions:", "concurrency:", "jobs:"]:
+        p.append("top-level keys")
+    lines = [s for _, s in c]
+    i = lines.index("on:") if "on:" in lines else -1
+    if i < 0 or lines[i + 1] != "workflow_dispatch:" or c[i + 2][0] == 0 and False:
+        p.append("trigger")
+    trig = []
+    for ind, s in c[i + 1:]:
+        if ind == 0:
+            break
+        trig.append(s)
+    if trig != ["workflow_dispatch:"]:
+        p.append(f"triggers are not workflow_dispatch alone: {trig}")
+    for bad in ("pull_request", "schedule", "push:", "workflow_run", "workflow_call", "inputs:", "pull_request_target"):
+        if any(bad in s for s in lines):
+            p.append(f"{bad} appears")
+    perms = []
+    j = lines.index("permissions:") if "permissions:" in lines else -1
+    for ind, s in c[j + 1:]:
+        if ind == 0:
+            break
+        perms.append(s)
+    if perms != ["contents: read"] or sum(1 for s in lines if s.startswith("permissions")) != 1:
+        p.append(f"permissions are not contents: read alone: {perms}")
+    if "group: rehearsal-podcheck" not in lines or "cancel-in-progress: false" not in lines:
+        p.append("not one non-cancelling concurrency group")
+    if [s for s in lines if s.startswith("if: github.ref")] != ["if: github.ref == 'refs/heads/main'"]:
+        p.append("not limited to main")
+    if [s for s in lines if s.startswith("environment:")] != ["environment: dev-rehearsal"]:
+        p.append("environment is not dev-rehearsal")
+    if "runs-on: ubuntu-24.04" not in lines or not any(s.startswith("timeout-minutes:") for s in lines):
+        p.append("not GitHub-hosted with a timeout")
+    uses = [s for s in lines if "uses:" in s]
+    if len(uses) != 1 or not uses[0].startswith("- uses: actions/checkout@") or not SHA40.search(uses[0]):
+        p.append(f"actions other than one SHA-pinned checkout: {uses}")
+    if "persist-credentials: false" not in lines:
+        p.append("checkout persists credentials")
+    if text.count("secrets.") != 1 or "HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}" not in lines:
+        p.append("the secret isn't referenced exactly once, as the sign-in step's env")
+    runs = [s for s in lines if s.startswith("run:")]
+    if runs != ["run: printf '%s' \"$HARNESS_SECRET\" | python3 -I scripts/podcheck.py signin",
+                "run: python3 -I scripts/podcheck.py run", "run: python3 -I scripts/podcheck.py cleanup"]:
+        p.append(f"the steps aren't sign-in (secret on stdin), run, cleanup: {runs}")
+    if any("${{" in s for s in runs) or any(re.search(r"\bset\s+-[a-z]*x", s) for s in lines):
+        p.append("an expression or set -x in a run: line")
+    # (the cleanup step runs whatever happened before it)
+    k = next((n for n, s in enumerate(lines) if s == "run: python3 -I scripts/podcheck.py cleanup"), None)
+    if k is None or "if: always()" not in lines[max(0, k - 3):k]:
+        p.append("the cleanup step isn't if: always()")
+    return p
+
+
+# ---------------------------------------------------------------- 2. the driver against a fake DEV
+
+def load(src):
+    mod = types.ModuleType("podcheck_under_test")
+    exec(compile(src, DRIVER, "exec"), mod.__dict__)
+    return mod
+
+
+class FakeDev:
+    """DEV's control as the driver sees it. `script` overrides per scenario."""
+
+    def __init__(self, allocation=1_000_000, price=400_000, stages=("provisioning", "booting", "installing", "awaiting_key"),
+                 fail_start=None, stop_states=("stopping", "stopped"), delete_answers=((409, "invalidState"), (200, None)),
+                 after_delete=404, signin_status=200):
+        self.allocation, self.price, self.stages = allocation, price, list(stages)
+        self.fail_start, self.stop_states, self.delete_answers = fail_start, list(stop_states), list(delete_answers)
+        self.after_delete, self.signin_status = after_delete, signin_status
+        self.calls, self.started, self.stopped, self.deleted = [], 0, False, False
+
+    def __call__(self, method, path, body=None, cookie=None, auth=None):
+        self.calls.append((method, path, cookie is not None, auth is not None))
+        if path.startswith("/v1/auth/harness?run="):
+            if auth != SECRET:
+                return 403, {}, {"error": {"code": "forbidden"}}
+            hdr = {"set-cookie": f"__Host-sbgpu_session={COOKIE_VALUE}; Path=/; Secure; HttpOnly"} if self.signin_status == 200 else {}
+            return self.signin_status, hdr, {"ok": True} if self.signin_status == 200 else {"error": {"code": "forbidden"}}
+        if cookie != COOKIE_VALUE:
+            return 401, {}, {"error": {"code": "unauthorized"}}
+        if (method, path) == ("GET", "/v1/me"):
+            return 200, {}, {"projects": [{"projectId": PRJ, "role": "member", "memberId": "mbr_h"}]}
+        if (method, path) == ("GET", f"/v1/projects/{PRJ}/spend"):
+            return 200, {}, {"meters": [{"holder": {"kind": "member", "memberId": "mbr_h"}, "amount": self.allocation, "remaining": self.allocation}]}
+        if (method, path) == ("POST", f"/v1/projects/{PRJ}/quote"):
+            return 200, {}, {"offers": [{"gpuType": "rtx_4000_ada", "gpuCount": 1, "pricePerHour": {"providerCost": self.price, "margin": 0, "total": self.price}}]}
+        if (method, path) == ("POST", f"/v1/projects/{PRJ}/machines"):
+            self.started += 1
+            assert body["maxPricePerHour"] == self.price
+            return 200, {}, {"id": MID, "state": "starting"}
+        if path == f"/v1/machines/{MID}":
+            if method == "GET":
+                if self.deleted:
+                    return self.after_delete, {}, {"error": {"code": "notFound"}} if self.after_delete == 404 else {"id": MID, "state": "deleted"}
+                if self.stopped:
+                    st = self.stop_states.pop(0) if len(self.stop_states) > 1 else self.stop_states[0]
+                    return 200, {}, {"id": MID, "state": st, "startStage": None, "spent": {"total": 120_000, "providerCost": 120_000}}
+                if self.fail_start:
+                    return 200, {}, {"id": MID, "state": "failed", "startStage": None, "startFailure": self.fail_start}
+                stage = self.stages.pop(0) if len(self.stages) > 1 else self.stages[0]
+                state = "starting" if stage in ("provisioning",) else "running"
+                return 200, {}, {"id": MID, "state": state, "startStage": stage, "startFailure": None}
+            if method == "DELETE":
+                st, c = self.delete_answers.pop(0) if len(self.delete_answers) > 1 else self.delete_answers[0]
+                if st == 200:
+                    self.deleted = True
+                return st, {}, {"ok": True} if st == 200 else {"error": {"code": c}}
+        if (method, path) == ("POST", f"/v1/machines/{MID}/stop"):
+            self.stopped = True
+            return 200, {}, {"id": MID, "state": "stopping"}
+        if (method, path) == ("POST", "/v1/auth/sign-out"):
+            return 200, {}, {"ok": True}
+        return 599, {}, {"error": {"code": "unexpected", "path": path}}
+
+
+def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_id="47865640681"):
+    """Run the driver's steps against `fake` with a fake clock: (results per step, output text, state dir)."""
+    d = tempfile.mkdtemp(prefix="podcheck-test-")
+    out = []
+    t = [0.0]
+    mk = lambda: mod.Driver(transport=fake, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],  # noqa: E731
+                            out=out.append, state_dir=os.path.join(d, "podcheck"))
+    res = {}
+    for s in steps:
+        drv = mk()
+        try:
+            if s == "signin":
+                drv.signin(secret, run_id)
+            elif s == "run":
+                drv.run()
+            else:
+                drv.cleanup()
+            res[s] = "ok"
+        except mod.Fail as e:
+            res[s] = f"fail: {e}"
+            out.append(f"FAIL {e}")
+        except Exception as e:  # (a crash is a failure of the driver, recorded as such)
+            res[s] = f"crash: {type(e).__name__}: {e}"
+    return res, "\n".join(out), os.path.join(d, "podcheck")
+
+
+def driver_problems(src):
+    """Every rule the driver breaks against the fake DEV."""
+    p = []
+    try:
+        mod = load(src)
+    except Exception as e:
+        return [f"doesn't load: {e}"]
+    # (the whole run: install passes, cleanup stops, deletes after the settle, reads 404, signs out, removes its files)
+    f = FakeDev()
+    res, out, sd = scenario(mod, f)
+    if res != {"signin": "ok", "run": "ok", "cleanup": "ok"}:
+        p.append(f"the good run doesn't pass: {res}")
+    if SECRET in out or COOKIE_VALUE in out:
+        p.append("the secret or the cookie is printed")
+    if "install: PASS" not in out or "reads 404" not in out or "spent.total USD 0.1200" not in out or "control's ledger" not in out:
+        p.append("the output lacks the install verdict, the 404 read-back or the labelled cost")
+    if f.started != 1 or not f.deleted:
+        p.append("not exactly one start and one delete")
+    if os.path.exists(os.path.join(sd, "cookie")) or os.path.exists(os.path.join(sd, "machine")):
+        p.append("the cookie or machine file is left behind")
+    paths = [c[1] for c in f.calls]
+    if any(not (x.startswith("/v1/auth/") or x in ("/v1/me",) or x.startswith(f"/v1/projects/{PRJ}/") or x.startswith(f"/v1/machines/{MID}")) for x in paths):
+        p.append(f"touches something other than its one machine and the class project: {paths}")
+    if ("GET", f"/v1/projects/{PRJ}/machines") in [(c[0], c[1]) for c in f.calls]:
+        p.append("lists machines")
+    if [c for c in f.calls if c[3] and not c[1].startswith("/v1/auth/harness")]:
+        p.append("the secret is sent beyond the sign-in")
+    # (the cookie file, while it exists, is 0600 in a 0700 directory)
+    f = FakeDev()
+    res, out, sd = scenario(mod, f, steps=("signin",))
+    try:
+        mode = stat.S_IMODE(os.stat(os.path.join(sd, "cookie")).st_mode)
+        dmode = stat.S_IMODE(os.stat(sd).st_mode)
+        if mode != 0o600 or dmode != 0o700:
+            p.append(f"cookie file {oct(mode)} in {oct(dmode)}")
+        if open(os.path.join(sd, "cookie")).read().strip() != COOKIE_VALUE:
+            p.append("the cookie file doesn't hold the session")
+    except FileNotFoundError:
+        p.append("no cookie file after a good sign-in")
+    # (P3: an allocation above USD 1.00, or an offer that can't fit in it: refused, nothing started)
+    for name, fk in [("an allocation of USD 3.00", FakeDev(allocation=3_000_000)), ("an offer of USD 1.25/h for 50 min", FakeDev(price=1_250_000))]:
+        res, out, _ = scenario(mod, fk)
+        if not res.get("run", "").startswith("fail") or fk.started != 0:
+            p.append(f"{name}: not refused before any start ({res.get('run')}, {fk.started} started)")
+    # (a start that fails: run fails, cleanup still stops and deletes it)
+    fk = FakeDev(fail_start="install_failed")
+    res, out, _ = scenario(mod, fk)
+    if not res.get("run", "").startswith("fail") or "install_failed" not in out or res.get("cleanup") != "ok" or not fk.deleted:
+        p.append(f"a failed start: {res}")
+    # (an install that never ends within the plan: run fails)
+    fk = FakeDev(stages=("installing",))
+    res, _, _ = scenario(mod, fk)
+    if not res.get("run", "").startswith("fail"):
+        p.append("an install with no result doesn't fail")
+    # (P4: a machine never read stopped or failed: NOT deleted, fails loudly with its id)
+    fk = FakeDev(stop_states=("stopping",))
+    res, out, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or fk.deleted or [c for c in fk.calls if c[0] == "DELETE"] or MID not in out:
+        p.append(f"a machine never stopped: deleted, or not loud ({res.get('cleanup')})")
+    # (a delete control refuses for good, or a machine still readable after its delete: fails)
+    for name, fk in [("a delete answering 501", FakeDev(delete_answers=((501, "notImplemented"),))),
+                     ("a machine still readable after its delete", FakeDev(after_delete=200))]:
+        res, _, _ = scenario(mod, fk)
+        if not res.get("cleanup", "").startswith("fail"):
+            p.append(f"{name}: doesn't fail")
+    # (nothing started: cleanup is a no-op that still signs out)
+    fk = FakeDev(allocation=3_000_000)
+    res, out, sd = scenario(mod, fk)
+    if res.get("cleanup") != "ok" or ("POST", "/v1/auth/sign-out") not in [(c[0], c[1]) for c in fk.calls] or os.path.exists(os.path.join(sd, "cookie")):
+        p.append("cleanup with nothing started doesn't sign out and clear the cookie")
+    # (sign-in: a malformed secret sends nothing; a refusal leaves no cookie)
+    fk = FakeDev()
+    res, _, _ = scenario(mod, fk, steps=("signin",), secret="short")
+    if not res.get("signin", "").startswith("fail") or fk.calls:
+        p.append("a malformed secret is sent")
+    fk = FakeDev(signin_status=403)
+    res, _, sd = scenario(mod, fk, steps=("signin",))
+    if not res.get("signin", "").startswith("fail") or os.path.exists(os.path.join(sd, "cookie")):
+        p.append("a refused sign-in passes or leaves a cookie")
+    res, _, _ = scenario(mod, FakeDev(), steps=("signin",), run_id="1;rm")
+    if not res.get("signin", "").startswith("fail"):
+        p.append("a malformed run id is sent")
+    return p
+
+
+wtext = open(WORKFLOW).read()
+check("the workflow keeps every rule (P1, P2)", workflow_problems(wtext) == [], workflow_problems(wtext))
+dsrc = open(DRIVER).read()
+check("the driver keeps every rule (P2-P5)", driver_problems(dsrc) == [], driver_problems(dsrc))
+
+# (the transport itself: never follows a redirect; sends the app's Origin)
+mod = load(dsrc)
+check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
+check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 1_000_000)
+
+# (main(): the summary file gets the verdicts; stdin carries the secret)
+with tempfile.TemporaryDirectory() as d:
+    os.environ["RUNNER_TEMP"], os.environ["GITHUB_STEP_SUMMARY"], os.environ["RUN_ID"] = d, os.path.join(d, "summary.md"), "47865640681"
+    fk = FakeDev()
+    rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET + "\n"), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
+    summary = open(os.environ["GITHUB_STEP_SUMMARY"]).read()
+    check("main(): exit 0 throughout, the summary carries the machine, the verdict and the labelled cost",
+          rcs == [0, 0, 0] and MID in summary and "install: **PASS**" in summary and "control's ledger" in summary and SECRET not in summary,
+          f"{rcs} {summary!r}")
+    fk = FakeDev(allocation=3_000_000)
+    rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
+    check("main(): a refused run exits 1, its cleanup 0", rcs == [0, 1, 0], str(rcs))
+    check("main(): an unknown command exits 2", mod.main(["delete-everything"]) == 2)
+    for k in ("RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "RUN_ID"):
+        del os.environ[k]
+
+# (each rule's mutant must be refused)
+WMUT = [
+    ("a pull_request trigger", lambda t: t.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n")),
+    ("a schedule", lambda t: t.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '0 * * * *'\n")),
+    ("an input", lambda t: t.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      x:\n        default: ''\n")),
+    ("no main-only if", lambda t: t.replace("    if: github.ref == 'refs/heads/main'\n", "")),
+    ("another environment", lambda t: t.replace("environment: dev-rehearsal", "environment: dev")),
+    ("write permissions", lambda t: t.replace("  contents: read\n", "  contents: write\n")),
+    ("a cancelling group", lambda t: t.replace("cancel-in-progress: false", "cancel-in-progress: true")),
+    ("an unpinned checkout", lambda t: t.replace("actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4", "actions/checkout@v4")),
+    ("persisted credentials", lambda t: t.replace("persist-credentials: false", "persist-credentials: true")),
+    ("the secret at job level", lambda t: t.replace("    environment: dev-rehearsal\n", "    environment: dev-rehearsal\n    env:\n      S: ${{ secrets.HARNESS_SECRET }}\n")),
+    ("the secret in argv", lambda t: t.replace("printf '%s' \"$HARNESS_SECRET\" | python3 -I scripts/podcheck.py signin", "python3 -I scripts/podcheck.py signin \"$HARNESS_SECRET\"")),
+    ("cleanup not always()", lambda t: t.replace("        if: always()\n", "")),
+]
+for name, m in WMUT:
+    mt = m(wtext)
+    check(f"workflow mutant refused: {name}", mt != wtext and workflow_problems(mt) != [], "unchanged" if mt == wtext else "accepted")
+DMUT = [
+    ("no allocation check", "        if not isinstance(amount, int) or amount > CAP:", "        if not isinstance(amount, int):"),
+    ("no price fit check", "price * BILLED_MINUTES > CAP * 60", "price * BILLED_MINUTES > CAP * 6000"),
+    ("no maxPricePerHour", '"maxPricePerHour": price}', '"maxPricePerHour": price * 10}'),
+    ("delete after a stop that never came", '                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped', '                    break\n                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped'),
+    ("no 404 read-back", "            if status != 404:", "            if False:"),
+    ("no wait through control's settle (a 409 taken as final)", "                if status != 409 or self.code(j) != \"invalidState\" or self.clock() >= deadline:", "                if True:"),
+    ("the cookie file world-readable", "os.O_NOFOLLOW, 0o600)", "os.O_NOFOLLOW, 0o644)"),
+    ("the cookie printed", '        self._write("cookie", m.group(1))', '        self.out(m.group(1))\n        self._write("cookie", m.group(1))'),
+    ("files left behind", '            for name in ("cookie", "machine"):', '            for name in ():'),
+    ("no sign-out", '                status, _, _ = self.call("POST", "/v1/auth/sign-out", {})', '                status = 0'),
+    ("a failed start passes", '                raise Fail(f"install: FAIL, the start failed', '                return\n                raise Fail(f"install: FAIL, the start failed'),
+    ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
+]
+for name, old, new in DMUT:
+    if dsrc.count(old) != 1:
+        check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
+        continue
+    check(f"driver mutant refused: {name}", driver_problems(dsrc.replace(old, new)) != [], "accepted")
+
+print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
+sys.exit(1 if fails else 0)

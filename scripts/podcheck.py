@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""The DEV pod check (rehearsal-podcheck.yml): one machine started by the rehearsal harness on DEV, its boot-time
+install (the agent host and the pinned sagebrush wheel) watched to its end, then the machine stopped, its pod confirmed
+gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
+
+  signin   The harness secret on stdin (never argv, never printed) -> POST /v1/auth/harness?run=<run id>. The session
+           cookie goes to a 0600 file under $RUNNER_TEMP/podcheck, never printed or uploaded.
+  run      Refuses unless the harness account's own allocation reads at most USD 1.00 (P3: control's allocation hard
+           stop is the cap) and the cheapest offer's total price times PLAN_MINUTES fits in it too; starts ONE machine
+           (maxPricePerHour = that offer's price), records its id, and polls it (state words only) until its start
+           passes the install (running, startStage past "installing"), fails, or PLAN_MINUTES pass.
+  cleanup  Always (if: always()). Stops the machine it started (by id, P5), waits until control reads it stopped or
+           failed (control marks a launch terminated only once the provider confirms the pod gone), then DELETEs it
+           (retried while control's settle answers invalidState) and reads it back as 404. If the machine never reads
+           stopped or failed in time it is NOT deleted: the run fails loudly with its id, so a running pod is never
+           hidden (P4). Reports spent.total and spent.providerCost (control's ledger, not the provider's invoice),
+           signs out and deletes the cookie file.
+
+Prints only HTTP statuses, error codes, state words, the machine id and amounts. Exits non-zero on any failure.
+The HTTP transport is injectable (scripts/test-rehearsal-podcheck.py runs every path against a fake one)."""
+import json, os, re, sys, time, urllib.error, urllib.request
+
+ORIGIN = "https://gpu-dev.sagebrush.space"
+PROJECT = "prj_dev00000000000000001"  # (DEV's class project: the harness account's one membership)
+COOKIE = "__Host-sbgpu_session"
+CAP = 1_000_000  # (USD 1.00 in control's micros)
+PLAN_MINUTES = 25  # (the install's budget from the start)
+STOP_MINUTES = 25  # (stop -> stopped or failed, a final save included)
+DELETE_MINUTES = 10  # (control's settle after a launch ends is 5 minutes)
+BILLED_MINUTES = PLAN_MINUTES + STOP_MINUTES  # (the most a run can keep the machine: the offer must fit in CAP for it)
+POLL_S = 15
+SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")
+ID_RE = re.compile(r"mch_[0-9a-z]{20}")
+PAST_INSTALL = {"awaiting_key", "restoring", None}
+
+
+class Fail(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def http(method, path, body=None, cookie=None, auth=None):
+    """(status, headers dict lower-cased, parsed JSON or None) for one request to ORIGIN: no redirects followed."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(ORIGIN + path, data=data, method=method)
+    req.add_header("origin", ORIGIN)
+    if data is not None:
+        req.add_header("content-type", "application/json")
+    if cookie:
+        req.add_header("cookie", f"{COOKIE}={cookie}")
+    if auth:
+        req.add_header("authorization", f"Bearer {auth}")
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        r = opener.open(req, timeout=30)
+        status, headers, raw = r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        status, headers, raw = e.code, e.headers, e.read()
+    try:
+        parsed = json.loads(raw) if raw else None
+    except ValueError:
+        parsed = None
+    return status, {k.lower(): v for k, v in (headers.items() if headers else [])}, parsed
+
+
+class Driver:
+    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=print, state_dir=None):
+        self.t, self.sleep, self.clock, self.out = transport, sleep, clock, out
+        self.dir = state_dir or os.path.join(os.environ.get("RUNNER_TEMP") or "/nonexistent", "podcheck")
+        self.summary = []
+
+    # (state files: the cookie and the machine id, 0600 in a 0700 directory)
+    def _path(self, name):
+        return os.path.join(self.dir, name)
+
+    def _write(self, name, value):
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        os.chmod(self.dir, 0o700)
+        fd = os.open(self._path(name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+
+    def _read(self, name):
+        try:
+            with open(self._path(name)) as f:
+                return f.read().strip() or None
+        except FileNotFoundError:
+            return None
+
+    def call(self, method, path, body=None):
+        return self.t(method, path, body=body, cookie=self._read("cookie"))
+
+    @staticmethod
+    def code(j):
+        return ((j or {}).get("error") or {}).get("code") if isinstance(j, dict) else None
+
+    def signin(self, secret, run_id):
+        if not SECRET_RE.fullmatch(secret or ""):
+            raise Fail("signin: HARNESS_SECRET missing or malformed (not shown)")
+        if not re.fullmatch(r"[0-9]{1,20}", run_id or ""):
+            raise Fail("signin: bad run id")
+        status, headers, _ = self.t("POST", f"/v1/auth/harness?run={run_id}", body={}, auth=secret)
+        self.out(f"signin: HTTP {status}")
+        m = re.search(rf"(?:^|[;,]\s*){re.escape(COOKIE)}=([A-Za-z0-9_-]+)", headers.get("set-cookie", ""))
+        if status != 200 or not m:
+            raise Fail("signin: refused" if status != 200 else "signin: no session cookie")
+        self._write("cookie", m.group(1))
+
+    def run(self):
+        status, _, me = self.call("GET", "/v1/me")
+        if status != 200:
+            raise Fail(f"me: HTTP {status} {self.code(me)}")
+        mine = [p for p in (me or {}).get("projects", []) if p.get("projectId") == PROJECT]
+        if len(mine) != 1 or mine[0].get("role") != "member":
+            raise Fail("me: not exactly one plain membership of the DEV class project")
+        member = mine[0]["memberId"]
+        status, _, spend = self.call("GET", f"/v1/projects/{PROJECT}/spend")
+        if status != 200:
+            raise Fail(f"spend: HTTP {status} {self.code(spend)}")
+        meters = [m for m in (spend or {}).get("meters", []) if (m.get("holder") or {}).get("memberId") == member]
+        if len(meters) != 1:
+            raise Fail("allocation: not found")
+        amount, remaining = meters[0].get("amount"), meters[0].get("remaining")
+        if not isinstance(amount, int) or amount > CAP:
+            raise Fail(f"allocation: {usd(amount)} is above the USD 1.00 cap: refused (P3)")
+        self.out(f"allocation: {usd(amount)}, remaining {usd(remaining)}")
+        status, _, quote = self.call("POST", f"/v1/projects/{PROJECT}/quote", {})
+        offers = (quote or {}).get("offers") or []
+        if status != 200 or not offers:
+            raise Fail(f"quote: HTTP {status} {self.code(quote)}, {len(offers)} offer(s)")
+        offer = offers[0]
+        price = (offer.get("pricePerHour") or {}).get("total")
+        if not isinstance(price, int) or price <= 0 or price * BILLED_MINUTES > CAP * 60:
+            raise Fail(f"quote: the cheapest offer {usd(price)}/h for {BILLED_MINUTES} min exceeds USD 1.00: refused")
+        self.out(f"offer: {offer.get('gpuType')} x{offer.get('gpuCount')} at {usd(price)}/h")
+        status, _, m = self.call("POST", f"/v1/projects/{PROJECT}/machines",
+                                 {"gpuType": offer.get("gpuType"), "gpuCount": offer.get("gpuCount", 1), "maxPricePerHour": price})
+        mid = (m or {}).get("id") if isinstance(m, dict) else None
+        if status != 200 or not (isinstance(mid, str) and ID_RE.fullmatch(mid)):
+            raise Fail(f"start: HTTP {status} {self.code(m)}")
+        self._write("machine", mid)
+        self.out(f"start: HTTP 200, machine {mid}")
+        self.summary.append(f"machine `{mid}`: {offer.get('gpuType')} at {usd(price)}/h")
+        deadline, last = self.clock() + PLAN_MINUTES * 60, None
+        while True:
+            status, _, m = self.call("GET", f"/v1/machines/{mid}")
+            if status != 200:
+                raise Fail(f"machine: HTTP {status} {self.code(m)}")
+            now = (m.get("state"), m.get("startStage"), m.get("startFailure"))
+            if now != last:
+                self.out(f"machine: state={now[0]} stage={now[1]} failure={now[2]}")
+                last = now
+            if m.get("state") == "failed":
+                raise Fail(f"install: FAIL, the start failed ({m.get('startFailure')})")
+            if m.get("state") == "running" and m.get("startStage") in PAST_INSTALL:
+                self.out(f"install: PASS (state=running, stage={m.get('startStage')})")
+                self.summary.append(f"install: **PASS** (running, stage `{m.get('startStage')}`)")
+                return
+            if self.clock() >= deadline:
+                raise Fail(f"install: FAIL, no result within {PLAN_MINUTES} min (state={now[0]} stage={now[1]})")
+            self.sleep(POLL_S)
+
+    def cleanup(self):
+        mid = self._read("machine")
+        try:
+            if mid is None:
+                self.out("cleanup: no machine was started")
+                return
+            if not ID_RE.fullmatch(mid):
+                raise Fail("cleanup: the recorded machine id is malformed")
+            status, _, m = self.call("POST", f"/v1/machines/{mid}/stop", {})
+            self.out(f"stop: HTTP {status} {self.code(m) or ''}".rstrip())
+            deadline, last, m = self.clock() + STOP_MINUTES * 60, None, None
+            while True:
+                status, _, m = self.call("GET", f"/v1/machines/{mid}")
+                if status == 200 and m.get("state") in ("stopped", "failed"):
+                    break
+                now = (status, (m or {}).get("state") if isinstance(m, dict) else None)
+                if now != last:
+                    self.out(f"machine: HTTP {status} state={now[1]}")
+                    last = now
+                if self.clock() >= deadline:
+                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped within {STOP_MINUTES} min "
+                               f"(state={now[1]}): NOT deleted; its pod may still run. Stop it by hand (P4)")
+                self.sleep(POLL_S)
+            spent = m.get("spent") or {}
+            self.out(f"machine: state={m.get('state')}; "
+                     f"spent.total {usd(spent.get('total'))}, spent.providerCost {usd(spent.get('providerCost'))} "
+                     "(control's ledger, not the provider's invoice)")
+            self.summary.append(f"cost (control's ledger, not the provider's invoice): spent.total {usd(spent.get('total'))}, "
+                                f"spent.providerCost {usd(spent.get('providerCost'))}")
+            deadline = self.clock() + DELETE_MINUTES * 60
+            while True:
+                status, _, j = self.call("DELETE", f"/v1/machines/{mid}")
+                if status == 200:
+                    break
+                if status != 409 or self.code(j) != "invalidState" or self.clock() >= deadline:
+                    raise Fail(f"cleanup: delete of machine {mid}: HTTP {status} {self.code(j)}: NOT deleted (P4)")
+                self.sleep(POLL_S)
+            status, _, j = self.call("GET", f"/v1/machines/{mid}")
+            if status != 404:
+                raise Fail(f"cleanup: machine {mid} still reads HTTP {status} after its delete (P4)")
+            self.out(f"delete: HTTP 200; machine {mid} reads 404")
+            # (control's DELETE succeeds only once every launch of the machine is terminated, i.e. the provider confirmed
+            #  its pod gone, its accruals closed and the settle passed (#476): the 200 is the gone proof, for a failed start too)
+            self.summary.append("cleanup: stopped, deleted (control: every launch terminated, pod confirmed gone), reads 404")
+        finally:
+            if self._read("cookie"):
+                status, _, _ = self.call("POST", "/v1/auth/sign-out", {})
+                self.out(f"sign-out: HTTP {status}")
+            for name in ("cookie", "machine"):
+                try:
+                    os.unlink(self._path(name))
+                except FileNotFoundError:
+                    pass
+
+
+def usd(micros):
+    return "USD ?" if not isinstance(micros, int) else f"USD {micros / 1_000_000:.4f}"
+
+
+def main(argv, stdin=sys.stdin, transport=http):
+    d = Driver(transport=transport)
+    rc = 0
+    try:
+        if argv == ["signin"]:
+            d.signin(stdin.read().strip(), os.environ.get("RUN_ID", ""))
+        elif argv == ["run"]:
+            d.run()
+        elif argv == ["cleanup"]:
+            d.cleanup()
+        else:
+            print("usage: podcheck.py signin|run|cleanup", file=sys.stderr)
+            return 2
+    except Fail as e:
+        print(f"podcheck: FAIL: {e}")
+        d.summary.append(f"**FAIL**: {e}")
+        rc = 1
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and d.summary:
+        with open(summary, "a") as f:
+            f.write("".join(f"- {s}\n" for s in d.summary))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

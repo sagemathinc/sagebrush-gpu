@@ -14416,5 +14416,11 @@
   "old": "  if (s.harness && route !== \"signOut\" && !(await harnessAccountOk(",
   "new": "  if (s.harness && !(await harnessAccountOk(",
   "note": "harness: a refused session can't sign out"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "export const HARNESS_MAX_ALLOCATION = 1_000_000;",
+  "new": "export const HARNESS_MAX_ALLOCATION = 3_000_000;",
+  "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
  }
 ]
