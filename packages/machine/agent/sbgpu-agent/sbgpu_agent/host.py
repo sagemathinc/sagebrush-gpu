@@ -122,7 +122,7 @@ LOCAL_LINK = homeprep.LOCAL_ROOT + "/%s"
 LOCAL_SAVED = re.compile(r"\Alocal\.saved-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{1,3}|-[0-9a-f]{8})?\Z")
 
 
-CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them)
+CUDA_LIB = hostinstall.CUDA_LIB  # (the image's CUDA libraries, when it has them; the install's import check uses it too)
 
 
 # (the kernel child's start: the module run as -m would, but with the working directory off sys.path first, so a

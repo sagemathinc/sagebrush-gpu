@@ -44,6 +44,7 @@ MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20,  # (each
 VENV = "/opt/sb-venv"
 WHEEL_MODULE = "sagebrush.remote.fd"  # (the kernel child the host runs: host.kernel_config's kernel_cmd)
 WHEEL_MARK = "sb-wheel.json"  # (in the venv: the pin it was installed from, so a start uses only its own pin's venv)
+CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them: the kernel's LD_LIBRARY_PATH too)
 NOBODY = 65534  # (the import check's user when the install runs as root: the wheel's own code, never as root)
 NEED_BYTES = 2 << 30  # (free space under PREFIX's parent and the work directory before anything is fetched)
 TOOLS = ("sh", "tar", "xz", "sha256sum", "find", "realpath", "stat", "flock")  # (user-install.sh's; flock: its prefix lock)
@@ -341,7 +342,7 @@ def _fetch_checked(get, pin, dest, cap, step, sleep):
 
 
 def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep=time.sleep, stopping=None, venv=VENV,
-                  euid=os.geteuid):
+                  euid=os.geteuid, cuda_lib=CUDA_LIB):
     """The pinned sagebrush wheel into `venv` (sec2's S1-S4).  It's fetched into the root-only work directory under its
     own file name and checked against the pin (S2); a venv is built beside `venv` from the image's python3 with its
     system packages visible (torch, CUDA), and the wheel installed into it by that python's own pip, from that one
@@ -383,7 +384,10 @@ def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep
             _readable(new)
         except OSError:
             raise InstallError("install", "install_failed")
-        _run_ok(run, [vpy, "-I", "-c", check, new], env, stopping, **({"user": NOBODY, "cwd": "/"} if euid() == 0 else {"cwd": "/"}))
+        # (with the library path the kernel gets (host.kernel_config): a module that loads CUDA's libraries by name imports
+        #  here as it will there (Codex at 0b74971))
+        check_env = dict(env, LD_LIBRARY_PATH=cuda_lib) if os.path.isdir(cuda_lib) else env
+        _run_ok(run, [vpy, "-I", "-c", check, new], check_env, stopping, **({"user": NOBODY, "cwd": "/"} if euid() == 0 else {"cwd": "/"}))
         try:
             _write_mark(new, pin)
             shutil.rmtree(old, ignore_errors=True)

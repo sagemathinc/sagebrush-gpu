@@ -743,7 +743,8 @@ class WheelTest(unittest.TestCase):
     def go(self, **kw):
         # (a fresh work directory each time, as install() makes one per install)
         self.work = tempfile.mkdtemp(prefix="work-", dir=self.tmp)
-        args = dict(get=self.get, run=self.run_, sleep=lambda s: None, venv=self.venv)
+        # (no CUDA directory unless a row gives one: the same on a host that has /usr/local/cuda)
+        args = dict(get=self.get, run=self.run_, sleep=lambda s: None, venv=self.venv, cuda_lib=os.path.join(self.tmp, "no-cuda"))
         args.update(kw)
         return hostinstall.install_wheel(self.pin, self.work, **args)
 
@@ -872,6 +873,18 @@ class WheelTest(unittest.TestCase):
             self.go()
         self.assertEqual(caught.exception.error, "install_failed")
         self.assertTrue(hostinstall.wheel_ready(good, self.venv))
+
+    def test_the_import_check_has_the_kernels_cuda_library_path(self):
+        # (Codex at 0b74971: a module that needs CUDA's libraries imports at install as it will in the kernel)
+        lib = tempfile.mkdtemp(dir=self.tmp)
+        self.sha = make_wheel(self.src, body=("import os\nif os.environ.get('LD_LIBRARY_PATH') != %r:\n"
+                                              "    raise ImportError('no CUDA library path')\n" % lib).encode())
+        self.pin["sha256"] = self.sha
+        self.go(cuda_lib=lib)
+        self.assertTrue(hostinstall.wheel_ready(self.pin, self.venv))
+        # (no CUDA directory on the image: none given, as the kernel gets none)
+        with self.assertRaises(hostinstall.InstallError):
+            self.go(cuda_lib=os.path.join(self.tmp, "no-cuda"))
 
     def test_the_import_check_runs_from_root_as_nobody_from_slash(self):
         # (the wheel's own code at install: never as root; and never from a working directory it could be shadowed in)
