@@ -495,14 +495,15 @@ The ledger holds back part of the allocation for a final save before the hard st
 4. **`nameSnapshot`:** `PUT .../snapshots/:id/name {area, name|null}` on the caller's own area only. A snapshot outside it is `notFound`.
    - `nameTaken`: the name is already on another kept snapshot of the area. `tooManyNamed`: past `snapshotNamedMax`. `null` unnames.
    - All of it runs in one guarded write, so two racing names can't both win.
-   - **Retention keeps named snapshots:** the area's named ids travel in the save grant (the save credential file gains `"keep": [<id>...]`, at most `snapshotNamedMax`). The host's forget keeps them besides the newest `snapshotKeepLast`. A name added mid-save takes effect at the next save, since the save in flight keeps what its grant listed.
-5. **`restoreSnapshot`** (with fleet2; SEC):
-   - Control claims the area (`area_restores`, 0017: one live claim per area, refused while any machine's pinned keys name it).
-   - It mints a restore grant naming the target id (the restore credential's `"snapshot"`, as boot restores use).
-   - The host writes a **new** snapshot whose files are the target's (`kind: restore`, `restored_from`). That snapshot becomes current, and nothing is deleted, so another restore undoes it. The commit path runs no retention, as the contract's snapshots notes require.
-   - The claim ends `done` with that report, or `failed` or `expired`; a start into the area is refused while the claim is live.
+   - **Retention and names:** user mode never forgets today (fleet2, Dec 7: `user-save.mjs` only backs up, and nothing in user mode calls the engine's forget or prune), so every snapshot is kept and a name needs nothing on the host yet. When user mode gets retention, the save grant carries the area's named ids (the save credential file's `"keep": [<id>...]`, at most `snapshotNamedMax`), and the host adds them to the roots its forget never removes.
+5. **`restoreSnapshot`** (fleet2's simpler design, Dec 7; SEC):
+   - It needs no new host step. Control claims the area (`area_restores`, 0017: one live claim per area, refused while any machine's pinned keys name it) and records the chosen id as the area's **restore point** (a `restore` row in the index, with `restored_from`).
+   - The next start's `restore.json` names it, and the host restores it as it does today: it lists the bound repository, refuses an id not in it (`repo_mismatch`), restores into staging, and moves it in, with rollback.
+   - A running machine in the area must stop first, with its final save, so its current state is itself a snapshot. The claim refuses while it runs (`writerRunning`).
+   - Nothing is deleted (user mode never forgets), so another restore undoes it. The first save after that start is the new head.
+   - Later, optionally: an engine op that writes a new snapshot pointing at an old one's tree, so a restore shows as a new snapshot without a start. Not now.
 
-**Owners and order:** gpu3 owns (1)-(4) end to end (the agent report, the index, `listSnapshots`, `nameSnapshot`, the keep list in the grant), with gpu1 reviewing the control parts. It starts now (William stopped the Jupyter path on Dec 6, 6:48 PM PST, which was first), and lands by Dec 13. (5) is gpu3 with fleet2 (the host's restore-as-new-snapshot and its forget rules), Dec 14-16, with SEC review (sec2). Each piece takes its route off the not-yet list in the PR that implements it.
+**Owners and order:** gpu3 owns (1)-(4) end to end (the agent report, the index, `listSnapshots`, `nameSnapshot`, the keep list in the grant), with gpu1 reviewing the control parts. It starts now (William stopped the Jupyter path on Dec 6, 6:48 PM PST, which was first), and lands by Dec 13. (5) is gpu3 in control and the agent (about a day; nothing on the host), Dec 14-16, with SEC review of the claim (sec2) and fleet2 reviewing the restore.json side. Each piece takes its route off the not-yet list in the PR that implements it.
 
 ## 6. Team git (later)
 
