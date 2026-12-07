@@ -1108,6 +1108,47 @@ test("create deadline: a pod never seen running is ended at 10 minutes", async (
   assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"]);
 });
 
+test("create deadline: the alert names the pod and the provider's last word on it (state and status word only)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  const e = () => ({ ...env(), alert: (l: string) => lines.push(l) });
+  // (the provider's status string as it reports it, with characters a log line mustn't carry)
+  rp.override = { state: "provisioning", rawStatus: "PENDING image pull\n\u001b[0m; key=SECRET-ish/../" };
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog(e()), 1);
+  assert.deepEqual(lines, [`control: alert: launch ${m}/1 (pod pod1) reached its create deadline with no enroll from its agent; the provider says provisioning (PENDINGimagepull0mkeySECRET-ish.)`], "cleaned to [A-Za-z0-9_.-] and cut at 32");
+  assert.equal((await launch(m)).terminate_reason, "create-deadline");
+});
+
+/** A launch run to its create deadline with the provider's status overridden: the watchdog's alert lines. */
+async function deadlineAlert(override: Partial<ProviderMachineStatus>): Promise<{ m: string; lines: string[] }> {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  rp.override = override;
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  rp.override = {};
+  return { m, lines };
+}
+const deadlineLine = (m: string, said: string) => `control: alert: launch ${m}/1 (pod pod1) reached its create deadline with no enroll from its agent; the provider says ${said}`;
+
+test("create deadline: a pod running at the provider whose agent never enrolled says running", async () => {
+  const { m, lines } = await deadlineAlert({ state: "running", rawStatus: "RUNNING" });
+  assert.deepEqual(lines, [deadlineLine(m, "running (RUNNING)")]);
+});
+
+test("create deadline: a status naming another pod reads unavailable", async () => {
+  const other = await deadlineAlert({ providerMachineId: "pod999" });
+  assert.deepEqual(other.lines, [deadlineLine(other.m, "unavailable")]);
+});
+
+test("create deadline: an empty provider status word reads none", async () => {
+  const { m, lines } = await deadlineAlert({ state: "provisioning", rawStatus: "" });
+  assert.deepEqual(lines, [deadlineLine(m, "provisioning (none)")]);
+});
+
 test("a claim is won once: two attempts from the same version call the provider once", async () => {
   const m = await machine();
   await launchContainer(env(), req(m));

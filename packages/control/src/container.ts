@@ -896,10 +896,27 @@ async function watchdogRows(env: ContainerEnv, rows: ReadonlyArray<ContainerRow 
         reason = "duplicate-name";
       }
     }
+    // (a launch at its create deadline: what the provider last said of its pod, so the alert names the cause: a pod
+    // still pending (an image pull, no host) or one running whose agent never reached control)
+    if (reason === "create-deadline" && r.provider_machine_id !== null && env.alert) env.alert(await createDeadlineLine(env, r, r.provider_machine_id));
     if (await terminateContainerAttempt(env, r, reason)) attempted++;
   }
   return attempted;
 }
+
+/**
+ * The create-deadline alert line: the launch, its pod, and the provider's word on it, its state and status word only
+ * (never its reply, environment, image or command); "unavailable" when it can't be read or names another pod.
+ */
+async function createDeadlineLine(env: ContainerEnv, r: ContainerRow, id: string): Promise<string> {
+  const p = await providerFor(env, r.machine_id, r.incarnation);
+  const s = p ? await withDeadline<ProviderMachineStatus | "unavailable">(() => p.status(id), "unavailable") : "unavailable";
+  const said = s === "unavailable" || s.providerMachineId !== id ? "unavailable" : `${s.state} (${statusWord(s.rawStatus)})`;
+  return `control: alert: launch ${r.machine_id}/${r.incarnation} (pod ${id}) reached its create deadline with no enroll from its agent; the provider says ${said}`;
+}
+
+/** A provider's status string as one short word for a log line: letters, digits, "_", "." and "-", at most 32. */
+const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32) || "none";
 
 /**
  * The lifetime job's search (hard-stop.ts; exported for its query-plan test): enrolled container launches at or

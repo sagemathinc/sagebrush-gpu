@@ -14674,5 +14674,23 @@
   "old": "export const HARNESS_MAX_ALLOCATION = 1_000_000;",
   "new": "export const HARNESS_MAX_ALLOCATION = 3_000_000;",
   "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (reason === \"create-deadline\" && r.provider_machine_id !== null && env.alert) env.alert(await createDeadlineLine(env, r, r.provider_machine_id));\n",
+  "new": "",
+  "note": "create deadline: no alert naming the provider's status"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, \"\").slice(0, 32) || \"none\";",
+  "new": "const statusWord = (x: string) => x || \"none\";",
+  "note": "create deadline: the provider's status string logged as it came"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "s === \"unavailable\" || s.providerMachineId !== id ? \"unavailable\"",
+  "new": "s === \"unavailable\" ? \"unavailable\"",
+  "note": "create deadline: another pod's status reported as this one's"
  }
 ]
