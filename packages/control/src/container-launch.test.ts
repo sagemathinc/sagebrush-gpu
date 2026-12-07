@@ -1205,12 +1205,11 @@ test("create deadline: the alert's status read never holds up the ends: a slow r
   const b = await machine();
   await launchContainer(env(), req(a));
   await launchContainer(env(), req(b));
-  // (6 s left in the tick; each end takes 2.5 s; the first alert's read takes 4 s and answers only once both are ended,
-  // or after a while: a watchdog that waited for it would spend 6.5 s and leave the second launch to the next tick)
+  // (6 s left in the tick; each end takes 2.5 s; the first alert's read takes 4 s, answering well after both ends: a
+  // watchdog that waited for it would spend 6.5 s and leave the second launch to the next tick)
   let spent = 0;
   let reads = 0;
-  let release = () => {};
-  const gate = new Promise<void>((res) => { release = res; setTimeout(res, 200); });
+  const gate = new Promise<void>((res) => setTimeout(res, 200));
   const status = rp.status.bind(rp);
   const terminate = rp.terminate.bind(rp);
   rp.status = async (id: string) => {
@@ -1220,19 +1219,20 @@ test("create deadline: the alert's status read never holds up the ends: a slow r
   rp.terminate = async (id: string) => {
     spent += 2500;
     await terminate(id);
-    if (rp.terminated.length >= 2) release();
   };
   const lines: string[] = [];
   w.clock.t = T0 + CREATE_DEADLINE_MS;
   const e = { ...env(), elapsedMs: () => WATCHDOG_BUDGET_MS - 6000 + spent, alert: (l: string) => lines.push(l) };
   assert.equal(await runContainerWatchdog(e), 2);
+  // (the run returns only once the slow read is done and its alert written)
+  const atReturn = [...lines];
   for (const m of [a, b]) {
     const l = await launch(m);
     assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"], m);
   }
   // (the first launch taken, whichever it is, got its slow read's word; the second had no room left for a read)
-  assert.equal(lines.length, 2, "both alerted, the first read awaited before the run returned");
-  assert.deepEqual(lines.map((l) => l.endsWith("says unavailable")).sort(), [false, true], lines.join("\n"));
+  assert.equal(atReturn.length, 2, "both alerted, the first read awaited before the run returned");
+  assert.deepEqual(atReturn.map((l) => l.endsWith("says unavailable")).sort(), [false, true], atReturn.join("\n"));
 });
 
 test("create deadline: a state the adapter doesn't know reads unknown, never a JavaScript value (Codex backlog on #726)", async () => {
