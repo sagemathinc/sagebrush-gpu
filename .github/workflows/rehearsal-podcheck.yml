@@ -1,0 +1,39 @@
+name: rehearsal-podcheck
+# The DEV pod check (the coordinator's ruling, Dec 7; SEC's P1-P5): run on demand from main only (Actions ->
+# rehearsal-podcheck -> Run workflow), it signs DEV's harness account in, starts ONE machine on DEV with the cheapest
+# offer, watches its boot-time install (the agent host and the pinned sagebrush wheel) to its end, and always stops it,
+# confirms its pod gone (control's own provider check), deletes it and reports its cost (control's ledger) in the run
+# summary. The money cap is control's: the harness account's own allocation is USD 1.00 (scripts/dev-deploy.sh, step
+# 6d) and the run refuses to start if it reads above that; the offer's price times the run's planned minutes must fit
+# in it too, and the start passes that price as maxPricePerHour. The secret is in env: on the sign-in step only and
+# reaches scripts/podcheck.py on stdin; the session cookie lives in a 0600 file under $RUNNER_TEMP, never printed or
+# uploaded, deleted at the end. Checked by scripts/test-rehearsal-podcheck.py.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rehearsal-podcheck
+  cancel-in-progress: false
+jobs:
+  podcheck:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: dev-rehearsal
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Sign in (the secret on stdin; the session cookie to a 0600 file)
+        env:
+          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}
+          RUN_ID: ${{ github.run_id }}
+        run: printf '%s' "$HARNESS_SECRET" | python3 -I scripts/podcheck.py signin
+      - name: Start one machine and watch its install
+        timeout-minutes: 30
+        run: python3 -I scripts/podcheck.py run
+      - name: Stop, confirm the pod gone, delete, report the cost
+        if: always()
+        timeout-minutes: 40
+        run: python3 -I scripts/podcheck.py cleanup

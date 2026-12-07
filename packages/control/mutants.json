@@ -14668,5 +14668,11 @@
   "old": "  const tried = st.tried ?? (st.allListed\n",
   "new": "  const tried = st.tried ?? (false\n",
   "note": "sweep: a whole empty list forgets nothing (a machine's DELETE held after its last pod is gone: Codex's narrow check on #476 at 71012d7)"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "export const HARNESS_MAX_ALLOCATION = 1_000_000;",
+  "new": "export const HARNESS_MAX_ALLOCATION = 3_000_000;",
+  "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
  }
 ]

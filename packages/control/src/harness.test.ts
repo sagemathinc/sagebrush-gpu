@@ -162,7 +162,7 @@ test("Codex on #604: the quote says 'policy' for a harness session's team charge
 test("Codex at 4a7f5d9 on #606: the account signs in only while it holds no more than the bootstrap gives it; an owner's later change refuses the next sign-in", async () => {
   const m = await harnessAccount();
   await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
-  assert.equal((await signIn(SECRET)).status, 200, "a plain member with $3.00");
+  assert.equal((await signIn(SECRET)).status, 200, "a plain member with $1.00");
   const userId = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [HARNESS_EMAIL]))[0]!.id;
   const team = newId("team");
   await w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, w.clock.t)]);
@@ -170,7 +170,7 @@ test("Codex at 4a7f5d9 on #606: the account signs in only while it holds no more
   await w.db.batch([stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, w.clock.t, w.clock.t + 86_400_000, w.clock.t)]);
   const cases: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
     ["in a team", () => w.db.batch([stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m)]), () => w.db.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m)])],
-    ["more than $3.00", () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION + 1, m)]), () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)])],
+    ["more than $1.00", () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION + 1, m)]), () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)])],
     ["a manager", () => w.db.batch([stmt(`UPDATE members SET role = 'manager' WHERE id = ?`, m)]), () => w.db.batch([stmt(`UPDATE members SET role = 'member' WHERE id = ?`, m)])],
     ["an organization role", () => w.db.batch([stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'viewer')`, w.orgId, userId)]), () => w.db.batch([stmt(`DELETE FROM org_members WHERE user_id = ?`, userId)])],
     ["a second membership", () => w.db.batch([stmt(`INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_2nd0000000000000000', ?, ?, ?, 'member', 'active', ?)`, other, userId, HARNESS_EMAIL, w.clock.t)]), () => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = 'mbr_2nd0000000000000000'`)])],
@@ -205,7 +205,7 @@ test("Codex at 7071432 on #606: only DEV's class project, and a session already 
   const start = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4" } });
   assert.deepEqual([start.res.status, start.json.error?.code], [403, "forbidden"]);
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 403);
-  // (back to $3.00: the same session works again; nothing was ever more than the bootstrap gives)
+  // (back to $1.00: the same session works again; nothing was ever more than the bootstrap gives)
   await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
 });
@@ -214,13 +214,27 @@ test("Codex at 4025c94 on #606 (1): a refused harness session can still sign out
   const m = await harnessAccount();
   const cookie = cookieOf(await signIn(SECRET));
   await w.db.batch([stmt(`UPDATE allocations SET amount = 20000000 WHERE holder_id = ?`, m)]);
-  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 403, "refused while beyond its $3.00");
+  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 403, "refused while beyond its $1.00");
   assert.equal((await call(w, "POST", "/v1/auth/sign-out", { cookie })).res.status, 200);
   await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
   assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 401, "signed out for good");
 });
 
-test("Codex at 4025c94 on #606 (2): a raise made while a harness start lists can't fund it: admission counts at most $3.00", async () => {
+test("the pod check's USD 1.00 cap is control's own hard stop: $1.00 (literal) signs in and acts, $1.000001 is refused at sign-in and at the next request", async () => {
+  const m = await harnessAccount();
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 1000000 WHERE holder_id = ?`, m)]);
+  const signedIn = await signIn(SECRET);
+  assert.equal(signedIn.status, 200, "exactly $1.00 signs in");
+  const cookie = cookieOf(signedIn);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200, "exactly $1.00 acts");
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 1000001 WHERE holder_id = ?`, m)]);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 403, "$1.000001: the issued session is refused");
+  w.clock.t += 3_600_001;
+  const r = await signIn(SECRET);
+  assert.deepEqual([r.status, r.headers.get("set-cookie")], [403, null], "$1.000001: no sign-in");
+});
+
+test("Codex at 4025c94 on #606 (2): a raise made while a harness start lists can't fund it: admission counts at most $1.00", async () => {
   const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
   let m = "";
   const launched: string[] = [];

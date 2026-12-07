@@ -11,6 +11,7 @@ python3 -I scripts/test-mutants.py
 python3 -I scripts/test-dev-deploy.py
 python3 -I scripts/test-dev-launch.py
 python3 -I scripts/test-rehearsal-signin.py
+python3 -I scripts/test-rehearsal-podcheck.py
 python3 -I scripts/test-token-expiry.py
 python3 -I scripts/test-alerts-reader-token.py
 python3 -I scripts/test-alerts-watch.py
