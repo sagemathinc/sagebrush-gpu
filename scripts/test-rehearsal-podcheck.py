@@ -326,12 +326,32 @@ def driver_problems(src):
     return p
 
 
+def sent_headers(m):
+    """The headers the real transport puts on a request (its opener replaced by one that records and doesn't answer)."""
+    seen = {}
+
+    class Recorder:
+        def open(self, req, timeout=None):
+            seen.update({k.lower(): v for k, v in req.header_items()})
+            raise m.urllib.error.URLError("recorded")
+
+    real = m.urllib.request.build_opener
+    m.urllib.request.build_opener = lambda *a: Recorder()
+    try:
+        m.http("POST", "/v1/auth/harness?run=1", body={}, auth="x")
+    finally:
+        m.urllib.request.build_opener = real
+    return seen
+
+
 def transport_problems(src):
-    """The real transport against a closed local port (no network): no answer must come back as status 0."""
+    """The real transport against a closed local port (no network): no answer must come back as status 0. And every
+    request names its own User-Agent: DEV's edge refuses urllib's default with a 403 the Worker never sees."""
     try:
         m = load(src)
+        p = [] if sent_headers(m).get("user-agent", "").startswith("sbgpu-podcheck/") else ["urllib's default User-Agent sent"]
         m.ORIGIN = "https://127.0.0.1:9"
-        return [] if m.http("GET", "/v1/me")[0] == 0 else ["no answer isn't status 0"]
+        return p + ([] if m.http("GET", "/v1/me")[0] == 0 else ["no answer isn't status 0"])
     except Exception as e:
         return [f"no answer raises {type(e).__name__}"]
 
@@ -347,6 +367,8 @@ old_origin = mod.ORIGIN
 mod.ORIGIN = "https://127.0.0.1:9"  # (a closed local port: connection refused, no network)
 check("the transport turns no answer into status 0 (SEC's Q1c)", mod.http("GET", "/v1/me")[0] == 0)
 mod.ORIGIN = old_origin
+check("the transport sends its own User-Agent and the app's Origin", sent_headers(mod).get("user-agent") == "sbgpu-podcheck/1"
+      and sent_headers(mod).get("origin") == "https://gpu-dev.sagebrush.space", sent_headers(mod))
 check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
 check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 1_000_000)
 
@@ -403,6 +425,7 @@ DMUT = [
     ("a lost start's failures swallowed", '                if problems:\n                    raise Fail("; ".join(problems))', '                if False:\n                    raise Fail("; ".join(problems))'),
     ('retirement stops at the first failure', '                    except Fail as e:\n                        problems.append(str(e))', '                    except Fail as e:\n                        problems.append(str(e))\n                        break'),
     ('a paged list accepted', ' or (page or {}).get("next"):', ':'),
+    ("urllib's default User-Agent (refused at DEV's edge)", '    req.add_header("user-agent", USER_AGENT)\n', ''),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:

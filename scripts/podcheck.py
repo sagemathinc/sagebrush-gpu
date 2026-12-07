@@ -24,6 +24,9 @@ import json, os, re, sys, time, urllib.error, urllib.request
 ORIGIN = "https://gpu-dev.sagebrush.space"
 PROJECT = "prj_dev00000000000000001"  # (DEV's class project: the harness account's one membership)
 COOKIE = "__Host-sbgpu_session"
+# (DEV's Cloudflare edge refuses urllib's default Python-urllib/x.y with its own 403, "error code: 1010", before the
+# Worker sees the request; the first dispatch, Dec 7, was refused there)
+USER_AGENT = "sbgpu-podcheck/1"
 CAP = 1_000_000  # (USD 1.00 in control's micros)
 PLAN_MINUTES = 25  # (the install's budget from the start)
 STOP_MINUTES = 25  # (stop -> stopped or failed, a final save included)
@@ -49,6 +52,7 @@ def http(method, path, body=None, cookie=None, auth=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(ORIGIN + path, data=data, method=method)
     req.add_header("origin", ORIGIN)
+    req.add_header("user-agent", USER_AGENT)
     if data is not None:
         req.add_header("content-type", "application/json")
     if cookie:
