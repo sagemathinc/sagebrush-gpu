@@ -14584,5 +14584,89 @@
   "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
   "new": "    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
   "note": "harness: a restart isn't capped"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "state IN ('stopped', 'failed')\n         AND NOT EXISTS (SELECT 1 FROM launches",
+  "new": "state IN ('stopped', 'failed', 'running', 'starting')\n         AND NOT EXISTS (SELECT 1 FROM launches",
+  "note": "deleteMachine: a live machine deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome <> 'terminated' OR l.terminated_ms > ?)",
+  "new": "(l.terminated_ms > ?)",
+  "note": "deleteMachine: a failed machine whose pod may still run is deleted (hidden from every list)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)",
+  "new": "",
+  "note": "deleteMachine: a machine still accruing is deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    const r = await visible(ctx);\n    // Only a machine",
+  "new": "    const r = (await stopRowOf(ctx.deps.db, ctx.params.machineId as string))!;\n    // Only a machine",
+  "note": "deleteMachine: another member's machine deleted"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      throw new HttpError(\"invalidState\", \"this machine can be deleted once it has stopped and its provider cleanup and billing are done\");\n",
+  "new": "",
+  "note": "deleteMachine: a refused delete answers ok [re-anchored: the refusal moved after the race re-read (Codex on #476)]"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "`UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')",
+  "new": "`UPDATE machines SET state = 'deleted' WHERE (id = ? OR 1) AND state IN ('stopped', 'failed')",
+  "note": "deleteMachine: one delete deletes every deletable machine (tests4 on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "      if (!now || now.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");",
+  "new": "      if (!now) throw new HttpError(\"notFound\", \"no such machine\");",
+  "note": "deleteMachine: the loser of two racing deletes answers invalidState (Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(l.outcome <> 'terminated' OR l.terminated_ms > ?)",
+  "new": "(l.outcome <> 'terminated' OR (l.terminated_ms > ? AND 0))",
+  "note": "deleteMachine: no settle after a launch's end (a late create's pod hidden: Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "[r.id, ctx.deps.now() - DELETE_SETTLE_MS],",
+  "new": "[r.id, ctx.deps.now()],",
+  "note": "deleteMachine: the settle dropped from the bound"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!r || r.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
+  "new": "  if (!r) throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
+  "note": "get/save/stop: a machine deleted before the response's read is answered (Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "\n         AND NOT EXISTS (SELECT 1 FROM sweep_attempts s WHERE s.machine_id = machines.id)",
+  "new": "",
+  "note": "deleteMachine: a machine whose pod the sweep is still ending deleted (Codex on #476 at 796de50)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "machine_id) VALUES (?1, ?2, 1, ?3, ?6)",
+  "new": "machine_id) VALUES (?1, ?2, 1, ?3, NULLIF(?6, ?6))",
+  "note": "sweep: an attempt without its machine (deleteMachine can't wait for it: 0054) [re-anchored: the sixth binding kept (Codex narrow check backlog)]"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": ",\n         machine_id = excluded.machine_id",
+  "new": "",
+  "note": "sweep: a row from before 0054 never gets its machine"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "  const tried = st.tried ?? (st.allListed\n",
+  "new": "  const tried = st.tried ?? (false\n",
+  "note": "sweep: a whole empty list forgets nothing (a machine's DELETE held after its last pod is gone: Codex's narrow check on #476 at 71012d7)"
  }
 ]

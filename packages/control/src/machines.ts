@@ -552,6 +552,19 @@ async function isOwn(ctx: Ctx, r: { project_id: string; member_id: string }): Pr
 
 const CURSOR = /^mch_[0-9a-z]{20}$/;
 
+/**
+ * How long after its last launch ended a machine can be deleted: a late create's reply (LAUNCH_CALL_DEADLINE_MS) and
+ * the orphan sweep's first tries (every minute), with room. After that, the sweep's own row for the pod holds the delete (0054).
+ */
+export const DELETE_SETTLE_MS = 5 * 60_000;
+
+/** The response's row, read after a write: a machine deleted meanwhile is gone, as for any deleted one (Codex on #476). */
+async function shownRowOf(db: Db, machineId: string): Promise<Row> {
+  const r = await rowOf(db, machineId);
+  if (!r || r.state === "deleted") throw new HttpError("notFound", "no such machine");
+  return r;
+}
+
 export const MACHINE_HANDLERS: Handlers = {
   async listMachines(ctx: Ctx) {
     const { db } = ctx.deps;
@@ -578,8 +591,7 @@ export const MACHINE_HANDLERS: Handlers = {
 
   async getMachine(ctx: Ctx) {
     const r = await visible(ctx);
-    const full = await rowOf(ctx.deps.db, r.id);
-    if (!full) throw new HttpError("notFound", "no such machine");
+    const full = await shownRowOf(ctx.deps.db, r.id);
     const v = machineView(full, await isOwn(ctx, full), ctx.deps.now());
     await attest(ctx, v);
     return json(200, v);
@@ -594,7 +606,7 @@ export const MACHINE_HANDLERS: Handlers = {
     // (whose it is, read before the commit: a failed read after it would answer an error for a save already queued)
     const own = await isOwn(ctx, r);
     await queueSave(db, r.id, r.incarnation, now(), body.name ?? null);
-    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
+    return json(200, machineView(await shownRowOf(db, r.id), own, now()));
   },
 
   async stopMachine(ctx: Ctx) {
@@ -605,7 +617,7 @@ export const MACHINE_HANDLERS: Handlers = {
     // (whose it is, read before the commit, as for a save)
     const own = await isOwn(ctx, r);
     await stopOne(db, r, now(), isStaff(ctx), skip);
-    return json(200, machineView((await rowOf(db, r.id))!, own, now()));
+    return json(200, machineView(await shownRowOf(db, r.id), own, now()));
   },
 
   async stopAllMachines(ctx: Ctx) {
@@ -633,5 +645,34 @@ export const MACHINE_HANDLERS: Handlers = {
       }
     }
     return json(200, { stopping });
+  },
+
+  async deleteMachine(ctx: Ctx) {
+    // (visibility first: another member's machine, an absent one or one already deleted is notFound)
+    const r = await visible(ctx);
+    // Only a machine with nothing left at its provider: stopped or failed, every launch of it (any incarnation)
+    // terminated (launch_cleanup rows exist only while a launch isn't, by its schema), and no accrual still open.
+    // Anything else may still have a running, billed pod, and deleting it would hide that pod from every list, so
+    // it's invalidState until its cleanup ends it. One guarded write: a restart or a launch between the read and here
+    // leaves it as it is.
+    // (nor within DELETE_SETTLE_MS of a launch's end: a create still pending when its launch was ended can answer
+    // with a pod afterwards, which no row records, and only the orphan sweep ends it if its own end fails (Codex on
+    // #476 at 8facb68); the machine stays visible until then. From the sweep's first attempt on such a pod, its
+    // sweep_attempts row names the machine (0054), and the delete waits until the sweep has proved the pod gone and
+    // forgotten the row, however long its back-off grows (Codex on #476 at 796de50))
+    const { changes } = await ctx.deps.db.run(
+      `UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = machines.id AND (l.outcome <> 'terminated' OR l.terminated_ms > ?))
+         AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM sweep_attempts s WHERE s.machine_id = machines.id)`,
+      [r.id, ctx.deps.now() - DELETE_SETTLE_MS],
+    );
+    if (changes !== 1) {
+      // (a concurrent delete that won: gone, as for any deleted machine; anything else is still being cleaned up)
+      const now = await stopRowOf(ctx.deps.db, r.id);
+      if (!now || now.state === "deleted") throw new HttpError("notFound", "no such machine");
+      throw new HttpError("invalidState", "this machine can be deleted once it has stopped and its provider cleanup and billing are done");
+    }
+    return json(200, { ok: true });
   },
 };

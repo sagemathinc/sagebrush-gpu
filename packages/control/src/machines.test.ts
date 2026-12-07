@@ -5,9 +5,9 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
-import { openAccrual } from "./ledger.ts";
+import { closeAccrual, openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
+import { DELETE_SETTLE_MS, JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World, nextIncarnationStmts } from "./testing/world.ts";
@@ -1235,3 +1235,195 @@ test("a hold on a time limit's stop is visible: the machine says it was stopped 
   assert.deepEqual([v.state, v.stopReason, v.saveHeldUntil !== null], ["saving", "maxSession", true]);
   assert.ok(alerts.some((l) => l.includes("stopped by its time limit")), alerts.join("\n"));
 });
+
+// ---------------------------------------------------------------- delete
+
+const del = (cookie: string, id: string) => call(w, "DELETE", `/v1/machines/${id}`, { cookie });
+/** A machine ended the way a real stop ends it: its launch terminated (at T0 + 1 min) and its accrual closed; the clock past the settle. */
+async function ended(memberId: string, state: "stopped" | "failed" = "stopped") {
+  const id = await machine(memberId, "stopped");
+  await w.db.batch([...closeAccrual(id, 1, T0 + 60_000), stmt(`UPDATE machines SET state = ? WHERE id = ?`, state, id)]);
+  w.clock.t = Math.max(w.clock.t, T0 + 60_000 + DELETE_SETTLE_MS);
+  return id;
+}
+
+test("delete: the member's own stopped (or failed) machine, its pod gone, is deleted: ok, then gone from reads; the record and its ledger stay", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const b = await person(w, "b@example.com", "member");
+  // (bystanders, each deletable: the member's own other machine and another member's; a delete touches only its target: tests4 on #476)
+  const ownOther = await ended(a.memberId);
+  const theirs = await ended(b.memberId);
+  for (const state of ["stopped", "failed"] as const) {
+    const id = await ended(a.memberId, state);
+    const accruals = await w.db.all(`SELECT * FROM machine_accruals WHERE machine_id = ?`, [id]);
+    const r = await del(a.cookie, id);
+    assert.equal(r.res.status, 200, state);
+    assert.deepEqual(r.json, { ok: true });
+    assert.equal(await stateOf(id), "deleted");
+    assert.equal((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).res.status, 404);
+    assert.deepEqual(await w.db.all(`SELECT * FROM machine_accruals WHERE machine_id = ?`, [id]), accruals, "the ledger is kept");
+    assert.equal((await del(a.cookie, id)).res.status, 404, "a second delete: already gone");
+  }
+  assert.equal(await stateOf(ownOther), "stopped");
+  assert.equal(await stateOf(theirs), "stopped");
+});
+
+test("delete: who may (their own; staff any in the project; another member's or an absent one is notFound and changes nothing)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const b = await person(w, "b@example.com", "member");
+  const staff = await person(w, "s@example.com", "assistant");
+  const theirs = await ended(b.memberId);
+  assert.equal((await del(a.cookie, theirs)).res.status, 404);
+  assert.equal(await stateOf(theirs), "stopped");
+  assert.equal((await del(a.cookie, newId("machine"))).res.status, 404);
+  assert.equal((await del(staff.cookie, theirs)).res.status, 200);
+  assert.equal(await stateOf(theirs), "deleted");
+});
+
+test("delete: anything with something left at the provider is invalidState and stays: live, ending, or failed with its pod not confirmed gone", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const live: [string, string][] = [];
+  for (const stage of ["admitted", "creating", "enrolled", "terminating"] as const) live.push([stage, await machine(a.memberId, stage)]);
+  // (failed while its terminate is still going: its pod may still run and bill)
+  const failedLive = await machine(a.memberId, "terminating");
+  await w.db.batch([stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, failedLive)]);
+  live.push(["failed, terminate pending", failedLive]);
+  // (failed, its accrual closed (billing ended at its cap), but its terminate still not confirmed: the pod may run)
+  const failedClosed = await machine(a.memberId, "terminating");
+  await w.db.batch([...closeAccrual(failedClosed, 1, T0 + 60_000), stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, failedClosed)]);
+  live.push(["failed, accrual closed, terminate pending", failedClosed]);
+  // (stopped, its launch terminated, but its accrual still open)
+  const openTime = await machine(a.memberId, "stopped");
+  live.push(["stopped, accrual open", openTime]);
+  // (a failed machine whose launch is still being created: its pod may yet appear)
+  const creating = await machine(a.memberId, "creating");
+  await w.db.batch([stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, creating)]);
+  live.push(["failed, its launch still creating", creating]);
+  for (const [what, id] of live) {
+    const before = await stateOf(id);
+    const r = await del(a.cookie, id);
+    assert.equal(r.res.status, 409, what);
+    assert.equal((r.json as { error: { code: string } }).error.code, "invalidState", what);
+    assert.equal(await stateOf(id), before, what);
+  }
+});
+
+test("delete: a restart between the read and the write deletes nothing (the guard is in the write)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  const real = w.deps.db.run.bind(w.deps.db);
+  let once = false;
+  w.deps.db.run = async (sql, params) => {
+    if (!once && sql.includes("SET state = 'deleted'")) {
+      once = true;
+      await w.db.batch([stmt(`UPDATE machines SET state = 'starting', incarnation = 2 WHERE id = ?`, id)]);
+    }
+    return real(sql, params);
+  };
+  try {
+    assert.equal((await del(a.cookie, id)).res.status, 409);
+  } finally {
+    w.deps.db.run = real;
+  }
+  assert.equal(await stateOf(id), "starting");
+});
+
+test("delete: of two deletes racing past visibility, the loser answers notFound (already gone), not invalidState", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  const real = w.deps.db.run.bind(w.deps.db);
+  let once = false;
+  w.deps.db.run = async (sql, params) => {
+    if (!once && sql.includes("SET state = 'deleted'")) {
+      once = true;
+      await w.db.batch([stmt(`UPDATE machines SET state = 'deleted' WHERE id = ?`, id)]);  // (the other delete won)
+    }
+    return real(sql, params);
+  };
+  try {
+    assert.equal((await del(a.cookie, id)).res.status, 404);
+  } finally {
+    w.deps.db.run = real;
+  }
+});
+
+test("delete: within the settle after its launch ended it's invalidState and stays (a late create's pod, which no row records, may still run: Codex on #476); after it, deleted", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  for (const t of [T0 + 60_000, T0 + 60_000 + DELETE_SETTLE_MS - 1]) {
+    w.clock.t = t;
+    const r = await del(a.cookie, id);
+    assert.equal(r.res.status, 409, String(t - T0));
+    assert.equal((r.json as { error: { code: string } }).error.code, "invalidState");
+    assert.equal(await stateOf(id), "stopped");
+  }
+  // (the latest launch's end counts, whatever its incarnation: an earlier one long ended doesn't let it through)
+  w.clock.t = T0 + 60_000 + DELETE_SETTLE_MS;
+  assert.equal((await del(a.cookie, id)).res.status, 200);
+  assert.equal(await stateOf(id), "deleted");
+});
+
+test("get, save and stop: a delete committed between the visibility read and the response's read answers notFound, never the deleted machine (Codex on #476)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  // (a save is queued only for a running machine, which a delete refuses: its row is the response read's alone, forced)
+  const routes: [string, (id: string) => Promise<Awaited<ReturnType<typeof call>>>, () => Promise<string>][] = [
+    ["get", (id) => call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie }), () => ended(a.memberId)],
+    ["stop", (id) => stop(a.cookie, id, {}), () => ended(a.memberId)],
+    ["save", (id) => save(a.cookie, id), () => machine(a.memberId, "enrolled")],
+  ];
+  for (const [what, go, make] of routes) {
+    const id = await make();
+    const real = w.deps.db.all.bind(w.deps.db);
+    let reads = 0;
+    w.deps.db.all = (async (sql: string, params?: SqlValue[]) => {
+      // (the first read of the full row, after visibility: the delete commits just before it)
+      // (the view's select alone sums the ledger; visibility's doesn't)
+      if (reads === 0 && params?.[0] === id && sql.includes("AS spent_provider")) {
+        reads++;
+        await w.db.batch([stmt(`UPDATE machines SET state = 'deleted' WHERE id = ?`, id)]);
+      }
+      return real(sql, params);
+    }) as typeof w.deps.db.all;
+    let r: Awaited<ReturnType<typeof call>>;
+    try {
+      r = await go(id);
+    } finally {
+      w.deps.db.all = real;
+    }
+    assert.equal(reads, 1, `${what}: the response's read was reached`);
+    assert.equal(r.res.status, 404, what);
+  }
+});
+
+test("delete: while the orphan sweep is still ending a pod of the machine (its attempt row names it, 0054) it's invalidState and stays, past the settle; once the sweep forgets the row, deleted (Codex on #476 at 796de50)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  const other = await ended(a.memberId);
+  // (the sweep's attempt on a late pod of `id`, its back-off grown past the settle; another pod with no machine (from
+  // before 0054), and one of another machine: neither holds `id`'s delete)
+  await w.db.batch([
+    stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES ('runpod', 'pod-late', 4, ?, ?)`, T0, id),
+    stmt(`INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES ('runpod', 'pod-old', 1, ?)`, T0),
+  ]);
+  w.clock.t = T0 + 60_000 + DELETE_SETTLE_MS + 60 * 60_000;
+  const r = await del(a.cookie, id);
+  assert.equal(r.res.status, 409);
+  assert.equal((r.json as { error: { code: string } }).error.code, "invalidState");
+  assert.equal(await stateOf(id), "stopped");
+  assert.equal((await call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie })).res.status, 200, "still visible");
+  assert.equal((await del(a.cookie, other)).res.status, 200, "another machine, with no attempt naming it: deleted");
+  // (the sweep proved the pod gone and forgot it)
+  await w.db.batch([stmt(`DELETE FROM sweep_attempts WHERE provider_machine_id = 'pod-late'`)]);
+  assert.equal((await del(a.cookie, id)).res.status, 200);
+  assert.equal(await stateOf(id), "deleted");
+});
+
+test("delete: a stopped machine past the settle with an accrual still open is invalidState and stays (the accrual guard alone: Codex backlog on #476 at 796de50)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await machine(a.memberId, "stopped");  // (launch terminated at T0 + 1 min; its accrual left open)
+  w.clock.t = T0 + 60_000 + DELETE_SETTLE_MS + 60_000;
+  const r = await del(a.cookie, id);
+  assert.equal(r.res.status, 409);
+  assert.equal(await stateOf(id), "stopped");
+});
+
