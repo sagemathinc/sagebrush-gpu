@@ -14338,5 +14338,41 @@
   "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
   "new": "",
   "note": "harness: a NUL in a run id stored"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "        if (extra > 0) unspent = exactUnspent(unspent, 0, [extra]);\n",
+  "new": "",
+  "note": "restart: the pinned minute's extra not held"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if (restart.holder_kind === \"member\" ? restart.holder_id !== ctx.member_id : restart.holder_id !== ctx.team_id) return \"payerMoved\";\n",
+  "new": "",
+  "note": "restart: a member who left the team charges its allocation"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [restart.id])).length > 0) return \"notStopped\";\n",
+  "new": "",
+  "note": "restart: a machine with an open accrual restarted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "throw new HttpError(\"forbidden\", \"only the machine's own member restarts it\");",
+  "new": "{}",
+  "note": "restart: staff restart a member's machine"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE id = ? AND state = 'stopped' AND incarnation = ? AND member_id",
+  "new": "WHERE id = ? AND incarnation = ? AND member_id",
+  "note": "restart: the write ignores the machine's state"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "COALESCE(m.started_ms, m.created_ms) <= ?",
+  "new": "m.created_ms <= ?",
+  "note": "restart: stale starts timed from the machine's creation"
  }
 ]

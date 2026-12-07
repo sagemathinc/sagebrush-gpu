@@ -1,5 +1,5 @@
 // Starting a machine: admission and the machines row (start-admission design r3, SEC and LIMITS
-// clear; new machines only; BYOK row 4: a byok organization starts on its own checked key). The container start path calls admitStart before its
+// clear; a restart of a stopped machine too (admitRestart, below); BYOK row 4: a byok organization starts on its own checked key). The container start path calls admitStart before its
 // launch intent; it ends a start that never came up with abandonStart / failStartStmts, and the
 // scheduler ends one whose intent never came (failStaleStarts).
 //
@@ -104,6 +104,9 @@ const REQUEST_KEYS = new Set(["userId", "projectId", "payer", "gpuType", "gpuCou
 /** Why an admission was refused: a closed list (the route picks the words). */
 export type StartRefusal =
   | "restartNotSupported"
+  | "noMachine"
+  | "notStopped"
+  | "payerMoved"
   | "badRequest"
   | "staleOffer"
   | "offerMismatch"
@@ -125,6 +128,9 @@ export type StartRefusal =
 
 const CODE: Record<StartRefusal, "invalidState" | "badRequest" | "noCapacity" | "notFound" | "projectNotStarted" | "projectEnded" | "credentialUnusable" | "priceCap" | "policy" | "budgetExhausted" | "allocationTooLow" | "conflict" | "concurrencyCap"> = {
   restartNotSupported: "invalidState",
+  noMachine: "notFound",
+  notStopped: "invalidState",
+  payerMoved: "policy",
   badRequest: "badRequest",
   staleOffer: "noCapacity",
   offerMismatch: "badRequest",
@@ -149,7 +155,8 @@ export type StartAdmission =
   | {
       ok: true;
       machineId: string;
-      incarnation: 1;
+      /** 1 for a new machine; a restart's next incarnation. */
+      incarnation: number;
       allocationId: string;
       memberAreaKey: string;
       teamAreaKey: string | null;
@@ -309,24 +316,56 @@ export function money(rows: MoneyRow[], nowMs: number): Money | null {
 export const memberAreaKey = (projectId: string, memberId: string) => `m:${projectId}:${memberId}`;
 export const teamAreaKey = (projectId: string, teamId: string) => `t:${projectId}:${teamId}`;
 
-/** Admit a new machine's start, or refuse it with nothing written. */
-export async function admitStart(db: Db, nowMs: number, req: StartRequest): Promise<StartAdmission> {
-  // the request's shape, before anything is read: a machine named (a restart) is not this path
-  if (typeof req !== "object" || req === null) return refuse("badRequest");
-  if ("machineId" in req) return refuse("restartNotSupported");
-  if (Object.keys(req).some((k) => !REQUEST_KEYS.has(k))) return refuse("badRequest");
-  const { userId, projectId, payer, gpuType, gpuCount, listed, quoteMaxPerHour } = req;
-  if (typeof userId !== "string" || typeof projectId !== "string" || (payer !== "member" && payer !== "team")) return refuse("badRequest");
-  if (!isGpuTypeId(gpuType) || !Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > 64) return refuse("badRequest");
-  if (quoteMaxPerHour !== undefined && !isCount(quoteMaxPerHour)) return refuse("badRequest");
+/** A restart's machine as admission reads it: stopped, the caller's own, on its own allocation (holder as read). */
+interface RestartRow {
+  id: string;
+  project_id: string;
+  allocation_id: string;
+  member_id: string;
+  state: string;
+  incarnation: number;
+  gpu_type: string;
+  gpu_count: number;
+  admitted_cost_per_hour: number | null;
+  admitted_margin_bps: number | null;
+  holder_kind: "member" | "team";
+  holder_id: string;
+}
+
+/** What admission decided to write, from its one read: every input the write's guard pins. */
+interface Decision {
+  ctx: Context;
+  o: Offer;
+  key: { id: string; version: number } | null;
+  marginBps: number;
+  mn: Money;
+  mKey: string;
+  tKey: string | null;
+  caps: Caps;
+}
+
+/**
+ * The checks of a start, in their order, with nothing written: who (and, for a restart, that it's their own stopped machine on
+ * an allocation they may still charge), the dates, the account, the price, the policy, the money, the caps. For a restart, the
+ * money also holds the pinned minute: one that shares the UTC minute its last incarnation ended in is charged at that
+ * minute's first rate (the ledger's one rate per minute), so the dearer of the two is held for it (the coordinator's ruling,
+ * Dec 7 2026).
+ */
+async function decide(
+  db: Db,
+  nowMs: number,
+  r: { userId: string; projectId: string; payer: "member" | "team"; gpuType: string; gpuCount: number; listed: ListedOffer; quoteMaxPerHour?: number },
+  restart: RestartRow | null,
+): Promise<Decision | StartRefusal> {
+  const { userId, projectId, payer, gpuType, gpuCount, listed, quoteMaxPerHour } = r;
   // the offer: control's own listing, fresh, exactly what was asked for
   const o = listed?.offer;
-  if (typeof listed !== "object" || listed === null || typeof o !== "object" || o === null || !isCount(listed.listedAtMs)) return refuse("badRequest");
-  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return refuse("staleOffer");
-  if (!isProviderId(o.provider) || o.provider === "vast" || typeof o.dataCenter !== "string" || !DATA_CENTER.test(o.dataCenter)) return refuse("offerMismatch");
-  if (!isCount(o.providerCostPerHour) || o.providerCostPerHour > COST_MAX) return refuse("offerMismatch");
+  if (typeof listed !== "object" || listed === null || typeof o !== "object" || o === null || !isCount(listed.listedAtMs)) return "badRequest";
+  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return "staleOffer";
+  if (!isProviderId(o.provider) || o.provider === "vast" || typeof o.dataCenter !== "string" || !DATA_CENTER.test(o.dataCenter)) return "offerMismatch";
+  if (!isCount(o.providerCostPerHour) || o.providerCostPerHour > COST_MAX) return "offerMismatch";
   // (the same facts placement filters with: offerAdmissible)
-  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return refuse("offerMismatch");
+  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return "offerMismatch";
 
   // who, and where
   const ctx = (
@@ -338,15 +377,23 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
       [projectId, userId],
     )
   )[0];
-  if (!ctx) return refuse("notMember");
-  if (nowMs < ctx.starts_ms) return refuse("projectNotStarted");
-  if (nowMs >= ctx.ends_ms) return refuse("projectEnded");
-  if (payer === "team" && ctx.team_id === null) return refuse("noTeam");
+  if (!ctx) return "notMember";
+  if (restart) {
+    // (the machine's own member only; then only from stopped; then its own allocation, a team's only while they're still in it)
+    if (restart.member_id !== ctx.member_id) return "notMember";
+    if (restart.state !== "stopped") return "notStopped";
+    // (its last incarnation's accrual must be closed (a stop closes it), or the new one couldn't open: refused, never a pod made to be abandoned)
+    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [restart.id])).length > 0) return "notStopped";
+    if (restart.holder_kind === "member" ? restart.holder_id !== ctx.member_id : restart.holder_id !== ctx.team_id) return "payerMoved";
+  }
+  if (nowMs < ctx.starts_ms) return "projectNotStarted";
+  if (nowMs >= ctx.ends_ms) return "projectEnded";
+  if (payer === "team" && ctx.team_id === null) return "noTeam";
   // (the account: a byok organization's own checked key for the offer's provider, else no start; never ours)
   let key: { id: string; version: number } | null = null;
   if (ctx.billing_mode === "byok") {
     const k = (await db.all<{ id: string; version: number }>(`SELECT id, version FROM provider_credentials WHERE org_id = ? AND provider = ? AND status = 'ok'`, [ctx.org_id, o.provider]))[0];
-    if (!k) return refuse("credentialUnusable");
+    if (!k) return "credentialUnusable";
     key = { id: k.id, version: k.version };
   }
 
@@ -359,15 +406,15 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
     marginBps = ctx.margin_bps_override ?? ctx.org_margin_bps;
     price = hourlyPrice(o.providerCostPerHour, marginBps);
   } catch {
-    return refuse("overPolicyPrice");
+    return "overPolicyPrice";
   }
-  if (!(price <= policy.maxPricePerHour)) return refuse("overPolicyPrice");
-  if (quoteMaxPerHour !== undefined && price > quoteMaxPerHour) return refuse("overQuote");
+  if (!(price <= policy.maxPricePerHour)) return "overPolicyPrice";
+  if (quoteMaxPerHour !== undefined && price > quoteMaxPerHour) return "overQuote";
   // the offer inside the policy as it is now (placement listed it under the policy it read then; a
   // fallback admits an offer from that list after the first create, and the policy may have changed)
   const locality = localityFor(policy.locality, policy.allowedCountries);
   if (!policy.allowedGpuTypes.includes(o.gpuType) || !policy.allowedProviders.includes(o.provider) || typeof o.country !== "string" || !countryAllowed(locality, o.country as CountryCode)) {
-    return refuse("offerNotAllowed");
+    return "offerNotAllowed";
   }
 
   // money: one snapshot of the payer allocation
@@ -375,101 +422,210 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   const q = moneyQuery(projectId, payer, holderId);
   const newMachine: MeteredMachine = { providerCostPerHour: o.providerCostPerHour, marginBps };
   let mn: Money | null;
+  let unspent: number;
   try {
     mn = money(await db.all<MoneyRow>(q.sql, q.params), nowMs);
+    unspent = mn?.unspent ?? 0;
+    if (mn && restart && restart.admitted_cost_per_hour !== null && restart.admitted_margin_bps !== null) {
+      // (the pinned minute: its last incarnation's last accrual ended in this UTC minute, so the new one's first seconds
+      // may share it, charged at the old rate: the difference to the dearer rate is held too)
+      const last = (await db.all<{ end_ms: number | null }>(`SELECT MAX(end_ms) AS end_ms FROM machine_accruals WHERE machine_id = ? AND incarnation = ?`, [restart.id, restart.incarnation]))[0];
+      const pinned = last?.end_ms != null && Math.floor(last.end_ms / MINUTE_MS) >= Math.floor(nowMs / MINUTE_MS);
+      if (pinned) {
+        const extra = entrySplit(restart.admitted_cost_per_hour, 60, restart.admitted_margin_bps).total - entrySplit(o.providerCostPerHour, 60, marginBps).total;
+        if (extra > 0) unspent = exactUnspent(unspent, 0, [extra]);
+      }
+    }
   } catch {
-    return refuse("hardStop");
+    return "hardStop";
   }
-  if (!mn) return refuse("allocationTooLow");
+  if (!mn) return "allocationTooLow";
   const periods = { ...HARD_STOP_PERIODS, reserveSeconds: 0 };
   try {
     periods.reserveSeconds = reserveSeconds(ctx.final_save_reserve_minutes, mn.saveEstimateSeconds);
   } catch {
-    return refuse("hardStop");
+    return "hardStop";
   }
-  if (shouldHardStop({ unspent: mn.unspent, machines: mn.commitments, unbilledSeconds: mn.unbilledSeconds, ...periods })) return refuse("hardStop");
-  if (!canStartWithin({ unspent: mn.unspent, newMachine, running: mn.commitments, unbilledSeconds: mn.unbilledSeconds, minStartMinutes: policy.minStartMinutes, ...periods })) {
-    return refuse("allocationTooLow");
+  if (shouldHardStop({ unspent, machines: mn.commitments, unbilledSeconds: mn.unbilledSeconds, ...periods })) return "hardStop";
+  if (!canStartWithin({ unspent, newMachine, running: mn.commitments, unbilledSeconds: mn.unbilledSeconds, minStartMinutes: policy.minStartMinutes, ...periods })) {
+    return "allocationTooLow";
   }
 
   // the caps (design r2; contract C1): a member's live machines (maxMachinesPerMember), the project's
   // (maxConcurrentMachines), and a team's live GPUs by its admission-time area key, whoever pays
   // (maxGpusPerTeam; null is the team's active member count). Checked here for the refusal and again in
-  // the write's own statement, so starts racing for the last place can't both take it.
+  // the write's own statement, so starts racing for the last place can't both take it. (A restart's own
+  // machine is stopped, so it holds no place.)
   const mKey = memberAreaKey(projectId, ctx.member_id);
   const tKey = ctx.team_id === null ? null : teamAreaKey(projectId, ctx.team_id);
   const caps = { member: policy.maxMachinesPerMember, project: policy.maxConcurrentMachines, team: policy.maxGpusPerTeam };
   const why = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
-  if (why !== null) return refuse(why);
+  if (why !== null) return why;
+  return { ctx, o, key, marginBps, mn, mKey, tKey, caps };
+}
+
+/**
+ * The allocation's compare-and-swap. It binds every input of the money decision that can change under it: the version
+ * (another admission), the amount (an allocation change), the non-compute ledger total (an adjustment), and the accruing
+ * machines' final-save estimates (a heartbeat's), which may only have fallen since the read; the machines past their cap
+ * left out by the same rule as the read (pastCap / pastCapSql, Codex on #248 at ba57201). A hold written since the read
+ * steps the version (commands.ts). Accrual's own writes only move money the read already counted: compute entries for
+ * minutes it charged as unbilled, billed-through moving forward, an interval closing into its exact charge.
+ */
+const casStmt = (d: Decision, nowMs: number) =>
+  stmt(
+    `UPDATE allocations SET start_version = start_version + 1 WHERE id = ? AND start_version = ? AND amount = ?
+       AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?
+       AND (SELECT COALESCE(MAX(m.save_estimate_seconds), 0) FROM machines m
+            WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL
+              AND NOT ${pastCapSql("a.machine_id", "a.incarnation", "a.start_ms")})) <= ?`,
+    d.mn.allocationId, d.mn.startVersion, d.mn.amount, d.mn.adjusted, nowMs, d.mn.saveEstimateSeconds,
+  );
+
+/** The write's own guard, beside the machine's insert or restart: no restore claim on either key, the member (and team), the project, its organization and key as read, and the caps. */
+const writeGuard = () => `NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))
+           AND EXISTS (SELECT 1 FROM members x WHERE x.id = ? AND x.project_id = ? AND x.user_id = ? AND x.status = 'active' AND x.team_id IS ?)
+           AND EXISTS (SELECT 1 FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?
+             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?
+             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c
+               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok')))
+           AND ${CAPS_HOLD_SQL()}`;
+
+function writeGuardParams(d: Decision, userId: string, projectId: string, gpuCount: number): SqlValue[] {
+  const { ctx, key, o, mKey, tKey, caps } = d;
+  return [
+    mKey, tKey ?? mKey,
+    ctx.member_id, projectId, userId, ctx.team_id,
+    projectId, ctx.starts_ms, ctx.ends_ms, ctx.policy_json, ctx.final_save_reserve_minutes, ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,
+    key?.id ?? null, key?.version ?? null, o.provider,
+    ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),
+  ];
+}
+
+/** After the write's guard aborted: which one (a restore claim, a cap, the key, or the member gone); anything else read has changed: busy, and a retry decides again on what is current. */
+async function whyAborted(db: Db, d: Decision, userId: string, projectId: string, gpuCount: number): Promise<StartRefusal> {
+  const { ctx, key, mKey, tKey, caps } = d;
+  const claimed = await db.all(`SELECT 1 FROM area_restores WHERE state = 'claimed' AND area_key IN (?, ?)`, [mKey, tKey ?? mKey]);
+  if (claimed.length > 0) return "restoreInProgress";
+  // (a place taken by another start meanwhile)
+  const capped = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
+  if (capped !== null) return capped;
+  // (the organization's key replaced, paused or removed meanwhile: no start on it)
+  if (key && (await db.all(`SELECT 1 FROM provider_credentials WHERE id = ? AND version = ? AND status = 'ok'`, [key.id, key.version])).length === 0) return "credentialUnusable";
+  const still = await db.all(`SELECT 1 FROM members WHERE id = ? AND project_id = ? AND user_id = ? AND status = 'active' AND team_id IS ?`, [ctx.member_id, projectId, userId, ctx.team_id]);
+  return still.length === 1 ? "busy" : "notMember";
+}
+
+const admitted = (d: Decision, machineId: string, incarnation: number): StartAdmission => ({
+  ok: true,
+  machineId,
+  incarnation,
+  allocationId: d.mn.allocationId,
+  memberAreaKey: d.mKey,
+  teamAreaKey: d.tKey,
+  launch: { provider: d.o.provider, gpuType: d.o.gpuType, gpuCount: d.o.gpuCount, dataCenter: d.o.dataCenter, maxProviderCostPerHour: d.o.providerCostPerHour },
+  rate: { providerCostPerHour: d.o.providerCostPerHour, marginBps: d.marginBps },
+  ...(d.key ? { credentialKind: "org" as const, accountKind: "org" as const, credential: d.key } : { credentialKind: "ours" as const, accountKind: "platform" as const }),
+});
+
+const ABORTED = /CHECK constraint failed: ok = 1/;
+
+/** Admit a new machine's start, or refuse it with nothing written. */
+export async function admitStart(db: Db, nowMs: number, req: StartRequest): Promise<StartAdmission> {
+  // the request's shape, before anything is read: a machine named (a restart) is not this path
+  if (typeof req !== "object" || req === null) return refuse("badRequest");
+  if ("machineId" in req) return refuse("restartNotSupported");
+  if (Object.keys(req).some((k) => !REQUEST_KEYS.has(k))) return refuse("badRequest");
+  const { userId, projectId, payer, gpuType, gpuCount, quoteMaxPerHour } = req;
+  if (typeof userId !== "string" || typeof projectId !== "string" || (payer !== "member" && payer !== "team")) return refuse("badRequest");
+  if (!isGpuTypeId(gpuType) || !Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > 64) return refuse("badRequest");
+  if (quoteMaxPerHour !== undefined && !isCount(quoteMaxPerHour)) return refuse("badRequest");
+  const d = await decide(db, nowMs, req, null);
+  if (typeof d === "string") return refuse(d);
 
   // the write: the CAS, then the machine (no restore claim on either key; the member and team as read)
   const machineId = newId("machine");
   const guard = stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`);
   try {
     await db.batch([
-      // (the CAS binds every input of the money decision that can change under it: the version
-      // (another admission), the amount (an allocation change), the non-compute ledger total (an
-      // adjustment), and the accruing machines' final-save estimates (a heartbeat's), which may only
-      // have fallen since the read; the machines past their cap left out by the same rule as the read (pastCap /
-      // pastCapSql, Codex on #248 at ba57201). A hold written since the read steps the version (commands.ts). Accrual's own writes only move money the read already counted:
-      // compute entries for minutes it charged as unbilled, billed-through moving forward, an
-      // interval closing into its exact charge.)
-      stmt(
-        `UPDATE allocations SET start_version = start_version + 1 WHERE id = ? AND start_version = ? AND amount = ?
-           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?
-           AND (SELECT COALESCE(MAX(m.save_estimate_seconds), 0) FROM machines m
-                WHERE m.allocation_id = allocations.id AND EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = m.id AND a.end_ms IS NULL
-                  AND NOT ${pastCapSql("a.machine_id", "a.incarnation", "a.start_ms")})) <= ?`,
-        mn.allocationId, mn.startVersion, mn.amount, mn.adjusted, nowMs, mn.saveEstimateSeconds,
-      ),
+      casStmt(d, nowMs),
       guard,
       stmt(
         `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms,
-                               member_area_key, team_area_key, admitted_cost_per_hour, admitted_margin_bps)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 1, ?, ?, ?, ?, ?
-         WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))
-           AND EXISTS (SELECT 1 FROM members x WHERE x.id = ? AND x.project_id = ? AND x.user_id = ? AND x.status = 'active' AND x.team_id IS ?)
-           AND EXISTS (SELECT 1 FROM projects p JOIN orgs o ON o.id = p.org_id WHERE p.id = ? AND p.starts_ms = ? AND p.ends_ms = ? AND p.policy_json = ?
-             AND p.final_save_reserve_minutes = ? AND p.margin_bps_override IS ? AND o.margin_bps = ? AND o.billing_mode = ?
-             AND (o.billing_mode = 'resold' OR EXISTS (SELECT 1 FROM provider_credentials c
-               WHERE c.id = ? AND c.version = ? AND c.org_id = o.id AND c.provider = ? AND c.status = 'ok')))
-           AND ${CAPS_HOLD}`,
-        machineId, projectId, mn.allocationId, ctx.member_id, o.provider, o.gpuType, o.gpuCount, o.dataCenter, nowMs,
-        mKey, tKey, o.providerCostPerHour, marginBps,
-        mKey, tKey ?? mKey,
-        ctx.member_id, projectId, userId, ctx.team_id,
-        projectId, ctx.starts_ms, ctx.ends_ms, ctx.policy_json, ctx.final_save_reserve_minutes, ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,
-        key?.id ?? null, key?.version ?? null, o.provider,
-        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),
+                               member_area_key, team_area_key, admitted_cost_per_hour, admitted_margin_bps, started_ms)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 1, ?, ?, ?, ?, ?, ?
+         WHERE ${writeGuard()}`,
+        machineId, projectId, d.mn.allocationId, d.ctx.member_id, d.o.provider, d.o.gpuType, d.o.gpuCount, d.o.dataCenter, nowMs,
+        d.mKey, d.tKey, d.o.providerCostPerHour, d.marginBps, nowMs,
+        ...writeGuardParams(d, userId, projectId, gpuCount),
       ),
       guard,
     ]);
   } catch (e) {
-    if (!(e instanceof Error && /CHECK constraint failed: ok = 1/.test(e.message))) throw e;
-    // (which guard: a restore claim, or the member gone; anything else read has changed (another
-    // admission, the allocation, an adjustment, the project or its organization): busy, and a retry
-    // decides again on what is current)
-    const claimed = await db.all(`SELECT 1 FROM area_restores WHERE state = 'claimed' AND area_key IN (?, ?)`, [mKey, tKey ?? mKey]);
-    if (claimed.length > 0) return refuse("restoreInProgress");
-    // (a place taken by another start meanwhile)
-    const capped = await capRefusal(db, ctx.member_id, mKey, projectId, ctx.policy_json, tKey, ctx.team_id, gpuCount, caps);
-    if (capped !== null) return refuse(capped);
-    // (the organization's key replaced, paused or removed meanwhile: no start on it)
-    if (key && (await db.all(`SELECT 1 FROM provider_credentials WHERE id = ? AND version = ? AND status = 'ok'`, [key.id, key.version])).length === 0) return refuse("credentialUnusable");
-    const still = await db.all(`SELECT 1 FROM members WHERE id = ? AND project_id = ? AND user_id = ? AND status = 'active' AND team_id IS ?`, [ctx.member_id, projectId, userId, ctx.team_id]);
-    return refuse(still.length === 1 ? "busy" : "notMember");
+    if (!(e instanceof Error && ABORTED.test(e.message))) throw e;
+    return refuse(await whyAborted(db, d, userId, projectId, gpuCount));
   }
-  return {
-    ok: true,
-    machineId,
-    incarnation: 1,
-    allocationId: mn.allocationId,
-    memberAreaKey: mKey,
-    teamAreaKey: tKey,
-    launch: { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, maxProviderCostPerHour: o.providerCostPerHour },
-    rate: { providerCostPerHour: o.providerCostPerHour, marginBps },
-    ...(key ? { credentialKind: "org" as const, accountKind: "org" as const, credential: key } : { credentialKind: "ours" as const, accountKind: "platform" as const }),
-  };
+  return admitted(d, machineId, 1);
+}
+
+export interface RestartRequest {
+  /** The session's authenticated user (ctx.userId): only the machine's own member restarts it. */
+  userId: string;
+  machineId: string;
+  /** Control's own fresh listing, of the machine's own GPU type and count. */
+  listed: ListedOffer;
+}
+
+/**
+ * Admit a stopped machine's restart as its next incarnation, or refuse it with nothing written (restartMachine; design
+ * ACKed Dec 7 2026, SEC's R1-R8). The same checks as a start, in the same order (decide), on the machine's own GPU type and
+ * count, charged to its own allocation (a team's only while the member is still in it: payerMoved, policy). The write is
+ * one guarded UPDATE of its row in place of the insert: stopped at the incarnation read, still the member's and on that
+ * allocation, under every guard the insert has. It re-pins the provider, data center, admitted rate and area keys (0052
+ * allows that only here) and stamps started_ms. A racing stop, delete or restart changes nothing: notFound once deleted,
+ * else notStopped.
+ */
+export async function admitRestart(db: Db, nowMs: number, req: RestartRequest): Promise<StartAdmission> {
+  if (typeof req !== "object" || req === null || Object.keys(req).some((k) => k !== "userId" && k !== "machineId" && k !== "listed")) return refuse("badRequest");
+  const { userId, machineId } = req;
+  if (typeof userId !== "string" || typeof machineId !== "string") return refuse("badRequest");
+  const m = (
+    await db.all<RestartRow>(
+      `SELECT m.id, m.project_id, m.allocation_id, m.member_id, m.state, m.incarnation, m.gpu_type, m.gpu_count,
+              m.admitted_cost_per_hour, m.admitted_margin_bps, al.holder_kind, al.holder_id
+       FROM machines m JOIN allocations al ON al.id = m.allocation_id WHERE m.id = ?`,
+      [machineId],
+    )
+  )[0];
+  if (!m || m.state === "deleted") return refuse("noMachine");
+  const d = await decide(db, nowMs, { userId, projectId: m.project_id, payer: m.holder_kind, gpuType: m.gpu_type, gpuCount: m.gpu_count, listed: req.listed }, m);
+  if (typeof d === "string") return refuse(d);
+  const guard = stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`);
+  try {
+    await db.batch([
+      casStmt(d, nowMs),
+      guard,
+      stmt(
+        `UPDATE machines SET state = 'starting', incarnation = incarnation + 1, provider = ?, data_center = ?,
+                admitted_cost_per_hour = ?, admitted_margin_bps = ?, member_area_key = ?, team_area_key = ?, started_ms = ?
+         WHERE id = ? AND state = 'stopped' AND incarnation = ? AND member_id = ? AND allocation_id = ? AND gpu_type = ? AND gpu_count = ?
+           AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)
+           AND ${writeGuard()}`,
+        d.o.provider, d.o.dataCenter, d.o.providerCostPerHour, d.marginBps, d.mKey, d.tKey, nowMs,
+        m.id, m.incarnation, m.member_id, m.allocation_id, m.gpu_type, m.gpu_count,
+        ...writeGuardParams(d, userId, m.project_id, m.gpu_count),
+      ),
+      guard,
+    ]);
+  } catch (e) {
+    if (!(e instanceof Error && ABORTED.test(e.message))) throw e;
+    // (the machine itself moved on: deleted is notFound, anything else is no longer this stopped incarnation)
+    const now = (await db.all<{ state: string; incarnation: number }>(`SELECT state, incarnation FROM machines WHERE id = ?`, [m.id]))[0];
+    if (!now || now.state === "deleted") return refuse("noMachine");
+    if (now.state !== "stopped" || now.incarnation !== m.incarnation) return refuse("notStopped");
+    return refuse(await whyAborted(db, d, userId, m.project_id, m.gpu_count));
+  }
+  return admitted(d, m.id, m.incarnation + 1);
 }
 
 // ---------------------------------------------------------------- the caps
@@ -489,7 +645,7 @@ export interface Caps {
  * room for one more machine of the member and of the project, and, for a member in a team, room for
  * gpuCount more GPUs among the team's live machines.
  */
-const CAPS_HOLD = `(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ?
+const CAPS_HOLD_SQL = () => `(SELECT COUNT(*) FROM machines WHERE member_area_key = ? AND state IN ${LIVE_STATES}) < ?
            AND (SELECT COUNT(*) FROM machines WHERE project_id = ? AND state IN ${LIVE_STATES}) < ?
            AND (? IS NULL OR (SELECT COALESCE(SUM(gpu_count), 0) FROM machines WHERE team_area_key = ? AND state IN ${LIVE_STATES}) + ?
                 <= COALESCE(?, (SELECT COUNT(*) FROM members WHERE team_id = ? AND status = 'active')))`;
@@ -545,7 +701,7 @@ export function failStartStmts(machineId: string, incarnation: number): Stmt[] {
 }
 
 /**
- * Scheduled: admitted machines still starting START_INTENT_GRACE_MS after admission with no
+ * Scheduled: admitted machines still starting START_INTENT_GRACE_MS after their incarnation's admission (started_ms, 0052) with no
  * launch intent for their incarnation (a crash between the admission and the intent) fail, which
  * releases their liability. Guarded on the state, the incarnation and no intent, in one statement:
  * an intent recorded first keeps the machine; one arriving after is refused by the launches trigger.
@@ -554,9 +710,9 @@ export async function failStaleStarts(db: Db, nowMs: number): Promise<number> {
   // (one statement: the candidates and the update are one snapshot, so an intent recorded first is seen)
   const r = await db.run(
     `UPDATE machines SET state = 'failed' WHERE id IN (
-       SELECT m.id FROM machines m WHERE m.state = 'starting' AND m.admitted_cost_per_hour IS NOT NULL AND m.created_ms <= ?
+       SELECT m.id FROM machines m WHERE m.state = 'starting' AND m.admitted_cost_per_hour IS NOT NULL AND COALESCE(m.started_ms, m.created_ms) <= ?
          AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = m.id AND l.incarnation = m.incarnation)
-       ORDER BY m.created_ms LIMIT ?)`,
+       ORDER BY COALESCE(m.started_ms, m.created_ms) LIMIT ?)`,
     [nowMs - START_INTENT_GRACE_MS, STALE_START_BATCH],
   );
   return r.changes;
