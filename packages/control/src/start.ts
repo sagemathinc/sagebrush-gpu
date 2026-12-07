@@ -432,7 +432,10 @@ async function decide(
       // held too; two restarts in one minute keep the first's rate (TESTS R1 on #668))
       const m0 = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
       const first = (await db.all<{ c: number; b: number }>(
-        `SELECT provider_cost_per_hour AS c, margin_bps AS b FROM machine_accruals WHERE machine_id = ? AND end_ms >= ? ORDER BY start_ms, incarnation LIMIT 1`,
+        // (the earliest interval with a fragment in this minute, as the ledger's fragments(): one that ends exactly at
+        // the minute's start, or has no length, bills nothing in it and pins nothing (TESTS R1 on #668). Every interval
+        // started before now, so none starts after the minute)
+        `SELECT provider_cost_per_hour AS c, margin_bps AS b FROM machine_accruals WHERE machine_id = ? AND end_ms > ? AND end_ms > start_ms ORDER BY start_ms, incarnation LIMIT 1`,
         [restart.id, m0],
       ))[0];
       if (first) {

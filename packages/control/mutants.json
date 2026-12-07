@@ -14374,5 +14374,17 @@
   "old": "COALESCE(m.started_ms, m.created_ms) <= ?",
   "new": "m.created_ms <= ?",
   "note": "restart: stale starts timed from the machine's creation"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE machine_id = ? AND end_ms > ? AND end_ms > start_ms ORDER BY",
+  "new": "WHERE machine_id = ? AND end_ms >= ? AND end_ms > start_ms ORDER BY",
+  "note": "restart pin: an interval ending at the minute's start counted as its first fragment"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE machine_id = ? AND end_ms > ? AND end_ms > start_ms ORDER BY",
+  "new": "WHERE machine_id = ? AND end_ms > ? ORDER BY",
+  "note": "restart pin: a zero-length interval counted as the minute's first fragment"
  }
 ]

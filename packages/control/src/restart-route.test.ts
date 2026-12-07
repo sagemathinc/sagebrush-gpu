@@ -12,6 +12,7 @@ import { stmt } from "./db.ts";
 import type { ContainerProvider } from "./container.ts";
 import { START_INTENT_GRACE_MS, admitRestart, failStaleStarts } from "./start.ts";
 import { clearListings } from "./placement.ts";
+import { planAccrual } from "./ledger.ts";
 import { T0, call, code, person, world, type World } from "./testing/world.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
@@ -276,30 +277,32 @@ test("restart: incarnation 1's launch reports are no longer this machine's: the 
   assert.deepEqual([(await row(id)).state, (await row(id)).incarnation], ["starting", 2], "a write guarded on incarnation 1 changes nothing");
 });
 
-test("restart: two restarts in one minute keep its first fragment's rate pinned (TESTS R1 on #668)", async () => {
-  const old = 6_000_000; // (the first incarnation's rate: far dearer than the new offer's)
+/**
+ * A machine whose incarnation 1 ran at `rate1` and ended at `end1`, restarted and run as incarnation 2 at `rate2` over
+ * [start2, end2], then stopped; at `at`, a third admission on the cheap offer. Answers whether an allocation amount is
+ * enough (a dry admission: the money read sees it, nothing is written), the least amount enough a minute later, where
+ * nothing is pinned, and the ledger's own plan for the minute.
+ */
+async function pinScenario(o: { rate1: number; end1: number; rate2: number; start2: number; end2: number; at: number; minute: number }) {
   const s = await student();
   await w.db.batch([stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 100_000_000 }), w.projectId)]);
-  rp.offers = [offer({ providerCostPerHour: old })];
+  rp.offers = [offer({ providerCostPerHour: o.rate1 })];
   clearListings();
-  // (incarnation 1 ran at the old rate and ended 10 s into a minute; that minute is billed at its first rate, the old one)
-  const minute = Math.floor(w.clock.t / 60_000) * 60_000 + 60_000;
-  const id = await stopped(s.cookie, undefined, minute + 10_000);
-  w.clock.t = minute + 20_000;
-  rp.offers = [offer()];
+  const id = await stopped(s.cookie, undefined, o.end1);
+  w.clock.t = o.start2;
+  rp.offers = [offer({ providerCostPerHour: o.rate2 })];
   assert.equal((await restart(s.cookie, id)).res.status, 200);
-  w.clock.t = minute + 25_000;
+  w.clock.t = o.end2;
   await w.db.batch([
-    stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND end_ms IS NULL`, w.clock.t, id),
-    stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND incarnation = 2`, w.clock.t, id),
+    stmt(`UPDATE machine_accruals SET end_ms = ? WHERE machine_id = ? AND end_ms IS NULL`, o.end2, id),
+    stmt(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND incarnation = 2`, o.end2, id),
     stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id),
   ]);
   assert.equal((await row(id)).incarnation, 2);
-  // (an allocation with exactly enough for the new rate's start but not the old rate's extra for that minute)
+  w.clock.t = o.at;
   const listed = { offer: offer(), listedAtMs: w.clock.t };
   const userId = (await w.db.all<{ user_id: string }>(`SELECT user_id FROM members WHERE id = ?`, [s.memberId]))[0]!.user_id;
   const enough = async (amount: number) => {
-    // (a dry admission at this allocation amount: the money read sees `amount`, and the write never happens)
     const real = w.db;
     const dry = {
       ...real,
@@ -315,17 +318,45 @@ test("restart: two restarts in one minute keep its first fragment's rate pinned 
     return a.ok || a.why === "busy";
   };
   // (the least amount admitted without the pin: found by bisection on a minute later, where nothing is pinned)
-  const at = w.clock.t;
-  w.clock.t = minute + 60_000 + 1;
+  w.clock.t = o.minute + 60_000 + 1;
   let lo = 0, hi = 1_000_000_000;
   while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (await enough(mid)) hi = mid; else lo = mid; }
-  const unpinned = hi;
-  w.clock.t = at;
-  const { planAccrual } = await import("./ledger.ts");
-  const ivs = await w.db.all<{incarnation:number; provider:string; provider_cost_per_hour:number; margin_bps:number; start_ms:number; end_ms:number}>(`SELECT * FROM machine_accruals WHERE machine_id = ? ORDER BY incarnation`, [id]);
-  const planned = planAccrual({id,orgId:w.orgId,projectId:w.projectId,allocationId:"probe",billedThroughMs:minute,intervals:ivs.map(iv=>({incarnation:iv.incarnation,provider:iv.provider,providerCostPerHour:iv.provider_cost_per_hour,marginBps:iv.margin_bps,startMs:iv.start_ms,endMs:iv.end_ms}))},minute+60_000);
-  assert.equal(planned.entries[0]!.providerCostPerHour, old);
-  // (in the pinned minute that amount isn't enough: the old rate's extra for it is held too)
-  assert.equal(await enough(unpinned), false, "the pinned minute's extra is held");
-  assert.equal(await enough(unpinned + 2 * Math.ceil(old / 60) + 10_000), true);
+  w.clock.t = o.at;
+  // (the ledger's own entry for the minute: its pinned rate, the first fragment's, or none)
+  const ivs = await w.db.all<{ incarnation: number; provider: string; provider_cost_per_hour: number; margin_bps: number; start_ms: number; end_ms: number }>(`SELECT * FROM machine_accruals WHERE machine_id = ? ORDER BY start_ms, incarnation`, [id]);
+  const planned = planAccrual({ id, orgId: w.orgId, projectId: w.projectId, allocationId: "probe", billedThroughMs: o.minute, intervals: ivs.map((iv) => ({ incarnation: iv.incarnation, provider: iv.provider as never, providerCostPerHour: iv.provider_cost_per_hour, marginBps: iv.margin_bps, startMs: iv.start_ms, endMs: iv.end_ms })) }, o.minute + 60_000);
+  const entry = planned.entries.find((e) => e.periodStartMs === o.minute);
+  return { enough, unpinned: hi, pinnedRate: entry?.providerCostPerHour ?? null };
+}
+
+const OLD = 6_000_000; // (a far dearer rate than the new offer's)
+// (two minutes on from the world's clock, so each case's first incarnation starts and runs before it)
+const pinMinute = () => Math.floor(w.clock.t / 60_000) * 60_000 + 120_000;
+const pinExtra = 2 * Math.ceil(OLD / 60) + 10_000;
+
+test("restart: two restarts in one minute keep its first fragment's rate pinned, as the ledger bills it (TESTS R1 on #668)", async () => {
+  // (incarnation 1 at the dear rate ended 10 s into the minute, so the minute is pinned at it)
+  const minute = pinMinute();
+  const r = await pinScenario({ rate1: OLD, end1: minute + 10_000, rate2: offer().providerCostPerHour, start2: minute + 20_000, end2: minute + 25_000, at: minute + 25_000, minute });
+  assert.equal(r.pinnedRate, OLD);
+  assert.equal(await r.enough(r.unpinned), false, "the pinned minute's extra is held");
+  assert.equal(await r.enough(r.unpinned + pinExtra), true);
+});
+
+test("restart: an interval ending exactly at the minute's start has no fragment in it and pins nothing; the minute's first fragment does (TESTS R1 on #668)", async () => {
+  // (incarnation 1, cheap, ended exactly at the minute's start; incarnation 2 at the dear rate is the minute's first
+  // fragment, so the minute is pinned at the dear rate, and that extra is held)
+  const minute = pinMinute();
+  const r = await pinScenario({ rate1: offer().providerCostPerHour, end1: minute, rate2: OLD, start2: minute + 20_000, end2: minute + 25_000, at: minute + 25_000, minute });
+  assert.equal(r.pinnedRate, OLD);
+  assert.equal(await r.enough(r.unpinned), false, "the dear fragment's extra is held, not the boundary interval's rate");
+  assert.equal(await r.enough(r.unpinned + pinExtra), true);
+});
+
+test("restart: an interval of no length in the minute has no fragment and pins nothing (TESTS R1 on #668)", async () => {
+  // (incarnation 1, cheap, ended before the minute; incarnation 2 at the dear rate stopped the moment it started)
+  const minute = pinMinute();
+  const r = await pinScenario({ rate1: offer().providerCostPerHour, end1: minute - 5_000, rate2: OLD, start2: minute + 20_000, end2: minute + 20_000, at: minute + 25_000, minute });
+  assert.equal(r.pinnedRate, null);
+  assert.equal(await r.enough(r.unpinned), true, "nothing extra held");
 });
