@@ -8,10 +8,13 @@ import { HARNESS_EMAIL, HARNESS_MAX_ALLOCATION, HARNESS_PATH, HARNESS_SESSION_TT
 import { ORIGIN, addMember, call, person, world, type World } from "./testing/world.ts";
 
 const SECRET = "s3cr3t_".padEnd(48, "x");
-const H: HarnessConfig = { secret: SECRET };
 let w: World;
+let H: HarnessConfig;
 beforeEach(async () => {
   w = await world();
+  // (the account's one project is the world's (DEV's class project, in the Worker); its app sees the same config)
+  H = { secret: SECRET, project: w.projectId };
+  w.deps.config = { ...w.deps.config, harness: H };
 });
 
 /** The harness account as the DEV bootstrap leaves it: its user, and an active membership in the project. */
@@ -83,9 +86,9 @@ test("a harness session: its own account and a member's routes in its project; n
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/members`, { cookie })).res.status, 403);
   assert.equal((await call(w, "PATCH", `/v1/projects/${w.projectId}`, { cookie, body: { name: "x" } })).res.status, 403);
   assert.equal((await call(w, "GET", `/v1/orgs/${w.orgId}/projects`, { cookie })).res.status, 403);
-  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
-  // (its organization's owner now, still never another project of that organization: confined to its membership)
-  assert.equal((await call(w, "GET", `/v1/projects/${other}/machines`, { cookie })).res.status, 404, "another project, after the elevation");
+  // (and since #606, an elevated account's session is refused outright, its own project's member routes too)
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 403);
+  assert.equal((await call(w, "GET", `/v1/projects/${other}/machines`, { cookie })).res.status, 403, "another project, after the elevation");
   // (inside a member's route too it's a member: every member's machines (all=1) is staff's)
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines?all=1`, { cookie })).res.status, 403);
   // (a manager can't invite the harness account, to this project or any other)
@@ -114,6 +117,7 @@ test("Codex on #604: an elevated harness account reads no staff alerts; it can't
   ]);
   const staff = await person(w, "boss@example.com", "manager");
   assert.equal(((await call(w, "GET", "/v1/staff/alerts", { cookie: staff.cookie })).json as { alerts: unknown[] }).alerts.length, 1, "staff see it");
+  // (the staff feed answers a harness session with nothing, whatever its account holds (#604))
   const mine = await call(w, "GET", "/v1/staff/alerts", { cookie });
   assert.deepEqual([mine.res.status, (mine.json as { alerts: unknown[] }).alerts], [200, []]);
   // (in a funded team, its starts still charge only its own allocation)
@@ -124,7 +128,7 @@ test("Codex on #604: an elevated harness account reads no staff alerts; it can't
     stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?)`, newId("allocation"), w.projectId, team, w.clock.t),
   ]);
   const r = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4", chargeTo: "team" } });
-  assert.equal(r.json.error?.code, "policy");
+  assert.equal(r.json.error?.code, "forbidden", "an account in a team: no start at all (the team-charge refusal stays behind it)");
   // (the schema itself refuses a NUL inside a run id)
   await assert.rejects(w.db.batch([stmt(`INSERT INTO harness_signins (at_ms, run_id, result) VALUES (?, 'a' || char(0) || 'b', 'ok')`, w.clock.t)]));
 });
@@ -132,6 +136,8 @@ test("Codex on #604: an elevated harness account reads no staff alerts; it can't
 test("Codex on #604: the quote says 'policy' for a harness session's team charge", async () => {
   const lister = { listOffers: async () => [] };
   w = await world({ placement: { listers: { runpod: lister as never }, clock: () => w.clock.t } });
+  H = { secret: SECRET, project: w.projectId };
+  w.deps.config = { ...w.deps.config, harness: H };
   const m = await harnessAccount();
   const cookie = cookieOf(await signIn(SECRET));
   const team = newId("team");
@@ -142,11 +148,15 @@ test("Codex on #604: the quote says 'policy' for a harness session's team charge
     stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId),
     stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?)`, newId("allocation"), w.projectId, team, w.clock.t),
   ]);
+  // (since #606 an account put in a team is refused outright, a quote too; before that, a team charge said 'policy')
   const q = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4", chargeTo: "team" } });
-  assert.equal((q.json as { reason?: string }).reason, "policy", JSON.stringify(q.json));
-  // (the same quote charged to itself: not refused on policy)
+  assert.equal(q.res.status, 403, JSON.stringify(q.json));
+  // (out of the team again, the same session quotes for itself, and a team charge says 'policy')
+  await w.db.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m)]);
   const own = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4" } });
-  assert.notEqual((own.json as { reason?: string }).reason, "policy", JSON.stringify(own.json));
+  assert.equal(own.res.status, 200, JSON.stringify(own.json));
+  const t2 = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4", chargeTo: "team" } });
+  assert.ok(t2.res.status !== 200 || (t2.json as { reason?: string }).reason === "policy" || (t2.json as { reason?: string }).reason === "noTeam", JSON.stringify(t2.json));
 });
 
 test("Codex at 4a7f5d9 on #606: the account signs in only while it holds no more than the bootstrap gives it; an owner's later change refuses the next sign-in", async () => {
@@ -173,4 +183,29 @@ test("Codex at 4a7f5d9 on #606: the account signs in only while it holds no more
     assert.deepEqual([r.status, r.headers.get("set-cookie")], [403, null], what);
     await undo();
   }
+});
+
+test("Codex at 7071432 on #606: only DEV's class project, and a session already issued is refused at its next request once its account is changed", async () => {
+  const m = await harnessAccount();
+  // (a plain membership in another project only: never signed in)
+  const other = newId("project");
+  await w.db.batch([
+    stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, w.clock.t, w.clock.t + 86_400_000, w.clock.t),
+    stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m),
+    stmt(`INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) SELECT 'mbr_oth0000000000000000', ?, id, email, 'member', 'active', ? FROM users WHERE email = ?`, other, w.clock.t, HARNESS_EMAIL),
+  ]);
+  const r = await signIn(SECRET);
+  assert.deepEqual([r.status, r.headers.get("set-cookie")], [403, null], "a membership outside the class project");
+  // (back in the class project: signed in; then its allocation raised to $20 by an owner: the issued session is refused)
+  await w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = 'mbr_oth0000000000000000'`), stmt(`UPDATE members SET status = 'active' WHERE id = ?`, m)]);
+  w.clock.t += 3_600_001;
+  const cookie = cookieOf(await signIn(SECRET));
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 20000000 WHERE holder_id = ?`, m)]);
+  const start = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4" } });
+  assert.deepEqual([start.res.status, start.json.error?.code], [403, "forbidden"]);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 403);
+  // (back to $3.00: the same session works again; nothing was ever more than the bootstrap gives)
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
 });

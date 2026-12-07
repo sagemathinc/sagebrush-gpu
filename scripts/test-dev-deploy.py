@@ -722,6 +722,11 @@ def main():
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
     fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
     fails += [f"harness extra: {x}" for x in harness_extra_problems(src)]
+    # (the Worker's harness sign-in takes the same class project the bootstrap gives the account)
+    hp = re.search(r'export const HARNESS_PROJECT = "([^"]+)"', open(os.path.join(ROOT, "packages", "control", "src", "harness.ts")).read())
+    dp = re.search(r"^DEV_PROJECT_ID=(\S+)$", src, re.M)
+    if not hp or not dp or hp.group(1) != dp.group(1):
+        fails.append("harness.ts HARNESS_PROJECT must equal dev-deploy.sh's DEV_PROJECT_ID")
     fails += [f"harness guard: {x}" for x in harness_guard_problems(src)]
     fails += [f"harness report: {x}" for x in harness_report_problems(src)]
     guard = '[ "$HARNESS_EXTRA" = 0 ] || die'

@@ -36,6 +36,29 @@ const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 export interface HarnessConfig {
   secret: string;
+  /** The one project the account may be a member of: DEV's class project (scripts/dev-deploy.sh DEV_PROJECT_ID). */
+  project: string;
+}
+
+/** DEV's class project, the account's one membership (scripts/dev-deploy.sh DEV_PROJECT_ID; the deploy test pins the two equal). */
+export const HARNESS_PROJECT = "prj_dev00000000000000001";
+
+/**
+ * The account holds no more than the DEV bootstrap gives it: exactly one active membership, in `project`, a plain member
+ * with no team, under its own address and user, with an allocation of at most HARNESS_MAX_ALLOCATION; no organization
+ * role. A condition on `u` (a users row), with its parameters (project, cap). Checked at sign-in, in the session's own
+ * insert, and again at every request a harness session makes (app.ts authorize), so an owner's change (another project,
+ * a team, a raised allocation) refuses both the next sign-in and a session already issued (Codex at 4a7f5d9 and 7071432 on #606).
+ */
+export const HARNESS_ACCOUNT_OK = `NOT EXISTS (SELECT 1 FROM org_members o WHERE o.user_id = u.id)
+  AND (SELECT COUNT(*) FROM members m WHERE (m.user_id = u.id OR m.email = u.email) AND m.status = 'active') = 1
+  AND EXISTS (SELECT 1 FROM members m WHERE m.user_id = u.id AND m.email = u.email AND m.status = 'active' AND m.project_id = ?
+    AND m.role = 'member' AND m.team_id IS NULL
+    AND COALESCE((SELECT a.amount FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id), 0) <= ?)`;
+
+/** True while the harness account `userId` is still within HARNESS_ACCOUNT_OK. */
+export async function harnessAccountOk(db: AppDeps["db"], userId: string, project: string): Promise<boolean> {
+  return (await db.all(`SELECT 1 FROM users u WHERE u.id = ? AND u.email = ? AND ${HARNESS_ACCOUNT_OK}`, [userId, HARNESS_EMAIL, project, HARNESS_MAX_ALLOCATION])).length === 1;
 }
 
 /**
@@ -51,7 +74,7 @@ export function harnessFromEnv(env: Record<string, unknown>, appOrigin: string, 
   const secret = env.HARNESS_SECRET;
   if (secret === undefined || secret === "") return null;
   if (typeof secret !== "string" || !SECRET.test(secret)) throw new Error("HARNESS_SECRET must be 43 to 128 base64url characters");
-  return { secret };
+  return { secret, project: HARNESS_PROJECT };
 }
 
 /** Equal strings, compared over every byte of both digests whatever they hold. */
@@ -88,12 +111,8 @@ export async function harnessSignIn(deps: AppDeps, req: Request, h: HarnessConfi
   const r = await deps.db.batch([
     {
       sql: `INSERT INTO sessions (id_sha256, user_id, created_ms, expires_ms, kind) SELECT ?, u.id, ?, ?, 'harness' FROM users u WHERE u.email = ?
-              AND NOT EXISTS (SELECT 1 FROM org_members o WHERE o.user_id = u.id)
-              AND (SELECT COUNT(*) FROM members m WHERE (m.user_id = u.id OR m.email = u.email) AND m.status = 'active') <= 1
-              AND NOT EXISTS (SELECT 1 FROM members m WHERE (m.user_id = u.id OR m.email = u.email) AND m.status = 'active'
-                AND (m.role <> 'member' OR m.team_id IS NOT NULL OR m.email <> u.email OR m.user_id IS NOT u.id
-                  OR EXISTS (SELECT 1 FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id AND a.amount > ?)))`,
-      params: [await sha256Hex(sessionValue), now, now + HARNESS_SESSION_TTL_MS, HARNESS_EMAIL, HARNESS_MAX_ALLOCATION],
+              AND ${HARNESS_ACCOUNT_OK}`,
+      params: [await sha256Hex(sessionValue), now, now + HARNESS_SESSION_TTL_MS, HARNESS_EMAIL, h.project, HARNESS_MAX_ALLOCATION],
     },
     { sql: `INSERT INTO harness_signins (at_ms, run_id, result) SELECT ?, ?, CASE WHEN changes() = 1 THEN 'ok' ELSE 'refused' END`, params: [now, runId] },
   ]);
