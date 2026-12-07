@@ -8,6 +8,7 @@ import { machineName, nameFields } from "@sbgpu/providers";
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
 
 import { runContainerSweep } from "./sweep.ts";
+import { accrueAll } from "./ledger.ts";
 import { stmt } from "./db.ts";
 import {
   CONNECT_WINDOW_MS,
@@ -30,7 +31,7 @@ import {
 import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
 import { admitStart } from "./start.ts";
-import { stopOne } from "./machines.ts";
+import { stopOne, stopRowOf } from "./machines.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -44,6 +45,8 @@ const RATE = { providerCostPerHour: 590_000, marginBps: 3000 };
 class FakeRunPod implements ContainerProvider {
   pods = new Map<string, ProviderMachineStatus>();
   n = 0;
+  /** The state a created pod is in when the create answers. */
+  createState: ProviderMachineStatus["state"] = "provisioning";
   /** What the next create does. */
   mode: "ok" | "lost" | "definitive" | "rejected" | "renamed" | "duplicate" | "several" | "throws" = "ok";
   /** The kind a "definitive" create refuses with. */
@@ -91,7 +94,7 @@ class FakeRunPod implements ContainerProvider {
     await this.duringLaunch?.();
     switch (this.mode) {
       case "ok":
-        return { providerMachineId: this.pod(spec.machineId, "provisioning", spec.name) };
+        return { providerMachineId: this.pod(spec.machineId, this.createState, spec.name) };
       case "lost":
         this.pod(spec.machineId, "provisioning", spec.name);
         throw new ProviderError("runpod", "outcome_unknown", "no response");
@@ -1345,26 +1348,48 @@ test("Codex at 2c60b1a (2): a stop completed before the create returned, then a 
   }
 });
 
-test("Codex via #476: a slow create answering RUNNING after a stop terminated its launch, whose own cleanup then fails, is ended by the minute's orphan sweep: alerted, never billed to the member", async () => {
+test("Codex via #476: a slow create answering RUNNING after the member's stop and the watchdog ended its launch, whose own cleanup then fails, is ended by the minute's orphan sweep by its id: alerted, never billed to the member", async () => {
   const m = await machine();
-  rp.duringLaunch = () =>
-    w.db.run(`UPDATE launches SET outcome = 'terminated', terminate_reason = 'member-stop', terminated_ms = ?, next_ms = NULL, watchdog_version = watchdog_version + 1 WHERE machine_id = ? AND mode = 'container'`, [w.clock.t, m]);
-  // (every terminate the start's own cleanup tries fails: the late pod is left running)
+  // (while the create is pending: the member's stop, then the watchdog finalizing it: the launch terminated, its boot
+  // token revoked, all before any pod exists)
+  const seen: unknown[] = [];
+  rp.duringLaunch = async () => {
+    rp.duringLaunch = null;
+    // (the stop route's own path: the machine's stop row as read now, its launch creating)
+    seen.push(await stopOne(w.db, (await stopRowOf(w.db, m))!, w.clock.t, false, false));
+    w.clock.t += 1;
+    seen.push(await runContainerWatchdog(env()));
+    seen.push((await launch(m)).outcome, (await token(m)).used_ms !== null);
+  };
+  const hook = rp.duringLaunch;
+  rp.duringLaunch = () => hook().catch((e: unknown) => { seen.push(`threw: ${String(e)}`); throw e; });
+  // (the create then answers with a RUNNING pod, and every terminate the start's own cleanup tries fails)
+  rp.createState = "running";
   rp.terminateFaults = ["throw", "throw", "throw", "throw"];
   const outcome = await launchContainer(env(), req(m)).then((o) => o, (e: unknown) => e);
-  rp.duringLaunch = null;
+  rp.createState = "provisioning";
   rp.terminateFaults = [];
+  // (the stop recorded while starting, one launch finalized by the watchdog: terminated, its token revoked)
+  assert.deepEqual(seen, [true, 1, "terminated", true]);
   const late = [...rp.pods.values()].filter((p) => p.machineId === m);
-  assert.equal(late.length, 1, `the late pod is still running after the start's cleanup failed (${String(outcome)})`);
-  assert.equal((await launch(m)).outcome, "terminated");
-  // (the next scheduled sweep, at most a minute on: the pod of a terminated launch is ended by its id, alerted)
+  assert.equal(late.length, 1, `the late pod is still there after the start's cleanup failed (${String(outcome)})`);
+  const podId = late[0]!.providerMachineId;
+  assert.equal(late[0]!.state, "running");
+  assert.ok(rp.terminated.includes(podId), "the start's own cleanup tried to end the late pod by its id");
+  // (the next scheduled sweep, at most a minute on: the pod of a terminated launch is ended by its id, and the alert
+  // names that pod and the reason)
   w.clock.t += 60_000;
+  const before = rp.terminated.length;
   const alerts: string[] = [];
   assert.equal(await runContainerSweep({ ...env(), alert: (line) => void alerts.push(line) }), 1);
   assert.ok(![...rp.pods.values()].some((p) => p.machineId === m), "the sweep ended the late pod");
-  assert.ok(alerts.some((l) => l.includes("launch-terminated") || l.includes("terminated")), alerts.join("\n"));
-  // (never the member's cost: no accrual is open for that machine)
-  assert.deepEqual(await w.db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [m]), []);
+  assert.deepEqual(rp.terminated.slice(before), [podId], "ended by its id");
+  assert.ok(alerts.some((l) => l.includes(`orphan pod ${podId} `) && l.includes("launch-terminated")), alerts.join("\n"));
+  // (never the member's cost: no accrual was ever opened for it, and the ledger, run past the sweep, charges no compute)
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ?`, [m]), []);
+  w.clock.t += 5 * 60_000;
+  await accrueAll(w.db, w.clock.t);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM ledger_entries WHERE machine_id = ? AND kind = 'compute'`, [m]), []);
 });
 
 test("Codex HOLD 2 (r5): a create reply whose id isn't a provider id is unknown: the launch stays creating, its token pending, due at the create deadline", async () => {
