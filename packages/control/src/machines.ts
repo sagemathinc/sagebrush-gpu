@@ -591,17 +591,23 @@ export const MACHINE_HANDLERS: Handlers = {
   async deleteMachine(ctx: Ctx) {
     // (visibility first: another member's machine, an absent one or one already deleted is notFound)
     const r = await visible(ctx);
-    // Only a machine with nothing left at its provider: stopped or failed, every launch of it terminated, and no
-    // accrual still open. A failed machine whose terminate isn't confirmed may still have a running, billed pod;
-    // deleting it would hide that pod from every list, so it's invalidState until its stop ends it. One guarded
-    // write: a restart or a launch between the read and here leaves it as it is.
+    // Only a machine with nothing left at its provider: stopped or failed, every launch of it (any incarnation)
+    // terminated (launch_cleanup rows exist only while a launch isn't, by its schema), and no accrual still open.
+    // Anything else may still have a running, billed pod, and deleting it would hide that pod from every list, so
+    // it's invalidState until its cleanup ends it. One guarded write: a restart or a launch between the read and here
+    // leaves it as it is.
     const { changes } = await ctx.deps.db.run(
       `UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')
          AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = machines.id AND l.outcome <> 'terminated')
          AND NOT EXISTS (SELECT 1 FROM machine_accruals a WHERE a.machine_id = machines.id AND a.end_ms IS NULL)`,
       [r.id],
     );
-    if (changes !== 1) throw new HttpError("invalidState", "only a stopped machine can be deleted");
+    if (changes !== 1) {
+      // (a concurrent delete that won: gone, as for any deleted machine; anything else is still being cleaned up)
+      const now = await stopRowOf(ctx.deps.db, r.id);
+      if (!now || now.state === "deleted") throw new HttpError("notFound", "no such machine");
+      throw new HttpError("invalidState", "this machine can be deleted once it has stopped and its provider cleanup and billing are done");
+    }
     return json(200, { ok: true });
   },
 };

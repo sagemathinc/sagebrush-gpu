@@ -1286,6 +1286,10 @@ test("delete: anything with something left at the provider is invalidState and s
   // (stopped, its launch terminated, but its accrual still open)
   const openTime = await machine(a.memberId, "stopped");
   live.push(["stopped, accrual open", openTime]);
+  // (a failed machine whose launch is still being created: its pod may yet appear)
+  const creating = await machine(a.memberId, "creating");
+  await w.db.batch([stmt(`UPDATE machines SET state = 'failed' WHERE id = ?`, creating)]);
+  live.push(["failed, its launch still creating", creating]);
   for (const [what, id] of live) {
     const before = await stateOf(id);
     const r = await del(a.cookie, id);
@@ -1313,4 +1317,23 @@ test("delete: a restart between the read and the write deletes nothing (the guar
     w.deps.db.run = real;
   }
   assert.equal(await stateOf(id), "starting");
+});
+
+test("delete: of two deletes racing past visibility, the loser answers notFound (already gone), not invalidState", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  const real = w.deps.db.run.bind(w.deps.db);
+  let once = false;
+  w.deps.db.run = async (sql, params) => {
+    if (!once && sql.includes("SET state = 'deleted'")) {
+      once = true;
+      await w.db.batch([stmt(`UPDATE machines SET state = 'deleted' WHERE id = ?`, id)]);  // (the other delete won)
+    }
+    return real(sql, params);
+  };
+  try {
+    assert.equal((await del(a.cookie, id)).res.status, 404);
+  } finally {
+    w.deps.db.run = real;
+  }
 });
