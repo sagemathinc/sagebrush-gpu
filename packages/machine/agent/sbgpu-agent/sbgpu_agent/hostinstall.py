@@ -381,6 +381,9 @@ def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep
         try:
             _run_ok(run, [python, "-m", "venv", "--system-site-packages", new], env, stopping)
         except InstallError:
+            # (a stop that came as it failed ends the install there, with no fallback (Codex at 05055f6 on #667))
+            if stopping is not None and stopping():
+                raise Stopped()
             shutil.rmtree(new, ignore_errors=True)
             _run_ok(run, [python, "-m", "venv", "--system-site-packages", "--without-pip", new], env, stopping)
         _run_ok(run, [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",

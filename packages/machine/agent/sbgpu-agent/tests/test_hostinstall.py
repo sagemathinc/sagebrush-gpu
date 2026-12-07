@@ -957,6 +957,21 @@ class WheelTest(unittest.TestCase):
         self.assertEqual([a[-2] for a, _ in self.argvs if a[1:3] == ["-m", "venv"]], ["--without-pip"])
         self.assertTrue(hostinstall.wheel_ready(self.pin, self.venv))
 
+    def test_a_stop_as_the_first_venv_fails_runs_no_fallback(self):
+        # (Codex at 05055f6 on #667: the stop wins; no --without-pip venv, no pip, no failed install)
+        stopped = [False]
+
+        def fail_and_stop(argv, env, timeout, stopping=None, **kw):
+            self.argvs.append((argv, env))
+            if argv[1:3] == ["-m", "venv"]:
+                stopped[0] = True
+                return subprocess.CompletedProcess(argv, 1, b"", b"")
+            return self.run_(argv, env, timeout, stopping, **kw)
+        with self.assertRaises(hostinstall.Stopped):
+            self.go(run=fail_and_stop, stopping=lambda: stopped[0])
+        self.assertEqual([a for a, _ in self.argvs if "--without-pip" in a or "pip" in a[1:3]], [])
+        self.assertFalse(os.path.exists(self.venv))
+
     def test_no_python3_is_install_failed(self):
         with self.assertRaises(hostinstall.InstallError) as caught:
             self.go(which=lambda name: None)
