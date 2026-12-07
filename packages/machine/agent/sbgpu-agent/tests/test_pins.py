@@ -14,7 +14,9 @@ from sbgpu_agent import pins  # noqa: E402
 class PinsTest(unittest.TestCase):
     def test_the_shipped_pins_load(self):
         p = pins.load()
-        self.assertEqual(set(p), {"node", "agent", "bundle", "engine"})
+        self.assertEqual(set(p), {"node", "agent", "bundle", "engine", "wheel"})
+        # (v3: the pod's sagebrush wheel, a release asset of sagebrush's own repository)
+        self.assertTrue(p["wheel"]["url"].startswith("https://github.com/sagemathinc/sagebrush/releases/download/"))
         self.assertTrue(p["agent"]["url"].startswith("https://github.com/sagemathinc/sagebrush-agent/releases/download/"))
         # (the pod's bundle is the SDK-free one, named explicitly: sec2's W1)
         self.assertTrue(p["bundle"]["url"].endswith("/sagebrush-agent-pod-bundle-linux-x64.tgz"))
@@ -30,7 +32,8 @@ class PinsTest(unittest.TestCase):
             with self.assertRaises(pins.PinError):
                 pins.check(o)
         bad(lambda o: o.update(v=1))  # (the shape before the pod bundle)
-        bad(lambda o: o.update(v=3))  # (v3 needs its wheel)
+        bad(lambda o: o.pop("wheel"))  # (v3 needs its wheel)
+        bad(lambda o: o.update(v=2))  # (and v2 has none)
         bad(lambda o: o.update(v=True))
         bad(lambda o: o.update(extra={}))
         bad(lambda o: o.pop("engine"))
@@ -111,7 +114,10 @@ class WheelPinTest(unittest.TestCase):
         self.assertEqual(out["wheel"]["version"], "0.10.7")
         out = pins.check(self.v3(url="https://github.com/sagemathinc/sagebrush/releases/download/v0.10.7/" + self.NAME))
         self.assertTrue(out["wheel"]["url"].endswith(self.NAME))
-        self.assertNotIn("wheel", pins.check(json.load(open(pins.PATH))))  # (v2: no wheel, no Python kernel)
+        v2 = json.load(open(pins.PATH))
+        v2["v"] = 2
+        del v2["wheel"]
+        self.assertNotIn("wheel", pins.check(v2))  # (v2: no wheel, no Python kernel)
 
     def test_anything_but_an_exact_wheel_pin_is_refused(self):
         for why, o in [
