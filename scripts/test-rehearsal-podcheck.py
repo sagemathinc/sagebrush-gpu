@@ -21,6 +21,7 @@ SHA40 = re.compile(r"@[0-9a-f]{40}( #.*)?$")
 SECRET = "S" * 20 + "_-" + "t" * 21  # (43 base64url characters; a test value)
 COOKIE_VALUE = "ck_" + "v" * 40
 MID = "mch_" + "a" * 20
+MID2 = "mch_" + "b" * 20  # (a second machine of the harness's, only in the lost-start list rows)
 PRJ = "prj_dev00000000000000001"
 
 fails = 0
@@ -107,11 +108,12 @@ class FakeDev:
 
     def __init__(self, allocation=1_000_000, price=400_000, stages=("provisioning", "booting", "installing", "awaiting_key"),
                  fail_start=None, stop_states=("stopping", "stopped"), delete_answers=((409, "invalidState"), (200, None)),
-                 after_delete=404, signin_status=200, start_mode="ok", list_status=200):
+                 after_delete=404, signin_status=200, start_mode="ok", list_status=200, list_next=None, second=False):
         self.allocation, self.price, self.stages = allocation, price, list(stages)
         self.fail_start, self.stop_states, self.delete_answers = fail_start, list(stop_states), list(delete_answers)
         self.after_delete, self.signin_status = after_delete, signin_status
-        self.start_mode, self.list_status = start_mode, list_status
+        self.start_mode, self.list_status, self.list_next, self.second = start_mode, list_status, list_next, second
+        self.second_stopped = self.second_deleted = False
         self.calls, self.started, self.stopped, self.deleted = [], 0, False, False
 
     def __call__(self, method, path, body=None, cookie=None, auth=None):
@@ -142,7 +144,18 @@ class FakeDev:
         if (method, path) == ("GET", f"/v1/projects/{PRJ}/machines"):
             if self.list_status != 200:
                 return self.list_status, {}, {"error": {"code": "unavailable"}}
-            return 200, {}, {"items": [{"id": MID, "state": "running"}] if self.started and not self.deleted else [], "next": None}
+            items = ([{"id": MID, "state": "running"}] if self.started and not self.deleted else []) + ([{"id": MID2, "state": "running"}] if self.second and not self.second_deleted else [])
+            return 200, {}, {"items": items, "next": self.list_next}
+        if path.startswith(f"/v1/machines/{MID2}"):  # (the second machine: stops and deletes cleanly)
+            if method == "POST" and path.endswith("/stop"):
+                self.second_stopped = True
+                return 200, {}, {"id": MID2, "state": "stopping"}
+            if method == "DELETE":
+                self.second_deleted = self.second_stopped
+                return (200, {}, {"ok": True}) if self.second_stopped else (409, {}, {"error": {"code": "invalidState"}})
+            if self.second_deleted:
+                return 404, {}, {"error": {"code": "notFound"}}
+            return 200, {}, {"id": MID2, "state": "stopped" if self.second_stopped else "running", "spent": {"total": 10_000, "providerCost": 10_000}}
         if path == f"/v1/machines/{MID}":
             if method == "GET":
                 if self.deleted:
@@ -277,6 +290,23 @@ def driver_problems(src):
     res, out, _ = scenario(mod, fk)
     if not res.get("cleanup", "").startswith("fail") or [c for c in fk.calls if c[0] == "DELETE"] or "a pod may run" not in out:
         p.append(f"a lost start with an unreadable list: not loud, or deleted something ({res.get('cleanup')})")
+    # (tests4 on #717 at aa5a07a: each P4 guard by its own row)
+    fk = FakeDev(stop_states=("running",))
+    res, _, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or fk.deleted:
+        p.append("a machine still reading running after its stop: deleted, or not loud")
+    fk = FakeDev(start_mode="lost", stop_states=("stopping",))
+    res, _, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or fk.deleted:
+        p.append("a lost start whose machine never stops: its failure swallowed")
+    fk = FakeDev(start_mode="lost", stop_states=("stopping",), second=True)
+    res, out, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or fk.deleted or not fk.second_deleted or MID not in res.get("cleanup", ""):
+        p.append(f"a lost start with two machines, the first never stopping: the second not retired, or the first not named ({res.get('cleanup')})")
+    fk = FakeDev(start_mode="lost", list_next="mch_" + "z" * 20)
+    res, _, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or [c for c in fk.calls if c[0] == "DELETE"]:
+        p.append("a paged machine list accepted (a machine on another page would be missed)")
     fk = FakeDev(start_mode="lost-before")
     res, out, _ = scenario(mod, fk)
     if res.get("cleanup") != "ok" or [c for c in fk.calls if c[0] == "DELETE"] or "none" not in out:
@@ -369,6 +399,10 @@ DMUT = [
     ("no started marker (a lost start forgotten)", '        self._write("started", "1")\n', ''),
     ("a lost start's machines left alone", '            elif self._read("started"):', '            elif False:'),
     ("no answer raised, not status 0", "    except (urllib.error.URLError, TimeoutError, OSError):\n", "    except ZeroDivisionError:\n"),
+    ('the stop wait accepts running', 'm.get("state") in ("stopped", "failed"):', 'm.get("state") in ("stopped", "failed", "running"):'),
+    ("a lost start's failures swallowed", '                if problems:\n                    raise Fail("; ".join(problems))', '                if False:\n                    raise Fail("; ".join(problems))'),
+    ('retirement stops at the first failure', '                    except Fail as e:\n                        problems.append(str(e))', '                    except Fail as e:\n                        problems.append(str(e))\n                        break'),
+    ('a paged list accepted', ' or (page or {}).get("next"):', ':'),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
