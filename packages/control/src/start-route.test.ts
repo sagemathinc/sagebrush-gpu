@@ -10,6 +10,7 @@ import { ProviderError, nameFields, type LaunchSpec, type Offer, type OfferQuery
 import { stmt } from "./db.ts";
 import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { failStaleStarts } from "./start.ts";
+import { clearListings } from "./placement.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
@@ -51,6 +52,7 @@ const offer = (o: Partial<Offer> = {}): Offer => ({
 let w: World;
 let rp: FakeRunPod;
 beforeEach(async () => {
+  clearListings();
   rp = new FakeRunPod();
   rp.offers = [offer()];
   w = await world({
@@ -71,6 +73,7 @@ const machines = async () => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS 
 
 test("start: the best offer admitted and launched; the answer is the starting machine at the offer's rate", async () => {
   rp.offers = [offer({ providerCostPerHour: COST + 1, dataCenter: "US-TX-3", country: "US" }), offer()];
+  clearListings();
   const s = await student();
   const r = await start(s.cookie, { gpuType: "L4" });
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
@@ -88,6 +91,7 @@ test("start: the best offer admitted and launched; the answer is the starting ma
 test("start: a release that saves the team folder (SBGPU_TEAM_SAVE=on) fixes that on the launch (0050)", async () => {
   w.deps.config = { ...w.deps.config, containerLaunch: { ...w.deps.config.containerLaunch!, teamSave: true } };
   rp.offers = [offer()];
+  clearListings();
   const s = await student();
   const r = await start(s.cookie, { gpuType: "L4" });
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
@@ -98,6 +102,7 @@ test("start: a release that saves the team folder (SBGPU_TEAM_SAVE=on) fixes tha
 test("start: a release whose agent reports its install (SBGPU_SETUP_REQUIRED=on) fixes that on the launch (0049)", async () => {
   w.deps.config = { ...w.deps.config, containerLaunch: { ...w.deps.config.containerLaunch!, setupRequired: true } };
   rp.offers = [offer()];
+  clearListings();
   const s = await student();
   const r = await start(s.cookie, { gpuType: "L4" });
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
@@ -107,6 +112,7 @@ test("start: a release whose agent reports its install (SBGPU_SETUP_REQUIRED=on)
 
 test("start: two GPUs charged to the team: listed for two, launched on the two-GPU offer, on the team's allocation", async () => {
   rp.offers = [offer({ gpuCount: 2, providerCostPerHour: 2 * COST })];
+  clearListings();
   const s = await student(0);
   const mate = await student(0);
   const team = newId("team");
@@ -128,9 +134,11 @@ test("start: two GPUs charged to the team: listed for two, launched on the two-G
 test("start: no offer (none listed, or the provider unreachable) is noCapacity, naming what couldn't be reached; nothing written", async () => {
   const s = await student();
   rp.offers = [];
+  clearListings();
   const none = await start(s.cookie, { gpuType: "L4" });
   assert.deepEqual([none.res.status, none.json.error?.code], [503, "noCapacity"]);
   rp.listFails = true;
+  clearListings();
   const down = await start(s.cookie, { gpuType: "L4" });
   assert.deepEqual([down.res.status, down.json.error?.code], [503, "noCapacity"]);
   assert.match((down.json.error as { message: string }).message, /runpod/);

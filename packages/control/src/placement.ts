@@ -25,6 +25,11 @@ export interface Placement {
   offers: ListedOffer[];
   /** Providers the policy allows that have a launch path but couldn't be listed now, in order. */
   unavailableProviders: ProviderId[];
+  /**
+   * Every admissible offer those providers listed, of any type and inside the policy or not (the quote's
+   * reasons: the price cap, the cheapest offer just outside); never used to start.
+   */
+  listed: Offer[];
 }
 
 /**
@@ -58,5 +63,67 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
     seen.add(key);
     return true;
   });
-  return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders };
+  return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders, listed: offers };
+}
+
+/**
+ * How long a provider's listing is reused (SEC's H1 and Codex's final 1 on #502): every price list, quote and start would
+ * otherwise be a provider call on the platform's key, and reads spending a rate-limited key would fail the starts. Per
+ * isolate (the Worker builds its listers per request), per provider and query.
+ */
+export const LISTING_TTL_MS = 30_000;
+const listings = new Map<string, { atMs: number; offers: Promise<Offer[]>; settled: boolean; failed: boolean }>();
+/** For tests: forget every reused listing. */
+export function clearListings(): void {
+  listings.clear();
+}
+
+/**
+ * How a caller shares the listings:
+ * - "read" (the price list and quotes): any listing within LISTING_TTL_MS, still running or failed too, so overlapping
+ *   reads make one call and a provider that's down isn't called harder;
+ * - "start": only a listing that already succeeded within LISTING_TTL_MS, never one still running (a slow or hung call
+ *   must not hold a start) nor a failed one;
+ * - "fresh": always a new call, which replaces the shared one (a start whose shared listing had no offer for it, Codex
+ *   on #502: stock may be back).
+ */
+export type ListingUse = "read" | "start" | "fresh";
+
+/**
+ * The placement deps with each provider's listing shared for LISTING_TTL_MS, as `use` allows. The deps' clock answers
+ * the OLDEST listing used, the time listPlacement stamps on its offers, so admission's freshness check (OFFER_FRESH_MS)
+ * sees the listing's real age.
+ */
+export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: PlacementDeps; listedAt: () => number } {
+  let oldest = Number.POSITIVE_INFINITY;
+  const listers: PlacementDeps["listers"] = {};
+  for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
+    listers[p] = {
+      listOffers: (q) => {
+        const now = deps.clock();
+        const key = JSON.stringify([p, q]);
+        let e = listings.get(key);
+        const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;
+        const usable = live && (use === "read" || (use === "start" && e!.settled && !e!.failed));
+        if (!usable) {
+          const fresh = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
+          fresh.offers.then(
+            () => {
+              fresh.settled = true;
+            },
+            () => {
+              fresh.settled = true;
+              fresh.failed = true;
+            },
+          );
+          e = fresh;
+          listings.set(key, e);
+        }
+        oldest = Math.min(oldest, e!.atMs);
+        return e!.offers;
+      },
+    };
+  }
+  const listedAt = () => (Number.isFinite(oldest) ? oldest : deps.clock());
+  return { deps: { listers, clock: listedAt }, listedAt };
 }
