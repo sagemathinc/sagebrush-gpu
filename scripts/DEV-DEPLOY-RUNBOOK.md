@@ -51,8 +51,8 @@ The script makes its own short-lived Cloudflare token. If the sign-in can't dele
   UPDATE members SET role = 'member', team_id = NULL WHERE project_id = 'prj_dev00000000000000001' AND email = 'harness@dev.invalid' AND status = 'active';
   UPDATE allocations SET amount = 3000000 WHERE project_id = 'prj_dev00000000000000001' AND holder_kind = 'member' AND amount > 3000000
     AND holder_id IN (SELECT id FROM members WHERE project_id = 'prj_dev00000000000000001' AND email = 'harness@dev.invalid');
-  -- 2. Every other project: removed (by its address, or linked to its user under another)
-  UPDATE members SET status = 'removed' WHERE project_id <> 'prj_dev00000000000000001' AND status = 'active'
+  -- 2. Everything else: removed (by its address, or linked to its user under another; in the class project, one under another address)
+  UPDATE members SET status = 'removed' WHERE status = 'active' AND (project_id <> 'prj_dev00000000000000001' OR email <> 'harness@dev.invalid')
     AND (email = 'harness@dev.invalid' OR user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid'));
   -- 3. No organization role (an owner row only where another owner remains: an organization is never left without one)
   DELETE FROM org_members WHERE user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')

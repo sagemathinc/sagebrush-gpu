@@ -558,6 +558,10 @@ def harness_extra_problems(src):
         c.execute("INSERT INTO teams (id, project_id, name, created_ms) VALUES ('tm_x', ?, 'T', 1)", (prj,))
         c.execute("UPDATE members SET team_id = 'tm_x' WHERE email = 'harness@dev.invalid'")
         cases.append(("its class membership put in a team by an owner", c, 1))
+        c = db(); harness_user(c)
+        c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_alt', ?, 'usr_h', 'alt@example.com', 'member', 'active', 1)", (prj,))
+        c.execute("INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_alt', ?, 'member', 'mbr_alt', 3000000, 1)", (prj,))
+        cases.append(("a class membership linked to the harness user under another address (the bootstrap would add a second)", c, 1))
         # (the runbook's clean-up of such an account, run as written after another owner is made: the guard then reads 0,
         # and the bootstrap, run twice, leaves the harness one active plain class membership with $3.00, removed elsewhere,
         # with no organization role (Codex 7476970209 on #606, 2))
@@ -571,6 +575,8 @@ def harness_extra_problems(src):
             c.execute("INSERT INTO org_members (org_id, user_id, role) VALUES ('o', 'usr_o', 'owner')")
             for i, x in enumerate((prj, "prj_other")):
                 c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES (?, ?, 'usr_o', 'owner@example.com', 'owner', 'active', 1)", (f"mbr_o{i}", x))
+            # (and a class membership linked to the harness user under another address: removed, so one class entry is left)
+            c.execute("INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_alt', ?, 'usr_h', 'alt@example.com', 'member', 'active', 1)", (prj,))
             c.commit()
             c.executescript(textwrap.dedent(cm.group(1)))
             c.executescript(account); c.executescript(account)
@@ -578,6 +584,8 @@ def harness_extra_problems(src):
                    list(c.execute("SELECT m.project_id, m.role, m.status, m.team_id, a.amount FROM members m LEFT JOIN allocations a ON a.holder_id = m.id WHERE m.email = 'harness@dev.invalid' ORDER BY m.project_id")),
                    c.execute("SELECT COUNT(*) FROM org_members WHERE user_id = 'usr_h'").fetchone()[0])
             want = (0, [(prj, "member", "active", None, 3_000_000), ("prj_other", "owner", "removed", None, 20_000_000)], 0)
+            if c.execute("SELECT status FROM members WHERE id = 'mbr_alt'").fetchone() != ("removed",):
+                p.append("the runbook's clean-up left a class membership under another address active")
             if got != want:
                 p.append(f"the runbook's clean-up, then the bootstrap twice: {got}, wanted {want}")
             # (another project owner but no other organization owner, as Codex reproduced at 4f921ab: the organization keeps its
