@@ -14380,5 +14380,41 @@
   "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
   "new": "",
   "note": "harness: a NUL in a run id stored"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "    AND m.role = 'member' AND m.team_id IS NULL\n",
+  "new": "    AND m.role = 'member'\n",
+  "note": "harness: an account in a team signs in and acts"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "AND a.holder_id = m.id), 0) <= ?)`;",
+  "new": "AND a.holder_id = m.id), 0) <= ? + 1e15)`;",
+  "note": "harness: an account above its $3.00 signs in and acts"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "m.status = 'active' AND m.project_id = ?\n",
+  "new": "m.status = 'active' AND (m.project_id = ? OR 1)\n",
+  "note": "harness: an account in another project signs in"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && !(await harnessAccountOk(",
+  "new": "  if (false && !(await harnessAccountOk(",
+  "note": "harness: an issued session outlives an owner's change"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n",
+  "new": "",
+  "note": "harness: a raise during the start's listing funds it"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && route !== \"signOut\" && !(await harnessAccountOk(",
+  "new": "  if (s.harness && !(await harnessAccountOk(",
+  "note": "harness: a refused session can't sign out"
  }
 ]
