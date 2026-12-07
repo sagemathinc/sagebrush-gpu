@@ -25,6 +25,11 @@ export interface Placement {
   offers: ListedOffer[];
   /** Providers the policy allows that have a launch path but couldn't be listed now, in order. */
   unavailableProviders: ProviderId[];
+  /**
+   * Every admissible offer those providers listed, of any type and inside the policy or not (the quote's
+   * reasons: the price cap, the cheapest offer just outside); never used to start.
+   */
+  listed: Offer[];
 }
 
 /**
@@ -58,5 +63,5 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
     seen.add(key);
     return true;
   });
-  return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders };
+  return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders, listed: offers };
 }

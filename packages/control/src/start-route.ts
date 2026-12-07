@@ -13,7 +13,7 @@
 //   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
 //   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
 
-import { isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
+import { ERROR_STATUS, credentialUnusableBody, isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
 import { placementPolicy } from "@sbgpu/providers";
 import type { Ctx, Handlers } from "./app.ts";
 import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
@@ -86,6 +86,8 @@ export const START_HANDLERS: Handlers = {
       listed: best,
       ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
     });
+    // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
+    if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));
     if (!a.ok) throw new HttpError(a.code, `this start was refused (${a.why})`);
     const env: ContainerEnv = {
       installation: deps.config.installation,

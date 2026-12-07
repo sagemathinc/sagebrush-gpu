@@ -209,7 +209,7 @@ export interface MoneyRow {
  * start_version, its ledger total), its machines' unbilled accrual intervals, and its admitted
  * machines still starting with no accrual for their incarnation.
  */
-function moneyQuery(projectId: string, holderKind: "member" | "team", holderId: string) {
+export function moneyQuery(projectId: string, holderKind: "member" | "team", holderId: string) {
   const who = `al.project_id = ? AND al.holder_kind = ? AND al.holder_id = ?`;
   return {
     sql: `SELECT 'alloc' AS kind, al.id AS allocation_id, al.amount, al.start_version,
@@ -234,7 +234,7 @@ function moneyQuery(projectId: string, holderKind: "member" | "team", holderId: 
   };
 }
 
-interface Money {
+export interface Money {
   allocationId: string;
   startVersion: number;
   /** As read, for the write's guard: the allocation's amount and its non-compute ledger total (adjustments). */
@@ -477,7 +477,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
 /** A machine that holds a place: the live states, exactly as the area indexes list them. */
 const LIVE_STATES = "('starting', 'running', 'saving', 'stopping')";
 
-interface Caps {
+export interface Caps {
   member: number;
   project: number;
   /** null: the team's active member count. */
@@ -505,7 +505,7 @@ function capsParams(mKey: string, projectId: string, tKey: string | null, teamId
  * the start read it is busy, as the write's own guard would say: the caps read are the old policy's, and
  * the counts are now's, so neither a refusal nor a pass would be the current policy's answer.
  */
-async function capRefusal(db: Db, memberId: string, mKey: string, projectId: string, policyJson: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): Promise<StartRefusal | null> {
+export async function capRefusal(db: Db, memberId: string, mKey: string, projectId: string, policyJson: string, tKey: string | null, teamId: string | null, gpuCount: number, caps: Caps): Promise<StartRefusal | null> {
   const r = (
     await db.all<{ still: number; same: number; member_live: number; project_live: number; team_gpus: number; team_members: number }>(
       `SELECT (SELECT COUNT(*) FROM members WHERE id = ? AND status = 'active' AND team_id IS ?) AS still,
