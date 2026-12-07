@@ -305,16 +305,21 @@ def bundle_mutants(b):
 # content_type and redirect_url, and -q/-s/-S/--max-time (the flags dev-smoke.sh uses).
 STUB_CURL = r"""#!/usr/bin/env python3
 import json, os, sys, urllib.parse as u
-a = sys.argv[1:]; out = None; fmt = None; fail = False; url = None; i = 0
+a = sys.argv[1:]; out = None; fmt = None; fail = False; url = None; ua = "curl/8"; i = 0
 while i < len(a):
     x = a[i]
     if x == "-o": out = a[i + 1]; i += 2; continue
+    if x == "-A": ua = a[i + 1]; i += 2; continue
+    if x in ("-H", "-d", "-X"): i += 2; continue
     if x == "-w": fmt = a[i + 1]; i += 2; continue
     if x == "--max-time": i += 2; continue
     if x.startswith("-"):
         fail = fail or ("f" in x and not x.startswith("--")); i += 1; continue
     url = x; i += 1
 ans = json.loads(os.environ["STUB_ANSWERS"])[u.urlparse(url).path]
+# (Cloudflare's 1010: a request whose User-Agent doesn't start as the answer requires is refused at the edge)
+if "ua" in ans and not ua.startswith(ans["ua"]):
+    ans = {"code": 403, "ctype": "text/plain", "body": "error code: 1010\n"}
 code, ctype, body, loc = ans["code"], ans.get("ctype", "text/html"), ans.get("body", ""), ans.get("location", "")
 if fail and int(code) >= 400:
     sys.stderr.write("curl: (22) The requested URL returned error: %s\n" % code); sys.exit(22)
@@ -328,6 +333,8 @@ CLIENT = json.load(open(os.path.join(ROOT, "scripts", "workos-environments.json"
 GOOD = {
     "/": {"code": 200, "body": "<!doctype html><html><body>app</body></html>"},
     "/v1/me": {"code": 401, "ctype": "application/json", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
+    "/v1/agent/enroll": {"code": 400, "ctype": "application/json", "ua": "sbgpu-agent/", "body": '{"error":{"code":"badRequest","message":"bad enroll"}}'},
+    "/v1/staff/alerts": {"code": 401, "ctype": "application/json", "ua": "sbgpu-alerts-watch/", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
     "/v1/auth/start": {"code": 302, "location": "https://api.workos.com/user_management/authorize?client_id=" + CLIENT
                        + "&redirect_uri=https%3A%2F%2Fdev.example.com%2Fv1%2Fauth%2Fcallback&response_type=code"},
 }
@@ -350,6 +357,10 @@ def smoke_rows():
         ("the API 401 JSON-typed with another body", bad("/v1/me", body="<html>oops</html>"), 1),
         ("the API 401 JSON without our error", bad("/v1/me", body='{"ok":true}'), 1),
         ("sign-in to a look-alike host", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("api.workos.com", "api.evilworkos.com")), 1),
+        ("the agent refused at the edge (1010)", bad("/v1/agent/enroll", ua="never-matches/"), 1),
+        ("alerts-watch refused at the edge (1010)", bad("/v1/staff/alerts", ua="never-matches/"), 1),
+        ("the agent path answered with HTML, not control's JSON", bad("/v1/agent/enroll", ctype="text/html", body="<html>x</html>"), 1),
+        ("the agent path a 200 (it must be control's refusal)", bad("/v1/agent/enroll", code=200), 1),
         ("sign-in to another WorkOS path", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("/user_management/authorize", "/sso/authorize")), 1),
     ]
 

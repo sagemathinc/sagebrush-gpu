@@ -55,6 +55,37 @@ else
 fi
 rm -f "$apibody"
 
+# 2b. The edge lets our non-browser callers through to control. Cloudflare refuses urllib's default
+# "Python-urllib/x.y" with its own 403 (error code 1010) before control sees a request, and a container's agent
+# that can't reach control never enrolls. Each caller's own User-Agent, as its code defines it, must get control's
+# own JSON error: the agent's on POST /v1/agent/enroll (no token, an empty body: nothing can enroll) and
+# alerts-watch's on GET /v1/staff/alerts (no token).
+ua_of() { python3 -I -c 'import re,sys; t=open(sys.argv[1]).read(); m=re.search(sys.argv[2], t); print(m.group(1) if m else "")' "$@" 2>/dev/null; }
+agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/control.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
+[[ -n "$agent_version" ]] || agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/main.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
+watch_ua="$(ua_of "$here/scripts/alerts-watch.py" 'USER_AGENT = "([0-9A-Za-z./+-]+)"')"
+edge() {  # name, method, path, user agent
+  local b code ctype
+  b="$(mktemp)"
+  if [[ -z "$4" ]]; then fail "$1" "no User-Agent found in its code"; rm -f "$b"; return; fi
+  if [[ "$2" == POST ]]; then
+    read -r code ctype < <(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}\n' -X POST -A "$4" -H 'content-type: application/json' -d '{}' "$origin$3" 2>/dev/null || echo "000 -")
+  else
+    read -r code ctype < <(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}\n' -A "$4" "$origin$3" 2>/dev/null || echo "000 -")
+  fi
+  if [[ "$code" == 4* && "$ctype" == application/json* ]] \
+     && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if isinstance(e["code"], str) else 1)' "$b" 2>/dev/null; then
+    pass "$1: $2 $3 as $4 reaches control ($code)"
+  elif grep -q '1010' "$b" 2>/dev/null; then
+    fail "$1" "$2 $3 as $4 was refused at the edge (Cloudflare 1010), before control"
+  else
+    fail "$1" "$2 $3 as $4 answered $code ($ctype); expected control's own JSON error"
+  fi
+  rm -f "$b"
+}
+edge "edge-agent" POST /v1/agent/enroll "sbgpu-agent/$agent_version"
+edge "edge-alerts-watch" GET /v1/staff/alerts "$watch_ua"
+
 # 3. D1: reachable, and migrated (the orgs table exists).
 if [[ $public -eq 1 ]]; then
   echo "SKIP  d1 and r2 (--public: signed out, no credentials)"
