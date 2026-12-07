@@ -355,10 +355,15 @@ async def test_ended_expiry_quiet_and_on_lookup():
         await t.end()
 
 
+LOADED_S = 30.0  # (a cap for waits on a condition: generous, so a loaded host only waits longer, never fails)
+
+
 @aio
 async def test_late_group_caught():
     """A job that makes a new group in the session after the first census is still
-    stopped (the census repeats until the session is empty); and at the agent's exit drain_sessions does the same."""
+    stopped (the census repeats until the session is empty); and at the agent's exit drain_sessions does the same.
+    Every wait is on its condition, under one generous cap (LOADED_S): a loaded host (load 84, tests4 via gpu4) took
+    seconds just to start the trapper's python, past the old 3-8 s caps; an idle one finishes as fast as before."""
     for how in ("kill", "exit"):
         if os.path.exists(LATE_PID):
             os.unlink(LATE_PID)
@@ -368,19 +373,19 @@ async def test_late_group_caught():
             p = await tpaired(t, leg, 1)
             sid = (await p.open())["session"]
             s = t.terms.running[sid]
-            assert await until(lambda: len(session_groups_alive(s)) >= 2, 5), session_groups_alive(s)
+            assert await until(lambda: len(session_groups_alive(s)) >= 2, LOADED_S), session_groups_alive(s)
             if how == "kill":
                 p.send({"t": "kill", "session": sid})
             else:
                 t.terms.stop_all()
-                left = await T.drain_sessions(6.0)
+                left = await T.drain_sessions(LOADED_S)
                 assert left == [], left
-            assert await until(lambda: os.path.exists(LATE_PID) and read_file(LATE_PID).strip(), 5)
+            assert await until(lambda: os.path.exists(LATE_PID) and read_file(LATE_PID).strip(), LOADED_S)
             late = int(read_file(LATE_PID))
-            assert await until(lambda: not session_groups_alive(s), 8), (how, session_groups_alive(s))
-            assert await until(lambda: proc_gone(late), 3), (how, late)
+            assert await until(lambda: not session_groups_alive(s), LOADED_S), (how, session_groups_alive(s))
+            assert await until(lambda: proc_gone(late), LOADED_S), (how, late)
             assert late in s.signalled, (how, late, s.signalled)  # (its own group, made late, was signalled)
-            assert await until(lambda: s.master is None and s.leader not in T.STOPPING, 5), how
+            assert await until(lambda: s.master is None and s.leader not in T.STOPPING, LOADED_S), how
         finally:
             await t.end()
 
