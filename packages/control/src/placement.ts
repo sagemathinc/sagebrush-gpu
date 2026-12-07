@@ -11,6 +11,11 @@ import { PROVIDER_CALL_DEADLINE_MS, withDeadline } from "./vm.ts";
 /** The one call placement makes on a provider. */
 export interface OfferLister {
   listOffers(query: OfferQuery): Promise<Offer[]>;
+  /**
+   * Placement's verdict on the answer to `query` it just used: accepted (within its deadline) or not. A shared listing
+   * (sharedPlacement) keeps an answer for others only once placement has accepted it (Codex at 2f30f77 on #673).
+   */
+  verdict?(query: OfferQuery, accepted: boolean): void;
 }
 
 export interface PlacementDeps {
@@ -45,6 +50,8 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
   const lists = await Promise.all(
     providers.map((p) => withDeadline<Offer[] | "unavailable">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : "unavailable")), "unavailable")),
   );
+  // (each provider's answer, accepted or not, as placement decided it: a shared listing keeps only accepted ones)
+  providers.forEach((p, i) => deps.listers[p]!.verdict?.({ gpuCount }, lists[i] !== "unavailable"));
   const listedAtMs = deps.clock();
   const offers: Offer[] = [];
   const unavailableProviders: ProviderId[] = [];
@@ -74,6 +81,8 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
 export const LISTING_TTL_MS = 30_000;
 interface Entry {
   atMs: number;
+  /** Its offers, once it answered. */
+  result?: Offer[];
   /** Each provider call's number, in the order made: the newer of two results is the larger, whatever their clock times. */
   seq: number;
   /** The clearListings generation it was made in: a result that lands after a drop is never kept. */
@@ -120,9 +129,32 @@ export type ListingUse = "read" | "start" | "fresh" | "fallback";
  */
 export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: PlacementDeps; listedAt: () => number } {
   let oldest = Number.POSITIVE_INFINITY;
+  /** The entry each query was answered from in this placement, for placement's verdict on it. */
+  const issued = new Map<string, Entry>();
   const listers: PlacementDeps["listers"] = {};
   for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
     listers[p] = {
+      verdict: (q, accepted) => {
+        const key = JSON.stringify([p, q]);
+        const e = issued.get(key);
+        if (!e) return;
+        // (rejected by placement (late by its own deadline, or not a list): never the fallback, and a read that reuses it
+        // gets the failure, as for a provider that's down (which is reused so it isn't called harder), never its offers)
+        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {
+          e.failed = true;
+          if (e.result !== undefined) {
+            e.result = undefined;
+            e.offers = Promise.reject(new Error("rejected by placement"));
+            e.offers.catch(() => undefined);
+          }
+          return;
+        }
+        // (accepted: shared with others, and the fallback's last good listing, if it's the newest call's)
+        const cur = listings.get(key);
+        if (!cur || cur.seq <= e.seq) listings.set(key, e);
+        const g = lastGood.get(key);
+        if (!g || g.seq < e.seq) lastGood.set(key, { atMs: e.atMs, seq: e.seq, offers: e.result });
+      },
       listOffers: (q) => {
         const now = deps.clock();
         const key = JSON.stringify([p, q]);
@@ -141,18 +173,15 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
           fresh.offers.then(
             (offers) => {
               fresh.settled = true;
-              // (kept only if it answered within placement's own deadline (a late answer changes nothing), in the current
-              // generation, and is the newest call's: else it never stands in for a listing (Codex at c659713 on #673, 2-4))
+              // (late by either clock (a late answer changes nothing): never kept. Whether it's kept at all is placement's
+              // verdict, below, which also refuses an older generation's and an older call's (Codex at c659713 on #673, 2-4))
               // (late by either clock: the timer's (performance) or control's own, as a delayed timer may hide one)
-              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {
+              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {
                 fresh.failed = true;
                 if (listings.get(key) === fresh) listings.delete(key);
                 return;
               }
-              const cur = listings.get(key);
-              if (use === "fresh" && (!cur || cur.seq < fresh.seq)) listings.set(key, fresh);
-              const g = lastGood.get(key);
-              if (!g || g.seq < fresh.seq) lastGood.set(key, { atMs: fresh.atMs, seq: fresh.seq, offers });
+              fresh.result = offers;
             },
             () => {
               fresh.settled = true;
@@ -164,6 +193,7 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
           // succeeded in time, so its failure never hides a listing that others can still use (Codex at c659713 on #673, 1))
           if (use !== "fresh") listings.set(key, e);
         }
+        issued.set(key, e!);
         oldest = Math.min(oldest, e!.atMs);
         return e!.offers;
       },

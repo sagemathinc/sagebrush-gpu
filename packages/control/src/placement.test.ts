@@ -233,12 +233,14 @@ test("shared listings (3): a call in flight when the listings are dropped (a sol
   clearListings();
   const { lister, calls } = heldLister();
   const deps = { listers: { runpod: lister }, clock: () => 1_000 };
-  const pending = sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+  const lister3 = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const pending = lister3.listOffers(Q);
   clearListings();
   await settle();
   calls[0]!.resolve([L4]);
   await pending;
   await settle();
+  lister3.verdict!(Q, true); // (even accepted by placement, it landed in an older generation)
   assert.equal(await fallbackOf(deps), "none");
   void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
   await settle();
@@ -249,15 +251,19 @@ test("shared listings (4): of two calls in the same millisecond, the newer's res
   clearListings();
   const { lister, calls } = heldLister();
   const deps = { listers: { runpod: lister }, clock: () => 1_000 };
-  const older = sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
-  const newer = sharedPlacement(deps, "fresh").deps.listers.runpod!.listOffers(Q);
+  const olderP = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const newerP = sharedPlacement(deps, "fresh").deps.listers.runpod!;
+  const older = olderP.listOffers(Q);
+  const newer = newerP.listOffers(Q);
   await settle();
   calls[1]!.resolve([]);
   await newer;
   await settle();
+  newerP.verdict!(Q, true); // (placement accepted it)
   calls[0]!.resolve([L4]);
   await older;
   await settle();
+  olderP.verdict!(Q, true);
   assert.deepEqual(await fallbackOf(deps), [], "the newer, empty listing stands");
 });
 
@@ -284,4 +290,48 @@ test("shared listings (1): a start's failed fresh call never replaces the shared
   void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
   await settle();
   assert.equal(calls.length, 3, "past the window, a read lists again");
+});
+
+test("shared listings (Codex at 2f30f77 on #673): an answer placement rejects (past its deadline after arriving in time) is never the fallback, and a read reusing it gets the failure", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  const deps = { listers: { runpod: lister }, clock: () => 1_000 };
+  const read = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const p = read.listOffers(Q);
+  await settle();
+  calls[0]!.resolve([L4]);
+  await p;
+  await settle();
+  read.verdict!(Q, false); // (placement's own deadline check rejected it)
+  assert.equal(await fallbackOf(deps), "none");
+  const again = await sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q).then(() => "offers", () => "failed");
+  assert.equal(again, "failed", "a read reusing it gets the failure, never the offers");
+  await settle();
+  assert.equal(calls.length, 1, "and the provider isn't called harder");
+  // (accepted, the same answer would have been the fallback)
+  clearListings();
+  const read2 = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const p2 = read2.listOffers(Q);
+  await settle();
+  calls[1]!.resolve([L4]);
+  await p2;
+  await settle();
+  read2.verdict!(Q, true);
+  assert.deepEqual(await fallbackOf(deps), [L4]);
+});
+
+test("listPlacement gives each provider its verdict: accepted within the deadline, rejected past it", async () => {
+  const seen: Array<boolean> = [];
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => realNow() + skew;
+  try {
+    const lister: OfferLister = { listOffers: async () => [L4], verdict: (_q, ok) => void seen.push(ok) };
+    await listPlacement({ listers: { runpod: lister }, clock: () => 1_000 }, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: "any", maxProviderCostPerHour: 10_000_000 } as never, 1, "L4");
+    const late: OfferLister = { listOffers: async () => { skew = PROVIDER_CALL_DEADLINE_MS + 200; return [L4]; }, verdict: (_q, ok) => void seen.push(ok) };
+    await listPlacement({ listers: { runpod: late }, clock: () => 1_000 }, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: "any", maxProviderCostPerHour: 10_000_000 } as never, 1, "L4");
+  } finally {
+    performance.now = realNow;
+  }
+  assert.deepEqual(seen, [true, false]);
 });

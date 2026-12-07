@@ -14413,19 +14413,19 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
-  "new": "if (fresh.gen !== generation) {",
+  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "if (false) {",
   "note": "prices: a listing past its deadline is kept"
  },
  {
   "file": "src/placement.ts",
-  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS || fresh.gen !== generation) {",
-  "new": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "old": "        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
+  "new": "        if (!accepted || !e.settled || e.failed || e.result === undefined) {",
   "note": "prices: a listing that lands after a drop is kept"
  },
  {
   "file": "src/placement.ts",
-  "old": "if (!g || g.seq < fresh.seq) lastGood.set(",
+  "old": "if (!g || g.seq < e.seq) lastGood.set(",
   "new": "if (true) lastGood.set(",
   "note": "prices: an older listing overwrites a newer one"
  },
@@ -14452,5 +14452,11 @@
   "old": "        .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));",
   "new": ";",
   "note": "prices: a failed cached-start record aborts the admitted start"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
+  "new": "        if (!e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
+  "note": "prices: an answer placement rejected becomes the fallback"
  }
 ]
