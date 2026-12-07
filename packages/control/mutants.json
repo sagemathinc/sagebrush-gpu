@@ -13876,5 +13876,11 @@
   "old": "    if (changes !== 1) throw new HttpError(\"invalidState\", \"only a stopped machine can be deleted\");\n",
   "new": "",
   "note": "deleteMachine: a refused delete answers ok"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "`UPDATE machines SET state = 'deleted' WHERE id = ? AND state IN ('stopped', 'failed')",
+  "new": "`UPDATE machines SET state = 'deleted' WHERE (id = ? OR 1) AND state IN ('stopped', 'failed')",
+  "note": "deleteMachine: one delete deletes every deletable machine (tests4 on #476)"
  }
 ]

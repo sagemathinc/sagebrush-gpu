@@ -1240,6 +1240,10 @@ async function ended(memberId: string, state: "stopped" | "failed" = "stopped") 
 
 test("delete: the member's own stopped (or failed) machine, its pod gone, is deleted: ok, then gone from reads; the record and its ledger stay", async () => {
   const a = await person(w, "a@example.com", "member");
+  const b = await person(w, "b@example.com", "member");
+  // (bystanders, each deletable: the member's own other machine and another member's; a delete touches only its target: tests4 on #476)
+  const ownOther = await ended(a.memberId);
+  const theirs = await ended(b.memberId);
   for (const state of ["stopped", "failed"] as const) {
     const id = await ended(a.memberId, state);
     const accruals = await w.db.all(`SELECT * FROM machine_accruals WHERE machine_id = ?`, [id]);
@@ -1251,6 +1255,8 @@ test("delete: the member's own stopped (or failed) machine, its pod gone, is del
     assert.deepEqual(await w.db.all(`SELECT * FROM machine_accruals WHERE machine_id = ?`, [id]), accruals, "the ledger is kept");
     assert.equal((await del(a.cookie, id)).res.status, 404, "a second delete: already gone");
   }
+  assert.equal(await stateOf(ownOther), "stopped");
+  assert.equal(await stateOf(theirs), "stopped");
 });
 
 test("delete: who may (their own; staff any in the project; another member's or an absent one is notFound and changes nothing)", async () => {
