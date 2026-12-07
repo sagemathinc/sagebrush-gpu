@@ -22,7 +22,7 @@ import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
-import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { loadAgentPublicKeys, loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
 import { errorBody, type ErrorCode } from "@sbgpu/api";
@@ -151,6 +151,29 @@ export interface ContainerSources {
   orgProvider: OrgProviderSource;
 }
 
+/** The public half of a private Ed25519 JWK as configured, or null. */
+function jwkX(jwk: unknown): string | null {
+  try {
+    const x = (JSON.parse(String(jwk)) as { x?: unknown }).x;
+    return typeof x === "string" ? x : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The pair-attestation key (P1'), never the agent signer's (SEC's nit on #532): a pair key whose kid or public key is the
+ * agent key's is refused, so a copy-paste at deploy can't make one key sign both, and there are no attestations.
+ */
+export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null> {
+  const s = await loadAgentSigner(env.PAIR_ATTESTATION_JWK, env.PAIR_ATTESTATION_KID, env.PAIR_ATTESTATION_PUBLIC_KEYS);
+  if (!s) return null;
+  if (s.kid === env.AGENT_SIGNING_KID) return null;
+  const x = jwkX(env.PAIR_ATTESTATION_JWK);
+  if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;
+  return s;
+}
+
 /** The API's dependencies in this Worker, from its environment and config (by default RunPod with our key, the release's pods). */
 export function apiDeps(
   env: WorkerEnv,
@@ -184,7 +207,7 @@ export function apiDeps(
     })(),
     waitUntil,
     agentSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),
-    pairSigner: () => loadAgentSigner(env.PAIR_ATTESTATION_JWK, env.PAIR_ATTESTATION_KID, env.PAIR_ATTESTATION_PUBLIC_KEYS),
+    pairSigner: () => loadPairSigner(env),
     agentPublicKeys: () => loadAgentPublicKeys(env.AGENT_PUBLIC_KEYS),
     // (each alert logged, and recorded for staff as ids only: staff-alerts.ts)
     alert: recordingAlert(log, d1Db(env.DB), now, waitUntil),

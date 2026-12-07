@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newId } from "@sbgpu/api";
+import { newId, type Key } from "@sbgpu/api";
 import { startWorker, type StartedWorker } from "@sbgpu/testing/worker";
 import { SECURITY_HEADERS } from "./http.ts";
 import { inspect } from "node:util";
@@ -671,4 +671,25 @@ test("BYO: the scheduled orphan sweep lists each organization's own account with
     assert.deepEqual(keysSeen, [KEY], `${launch}: the org's key opened for the sweep`);
     assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
   }
+});
+
+test("the Worker's pair signer is the separate pair key (P1'): absent with only the agent key, and refused if it's the agent key under another name", async () => {
+  const make = async (kid: string) => {
+    const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as { privateKey: Key; publicKey: Key };
+    const priv = (await crypto.subtle.exportKey("jwk", kp.privateKey)) as Record<string, unknown>;
+    const pub = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as Record<string, unknown>;
+    return { jwk: JSON.stringify({ kty: priv.kty, crv: priv.crv, d: priv.d, x: priv.x }), kid, pins: JSON.stringify({ [kid]: { kty: pub.kty, crv: pub.crv, x: pub.x } }), pub };
+  };
+  const a = await make("agent-only");
+  const p = await make("pair-only");
+  const env = { DB: recordingD1().d1, ...BASE_VARS, AGENT_SIGNING_JWK: a.jwk, AGENT_SIGNING_KID: a.kid, AGENT_PUBLIC_KEYS: a.pins,
+    PAIR_ATTESTATION_JWK: p.jwk, PAIR_ATTESTATION_KID: p.kid, PAIR_ATTESTATION_PUBLIC_KEYS: p.pins };
+  const deps = (e: object) => apiDeps(e as never, configFromEnv(BASE_VARS), () => 7, () => {}, () => {});
+  assert.equal((await deps(env).pairSigner())?.kid, "pair-only");
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: undefined, PAIR_ATTESTATION_KID: undefined, PAIR_ATTESTATION_PUBLIC_KEYS: undefined }).pairSigner(), null, "only the agent key: none");
+  // (the agent's own key configured as the pair key, under its kid or another: refused)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: a.pins }).pairSigner(), null);
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: { kty: a.pub.kty, crv: a.pub.crv, x: a.pub.x } }) }).pairSigner(), null);
+  // (a distinct pair key that merely reuses the agent's kid: refused too)
+  assert.equal(await deps({ ...env, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [a.kid]: { kty: p.pub.kty, crv: p.pub.crv, x: p.pub.x } }) }).pairSigner(), null);
 });

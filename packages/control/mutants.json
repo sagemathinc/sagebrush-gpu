@@ -14098,5 +14098,23 @@
   "old": "hostFingerprint: r.pairing_host_fingerprint, attestation: null",
   "new": "hostFingerprint: \"\", attestation: null",
   "note": "pairing view: no host fingerprint"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    pairSigner: () => loadPairSigner(env),",
+  "new": "    pairSigner: () => loadAgentSigner(env.AGENT_SIGNING_JWK, env.AGENT_SIGNING_KID, env.AGENT_PUBLIC_KEYS),",
+  "note": "worker: the pair signer wired to the agent key"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  if (s.kid === env.AGENT_SIGNING_KID) return null;\n",
+  "new": "",
+  "note": "worker: a pair key under the agent's kid accepted"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;\n",
+  "new": "",
+  "note": "worker: the agent's own key accepted as the pair key"
  }
 ]
