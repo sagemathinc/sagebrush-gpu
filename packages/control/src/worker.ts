@@ -41,6 +41,8 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   AGENT_SIGNING_JWK?: unknown;
   AGENT_SIGNING_KID?: unknown;
   AGENT_PUBLIC_KEYS?: unknown;
+  /** The relay's pinned public keys (the agent signing key's, kept while tokens it signed may still be live). */
+  RELAY_TOKEN_KEYS?: unknown;
   /** The pair-attestation key (P1'): its private JWK, its kid, and its public pins, as the agent signer's three. */
   PAIR_ATTESTATION_JWK?: unknown;
   PAIR_ATTESTATION_KID?: unknown;
@@ -175,10 +177,13 @@ export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null
   if (s.kid === env.AGENT_SIGNING_KID) return null;
   const x = jwkX(env.PAIR_ATTESTATION_JWK);
   if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;
-  // (nor any key the agents' pins hold, a retiring one included, under its own kid or another: an attestation must never
-  // verify as an agent token. Pins that don't parse: no signer, rather than an unchecked one)
-  const agentPins = env.AGENT_PUBLIC_KEYS === undefined ? new Map<string, { x: string }>() : parsePins(env.AGENT_PUBLIC_KEYS);
-  if (!agentPins || agentPins.has(s.kid) || [...agentPins.values()].some((p) => p.x === x)) return null;
+  // (nor any key the agents' or the relay's pins hold, a retiring one included, under its own kid or another: an
+  // attestation must never verify as an agent token, nor as a token the relay trusts. Pins that don't parse: no signer,
+  // rather than an unchecked one)
+  for (const pinned of [env.AGENT_PUBLIC_KEYS, env.RELAY_TOKEN_KEYS]) {
+    const pins = pinned === undefined ? new Map<string, { x: string }>() : parsePins(pinned);
+    if (!pins || pins.has(s.kid) || [...pins.values()].some((p) => p.x === x)) return null;
+  }
   return s;
 }
 

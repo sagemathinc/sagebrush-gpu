@@ -703,6 +703,14 @@ test("the Worker's pair signer is the separate pair key (P1'): absent with only 
   assert.equal((await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins }).pairSigner())?.kid, "pair-only");
   // (agent pins that don't parse: no signer, never an unchecked one)
   assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: "{" }).pairSigner(), null, "unparseable agent pins");
+  // (a former agent key the relay still trusts, gone from AGENT_PUBLIC_KEYS, as the pair key under its kid or renamed:
+  // refused, so no attestation verifies as a token the relay accepts; the real pair key beside it is kept)
+  const relayPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a key the relay still trusts");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "renamed");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: relayPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a relay kid");
+  assert.equal((await deps({ ...env, RELAY_TOKEN_KEYS: relayPins }).pairSigner())?.kid, "pair-only");
+  assert.equal(await deps({ ...env, RELAY_TOKEN_KEYS: "{" }).pairSigner(), null, "unparseable relay pins");
 });
 
 // ---------------------------------------------------------------- the DEV harness sign-in is never in PROD (SEC's condition 1)
