@@ -14,6 +14,7 @@
 // (stopMachineStmt, #102) and the record of who asked. A machine admitted but with no launch intent yet
 // is failed at once (while there's still none). A machine already saving, ending or ended answers as it is.
 
+import { TEAM_LEASE_GRACE_MS } from "./team-save.ts";
 import {
   BPS_PER_UNIT,
   newId,
@@ -83,6 +84,17 @@ export interface StopRow {
   setup_required: number | null;
   /** The host install's state at this incarnation (0049), once reported (or its deadline passed). */
   setup_state: "installing" | "done" | "failed" | null;
+  /** The team folder (0050): the member's live team with a repository, for a launch that saves it; null otherwise. */
+  team_id: string | null;
+  /** The team's lease: whether this incarnation holds it, and the holder's member name (or email). */
+  team_holds: number | null;
+  /** The team's lease bound (its holder launch's session end), when there is a lease. */
+  team_lease_until: number | null;
+  /** The holder's member name; never its email (Codex 6 on #449). */
+  team_holder_name: string | null;
+  team_state: "restoring" | "restored" | "restore_failed" | "save_failed" | null;
+  team_rescued: number | null;
+  team_read_only_since: number | null;
 }
 
 /** A machine as its view reads it: with its ledger sums (exact, or refused by exactSum). */
@@ -98,6 +110,18 @@ export interface Row extends StopRow {
   pairing_expires_ms: number | null;
   paired_ms: number | null;
 }
+
+// (the team folder, 0050: the member's live team with a repository, when the launch saves it; the lease; the agent's report)
+// (the team the launch fixed at enroll, while the member is active and still in it: team-save.ts TEAM_OF_LAUNCH)
+const TEAM_OF_M = `(SELECT t.id FROM members mb JOIN teams t ON t.id = l.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
+         WHERE mb.id = m.member_id AND mb.status = 'active' AND mb.team_id = l.team_id AND l.team_save = 1)`;
+const TEAM_SELECT = `${TEAM_OF_M} AS team_id,
+       EXISTS (SELECT 1 FROM team_leases tl WHERE tl.team_id = ${TEAM_OF_M} AND tl.machine_id = m.id AND tl.incarnation = m.incarnation) AS team_holds,
+       (SELECT tl.until_ms FROM team_leases tl WHERE tl.team_id = ${TEAM_OF_M}) AS team_lease_until,
+       (SELECT hm.name FROM team_leases tl JOIN machines hmach ON hmach.id = tl.machine_id JOIN members hm ON hm.id = hmach.member_id
+         WHERE tl.team_id = ${TEAM_OF_M}) AS team_holder_name,
+       h.team_state, EXISTS (SELECT 1 FROM team_rescues tr WHERE tr.machine_id = m.id AND tr.incarnation = m.incarnation) AS team_rescued,
+       (SELECT e.at_ms FROM team_lease_events e WHERE e.machine_id = m.id AND e.incarnation = m.incarnation AND e.kind = 'broken' ORDER BY e.id DESC LIMIT 1) AS team_read_only_since`;
 
 // the machine, its current incarnation's launch, heartbeat and stop request, its rate (admitted,
 // else its latest placement's), and for a view its ledger total: visibility and a stop never read the
@@ -123,7 +147,8 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
             ELSE (SELECT c.outcome FROM machine_commands c WHERE c.machine_id = m.id AND c.incarnation = m.incarnation AND c.op = 'stop-after-save') END AS final_save,
        (SELECT h.until_ms FROM save_holds h WHERE h.machine_id = m.id AND h.incarnation = m.incarnation) AS held_until,
        h.save_state, h.save_last_ms, h.save_bytes_done, h.save_bytes_total, h.save_error, h.save_snapshot_id,
-       (SELECT su.state FROM machine_setup su WHERE su.machine_id = m.id AND su.incarnation = m.incarnation) AS setup_state
+       (SELECT su.state FROM machine_setup su WHERE su.machine_id = m.id AND su.incarnation = m.incarnation) AS setup_state,
+       ${TEAM_SELECT}
      FROM machines m
      LEFT JOIN launches l ON l.machine_id = m.id AND l.incarnation = m.incarnation
      LEFT JOIN machine_stops s ON s.machine_id = m.id AND s.incarnation = m.incarnation
@@ -194,6 +219,21 @@ export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_
   return r.first_running_ms === null ? "provisioning" : "booting";
 }
 
+/** The machine's team folder for the view (0050), or null. */
+export function teamOf(r: Pick<Row, "team_id" | "team_holds" | "team_lease_until" | "team_holder_name" | "team_state" | "team_rescued" | "team_read_only_since">, nowMs: number): Machine["team"] {
+  if (r.team_id === null) return null;
+  // (a lease past its bound plus the grace has elapsed, whether or not the expiry job has run yet: Codex's backlog on #449)
+  const live = r.team_lease_until !== null && r.team_lease_until + TEAM_LEASE_GRACE_MS > nowMs;
+  const write = live && r.team_holds === 1;
+  return {
+    access: write ? "write" : "read",
+    holder: write || !live ? null : r.team_holder_name,
+    state: r.team_state,
+    readOnlySince: r.team_read_only_since === null ? null : toIso(r.team_read_only_since),
+    rescued: r.team_rescued === 1,
+  };
+}
+
 /** The restore's whole percent (0..100) while restoring, from the agent's progress; null when its total isn't known. */
 export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_total">, stage: Machine["startStage"]): number | null {
   if (stage !== "restoring" || r.save_bytes_done === null || r.save_bytes_total === null) return null;
@@ -247,6 +287,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     startStage,
     restorePercent: restorePercentOf(r, startStage),
     startFailure: startFailureOf(r),
+    team: teamOf(r, nowMs),
     save: {
       state: r.save_state ?? "idle",
       lastSavedAt: r.save_last_ms === null ? null : toIso(r.save_last_ms),

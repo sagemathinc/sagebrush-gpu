@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newId } from "./ids.ts";
 import { ROUTES } from "./routes.ts";
-import { storageLayout,
+import { teamStoragePrefix, isTeamStoragePrefix, TEAM_STORAGE_ROOT, storageLayout,
   STORAGE_ACTIONS,
   STORAGE_CREDENTIAL_TTL_MS,
   STORAGE_FINAL_TTL_MAX_MS,
@@ -158,4 +158,25 @@ test("isAgentRestorePointRequest: exactly { incarnation }, a whole number at lea
   const accessor = {};
   Object.defineProperty(accessor, "incarnation", { get: () => 1, enumerable: true });
   assert.equal(isAgentRestorePointRequest(accessor), false, "an accessor");
+});
+
+test("a team's prefix (0050): teams/<project>/<team>/, ending in /, under its own root; no id can reach p/ or another team", () => {
+  const prj = newId("project"), team = newId("team"), other = newId("team");
+  const p = teamStoragePrefix(prj, team);
+  assert.equal(p, `teams/${prj}/${team}/`);
+  assert.ok(p.startsWith(TEAM_STORAGE_ROOT) && !p.startsWith("p/") && isTeamStoragePrefix(p));
+  assert.ok(!teamStoragePrefix(prj, other).startsWith(p) && !p.startsWith(teamStoragePrefix(prj, other)), "no team's is another's");
+  for (const [a, b] of [
+    [prj, ""], ["", team], [prj, "../p"], [prj, `${team}/..`], ["p/x", team], [prj, newId("member")], [newId("member"), team],
+    [prj, team.toUpperCase()], [prj, `${team}/`], [`${prj}/m`, team], [prj, "team_" + "a".repeat(19)],
+  ]) {
+    assert.throws(() => teamStoragePrefix(a as string, b as string), RangeError, `${a} ${b}`);
+  }
+  for (const x of [`p/${prj}/m/${newId("member")}/${newId("machine")}/`, `teams/${prj}/${team}`, `teams/${prj}/${team}/x/`, `teams/${prj}/../${team}/`, `teams//${team}/`, ""]) {
+    assert.equal(isTeamStoragePrefix(x), false, x);
+  }
+  // (a credential's layout works on a team's prefix exactly as on a machine's)
+  const l = storageLayout(p);
+  assert.deepEqual(l.objectPaths, [`${p}config`]);
+  assert.deepEqual(l.prefixPaths, ["data/", "index/", "snapshots/", "keys/"].map((d) => p + d));
 });

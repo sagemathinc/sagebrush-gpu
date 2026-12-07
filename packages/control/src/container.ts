@@ -21,6 +21,7 @@
 //   batch and retried by id until each reads terminated. Only the provider confirming the pods
 //   gone marks the launch terminated and closes the accrual.
 
+import { releaseTeamLeaseStmts } from "./team-save.ts";
 import type { LaunchSpec, ProviderErrorKind, ProviderMachineStatus, SshEndpoint } from "@sbgpu/providers";
 import { ProviderError, machineName, sameMachineName } from "@sbgpu/providers";
 import type { Db, Stmt } from "./db.ts";
@@ -164,6 +165,8 @@ export interface ContainerIntent {
   tokenSha256: string;
   /** The release's agent reports its host install (0049): fixed on the launch here. */
   setupRequired?: boolean;
+  /** The release saves the team folder (0050): fixed on the launch here. */
+  teamSave?: boolean;
 }
 
 /** The intent: the launch (creating, due at its create deadline), its rate and its pending token, all or nothing. */
@@ -174,10 +177,10 @@ export async function recordContainerIntent(db: Db, i: ContainerIntent): Promise
       // machine's at the intent, read in this same statement)
       // (an organization's key, as admitted, only when there is one: 0042 refuses an organization's launch without it)
       // (setup_required only when the release requires it: 0049's column, default 0)
-      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms${i.setupRequired ? ", setup_required" : ""})
+      sql: `INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, account_org_id${i.credential ? ", credential_id, credential_version" : ""}, outcome, next_ms, created_ms${i.setupRequired ? ", setup_required" : ""}${i.teamSave ? ", team_save" : ""})
             VALUES (?, ?, 'container', 'runpod', ?, ?, ?,
               CASE WHEN ? = 'org' THEN (SELECT p.org_id FROM machines m JOIN projects p ON p.id = m.project_id WHERE m.id = ?) END,
-              ${i.credential ? "?, ?, " : ""}'creating', ?, ?${i.setupRequired ? ", 1" : ""})`,
+              ${i.credential ? "?, ?, " : ""}'creating', ?, ?${i.setupRequired ? ", 1" : ""}${i.teamSave ? ", 1" : ""})`,
       params: [
         i.machineId, i.incarnation, i.agentSha256, i.credentialKind, i.credentialKind === "org" ? "org" : "platform",
         i.credentialKind, i.machineId, ...(i.credential ? [i.credential.id, i.credential.version] : []), i.createdMs + CREATE_DEADLINE_MS, i.createdMs,
@@ -494,6 +497,8 @@ export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerR
       // (a launch that ended before it enrolled: its machine, still starting, fails, releasing its liability)
       ...failStartStmts(r.machine_id, r.incarnation),
       ...closeAccrual(r.machine_id, r.incarnation, at),
+      // (its team lease, if it held one, only now that its launch has ended: team-save.ts)
+      ...releaseTeamLeaseStmts(r.machine_id, r.incarnation, at),
     ]).catch(() => undefined);
   }
   return true;
@@ -617,6 +622,8 @@ export interface ContainerLaunch {
   rate: { providerCostPerHour: number; marginBps: number };
   /** The release's agent reports its host install (0049). */
   setupRequired?: boolean;
+  /** The release saves the team folder (0050). */
+  teamSave?: boolean;
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
 }
@@ -671,6 +678,7 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
       createdMs: env.clock(),
       tokenSha256: await sha256Hex(token),
       ...(l.setupRequired ? { setupRequired: true } : {}),
+      ...(l.teamSave ? { teamSave: true } : {}),
     });
   } catch {
     return "not-started";

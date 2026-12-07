@@ -499,6 +499,20 @@ export interface Machine {
   restorePercent: number | null;
   /** Set when it never started (state failed); null otherwise. */
   startFailure: StartFailure | null;
+  /**
+   * The team folder (layout C, 0050), null when the member is in no team with a repository, or the launch doesn't save
+   * the team folder. access: write while this machine holds the team's lease, else read. holder: the name of the member
+   * whose machine holds it, only for a reader (null for the writer, or with no holder). state: the agent's report.
+   * readOnlySince: when a manager broke this machine's lease (its changes since are kept in the home at its stop).
+   * rescued: the stop copied unsaved team edits into the home (~/team.unsaved-<date>).
+   */
+  team: {
+    access: "write" | "read";
+    holder: string | null;
+    state: "restoring" | "restored" | "restore_failed" | "save_failed" | null;
+    readOnlySince: IsoTime | null;
+    rescued: boolean;
+  } | null;
   save: SaveStatus;
   /** Charged so far by this machine. */
   spent: PriceSplit;
@@ -709,6 +723,10 @@ export interface AgentHeartbeatRequest {
    * it can only lengthen this member's own final-save reserve, within the hour (as dirtyBytes can).
    */
   save: SaveStatus & { dirtyBytes: number; measuredBytesPerSecond?: number };
+  /** The host install at boot (0049): only on a launch that requires it; a VM's is refused. */
+  setup?: { state: "installing" | "done" | "failed"; step: string; error: string | null; detail: string | null };
+  /** The team folder (0050): its state, and whether the stop copied unsaved team edits into the home; a VM's is refused. */
+  team?: { state: "restoring" | "restored" | "restore_failed" | "save_failed"; rescued: boolean };
 }
 
 export interface AgentHeartbeatResponse {

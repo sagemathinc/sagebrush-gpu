@@ -186,6 +186,8 @@ test("heartbeat: a VM's setup report is a 400 with nothing written (a VM install
   for (const setup of [{ state: "failed", step: "install", error: "install_failed", detail: "io" }, { state: "installing", step: "preflight", error: null, detail: null }]) {
     assert.equal((await beat(l.token, report({ setup }))).status, 400, JSON.stringify(setup));
   }
+  // (nor a team folder report, 0050)
+  assert.equal((await beat(l.token, report({ team: { state: "restored", rescued: false } }))).status, 400);
   assert.deepEqual(await hbRow(l.machineId), []);
   assert.equal((await w.db.all(`SELECT 1 FROM machine_setup WHERE machine_id = ?`, [l.machineId])).length, 0);
 });
