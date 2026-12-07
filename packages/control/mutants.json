@@ -13861,7 +13861,7 @@
  },
  {
   "file": "src/team-save.ts",
-  "old": "stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms <= ?`, machineId, incarnation, atMs),",
+  "old": "    stmt(`DELETE FROM team_leases WHERE team_id = (SELECT team_id FROM (${TEAM_OF})) AND until_ms + ${TEAM_LEASE_GRACE_MS} <= ?`, machineId, incarnation, atMs),\n",
   "new": "",
   "note": "team: a stale lease never expired by the next taker"
  },
@@ -13879,14 +13879,8 @@
  },
  {
   "file": "src/team-save.ts",
-  "old": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.team_save = 1 AND v.max_end_ms IS NOT NULL",
-  "new": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.max_end_ms IS NOT NULL",
-  "note": "team: a lease for a launch that doesn't save the team folder"
- },
- {
-  "file": "src/team-save.ts",
-  "old": "  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL\n  JOIN launches",
-  "new": "  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL\n  JOIN launches",
+  "old": "       JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL\n       WHERE",
+  "new": "       JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL\n       WHERE",
   "note": "team: a lease for a team with no repository"
  },
  {
@@ -13897,20 +13891,20 @@
  },
  {
   "file": "src/team-storage.ts",
-  "old": "           ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED}` : \"\"}",
-  "new": "           ${save ? `AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND ${LOCK_CHECKED}` : \"\"}",
+  "old": "${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED} AND ${NO_OTHER_WRITER}` : \"\"}",
+  "new": "${save ? `AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND ${LOCK_CHECKED} AND ${NO_OTHER_WRITER}` : \"\"}",
   "note": "team: team-save recorded without the lease (the record's guard; its bindings kept)"
  },
  {
   "file": "src/team-storage.ts",
-  "old": "      if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused(\"the team folders' lock isn't confirmed for this deployment\");\n",
+  "old": "      if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [storage.bucket, now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused(\"the team folders' lock isn't confirmed for this deployment\");\n",
   "new": "",
   "note": "team: team-save without the deploy's lock check (the pre-check)"
  },
  {
   "file": "src/team-storage.ts",
-  "old": "AND rule_ok = 1 AND checked_ms >= ?)`;",
-  "new": "AND checked_ms >= ?)`;",
+  "old": "AND bucket = ? AND rule_ok = 1 AND checked_ms > ?)`;",
+  "new": "AND bucket = ? AND checked_ms > ?)`;",
   "note": "team: a failed lock check accepted"
  },
  {
@@ -13921,20 +13915,14 @@
  },
  {
   "file": "src/team-storage.ts",
-  "old": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container' AND v.team_save = 1\n",
-  "new": "  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container'\n",
-  "note": "team: team credentials for a launch that doesn't save the team folder"
- },
- {
-  "file": "src/team-storage.ts",
-  "old": "`SELECT snapshot_id FROM team_snapshots WHERE team_id = ? ORDER BY id DESC LIMIT 1`",
-  "new": "`SELECT snapshot_id FROM team_snapshots WHERE team_id = ? ORDER BY id LIMIT 1`",
+  "old": "(SELECT snapshot_id FROM team_snapshots WHERE team_id = tm.team_id ORDER BY id DESC LIMIT 1)",
+  "new": "(SELECT snapshot_id FROM team_snapshots WHERE team_id = tm.team_id ORDER BY id LIMIT 1)",
   "note": "team: the restore point is the oldest recorded snapshot, not the latest"
  },
  {
   "file": "src/team-storage.ts",
-  "old": "`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE}`",
-  "new": "`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL`",
+  "old": "WHERE team_id = ?) AND ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,",
+  "new": "WHERE team_id = ?) AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND ${GRANTED} AND NOT ${SEEN}`,",
   "note": "team: a reader's save status recorded"
  },
  {
@@ -13951,15 +13939,9 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "    holder: write ? null : r.team_holder_name,",
-  "new": "    holder: r.team_holder_name,",
+  "old": "    holder: write || !live ? null : r.team_holder_name,",
+  "new": "    holder: !live ? null : r.team_holder_name,",
   "note": "team: the writer shown a holder"
- },
- {
-  "file": "src/machines.ts",
-  "old": "         WHERE mb.id = m.member_id AND l.team_save = 1)`;",
-  "new": "         WHERE mb.id = m.member_id)`;",
-  "note": "team: a team block for a launch that doesn't save the team folder"
  },
  {
   "file": "src/container.ts",
@@ -13999,14 +13981,14 @@
  },
  {
   "file": "src/team-storage.ts",
-  "old": "WHERE ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,",
-  "new": "WHERE ${HOLDS_LEASE} AND ${GRANTED} AND NOT (? IS NULL AND ? IS NULL)`,",
+  "old": "AND ${GRANTED} AND NOT ${SEEN}`,",
+  "new": "AND ${GRANTED} AND NOT (? IS NULL AND ? IS NULL)`,",
   "note": "team: a retried report moves the restore point back"
  },
  {
   "file": "src/team-storage.ts",
-  "old": "WHERE ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,",
-  "new": "WHERE ${HOLDS_LEASE} AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND NOT ${SEEN}`,",
+  "old": "AND ${GRANTED} AND NOT ${SEEN}`,",
+  "new": "AND (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND NOT ${SEEN}`,",
   "note": "team: a refused save's report becomes the restore point"
  },
  {
@@ -14047,8 +14029,38 @@
  },
  {
   "file": "src/heartbeat.ts",
-  "old": "team_rescued = MAX(excluded.team_rescued, machine_heartbeats.team_rescued)",
-  "new": "team_rescued = excluded.team_rescued",
+  "old": "      ...(r.team?.rescued\n",
+  "new": "      ...(false\n",
   "note": "team: a reported rescue forgotten"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "WHERE EXISTS (SELECT 1 FROM (${TEAM_MACHINE}) WHERE team_id = ?) AND ${HOLDS_LEASE}",
+  "new": "WHERE (? IS NOT NULL AND ? IS NOT NULL AND ? IS NOT NULL) AND ${HOLDS_LEASE}",
+  "note": "team: a writer removed during its report moves the restore point"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "AND bucket = ? AND rule_ok = 1",
+  "new": "AND ? IS NOT NULL AND rule_ok = 1",
+  "note": "team: a lock check of another bucket counts"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "EXISTS (SELECT 1 FROM team_rescues tr WHERE tr.machine_id = m.id AND tr.incarnation = m.incarnation) AS team_rescued",
+  "new": "0 AS team_rescued",
+  "note": "team: a recorded rescue never shown"
+ },
+ {
+  "file": "src/heartbeat.ts",
+  "old": "SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM team_rescues WHERE machine_id = ? AND incarnation = ?)`, c.mch, c.inc, now, c.mch, c.inc)",
+  "new": "SELECT ?, ?, ?`, c.mch, c.inc, now)",
+  "note": "team: a repeated rescue report fails the heartbeat"
+ },
+ {
+  "file": "src/team-storage.ts",
+  "old": "      if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();\n",
+  "new": "",
+  "note": "team: a concurrent duplicate gets 409, not the 429"
  }
 ]

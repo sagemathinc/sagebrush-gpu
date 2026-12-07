@@ -317,19 +317,19 @@ export const HEARTBEAT_HANDLERS: Handlers = {
     const stmts: Stmt[] = [
       {
         sql: `INSERT INTO machine_heartbeats (machine_id, incarnation, last_ms, uptime_s, last_terminal_input_ms, last_jupyter_activity_ms, gpu_util_pct, gpu_mem_used_mib,
-                idle_since_ms, save_state, save_last_ms, save_bytes_done, save_bytes_total, save_error, save_snapshot_id, dirty_bytes, team_state, team_rescued)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                idle_since_ms, save_state, save_last_ms, save_bytes_done, save_bytes_total, save_error, save_snapshot_id, dirty_bytes, team_state)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (machine_id, incarnation) DO UPDATE SET last_ms = excluded.last_ms, uptime_s = excluded.uptime_s,
                 last_terminal_input_ms = excluded.last_terminal_input_ms, last_jupyter_activity_ms = excluded.last_jupyter_activity_ms,
                 gpu_util_pct = excluded.gpu_util_pct, gpu_mem_used_mib = excluded.gpu_mem_used_mib, idle_since_ms = excluded.idle_since_ms,
                 save_state = excluded.save_state, save_last_ms = excluded.save_last_ms, save_bytes_done = excluded.save_bytes_done,
                 save_bytes_total = excluded.save_bytes_total, save_error = excluded.save_error, save_snapshot_id = excluded.save_snapshot_id,
                 dirty_bytes = excluded.dirty_bytes,
-                -- (the team folder's last report stands when a heartbeat omits it, and a rescue once reported stays: Codex's backlog on #449)
-                team_state = COALESCE(excluded.team_state, machine_heartbeats.team_state), team_rescued = MAX(excluded.team_rescued, machine_heartbeats.team_rescued)
+                -- (the team folder's last report stands when a heartbeat omits it: Codex's backlog on #449)
+                team_state = COALESCE(excluded.team_state, machine_heartbeats.team_state)
               WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`,
         params: [c.mch, c.inc, now, r.uptimeS, r.lastTerminalInputMs, r.lastJupyterActivityMs, r.gpuUtilPct, r.gpuMemUsedMiB, r.idleSinceMs,
-          r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes, r.team?.state ?? null, r.team?.rescued ? 1 : 0],
+          r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes, r.team?.state ?? null],
       },
       {
         // (only while running: once saving before a stop, the estimate, and so the final-save deadline, is fixed)
@@ -354,6 +354,11 @@ export const HEARTBEAT_HANDLERS: Handlers = {
             ),
             ...endSavingStmts(c.mch, c.inc, now, { sql: `NOT EXISTS (SELECT 1 FROM save_holds h WHERE h.machine_id = ? AND h.incarnation = ?) AND ${NEWEST_NOT_RESTORED}`, params: [c.mch, c.inc, c.mch, c.inc, now] }),
           ]
+        : []),
+      // (a reported rescue is recorded once, and kept: also from a report older than the one stored, which the upsert
+      // skips, since the rescue happened whatever order the reports came in; Codex's backlog and final 4 on #449)
+      ...(r.team?.rescued
+        ? [stmt(`INSERT INTO team_rescues (machine_id, incarnation, at_ms) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM team_rescues WHERE machine_id = ? AND incarnation = ?)`, c.mch, c.inc, now, c.mch, c.inc)]
         : []),
       {
         sql: `UPDATE launches SET heartbeat_due_ms = ? WHERE machine_id = ? AND incarnation = ? AND outcome = 'enrolled' AND heartbeat_due_ms < ?`,

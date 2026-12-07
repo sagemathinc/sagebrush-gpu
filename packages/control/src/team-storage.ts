@@ -62,8 +62,11 @@ async function teamMachine(db: Db, mch: string, inc: number): Promise<TeamMachin
 
 /** The lease names this machine incarnation for this team, within its bound (params: team, machine, incarnation, now). */
 const HOLDS_LEASE = `EXISTS (SELECT 1 FROM team_leases WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND until_ms + ${TEAM_LEASE_GRACE_MS} > ?)`;
-/** The deploy's lock rule on teams/ checked, and under LOCK_CHECK_MAX_AGE_MS ago (params: the oldest acceptable check time, excluded). */
-const LOCK_CHECKED = `EXISTS (SELECT 1 FROM storage_locks WHERE prefix = '${TEAM_STORAGE_ROOT}' AND rule_ok = 1 AND checked_ms > ?)`;
+/**
+ * The deploy's lock rule on teams/ checked on this deployment's bucket (a check of another bucket never counts: Codex
+ * final 3 on #449), and under LOCK_CHECK_MAX_AGE_MS ago (params: the bucket, the oldest acceptable check time, excluded).
+ */
+const LOCK_CHECKED = `EXISTS (SELECT 1 FROM storage_locks WHERE prefix = '${TEAM_STORAGE_ROOT}' AND bucket = ? AND rule_ok = 1 AND checked_ms > ?)`;
 /**
  * No other machine incarnation holds a live team-save grant for this team (params: team, machine, incarnation, now): a
  * successor after a break or an expiry writes only once the old holder's grant has run out, so two writers never
@@ -90,7 +93,7 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     if (save) {
       if ((await deps.db.all<{ ok: number }>(`SELECT ${HOLDS_LEASE} AS ok`, [m.team_id, c.mch, incarnation, now]))[0]?.ok !== 1) throw refused("this machine doesn't hold its team folder's lease");
       if ((await deps.db.all<{ ok: number }>(`SELECT ${NO_OTHER_WRITER} AS ok`, [m.team_id, c.mch, incarnation, now]))[0]?.ok !== 1) throw refused("the team folder's previous writer still holds a live grant; try again when it ends");
-      if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused("the team folders' lock isn't confirmed for this deployment");
+      if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [storage.bucket, now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused("the team folders' lock isn't confirmed for this deployment");
     }
     if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, now + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();
     const prefix = teamStoragePrefix(m.project_id, m.team_id);
@@ -110,7 +113,7 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
            ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED} AND ${NO_OTHER_WRITER}` : ""}
            AND NOT EXISTS (${LIVE_TEAM_MINT})`,
         m.team_id, c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.team_id, m.state,
-        ...(save ? [m.team_id, c.mch, incarnation, mintedMs, mintedMs - LOCK_CHECK_MAX_AGE_MS, m.team_id, c.mch, incarnation, mintedMs] : []),
+        ...(save ? [m.team_id, c.mch, incarnation, mintedMs, storage.bucket, mintedMs - LOCK_CHECK_MAX_AGE_MS, m.team_id, c.mch, incarnation, mintedMs] : []),
         c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
@@ -139,12 +142,14 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     const c = ctx.agent as AgentClaims;
     if (!isAgentRestorePointRequest(ctx.body)) throw new HttpError("badRequest", "the body is exactly { incarnation }");
     if (ctx.body.incarnation !== c.inc) throw refused("not this machine's current incarnation");
-    const m = await teamMachine(deps.db, c.mch, c.inc);
-    if (!m || (m.state !== "running" && m.state !== "saving")) throw refused("no team folder to restore for this machine (no team, no repository yet, or not running)");
     // (the latest snapshot a lease holder's good save recorded; never the repository's newest, which a teammate's stray
-    // upload could be: SEC's condition 5)
-    const r = (await deps.db.all<{ snapshot_id: string }>(`SELECT snapshot_id FROM team_snapshots WHERE team_id = ? ORDER BY id DESC LIMIT 1`, [m.team_id]))[0];
-    const out: AgentTeamRestorePointResponse = { snapshotId: r?.snapshot_id ?? null, keyId: m.repo_key_id };
+    // upload could be: SEC's condition 5. Read in the same statement as the machine's team, so a member removed meanwhile
+    // never gets a snapshot recorded after it: Codex final 1 on #449)
+    const m = (await deps.db.all<{ state: MachineState; repo_key_id: string; snapshot_id: string | null }>(
+      `SELECT tm.state, tm.repo_key_id, (SELECT snapshot_id FROM team_snapshots WHERE team_id = tm.team_id ORDER BY id DESC LIMIT 1) AS snapshot_id
+       FROM (${TEAM_MACHINE}) tm`, [c.mch, c.inc]))[0];
+    if (!m || (m.state !== "running" && m.state !== "saving")) throw refused("no team folder to restore for this machine (no team, no repository yet, or not running)");
+    const out: AgentTeamRestorePointResponse = { snapshotId: m.snapshot_id, keyId: m.repo_key_id };
     return json(200, out);
   },
 
@@ -161,10 +166,13 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     // the restore point back; Codex 3 and its backlog on #449)
     const GRANTED = `EXISTS (SELECT 1 FROM team_mints WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND purpose = 'team-save')`;
     const SEEN = `EXISTS (SELECT 1 FROM team_snapshots WHERE team_id = ? AND snapshot_id = ?)`;
+    // (the machine's team rechecked in the insert itself: a writer removed meanwhile never moves the restore point,
+    // Codex final 2 on #449)
     const r = await deps.db.batch([
       stmt(
-        `INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,
-        m.team_id, ctx.body.snapshotId, c.mch, c.inc, now, m.team_id, c.mch, c.inc, now, m.team_id, c.mch, c.inc, m.team_id, ctx.body.snapshotId,
+        `INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM (${TEAM_MACHINE}) WHERE team_id = ?) AND ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,
+        m.team_id, ctx.body.snapshotId, c.mch, c.inc, now, c.mch, c.inc, m.team_id, m.team_id, c.mch, c.inc, now, m.team_id, c.mch, c.inc, m.team_id, ctx.body.snapshotId,
       ),
     ]);
     if (r[0]?.changes !== 1) {

@@ -10,7 +10,7 @@
 -- - team_snapshots: the snapshot each good team save of the lease holder made, append-only. A restore uses the
 --   latest row only, never a listing of the repository.
 -- - team_mints: every team credential minted (as storage_mints for a member's own prefix), append-only.
--- - storage_locks: the deploy's check that the lock rule on teams/ is in place. team-save is minted only while
+-- - storage_locks: the deploy's check, per bucket, that the lock rule on teams/ is in place. team-save is minted only while
 --   it says so; the deploy writes it after verifying the rule with the bucket-admin token.
 
 -- (launches.team_save: whether the launch's release saves the team folder (SBGPU_TEAM_SAVE, fixed at the intent, as
@@ -100,10 +100,13 @@ BEGIN
   SELECT RAISE(ABORT, 'a team mint record is never removed');
 END;
 
+-- (per bucket: a check of one bucket never counts for another configured against the same database; Codex final 3 on #449)
 CREATE TABLE storage_locks (
-  prefix TEXT PRIMARY KEY CHECK (prefix IN ('teams/')),
+  prefix TEXT NOT NULL CHECK (prefix IN ('teams/')),
+  bucket TEXT NOT NULL CHECK (length(CAST(bucket AS BLOB)) BETWEEN 3 AND 63 AND bucket NOT GLOB '*[^a-z0-9-]*'),
   checked_ms INTEGER NOT NULL CHECK (checked_ms BETWEEN 0 AND 9007199254740991),
-  rule_ok INTEGER NOT NULL CHECK (rule_ok IN (0, 1))
+  rule_ok INTEGER NOT NULL CHECK (rule_ok IN (0, 1)),
+  PRIMARY KEY (prefix, bucket)
 ) STRICT;
 
 -- (kept rows under 0033's rule: an insert never replaces one, and keys stay positive)
@@ -124,6 +127,30 @@ CREATE TRIGGER team_mints_rowid_positive AFTER INSERT ON team_mints WHEN NEW.row
 BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (team_mints)'); END;
 
 -- machine_heartbeats: the team folder's state as the agent last reported it (its heartbeat's optional `team`: restoring,
--- restored, restore_failed or save_failed; and whether its stop copied unsaved team edits into the home), for the view.
+-- restored, restore_failed or save_failed), for the view.
 ALTER TABLE machine_heartbeats ADD COLUMN team_state TEXT CHECK (team_state IS NULL OR team_state IN ('restoring', 'restored', 'restore_failed', 'save_failed'));
-ALTER TABLE machine_heartbeats ADD COLUMN team_rescued INTEGER NOT NULL DEFAULT 0 CHECK (team_rescued IN (0, 1));
+-- team_rescues: the machine incarnations whose stop copied unsaved team edits into the home (`rescued: true` in a
+-- heartbeat), for the view. Its own table, append-only, so a report older than the stored one (which never replaces it)
+-- still records the rescue (Codex final 4 on #449).
+CREATE TABLE team_rescues (
+  machine_id TEXT NOT NULL REFERENCES machines (id),
+  incarnation INTEGER NOT NULL CHECK (incarnation BETWEEN 1 AND 9007199254740991),
+  at_ms INTEGER NOT NULL CHECK (at_ms BETWEEN 0 AND 9007199254740991),
+  PRIMARY KEY (machine_id, incarnation)
+) STRICT;
+CREATE TRIGGER team_rescues_fixed BEFORE UPDATE ON team_rescues
+BEGIN
+  SELECT RAISE(ABORT, 'a team rescue record is never changed');
+END;
+CREATE TRIGGER team_rescues_no_delete BEFORE DELETE ON team_rescues
+BEGIN
+  SELECT RAISE(ABORT, 'a team rescue record is never removed');
+END;
+CREATE TRIGGER team_rescues_machine_id_incarnation_kept BEFORE INSERT ON team_rescues
+WHEN EXISTS (SELECT 1 FROM team_rescues WHERE machine_id = NEW.machine_id AND incarnation = NEW.incarnation)
+BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (team_rescues_machine_id_incarnation: machine_id, incarnation)'); END;
+CREATE TRIGGER team_rescues_rowid_kept BEFORE INSERT ON team_rescues
+WHEN EXISTS (SELECT 1 FROM team_rescues WHERE rowid = NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'a kept row is never replaced (team_rescues)'); END;
+CREATE TRIGGER team_rescues_rowid_positive AFTER INSERT ON team_rescues WHEN NEW.rowid <= 0
+BEGIN SELECT RAISE(ABORT, 'a row''s rowid is positive (team_rescues)'); END;

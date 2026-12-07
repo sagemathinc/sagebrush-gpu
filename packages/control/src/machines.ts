@@ -120,7 +120,7 @@ const TEAM_SELECT = `${TEAM_OF_M} AS team_id,
        (SELECT tl.until_ms FROM team_leases tl WHERE tl.team_id = ${TEAM_OF_M}) AS team_lease_until,
        (SELECT hm.name FROM team_leases tl JOIN machines hmach ON hmach.id = tl.machine_id JOIN members hm ON hm.id = hmach.member_id
          WHERE tl.team_id = ${TEAM_OF_M}) AS team_holder_name,
-       h.team_state, h.team_rescued,
+       h.team_state, EXISTS (SELECT 1 FROM team_rescues tr WHERE tr.machine_id = m.id AND tr.incarnation = m.incarnation) AS team_rescued,
        (SELECT e.at_ms FROM team_lease_events e WHERE e.machine_id = m.id AND e.incarnation = m.incarnation AND e.kind = 'broken' ORDER BY e.id DESC LIMIT 1) AS team_read_only_since`;
 
 // the machine, its current incarnation's launch, heartbeat and stop request, its rate (admitted,

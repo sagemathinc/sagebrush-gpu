@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { newId, signToken, type AgentClaims, type Key } from "@sbgpu/api";
 import type { ProviderMachineStatus, LaunchSpec } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
-import { stmt } from "./db.ts";
+import { stmt, type SqlValue } from "./db.ts";
 import { CONNECT_WINDOW_MS, CONTAINER_LIFETIME_SELECT, launchContainer, recordContainerId, recordContainerIntent, recordFirstRunning, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { ERADICATION_CHECKS } from "./enroll.ts";
 import { runContainerLifetime } from "./hard-stop.ts";
@@ -885,7 +885,7 @@ async function agentPost(mch: string, path: string, body: unknown) {
   await Promise.all(w.pending.splice(0));
   return { status: res.status, json: (await res.json().catch(() => null)) as Record<string, unknown> | null };
 }
-const lockChecked = (atMs: number, ok = 1) => w.db.batch([stmt(`INSERT INTO storage_locks (prefix, checked_ms, rule_ok) VALUES ('teams/', ?, ?) ON CONFLICT (prefix) DO UPDATE SET checked_ms = excluded.checked_ms, rule_ok = excluded.rule_ok`, atMs, ok)]);
+const lockChecked = (atMs: number, ok = 1) => w.db.batch([stmt(`INSERT INTO storage_locks (prefix, bucket, checked_ms, rule_ok) VALUES ('teams/', 'sbgpu-local', ?, ?) ON CONFLICT (prefix, bucket) DO UPDATE SET checked_ms = excluded.checked_ms, rule_ok = excluded.rule_ok`, atMs, ok)]);
 /** A team of two with a repository: the holder's machine took the lease, the teammate's machine reads. */
 async function teamPair() {
   w.deps.storage = mockStorage((n) => randomBytes(n));
@@ -1064,9 +1064,16 @@ test("team lease through a time-limited stop (SEC's HOLD on #449): at its sessio
   assert.equal(save.status, 200, JSON.stringify(save.json));
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: "d".repeat(64) })).status, 200);
   assert.equal(await runTeamLeaseExpiry(w.db, w.clock.t), 0);
-  const late = await teamContainer(await addMember(w, "late@example.com", "member", { allocation: 0 }), true, w.clock.t - 1000);
-  await w.db.batch([stmt(`UPDATE members SET team_id = (SELECT team_id FROM team_leases LIMIT 1) WHERE id = (SELECT member_id FROM machines WHERE id = ?)`, late.machineId)]);
+  // (an active teammate, so only the holder's live lease keeps it a reader)
+  const lateMember = await addMember(w, "late@example.com", "member", { allocation: 0 });
+  await w.db.batch([
+    stmt(`UPDATE members SET team_id = (SELECT team_id FROM team_leases LIMIT 1) WHERE id = ?`, lateMember),
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, 'late@example.com', ?)`, newId("user"), T0),
+    stmt(`UPDATE members SET user_id = (SELECT id FROM users WHERE email = 'late@example.com'), status = 'active' WHERE id = ?`, lateMember),
+  ]);
+  const late = await teamContainer(lateMember, true, w.clock.t - 1000);
   await w.db.batch(takeTeamLeaseStmts(late.machineId, 1, w.clock.t));
+  assert.ok((await w.db.all(`SELECT 1 FROM launches WHERE machine_id = ? AND team_id IS NOT NULL`, [late.machineId])).length === 1, "the teammate's launch has the team");
   assert.equal(await leaseOf(w.db, late.machineId, 1), undefined, "a reader while the holder saves");
   assert.ok(await leaseOf(w.db, holder.machineId, 1));
   assert.ok(reader);
@@ -1173,7 +1180,99 @@ test("team folder backlog (Codex round 1 on #449): the view drops an elapsed lea
   await assert.rejects(w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms, repo_key_id) VALUES (?, ?, 'Bad', ?, ?)`, newId("team"), w.projectId, T0, bad)]));
 });
 
-test("team lease expiry through the registered scheduled job: due past its bound plus the grace, it's expired with its event", async () => {
+test("team folder, Codex final on #449: a member removed during a restore-point read or a save report gets no later snapshot and moves nothing; a lock check of another bucket never counts; a rescue in an older report is kept", async () => {
+  const { holder, reader } = await teamPair();
+  await lockChecked(w.clock.t);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200);
+  const [A, B, C] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: A })).status, 200);
+  const remove = (mch: string) => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = (SELECT member_id FROM machines WHERE id = ?)`, mch)]);
+  // (right after the handler's read of the machine's team (its active-member check): the step a request could pause at)
+  const afterFirstRead = (then: () => Promise<unknown>) => {
+    const all = w.db.all.bind(w.db);
+    let done = false;
+    w.db.all = (async (sql: string, params?: SqlValue[]) => {
+      const out = await all(sql, params);
+      if (!done && sql.includes("mb.status = 'active' AND mb.team_id = v.team_id")) {
+        done = true;
+        await then();
+      }
+      return out;
+    }) as typeof w.db.all;
+    return () => {
+      w.db.all = all;
+      assert.ok(done, "the team read was reached");
+    };
+  };
+  // (1) the reader removed and B recorded after the read began: never B
+  let undo = afterFirstRead(async () => {
+    await remove(reader.machineId);
+    await w.db.batch([stmt(`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT team_id, ?, ?, 1, ? FROM team_leases WHERE machine_id = ?`, B, holder.machineId, w.clock.t, holder.machineId)]);
+  });
+  const rp = await agentPost(reader.machineId, "/v1/agent/team-restore-point", { incarnation: 1 });
+  undo();
+  assert.equal((await w.db.all(`SELECT 1 FROM team_snapshots WHERE snapshot_id = ?`, [B])).length, 1, "B was recorded meanwhile");
+  assert.ok(rp.status === 409 || rp.json!.snapshotId === A, `got ${rp.status} ${rp.json?.snapshotId}`);
+  // (2) the writer removed during its report: 409, the restore point unchanged
+  undo = afterFirstRead(() => remove(holder.machineId));
+  const st = await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: C });
+  undo();
+  assert.equal(st.status, 409);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_snapshots WHERE snapshot_id = ?`, [C])).length, 0);
+  // (3) a lock check of this bucket counts nowhere else: the minter is never called
+  const d = await teamPair();
+  await lockChecked(w.clock.t);
+  const other = mockStorage((n) => randomBytes(n), "http://127.0.0.1:9000", "sbgpu-other");
+  let mints = 0;
+  w.deps.storage = { ...other, mint: async (r) => (mints++, other.mint(r)) };
+  assert.equal((await agentPost(d.holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409);
+  assert.equal(mints, 0);
+  // (4) uptime 80 without a team report, then the older uptime 70 with the rescue: the rescue stays, the newer report stands
+  assert.equal(await beat(d.reader.machineId, report({ uptimeS: 80 })), 200);
+  w.clock.t += 1000;
+  assert.equal(await beat(d.reader.machineId, report({ uptimeS: 70, team: { state: "save_failed", rescued: true } })), 200);
+  assert.equal((await view(d.reader.machineId)).team!.rescued, true);
+  assert.equal((await w.db.all<{ uptime_s: number }>(`SELECT uptime_s FROM machine_heartbeats WHERE machine_id = ?`, [d.reader.machineId]))[0]!.uptime_s, 80);
+  // (a repeated rescue report is still a good heartbeat, with the one record)
+  w.clock.t += 1000;
+  assert.equal(await beat(d.reader.machineId, report({ uptimeS: 90, team: { state: "save_failed", rescued: true } })), 200);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_rescues WHERE machine_id = ?`, [d.reader.machineId])).length, 1);
+});
+
+test("team-save: two identical requests at once get 200 and 429, with one audit row", async () => {
+  const { holder } = await teamPair();
+  await lockChecked(w.clock.t);
+  const real = mockStorage((n) => randomBytes(n));
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  let waiting = 0;
+  w.deps.storage = { ...real, mint: async (r) => { waiting++; await gate; return real.mint(r); } };
+  const both = Promise.all([1, 2].map(() => agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })));
+  while (waiting < 2) await new Promise((r) => setTimeout(r, 1));
+  open();
+  assert.deepEqual((await both).map((x) => x.status).sort(), [200, 429]);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_mints WHERE machine_id = ?`, [holder.machineId])).length, 1);
+});
+
+test("team folder: a granted holder whose lease was broken records no snapshot; a launch enrolled before its team had a repository stays without team access", async () => {
+  const { t, holder } = await teamPair();
+  await lockChecked(w.clock.t);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200);
+  const mgr = await person(w, "mgr4@example.com", "manager");
+  assert.equal((await call(w, "POST", `/v1/projects/${w.projectId}/teams/${t}/lease/break`, { cookie: mgr.cookie })).res.status, 200);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: "d".repeat(64) })).status, 409);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_snapshots`)).length, 0);
+  // (no repository at enroll: the launch's team stays unset, even once the repository exists)
+  const solo = await addMember(w, `s${Math.random()}@example.com`, "member", { allocation: 0 });
+  const t2 = await team([solo], false);
+  const c = await teamContainer(solo);
+  await w.db.batch(takeTeamLeaseStmts(c.machineId, 1, T0 + 2000));
+  await w.db.batch([stmt(`UPDATE teams SET repo_key_id = ? WHERE id = ?`, KEY, t2)]);
+  assert.equal((await agentPost(c.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-restore" })).status, 409);
+  assert.equal(await leaseOf(w.db, c.machineId, 1), undefined);
+});
+
+test("team lease expiry through the registered scheduled job:due past its bound plus the grace, it's expired with its event", async () => {
   const { SCHEDULED_JOBS } = await import("./jobs.ts");
   const job = SCHEDULED_JOBS.find((j) => j.name === "team lease expiry")!;
   const { holder } = await teamPair();
