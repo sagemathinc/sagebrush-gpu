@@ -14062,5 +14062,17 @@
   "old": "      if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();\n",
   "new": "",
   "note": "team: a concurrent duplicate gets 409, not the 429"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "export const JUPYTER_PATH = false;",
+  "new": "export const JUPYTER_PATH = true;",
+  "note": "Jupyter offered before its path exists"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "jupyterAvailable: JUPYTER_PATH && r.state === \"running\" && r.enrolled === 1 && ready,",
+  "new": "jupyterAvailable: r.state === \"running\" && r.enrolled === 1 && ready,",
+  "note": "the view ignores JUPYTER_PATH"
  }
 ]

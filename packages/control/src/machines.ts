@@ -249,6 +249,13 @@ export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_to
  * Dec 3). The endpoint is still recorded (0045); the PR that turns sshd on turns this on.
  */
 export const SSH_ENDPOINT_SHOWN = false;
+/**
+ * Whether a ready machine offers Jupyter. False until the Jupyter path exists (DESIGN.md 4: the relay's `jupyter`
+ * channel, the agent's proxy to the loopback Jupyter, the machine's own origin and its cookie swap): until then
+ * openJupyterLink has no handler, and a true showed a button that answered "not implemented yet" (gpu4, Dec 7). The
+ * PR that ships that path turns this on.
+ */
+export const JUPYTER_PATH = false;
 
 export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
@@ -301,7 +308,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,
     maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,
     terminalAvailable: r.state === "running" && r.enrolled === 1 && ready,
-    jupyterAvailable: r.state === "running" && r.enrolled === 1 && ready,
+    jupyterAvailable: JUPYTER_PATH && r.state === "running" && r.enrolled === 1 && ready,
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:
