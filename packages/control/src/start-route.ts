@@ -96,7 +96,7 @@ export const START_HANDLERS: Handlers = {
       )
     )[0];
     if (!m) throw new HttpError("notFound", "no such machine");
-    // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
+    // (a DEV harness session spends only its own $1.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && m.holder_kind === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const { listed, fallback } = await bestOffer(ctx, row.project_id, m.gpu_type, m.gpu_count);
     const a = await admitRestart(deps.db, deps.now(), {
