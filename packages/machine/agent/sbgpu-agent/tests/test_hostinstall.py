@@ -685,13 +685,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def make_wheel(path, version="0.10.7", module_ok=True):
-    """A minimal, valid sagebrush wheel: sagebrush/remote/fd.py (or not), its dist-info and a RECORD with hashes."""
+def make_wheel(path, version="0.10.7", module_ok=True, body=b"print('kernel child')\n"):
+    """A minimal, valid sagebrush wheel: sagebrush/remote/fd.py (`body`, or none), its dist-info and a RECORD with
+    hashes."""
     import base64
     import zipfile
     files = {"sagebrush/__init__.py": b"", "sagebrush/remote/__init__.py": b""}
     if module_ok:
-        files["sagebrush/remote/fd.py"] = b"print('kernel child')\n"
+        files["sagebrush/remote/fd.py"] = body
     di = "sagebrush-%s.dist-info" % version
     files[di + "/METADATA"] = ("Metadata-Version: 2.1\nName: sagebrush\nVersion: %s\n" % version).encode()
     files[di + "/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: cp310-abi3-manylinux_2_17_x86_64\n"
@@ -721,7 +722,7 @@ class WheelTest(unittest.TestCase):
         self.src = os.path.join(self.tmp, "src.whl")
         self.sha = make_wheel(self.src)
         self.pin = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/" + self.NAME, "sha256": self.sha}
-        self.argvs = []
+        self.argvs, self.kws = [], []
 
     def get(self, url, dest, cap):
         with open(self.src, "rb") as f, open(dest, "wb") as g:
@@ -729,9 +730,11 @@ class WheelTest(unittest.TestCase):
             g.write(b)
         return hashlib.sha256(b).hexdigest()
 
-    def run_(self, argv, env, timeout, stopping=None):
+    def run_(self, argv, env, timeout, stopping=None, **kw):
         self.argvs.append((argv, env))
-        return hostinstall.run_group(argv, env, timeout, stopping=stopping)
+        self.kws.append(dict(kw))
+        kw.pop("user", None)  # (as root the import check drops to nobody; this test runs unprivileged)
+        return hostinstall.run_group(argv, env, timeout, stopping=stopping, **kw)
 
     def go(self, **kw):
         # (a fresh work directory each time, as install() makes one per install)
@@ -749,7 +752,7 @@ class WheelTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.venv + ".new"))
         # (S2: the install is from that one checked file only: no deps, no index, binaries only; the env carries no token)
         pip = [a for a, _ in self.argvs if "pip" in a][0]
-        for flag in ("--no-deps", "--no-index", "--only-binary", ":all:"):
+        for flag in ("--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed"):
             self.assertIn(flag, pip)
         self.assertTrue(pip[-1].startswith(os.path.join(self.work, "wheel") + "/") and pip[-1].endswith(self.NAME))
         for _, env in self.argvs:
@@ -797,6 +800,95 @@ class WheelTest(unittest.TestCase):
             self.go()
         self.assertTrue(os.path.isfile(good))
 
+    def test_the_venv_is_readable_by_the_member_whatever_the_umask(self):
+        # (Codex final round at bb69072, 1: the boot's umask is 077; the member must traverse and read it, never write)
+        old = os.umask(0o077)
+        try:
+            self.go()
+        finally:
+            os.umask(old)
+        for root, dirs, files in os.walk(self.venv):
+            for n in [root] + [os.path.join(root, f) for f in files]:
+                st = os.lstat(n)
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                m = stat.S_IMODE(st.st_mode)
+                self.assertEqual(m & 0o055 if stat.S_ISDIR(st.st_mode) else m & 0o044, 0o055 if stat.S_ISDIR(st.st_mode) else 0o044, n)
+                self.assertEqual(m & 0o022, 0, n)
+
+    def test_the_pin_is_recorded_and_only_that_pin_is_ready(self):
+        # (Codex final round at bb69072, 2: a start uses the venv only for the pin it was installed from)
+        self.assertFalse(hostinstall.wheel_ready(self.pin, self.venv))
+        self.go()
+        self.assertTrue(hostinstall.wheel_ready(self.pin, self.venv))
+        self.assertFalse(hostinstall.wheel_ready(dict(self.pin, sha256="00" * 32), self.venv))
+        self.assertFalse(hostinstall.wheel_ready(dict(self.pin, version="0.10.8"), self.venv))
+        os.unlink(os.path.join(self.venv, hostinstall.WHEEL_MARK))
+        self.assertFalse(hostinstall.wheel_ready(self.pin, self.venv))
+
+    def test_a_pip_that_installs_nothing_into_the_venv_fails(self):
+        # (Codex final round at bb69072, 3: pip may call an image's same-version package satisfied and install nothing;
+        #  --ignore-installed, and the module must import from the new venv, or it's install_failed)
+        def no_pip(argv, env, timeout, stopping=None, **kw):
+            if "pip" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return self.run_(argv, env, timeout, stopping, **kw)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go(run=no_pip)
+        self.assertEqual(caught.exception.error, "install_failed")
+        self.assertFalse(os.path.exists(self.venv))
+
+    def test_a_module_that_doesnt_import_is_install_failed_and_the_old_venv_stays(self):
+        # (Codex final round at bb69072, 4: the import itself, not only that the module can be found)
+        self.go()
+        good = dict(self.pin)
+        self.sha = make_wheel(self.src, body=b"import a_missing_dependency_of_the_kernel\n")
+        self.pin["sha256"] = self.sha
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go()
+        self.assertEqual(caught.exception.error, "install_failed")
+        self.assertTrue(hostinstall.wheel_ready(good, self.venv))
+
+    def test_the_import_check_runs_from_root_as_nobody_from_slash(self):
+        # (the wheel's own code at install: never as root; and never from a working directory it could be shadowed in)
+        self.go(euid=lambda: 0)
+        check = [kw for (argv, _), kw in zip(self.argvs, self.kws) if "-c" in argv]
+        self.assertEqual(check, [{"user": hostinstall.NOBODY, "cwd": "/"}])
+        self.argvs, self.kws = [], []
+        self.go()
+        self.assertEqual([kw for (argv, _), kw in zip(self.argvs, self.kws) if "-c" in argv], [{"cwd": "/"}])
+
+    def test_a_failed_promotion_puts_the_working_venv_back(self):
+        # (Codex final round at bb69072, 6: EIO on the second rename: install_failed, the working venv where it was)
+        self.go()
+        py = os.path.join(self.venv, "bin", "python")
+        real = os.rename
+
+        def rename(a, b):
+            if a == self.venv + ".new":
+                raise OSError(5, "EIO")
+            return real(a, b)
+        os.rename = rename
+        try:
+            with self.assertRaises(hostinstall.InstallError) as caught:
+                self.go()
+        finally:
+            os.rename = real
+        self.assertEqual(caught.exception.error, "install_failed")
+        self.assertFalse(os.path.lexists(self.venv + ".old"))
+        self.assertEqual(subprocess.run([py, "-c", "import sagebrush.remote.fd"], capture_output=True).stdout, b"kernel child\n")
+
+    def test_the_kernel_command_runs_the_pinned_module_beside_a_members_sagebrush_py(self):
+        # (Codex final round at bb69072, 7: a sagebrush.py in the working directory never shadows the package)
+        from sbgpu_agent import host
+        self.go()
+        k = host.kernel_config(venv=self.venv, environ={}, load=lambda: {"wheel": self.pin})
+        cwd = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(cwd, "sagebrush.py"), "w") as f:
+            f.write("pass\n")
+        r = subprocess.run(k["kernel_cmd"] + ["--gateway-fd", "3"], cwd=cwd, env=k["kernel_env"], capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"kernel child\n"), r.stderr)
+
     def test_no_python3_is_install_failed(self):
         with self.assertRaises(hostinstall.InstallError) as caught:
             self.go(which=lambda name: None)
@@ -834,3 +926,18 @@ class InstallWheelWiringTest(InstallTest):
             self.assertEqual(seen, [])
         finally:
             hostinstall.install_wheel = real
+
+    def test_with_the_host_there_only_the_wheel_is_installed(self):
+        # (host=False, Codex final round at bb69072, 2: no piece fetched, no installer, no link; the wheel in the install step)
+        seen, fetched = [], []
+        real = hostinstall.install_wheel
+        hostinstall.install_wheel = lambda pin, work, **kw: seen.append(pin)
+        try:
+            self.pins["wheel"] = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+            timings, reports = self.install(host=False, get=lambda *a: fetched.append(a))
+        finally:
+            hostinstall.install_wheel = real
+        self.assertEqual(seen, [self.pins["wheel"]])
+        self.assertEqual(fetched, [])
+        self.assertEqual([r["step"] for r in reports], ["preflight", "install"])
+        self.assertFalse(os.path.lexists(self.link))

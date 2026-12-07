@@ -125,23 +125,36 @@ LOCAL_SAVED = re.compile(r"\Alocal\.saved-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{1,
 CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them)
 
 
-def kernel_config(venv=None, environ=None, isfile=os.path.isfile, isdir=os.path.isdir):
-    """host.json's kernel fields when the pinned sagebrush wheel is installed (hostinstall.install_wheel): the CPython
-    kernel child from that venv (the host appends --gateway-fd 3 itself), and an environment of exactly PATH, the
-    CUDA library path and CUDA_VISIBLE_DEVICES when the provider set it (sec2's S4: never a token).  {} without the
-    venv: the host keeps its own default kernel."""
+# (the kernel child's start: the module run as -m would, but with the working directory off sys.path first, so a
+#  member's own sagebrush.py there never shadows the package (Codex final round at bb69072, 7); unlike -I, the member's
+#  user site (pip install --user) stays visible.  The host appends --gateway-fd 3 --dir <workdir>: sys.argv[1:])
+KERNEL_START = ("import runpy, sys; del sys.path[0]; runpy.run_module(%r, run_name='__main__', alter_sys=True)"
+                % hostinstall.WHEEL_MODULE)
+# (the provider's GPU mask, verbatim: a device list, UUIDs, MIG names (MIG-<uuid>/<gi>/<ci>), or empty for none)
+CUDA_MASK = re.compile(r"[0-9A-Za-z,:/._-]{0,256}")
+
+
+def kernel_config(venv=None, environ=None, isdir=os.path.isdir, load=None, ready=None):
+    """host.json's kernel fields when this start's pin names a wheel and the venv holds that very wheel
+    (hostinstall.wheel_ready: never a venv left by another pin, nor one with a v2 pin: Codex final round at bb69072,
+    2): the CPython kernel child from that venv (KERNEL_START), and an environment of exactly PATH, the CUDA library
+    path and CUDA_VISIBLE_DEVICES as the provider set it (sec2's S4: never a token; ibid., 5).  {} otherwise: the host
+    keeps its own default kernel."""
     venv = venv or hostinstall.VENV
     environ = os.environ if environ is None else environ
-    python = os.path.join(venv, "bin", "python")
-    if not isfile(python):
+    try:
+        p = (load or pins.load)()
+    except (pins.PinError, OSError):
+        return {}
+    if "wheel" not in p or not (ready or hostinstall.wheel_ready)(p["wheel"], venv):
         return {}
     env = {"PATH": "%s/bin:/usr/local/bin:/usr/bin:/bin" % venv}
     if isdir(CUDA_LIB):
         env["LD_LIBRARY_PATH"] = CUDA_LIB
     cvd = environ.get("CUDA_VISIBLE_DEVICES")
-    if isinstance(cvd, str) and re.fullmatch(r"[0-9A-Za-z,:-]{1,256}", cvd):
+    if isinstance(cvd, str) and CUDA_MASK.fullmatch(cvd):
         env["CUDA_VISIBLE_DEVICES"] = cvd
-    return {"kernel_cmd": [python, "-m", hostinstall.WHEEL_MODULE], "kernel_env": env}
+    return {"kernel_cmd": [os.path.join(venv, "bin", "python"), "-c", KERNEL_START], "kernel_env": env}
 
 
 def write_host_json(member, state_dir=STATE_DIR, kernel=kernel_config):
@@ -939,7 +952,7 @@ def _usable(path):
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False):
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
@@ -948,8 +961,16 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
     fails.  A stop (`stopping()`) ends the install at its next step or downloaded chunk, and no member is made after
     it: Stopping (Codex at b82343e, 1).  Returns the steps' timings, or None when nothing was installed."""
     from sbgpu_agent.lifecycle import Stopping
-    if exists(AGENT):
-        return None
+    host = not exists(AGENT)
+    if not host:
+        # (the host is there; a v3 pin's wheel is still installed unless the venv already holds it: an earlier start
+        #  whose wheel failed after the host's link, or an image with the host (Codex final round at bb69072, 2))
+        try:
+            p = (load or pins.load)()
+        except (pins.PinError, OSError):
+            return None
+        if "wheel" not in p or (ready or hostinstall.wheel_ready)(p["wheel"]):
+            return None
     to_control = hooks.get("setup") or (lambda setup: None)
     flush = hooks.get("setup_flush") or (lambda: None)
 
@@ -966,7 +987,8 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
     get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
     try:
         timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine", "wheel") if k in p}, report=report,
-                                                   get=get, stopping=stopping)
+                                                   get=get, stopping=stopping,
+                                                   **({} if host else {"host": False}))
     except hostinstall.InstallError as e:
         to_control(e.setup())
         flush()

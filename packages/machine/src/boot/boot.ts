@@ -29,6 +29,7 @@ export const ENV_COPY_ALLOWLIST: readonly string[] = Object.freeze([
   "CUDA_HOME",
   "CUDA_VERSION",
   "NVIDIA_VISIBLE_DEVICES",
+  "CUDA_VISIBLE_DEVICES",
   "NVIDIA_DRIVER_CAPABILITIES",
   "NVIDIA_REQUIRE_CUDA",
   "NV_CUDA_LIB_VERSION",
@@ -114,7 +115,7 @@ export const BOOT_SCRIPT_VECTOR = Object.freeze({
     machineId: "mch_0123456789abcdefghjk",
     nonce: "AAAAAAAAAAAAAAAAAAAAAA",
   } as const),
-  sha256: "6ca41a78c5cb14c0fc58536b742f1446f652d6a545ca081c2ec32efa8523e7e5",
+  sha256: "e39ad49b2b79b6480e2f9d4645a9ca1722a0a5e83de7a6d7209207678f6f3c7c",
 });
 
 /** What a provider adapter launches with: the container's entrypoint (the launcher runs as PID 1), or a VM's

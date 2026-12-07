@@ -1071,6 +1071,26 @@ class BootInstallTest(unittest.TestCase):
         host.boot_install({}, exists=lambda p: False, install=install, load=lambda: dict(self.PINS, wheel=wheel))
         self.assertEqual(got, [["bundle", "engine", "node"], ["bundle", "engine", "node", "wheel"]])
 
+    def test_with_the_host_there_a_pinned_wheel_not_yet_in_the_venv_is_installed_alone(self):
+        # (Codex final round at bb69072, 2: an earlier start whose wheel failed after the host's link, or an image that
+        #  holds the host: the wheel is still installed (host=False), unless the venv holds that very pin)
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        there = lambda p: p == host.AGENT  # noqa: E731
+        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+                                               ready=lambda pin: False))
+        self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+                                            ready=lambda pin: pin == wheel))
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                                            ready=lambda pin: self.fail("no wheel pinned")))
+        self.assertEqual(got, [])
+
     def test_the_install_hands_its_stop_to_every_download(self):
         # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
         got = []
@@ -1118,7 +1138,7 @@ class BootInstallTest(unittest.TestCase):
     def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
         seen = []
         self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
-                                            install=lambda *a, **k: self.fail("installed")))
+                                            install=lambda *a, **k: self.fail("installed"), load=lambda: self.PINS))
         self.assertEqual(seen, [])
 
     def test_a_stock_image_installs_from_the_pins_and_reports_done(self):
@@ -2042,24 +2062,41 @@ class RunTest(unittest.TestCase):
 
 
 class KernelConfigTest(unittest.TestCase):
-    """host.json's kernel fields: the CPython kernel child from the pod's sagebrush venv, an environment of exactly PATH,
-    the CUDA library path and the provider's CUDA_VISIBLE_DEVICES (sec2's S4: never a token)."""
+    """host.json's kernel fields: the CPython kernel child from the pod's sagebrush venv when it holds this start's
+    pinned wheel, an environment of exactly PATH, the CUDA library path and the provider's CUDA_VISIBLE_DEVICES
+    (sec2's S4: never a token)."""
+    WHEEL = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+
+    def k(self, environ=None, pins=None, ready=True, isdir=lambda p: False):
+        return host.kernel_config(venv="/opt/sb-venv", environ=environ or {}, isdir=isdir,
+                                  load=lambda: pins if pins is not None else {"wheel": self.WHEEL},
+                                  ready=lambda pin, venv: ready and pin == self.WHEEL and venv == "/opt/sb-venv")
 
     def test_no_venv_no_kernel_fields(self):
-        self.assertEqual(host.kernel_config(venv="/nonexistent/sb-venv", environ={}), {})
+        self.assertEqual(host.kernel_config(venv="/nonexistent/sb-venv", environ={}, load=lambda: {"wheel": self.WHEEL}), {})
+
+    def test_only_a_venv_holding_this_starts_pinned_wheel(self):
+        # (Codex final round at bb69072, 2: a v2 pin, or a venv left by another pin, gives the host's own kernel)
+        self.assertEqual(self.k(pins={}), {})
+        self.assertEqual(self.k(ready=False), {})
+
+        def bad():
+            raise host.pins.PinError("x")
+        self.assertEqual(host.kernel_config(venv="/opt/sb-venv", environ={}, load=bad, ready=lambda *a: True), {})
 
     def test_the_venv_gives_the_kernel_child_and_a_narrow_env(self):
-        files = {"/opt/sb-venv/bin/python"}
         environ = {"CUDA_VISIBLE_DEVICES": "0,1", "SBGPU_AGENT_TOKEN": "secret", "HOME": "/root", "PATH": "/evil"}
-        k = host.kernel_config(venv="/opt/sb-venv", environ=environ, isfile=files.__contains__,
-                               isdir=lambda p: p == host.CUDA_LIB)
-        self.assertEqual(k["kernel_cmd"], ["/opt/sb-venv/bin/python", "-m", "sagebrush.remote.fd"])
+        k = self.k(environ, isdir=lambda p: p == host.CUDA_LIB)
+        self.assertEqual(k["kernel_cmd"], ["/opt/sb-venv/bin/python", "-c", host.KERNEL_START])
+        self.assertIn("'sagebrush.remote.fd'", host.KERNEL_START)
         self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin",
                                            "LD_LIBRARY_PATH": host.CUDA_LIB, "CUDA_VISIBLE_DEVICES": "0,1"})
+        # (the provider's mask verbatim, the empty one (no GPU) and a MIG name too: Codex final round at bb69072, 5)
+        for cvd in ("", "MIG-GPU-01234567-89ab-cdef-0123-456789abcdef/1/0", "GPU-01234567-89ab-cdef-0123-456789abcdef,1"):
+            self.assertEqual(self.k({"CUDA_VISIBLE_DEVICES": cvd})["kernel_env"]["CUDA_VISIBLE_DEVICES"], cvd)
         # (no CUDA dir, no CUDA_VISIBLE_DEVICES, or a malformed one: left out, never invented)
-        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": ""}):
-            k = host.kernel_config(venv="/opt/sb-venv", environ=env, isfile=files.__contains__, isdir=lambda p: False)
-            self.assertEqual(k["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin"}, env)
+        for env in ({}, {"CUDA_VISIBLE_DEVICES": "0;rm -rf /"}, {"CUDA_VISIBLE_DEVICES": "0" * 257}):
+            self.assertEqual(self.k(env)["kernel_env"], {"PATH": "/opt/sb-venv/bin:/usr/local/bin:/usr/bin:/bin"}, env)
 
     def test_host_json_carries_the_kernel_fields_only_with_the_venv(self):
         import pwd
