@@ -324,7 +324,9 @@ export const HEARTBEAT_HANDLERS: Handlers = {
                 gpu_util_pct = excluded.gpu_util_pct, gpu_mem_used_mib = excluded.gpu_mem_used_mib, idle_since_ms = excluded.idle_since_ms,
                 save_state = excluded.save_state, save_last_ms = excluded.save_last_ms, save_bytes_done = excluded.save_bytes_done,
                 save_bytes_total = excluded.save_bytes_total, save_error = excluded.save_error, save_snapshot_id = excluded.save_snapshot_id,
-                dirty_bytes = excluded.dirty_bytes, team_state = excluded.team_state, team_rescued = excluded.team_rescued
+                dirty_bytes = excluded.dirty_bytes,
+                -- (the team folder's last report stands when a heartbeat omits it, and a rescue once reported stays: Codex's backlog on #449)
+                team_state = COALESCE(excluded.team_state, machine_heartbeats.team_state), team_rescued = MAX(excluded.team_rescued, machine_heartbeats.team_rescued)
               WHERE excluded.uptime_s > machine_heartbeats.uptime_s OR (excluded.uptime_s = machine_heartbeats.uptime_s AND excluded.last_ms > machine_heartbeats.last_ms)`,
         params: [c.mch, c.inc, now, r.uptimeS, r.lastTerminalInputMs, r.lastJupyterActivityMs, r.gpuUtilPct, r.gpuMemUsedMiB, r.idleSinceMs,
           r.saveState, r.saveLastMs, r.bytesDone, r.bytesTotal, r.saveError, r.snapshotId, r.dirtyBytes, r.team?.state ?? null, r.team?.rescued ? 1 : 0],

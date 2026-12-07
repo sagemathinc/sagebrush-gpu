@@ -752,6 +752,11 @@ async function team(members: string[], repo = true) {
     stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, ?, ?)`, id, w.projectId, `team ${id.slice(-4)}`, T0),
     ...(repo ? [stmt(`UPDATE teams SET repo_key_id = ? WHERE id = ?`, KEY, id)] : []),
     ...members.map((m) => stmt(`UPDATE members SET team_id = ? WHERE id = ?`, id, m)),
+    // (team access is for active members: each gets a user and is activated, as a sign-in would)
+    ...members.flatMap((m) => [
+      stmt(`INSERT INTO users (id, email, created_ms) SELECT ?, email, ? FROM members WHERE id = ? AND user_id IS NULL AND NOT EXISTS (SELECT 1 FROM users u WHERE u.email = members.email)`, newId("user"), T0, m),
+      stmt(`UPDATE members SET user_id = (SELECT u.id FROM users u WHERE u.email = members.email), status = 'active' WHERE id = ? AND status <> 'active'`, m),
+    ]),
   ]);
   return id;
 }
@@ -907,6 +912,8 @@ test("team credentials: team-restore for any machine of the team (get, head, lis
   await lockChecked(w.clock.t - LOCK_CHECK_MAX_AGE_MS - 1, 1);
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409, "a stale lock check");
   await lockChecked(w.clock.t - LOCK_CHECK_MAX_AGE_MS, 1);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409, "exactly 30 days old: stale (under 30 days counts)");
+  await lockChecked(w.clock.t - LOCK_CHECK_MAX_AGE_MS + 1, 1);
   const save = await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" });
   assert.equal(save.status, 200, JSON.stringify(save.json));
   assert.deepEqual([save.json!.prefix, save.json!.actions], [`teams/${w.projectId}/${t}/`, ["get", "head", "list", "put"]]);
@@ -937,6 +944,10 @@ test("team restore point and save status: null until the holder's good save is r
   assert.deepEqual([rp.status, rp.json], [200, { snapshotId: null, keyId: KEY }]);
   const snap = "e".repeat(64);
   assert.equal((await agentPost(reader.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: snap })).status, 409);
+  // (the holder's report needs a team-save grant first: a save it was refused never becomes the restore point)
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: snap })).status, 409, "no grant yet");
+  await lockChecked(w.clock.t);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200);
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: "E".repeat(64) })).status, 400);
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: snap })).status, 200);
   rp = await agentPost(reader.machineId, "/v1/agent/team-restore-point", { incarnation: 1 });
@@ -1074,4 +1085,100 @@ test("team credentials: a lease released while the mint runs refuses the credent
   };
   assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409);
   assert.equal((await w.db.all(`SELECT 1 FROM team_mints`)).length, 0);
+});
+
+test("team-save: another machine's team-save grant recorded while this one is minted refuses the record (two writers never overlap, even in a race)", async () => {
+  const { t, holder, reader } = await teamPair();
+  await lockChecked(w.clock.t);
+  const real = mockStorage((n) => randomBytes(n));
+  w.deps.storage = {
+    ...real,
+    mint: async (r) => {
+      await w.db.batch([stmt(
+        `INSERT INTO team_mints (team_id, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms) VALUES (?, ?, 1, 'team-save', 'other', ?, ?)`,
+        t, reader.machineId, w.clock.t, w.clock.t + 15 * 60_000,
+      )]);
+      return real.mint(r);
+    },
+  };
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409);
+  assert.equal((await w.db.all(`SELECT 1 FROM team_mints WHERE machine_id = ?`, [holder.machineId])).length, 0);
+});
+
+test("team folder, Codex round 1 on #449:one writer at a time (a successor writes only once the old holder's grant ends); a retried report never rolls the restore point back; a removed or moved member gets no fresh team access and the lease's team never splits; the holder's email never shows", async () => {
+  // (1) a break, then a successor: refused while the old holder's grant lives, granted after it ends
+  const { t, holder, reader } = await teamPair();
+  await lockChecked(w.clock.t);
+  assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200);
+  const mgr = await person(w, "mgr3@example.com", "manager");
+  assert.equal((await call(w, "POST", `/v1/projects/${w.projectId}/teams/${t}/lease/break`, { cookie: mgr.cookie })).res.status, 200);
+  await w.db.batch(takeTeamLeaseStmts(reader.machineId, 1, w.clock.t));
+  assert.ok(await leaseOf(w.db, reader.machineId, 1), "the successor holds the lease");
+  const store = w.deps.storage!;
+  let mints = 0;
+  w.deps.storage = { ...store, mint: async (r) => (mints++, store.mint(r)) };
+  assert.equal((await agentPost(reader.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409, "the old grant still lives");
+  assert.equal(mints, 0, "refused before any credential is minted");
+  w.deps.storage = store;
+  w.clock.t += 15 * 60_000 + 1;
+  await lockChecked(w.clock.t);
+  assert.equal((await agentPost(reader.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 200, "after it ends");
+  // (3) A, then B, then A retried: still B
+  const [A, B] = ["a".repeat(64), "b".repeat(64)];
+  assert.equal((await agentPost(reader.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: A })).status, 200);
+  assert.equal((await agentPost(reader.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: B })).status, 200);
+  const retry = await agentPost(reader.machineId, "/v1/agent/team-save-status", { incarnation: 1, snapshotId: A });
+  assert.deepEqual([retry.status, retry.json], [200, { ok: true }]);
+  assert.equal((await agentPost(reader.machineId, "/v1/agent/team-restore-point", { incarnation: 1 })).json!.snapshotId, B);
+  // (6) the reader's view: the holder's name, never its email (the holder has no name set)
+  assert.equal((await view(holder.machineId)).team!.holder, null);
+  // (4) a removed member: no fresh team grant from its running machine
+  await w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = (SELECT member_id FROM machines WHERE id = ?)`, reader.machineId)]);
+  w.clock.t += 15 * 60_000 + 1;
+  for (const purpose of ["team-save", "team-restore"]) {
+    assert.equal((await agentPost(reader.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose })).status, 409, purpose);
+  }
+});
+
+test("team folder: a member moved to another team gets no grant from the running machine for either team; the launch's team stays the one fixed at enroll", async () => {
+  const { holder } = await teamPair();
+  const other = await team([]);
+  await w.db.batch([stmt(`UPDATE members SET team_id = ? WHERE id = ?`, other, memberId)]);
+  for (const purpose of ["team-save", "team-restore"]) {
+    assert.equal((await agentPost(holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose })).status, 409, purpose);
+  }
+  assert.equal((await view(holder.machineId)).team, null);
+  assert.notEqual((await w.db.all<{ team_id: string }>(`SELECT team_id FROM launches WHERE machine_id = ?`, [holder.machineId]))[0]!.team_id, other);
+});
+
+test("team folder backlog (Codex round 1 on #449): the view drops an elapsed lease before the job runs; a reported rescue stays; a mint whose window closed is a 409; NUL-padded hex ids are refused by the schema", async () => {
+  const { holder, reader } = await teamPair();
+  // (elapsed lease: past its bound plus the grace, the views show no writer and no holder, job or not)
+  w.clock.t = T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS;
+  assert.deepEqual([(await view(holder.machineId)).team!.access, (await view(reader.machineId)).team!.holder], ["read", null]);
+  // (a rescue stays reported when a later heartbeat omits the team)
+  const c = await teamPair();
+  assert.equal(await beat(c.holder.machineId, report({ uptimeS: 70, team: { state: "save_failed", rescued: true } })), 200);
+  w.clock.t += 1000;
+  assert.equal(await beat(c.holder.machineId, report({ uptimeS: 80 })), 200);
+  assert.deepEqual([(await view(c.holder.machineId)).team!.rescued, (await view(c.holder.machineId)).team!.state], [true, "save_failed"]);
+  // (a mint whose own window closed while minting: 409, nothing recorded)
+  await lockChecked(w.clock.t);
+  const real = mockStorage((n) => randomBytes(n));
+  w.deps.storage = { ...real, mint: async (r) => ({ ...(await real.mint(r)), expiresMs: w.clock.t }) };
+  assert.equal((await agentPost(c.holder.machineId, "/v1/agent/team-storage-credentials", { incarnation: 1, purpose: "team-save" })).status, 409);
+  // (the schema refuses 64 hex plus a NUL and more)
+  const bad = "a".repeat(64) + "\0x";
+  await assert.rejects(w.db.batch([stmt(`INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) VALUES ((SELECT id FROM teams LIMIT 1), ?, ?, 1, ?)`, bad, c.holder.machineId, T0)]));
+  await assert.rejects(w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms, repo_key_id) VALUES (?, ?, 'Bad', ?, ?)`, newId("team"), w.projectId, T0, bad)]));
+});
+
+test("team lease expiry through the registered scheduled job: due past its bound plus the grace, it's expired with its event", async () => {
+  const { SCHEDULED_JOBS } = await import("./jobs.ts");
+  const job = SCHEDULED_JOBS.find((j) => j.name === "team lease expiry")!;
+  const { holder } = await teamPair();
+  const env = (now: number) => ({ ...jenv(), now }) as never;
+  assert.equal(await job.run(env(T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS - 1)), 0);
+  assert.equal(await job.run(env(T0 + 2000 + LIFE_MS + TEAM_LEASE_GRACE_MS)), 1);
+  assert.equal(await leaseOf(w.db, holder.machineId, 1), undefined);
 });

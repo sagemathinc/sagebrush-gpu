@@ -635,10 +635,14 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
   // (the release's agent installs the host at boot and reports it, 0049: off unless exactly "on")
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_SETUP_REQUIRED: "on" }).containerLaunch?.setupRequired, true);
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_SETUP_REQUIRED: "off" }).containerLaunch?.setupRequired, false);
+  // (the release saves the team folder, 0050: off unless exactly "on")
+  assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_TEAM_SAVE: "on" }).containerLaunch?.teamSave, true);
+  assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on" }).containerLaunch?.teamSave, false);
   // anything else refused at startup
   const bad: Array<[Record<string, unknown>, RegExp]> = [
     [{ SBGPU_CONTAINER_LAUNCH: "yes" }, /SBGPU_CONTAINER_LAUNCH/],
     [{ SBGPU_CONTAINER_LAUNCH: "off", SBGPU_SETUP_REQUIRED: "yes" }, /SBGPU_SETUP_REQUIRED/],
+    [{ SBGPU_CONTAINER_LAUNCH: "off", SBGPU_TEAM_SAVE: "yes" }, /SBGPU_TEAM_SAVE/],
     [{ SBGPU_CONTAINER_LAUNCH: "ON" }, /SBGPU_CONTAINER_LAUNCH/],
     [{ SBGPU_CONTAINER_LAUNCH: true }, /SBGPU_CONTAINER_LAUNCH/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_SETUP_REQUIRED: "yes" }, /SBGPU_SETUP_REQUIRED/],

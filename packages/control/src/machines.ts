@@ -14,6 +14,7 @@
 // (stopMachineStmt, #102) and the record of who asked. A machine admitted but with no launch intent yet
 // is failed at once (while there's still none). A machine already saving, ending or ended answers as it is.
 
+import { TEAM_LEASE_GRACE_MS } from "./team-save.ts";
 import {
   BPS_PER_UNIT,
   newId,
@@ -87,6 +88,9 @@ export interface StopRow {
   team_id: string | null;
   /** The team's lease: whether this incarnation holds it, and the holder's member name (or email). */
   team_holds: number | null;
+  /** The team's lease bound (its holder launch's session end), when there is a lease. */
+  team_lease_until: number | null;
+  /** The holder's member name; never its email (Codex 6 on #449). */
   team_holder_name: string | null;
   team_state: "restoring" | "restored" | "restore_failed" | "save_failed" | null;
   team_rescued: number | null;
@@ -108,11 +112,13 @@ export interface Row extends StopRow {
 }
 
 // (the team folder, 0050: the member's live team with a repository, when the launch saves it; the lease; the agent's report)
-const TEAM_OF_M = `(SELECT t.id FROM members mb JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
-         WHERE mb.id = m.member_id AND l.team_save = 1)`;
+// (the team the launch fixed at enroll, while the member is active and still in it: team-save.ts TEAM_OF_LAUNCH)
+const TEAM_OF_M = `(SELECT t.id FROM members mb JOIN teams t ON t.id = l.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
+         WHERE mb.id = m.member_id AND mb.status = 'active' AND mb.team_id = l.team_id AND l.team_save = 1)`;
 const TEAM_SELECT = `${TEAM_OF_M} AS team_id,
        EXISTS (SELECT 1 FROM team_leases tl WHERE tl.team_id = ${TEAM_OF_M} AND tl.machine_id = m.id AND tl.incarnation = m.incarnation) AS team_holds,
-       (SELECT COALESCE(hm.name, hm.email) FROM team_leases tl JOIN machines hmach ON hmach.id = tl.machine_id JOIN members hm ON hm.id = hmach.member_id
+       (SELECT tl.until_ms FROM team_leases tl WHERE tl.team_id = ${TEAM_OF_M}) AS team_lease_until,
+       (SELECT hm.name FROM team_leases tl JOIN machines hmach ON hmach.id = tl.machine_id JOIN members hm ON hm.id = hmach.member_id
          WHERE tl.team_id = ${TEAM_OF_M}) AS team_holder_name,
        h.team_state, h.team_rescued,
        (SELECT e.at_ms FROM team_lease_events e WHERE e.machine_id = m.id AND e.incarnation = m.incarnation AND e.kind = 'broken' ORDER BY e.id DESC LIMIT 1) AS team_read_only_since`;
@@ -214,12 +220,14 @@ export function startStageOf(r: Pick<Row, "state" | "enrolled" | "first_running_
 }
 
 /** The machine's team folder for the view (0050), or null. */
-export function teamOf(r: Pick<Row, "team_id" | "team_holds" | "team_holder_name" | "team_state" | "team_rescued" | "team_read_only_since">): Machine["team"] {
+export function teamOf(r: Pick<Row, "team_id" | "team_holds" | "team_lease_until" | "team_holder_name" | "team_state" | "team_rescued" | "team_read_only_since">, nowMs: number): Machine["team"] {
   if (r.team_id === null) return null;
-  const write = r.team_holds === 1;
+  // (a lease past its bound plus the grace has elapsed, whether or not the expiry job has run yet: Codex's backlog on #449)
+  const live = r.team_lease_until !== null && r.team_lease_until + TEAM_LEASE_GRACE_MS > nowMs;
+  const write = live && r.team_holds === 1;
   return {
     access: write ? "write" : "read",
-    holder: write ? null : r.team_holder_name,
+    holder: write || !live ? null : r.team_holder_name,
     state: r.team_state,
     readOnlySince: r.team_read_only_since === null ? null : toIso(r.team_read_only_since),
     rescued: r.team_rescued === 1,
@@ -279,7 +287,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     startStage,
     restorePercent: restorePercentOf(r, startStage),
     startFailure: startFailureOf(r),
-    team: teamOf(r),
+    team: teamOf(r, nowMs),
     save: {
       state: r.save_state ?? "idle",
       lastSavedAt: r.save_last_ms === null ? null : toIso(r.save_last_ms),

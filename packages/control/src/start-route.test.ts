@@ -85,6 +85,16 @@ test("start: the best offer admitted and launched; the answer is the starting ma
   assert.equal((await w.db.all<{ s: number }>(`SELECT setup_required AS s FROM launches WHERE machine_id = ?`, [m.id]))[0]!.s, 0, "a release without the install report");
 });
 
+test("start: a release that saves the team folder (SBGPU_TEAM_SAVE=on) fixes that on the launch (0050)", async () => {
+  w.deps.config = { ...w.deps.config, containerLaunch: { ...w.deps.config.containerLaunch!, teamSave: true } };
+  rp.offers = [offer()];
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  const m = r.json as unknown as Machine;
+  assert.equal((await w.db.all<{ s: number }>(`SELECT team_save AS s FROM launches WHERE machine_id = ?`, [m.id]))[0]!.s, 1);
+});
+
 test("start: a release whose agent reports its install (SBGPU_SETUP_REQUIRED=on) fixes that on the launch (0049)", async () => {
   w.deps.config = { ...w.deps.config, containerLaunch: { ...w.deps.config.containerLaunch!, setupRequired: true } };
   rp.offers = [offer()];

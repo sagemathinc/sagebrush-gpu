@@ -45,14 +45,15 @@ interface TeamMachine {
 }
 
 /**
- * The machine at its current, enrolled incarnation, its launch saving the team folder, its member in a live team with a
- * repository (params: machine, incarnation). The same conditions are re-checked inside every write.
+ * The machine at its current, enrolled incarnation, with the team its launch fixed at enroll, while that still holds
+ * (team-save.ts TEAM_OF_LAUNCH: the member active and still in it, the team live with a repository). Params: machine,
+ * incarnation. The same conditions are re-checked inside every write.
  */
 const TEAM_MACHINE = `SELECT m.state, m.project_id, t.id AS team_id, t.repo_key_id
   FROM machines m
-  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container' AND v.team_save = 1
-  JOIN members mb ON mb.id = m.member_id
-  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
+  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled' AND v.mode = 'container' AND v.team_save = 1 AND v.team_id IS NOT NULL
+  JOIN members mb ON mb.id = m.member_id AND mb.status = 'active' AND mb.team_id = v.team_id
+  JOIN teams t ON t.id = v.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
   WHERE m.id = ? AND m.incarnation = ?`;
 
 async function teamMachine(db: Db, mch: string, inc: number): Promise<TeamMachine | undefined> {
@@ -61,8 +62,14 @@ async function teamMachine(db: Db, mch: string, inc: number): Promise<TeamMachin
 
 /** The lease names this machine incarnation for this team, within its bound (params: team, machine, incarnation, now). */
 const HOLDS_LEASE = `EXISTS (SELECT 1 FROM team_leases WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND until_ms + ${TEAM_LEASE_GRACE_MS} > ?)`;
-/** The deploy's lock rule on teams/ checked, and recently (params: the oldest acceptable check time). */
-const LOCK_CHECKED = `EXISTS (SELECT 1 FROM storage_locks WHERE prefix = '${TEAM_STORAGE_ROOT}' AND rule_ok = 1 AND checked_ms >= ?)`;
+/** The deploy's lock rule on teams/ checked, and under LOCK_CHECK_MAX_AGE_MS ago (params: the oldest acceptable check time, excluded). */
+const LOCK_CHECKED = `EXISTS (SELECT 1 FROM storage_locks WHERE prefix = '${TEAM_STORAGE_ROOT}' AND rule_ok = 1 AND checked_ms > ?)`;
+/**
+ * No other machine incarnation holds a live team-save grant for this team (params: team, machine, incarnation, now): a
+ * successor after a break or an expiry writes only once the old holder's grant has run out, so two writers never
+ * overlap (Codex 1 on #449).
+ */
+const NO_OTHER_WRITER = `NOT EXISTS (SELECT 1 FROM team_mints WHERE team_id = ? AND purpose = 'team-save' AND NOT (machine_id = ? AND incarnation = ?) AND expires_ms > ?)`;
 /** A team mint of that machine incarnation and purpose still live past the given time (params: machine, incarnation, purpose, time). */
 const LIVE_TEAM_MINT = `SELECT 1 FROM team_mints WHERE machine_id = ? AND incarnation = ? AND purpose = ? AND expires_ms > ?`;
 
@@ -82,6 +89,7 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     const save = purpose === "team-save";
     if (save) {
       if ((await deps.db.all<{ ok: number }>(`SELECT ${HOLDS_LEASE} AS ok`, [m.team_id, c.mch, incarnation, now]))[0]?.ok !== 1) throw refused("this machine doesn't hold its team folder's lease");
+      if ((await deps.db.all<{ ok: number }>(`SELECT ${NO_OTHER_WRITER} AS ok`, [m.team_id, c.mch, incarnation, now]))[0]?.ok !== 1) throw refused("the team folder's previous writer still holds a live grant; try again when it ends");
       if ((await deps.db.all<{ ok: number }>(`SELECT ${LOCK_CHECKED} AS ok`, [now - LOCK_CHECK_MAX_AGE_MS]))[0]?.ok !== 1) throw refused("the team folders' lock isn't confirmed for this deployment");
     }
     if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, now + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();
@@ -91,20 +99,26 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     const cred = await storage.mint({ prefix, actions, ttlMs });
     const mintedMs = Math.max(now, deps.now());
     const expiresMs = Math.min(mintedMs + ttlMs, cred.expiresMs ?? Number.MAX_SAFE_INTEGER);
+    // (a credential whose own window closed while it was minted is a closed window, never a 500)
+    if (expiresMs - mintedMs < 1000) throw refused("the credential's window has passed");
     // (recorded before it's answered, and only while everything read still holds: the machine, its team and repository,
     // for a save the lease and the lock check, and no other live mint)
     const recorded = await deps.db.batch([
       stmt(
         `INSERT INTO team_mints (team_id, machine_id, incarnation, purpose, access_key_id, minted_ms, expires_ms)
          SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM (${TEAM_MACHINE}) WHERE team_id = ? AND state = ?)
-           ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED}` : ""}
+           ${save ? `AND ${HOLDS_LEASE} AND ${LOCK_CHECKED} AND ${NO_OTHER_WRITER}` : ""}
            AND NOT EXISTS (${LIVE_TEAM_MINT})`,
         m.team_id, c.mch, incarnation, purpose, cred.accessKeyId, mintedMs, expiresMs, c.mch, incarnation, m.team_id, m.state,
-        ...(save ? [m.team_id, c.mch, incarnation, mintedMs, mintedMs - LOCK_CHECK_MAX_AGE_MS] : []),
+        ...(save ? [m.team_id, c.mch, incarnation, mintedMs, mintedMs - LOCK_CHECK_MAX_AGE_MS, m.team_id, c.mch, incarnation, mintedMs] : []),
         c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS,
       ),
     ]);
-    if (recorded[0]?.changes !== 1) throw refused(`not in a state for ${purpose}`);
+    if (recorded[0]?.changes !== 1) {
+      // (another mint recorded meanwhile is the same 429 as a sequential repeat; anything else moved on first)
+      if ((await deps.db.all(LIVE_TEAM_MINT, [c.mch, incarnation, purpose, mintedMs + RENEW_WITHIN_MS])).length > 0) throw TOO_SOON();
+      throw refused(`not in a state for ${purpose}`);
+    }
     if (expiresMs - deps.now() < 1000) throw refused("the credential's window has passed");
     const out: AgentTeamStorageCredentialsResponse = {
       accessKeyId: cred.accessKeyId,
@@ -142,13 +156,21 @@ export const TEAM_STORAGE_HANDLERS: Handlers = {
     const m = await teamMachine(deps.db, c.mch, c.inc);
     if (!m) throw refused("no team folder for this machine");
     const now = deps.now();
+    // (recorded only for the lease holder that actually got a team-save grant this incarnation (a save it was refused
+    // never becomes the restore point), and only once per snapshot: a retried report of an earlier snapshot never moves
+    // the restore point back; Codex 3 and its backlog on #449)
+    const GRANTED = `EXISTS (SELECT 1 FROM team_mints WHERE team_id = ? AND machine_id = ? AND incarnation = ? AND purpose = 'team-save')`;
+    const SEEN = `EXISTS (SELECT 1 FROM team_snapshots WHERE team_id = ? AND snapshot_id = ?)`;
     const r = await deps.db.batch([
       stmt(
-        `INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE}`,
-        m.team_id, ctx.body.snapshotId, c.mch, c.inc, now, m.team_id, c.mch, c.inc, now,
+        `INSERT INTO team_snapshots (team_id, snapshot_id, machine_id, incarnation, at_ms) SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE} AND ${GRANTED} AND NOT ${SEEN}`,
+        m.team_id, ctx.body.snapshotId, c.mch, c.inc, now, m.team_id, c.mch, c.inc, now, m.team_id, c.mch, c.inc, m.team_id, ctx.body.snapshotId,
       ),
     ]);
-    if (r[0]?.changes !== 1) throw refused("this machine doesn't hold its team folder's lease");
-    return json(200, {});
+    if (r[0]?.changes !== 1) {
+      const seen = (await deps.db.all(`SELECT 1 FROM team_snapshots WHERE team_id = ? AND snapshot_id = ?`, [m.team_id, ctx.body.snapshotId])).length > 0;
+      if (!seen) throw refused("this machine doesn't hold its team folder's lease, or wasn't granted a team save");
+    }
+    return json(200, { ok: true });
   },
 };

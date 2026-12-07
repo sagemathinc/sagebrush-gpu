@@ -723,6 +723,10 @@ export interface AgentHeartbeatRequest {
    * it can only lengthen this member's own final-save reserve, within the hour (as dirtyBytes can).
    */
   save: SaveStatus & { dirtyBytes: number; measuredBytesPerSecond?: number };
+  /** The host install at boot (0049): only on a launch that requires it; a VM's is refused. */
+  setup?: { state: "installing" | "done" | "failed"; step: string; error: string | null; detail: string | null };
+  /** The team folder (0050): its state, and whether the stop copied unsaved team edits into the home; a VM's is refused. */
+  team?: { state: "restoring" | "restored" | "restore_failed" | "save_failed"; rescued: boolean };
 }
 
 export interface AgentHeartbeatResponse {

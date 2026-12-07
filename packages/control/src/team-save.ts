@@ -25,15 +25,34 @@ import { HttpError, json } from "./http.ts";
 export const TEAM_LEASE_GRACE_MS = FINAL_SAVE_MAX_SECONDS * 1000 + 24 * 3600_000 + 3600_000;
 
 /**
- * The team a machine incarnation would write: its member's live team with a repository, for a launch that saves the
- * team folder (params: machine, incarnation). One row or none.
+ * A machine incarnation's team, as its launch fixed it at enroll (launches.team_id), while it still holds: the team live
+ * with a repository, and the member active and still in it (one who moved teams or left gets no fresh team access from
+ * this launch; Codex 4 and 5 on #449). Params: machine, incarnation. One row or none. Shared with team-storage.ts and
+ * the view, so the lease, the grants and the view always agree on one team.
  */
-const TEAM_OF = `SELECT t.id AS team_id, v.max_end_ms AS until_ms
+export const TEAM_OF_LAUNCH = `SELECT t.id AS team_id, v.max_end_ms AS until_ms
   FROM machines m
-  JOIN members mb ON mb.id = m.member_id
-  JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
-  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.team_save = 1 AND v.max_end_ms IS NOT NULL
+  JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.mode = 'container' AND v.team_save = 1 AND v.team_id IS NOT NULL
+  JOIN members mb ON mb.id = m.member_id AND mb.status = 'active' AND mb.team_id = v.team_id
+  JOIN teams t ON t.id = v.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
   WHERE m.id = ? AND m.incarnation = ?`;
+const TEAM_OF = `SELECT team_id, until_ms FROM (${TEAM_OF_LAUNCH}) WHERE until_ms IS NOT NULL`;
+
+/**
+ * The launch's team fixed at enroll (statement for enroll's batch, before the lease): its member's live team with a
+ * repository, the member active, for a launch that saves the team folder. Never changed after (team_id IS NULL).
+ */
+export function fixLaunchTeamStmt(machineId: string, incarnation: number): Stmt {
+  return stmt(
+    `UPDATE launches SET team_id = (
+       SELECT t.id FROM machines m
+       JOIN members mb ON mb.id = m.member_id AND mb.status = 'active'
+       JOIN teams t ON t.id = mb.team_id AND t.project_id = m.project_id AND t.deleted_ms IS NULL AND t.repo_key_id IS NOT NULL
+       WHERE m.id = ? AND m.incarnation = ?)
+     WHERE machine_id = ? AND incarnation = ? AND mode = 'container' AND team_save = 1 AND team_id IS NULL`,
+    machineId, incarnation, machineId, incarnation,
+  );
+}
 
 /**
  * The lease for an enrolling container (statements for enroll's own batch, after the launch is enrolled with its
@@ -43,6 +62,7 @@ const TEAM_OF = `SELECT t.id AS team_id, v.max_end_ms AS until_ms
  */
 export function takeTeamLeaseStmts(machineId: string, incarnation: number, atMs: number): Stmt[] {
   return [
+    fixLaunchTeamStmt(machineId, incarnation),
     stmt(
       `INSERT INTO team_lease_events (team_id, at_ms, kind, machine_id, incarnation)
          SELECT l.team_id, ?, 'expired', l.machine_id, l.incarnation FROM team_leases l

@@ -16,7 +16,10 @@
 -- (launches.team_save: whether the launch's release saves the team folder (SBGPU_TEAM_SAVE, fixed at the intent, as
 -- setup_required); the ~/team link, its exclude and the team save all turn on together with it)
 ALTER TABLE launches ADD COLUMN team_save INTEGER NOT NULL DEFAULT 0 CHECK (team_save IN (0, 1));
-ALTER TABLE teams ADD COLUMN repo_key_id TEXT CHECK (repo_key_id IS NULL OR (length(repo_key_id) = 64 AND repo_key_id NOT GLOB '*[^0-9a-f]*'));
+-- (launches.team_id: the team the launch's machine writes or reads, fixed at its enroll, so its grants, its lease and its
+-- view always name one team; a member who moves teams or leaves gets no fresh team grant from it; Codex 4 and 5 on #449)
+ALTER TABLE launches ADD COLUMN team_id TEXT REFERENCES teams (id);
+ALTER TABLE teams ADD COLUMN repo_key_id TEXT CHECK (repo_key_id IS NULL OR (length(CAST(repo_key_id AS BLOB)) = 64 AND instr(CAST(repo_key_id AS BLOB), x'00') = 0 AND repo_key_id NOT GLOB '*[^0-9a-f]*'));
 CREATE TRIGGER teams_repo_key_once BEFORE UPDATE OF repo_key_id ON teams
 WHEN OLD.repo_key_id IS NOT NULL AND NEW.repo_key_id IS NOT OLD.repo_key_id
 BEGIN
@@ -45,7 +48,7 @@ CREATE TABLE team_lease_events (
   kind TEXT NOT NULL CHECK (kind IN ('taken', 'released', 'expired', 'broken')),
   machine_id TEXT NOT NULL REFERENCES machines (id),
   incarnation INTEGER NOT NULL CHECK (incarnation BETWEEN 1 AND 9007199254740991),
-  -- (who broke it: a manager's member id, or the org owner's user id; only for a break)
+  -- (who broke it: the breaking manager's user id (the session's); only for a break)
   by_id TEXT CHECK (by_id IS NULL OR length(by_id) BETWEEN 1 AND 64),
   CHECK ((kind = 'broken') = (by_id IS NOT NULL))
 ) STRICT;
@@ -62,7 +65,7 @@ END;
 CREATE TABLE team_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   team_id TEXT NOT NULL REFERENCES teams (id),
-  snapshot_id TEXT NOT NULL CHECK (length(snapshot_id) = 64 AND snapshot_id NOT GLOB '*[^0-9a-f]*'),
+  snapshot_id TEXT NOT NULL CHECK (length(CAST(snapshot_id AS BLOB)) = 64 AND instr(CAST(snapshot_id AS BLOB), x'00') = 0 AND snapshot_id NOT GLOB '*[^0-9a-f]*'),
   machine_id TEXT NOT NULL REFERENCES machines (id),
   incarnation INTEGER NOT NULL CHECK (incarnation BETWEEN 1 AND 9007199254740991),
   at_ms INTEGER NOT NULL CHECK (at_ms BETWEEN 0 AND 9007199254740991)
