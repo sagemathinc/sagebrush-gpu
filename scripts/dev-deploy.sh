@@ -35,6 +35,9 @@
 # file in a mode-0700 temp directory for `wrangler secret bulk`, and that directory is removed on exit. Nothing
 # secret is printed; the script prints names only.
 set -uo pipefail
+# (the DEV harness's sign-in secret, when the workflow passes it: a shell variable only from here on, never in any child's
+# environment (installs, builds, wrangler, python); 6d checks it and puts it on stdin (SEC's H1 on #606))
+export -n HARNESS_SECRET 2>/dev/null || true
 
 DRY=0
 CI=0

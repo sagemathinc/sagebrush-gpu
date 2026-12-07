@@ -26,7 +26,7 @@
    and that a saved token (R2 Read only) gets the read-only R2 smoke (R2_SMOKE=read) while other tokens get the
    write round trip (#229).
 """
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dev-deploy.yml")
@@ -466,6 +466,18 @@ def main():
             ("host: an environment token, the write round trip", [], {"CLOUDFLARE_API_TOKEN": "x", "DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, ["CLOUDFLARE_API_TOKEN from the environment", "R2_SMOKE=write"]),
             ("host: no token, the cf sign-in path, the write round trip", [], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 0, ["cf auth whoami", "R2_SMOKE=write"]),
         ]
+        # (no child of the script ever sees HARNESS_SECRET in its environment: a git shim first on PATH records the
+        # environment of every git call the dry run makes, then runs the real git; SEC's H1 on #606)
+        shim = os.path.join(t, "shim"); os.mkdir(shim); seen = os.path.join(t, "child-env")
+        real_git = "/usr/bin/git" if os.path.exists("/usr/bin/git") else shutil.which("git")
+        open(os.path.join(shim, "git"), "w").write(f"#!/bin/sh\nenv >> {seen}\nexec {real_git} \"$@\"\n")
+        os.chmod(os.path.join(shim, "git"), 0o755)
+        rc, out = dry(["--ci"], {**ci, "HARNESS_SECRET": HARNESS, "PATH": shim + os.pathsep + os.environ["PATH"]})
+        child = open(seen).read() if os.path.exists(seen) else ""
+        if not child:
+            fails.append("the child-environment probe saw no git call")
+        elif "HARNESS_SECRET" in child or HARNESS in child:
+            fails.append("HARNESS_SECRET reached a child process's environment")
         for name, args, env, want_rc, want in rows:
             rc, out = dry(args, env)
             if HARNESS in out or "bad-secret==" in out:
