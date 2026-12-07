@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { providerCapForTotal, type Offer, type OfferQuery, type PlacementPolicy, type ProviderId } from "@sbgpu/providers";
-import { listPlacement, type OfferLister } from "./placement.ts";
+import { LISTING_TTL_MS, clearListings, listPlacement, sharedPlacement, type OfferLister } from "./placement.ts";
 import { hourlyPrice } from "./start.ts";
 import { PROVIDER_CALL_DEADLINE_MS } from "./vm.ts";
 
@@ -183,4 +183,156 @@ test("Codex HOLD 2 (r4): one offer per provider, GPU type and data center (the b
       String(gpuType),
     );
   }
+});
+
+// ---------------------------------------------------------------- the shared listings (Codex at c659713 on #673)
+
+/** A lister whose calls the test answers by hand, in any order. */
+function heldLister() {
+  const calls: Array<{ resolve: (o: Offer[]) => void; reject: (e: Error) => void }> = [];
+  const lister: OfferLister = { listOffers: () => new Promise<Offer[]>((resolve, reject) => calls.push({ resolve, reject })) };
+  return { lister, calls };
+}
+const L4: Offer = { provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: 440_000, stock: "high", observedAt: new Date(0).toISOString() } as Offer;
+const Q: OfferQuery = { gpuCount: 1 };
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const fallbackOf = (deps: { listers: Partial<Record<ProviderId, OfferLister>>; clock: () => number }) =>
+  sharedPlacement(deps, "fallback").deps.listers.runpod!.listOffers(Q).then((o) => o, () => "none" as const);
+
+test("shared listings (2): a reply past placement's deadline is never the start's fallback; reads reuse it as on main", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  const deps = { listers: { runpod: lister }, clock: () => 1_000 };
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => realNow() + skew;
+  try {
+    const pending = sharedPlacement(deps, "fresh").deps.listers.runpod!.listOffers(Q);
+    skew = PROVIDER_CALL_DEADLINE_MS + 1;
+    await settle();
+    calls[0]!.resolve([L4]);
+    await pending;
+    await settle();
+    assert.equal(await fallbackOf(deps), "none", "a late reply is no fallback");
+    // (a read's late reply is dropped from the shared map too: the next read makes its own call)
+    skew = 0;
+    void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+    await settle();
+    skew = PROVIDER_CALL_DEADLINE_MS + 1;
+    calls[1]!.resolve([L4]);
+    await settle();
+    void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+    await settle();
+    assert.equal(calls.length, 2, "reads reuse the slow answer within the window, as on main (Codex at 1c9161f, 1)");
+    assert.equal(await fallbackOf(deps), "none", "but never the start's fallback");
+  } finally {
+    performance.now = realNow;
+  }
+});
+
+test("shared listings (3): a call in flight when the listings are dropped (a sold-out refusal) is kept nowhere when it lands", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  const deps = { listers: { runpod: lister }, clock: () => 1_000 };
+  const lister3 = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const pending = lister3.listOffers(Q);
+  clearListings();
+  await settle();
+  calls[0]!.resolve([L4]);
+  await pending;
+  await settle();
+  lister3.verdict!(Q, true); // (even accepted by placement, it landed in an older generation)
+  assert.equal(await fallbackOf(deps), "none");
+  void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+  await settle();
+  assert.equal(calls.length, 2, "a read after the drop lists afresh");
+});
+
+test("shared listings (4): of two calls in the same millisecond, the newer's result stands, whichever lands last", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  const deps = { listers: { runpod: lister }, clock: () => 1_000 };
+  const olderP = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const newerP = sharedPlacement(deps, "fresh").deps.listers.runpod!;
+  const older = olderP.listOffers(Q);
+  const newer = newerP.listOffers(Q);
+  await settle();
+  calls[1]!.resolve([]);
+  await newer;
+  await settle();
+  newerP.verdict!(Q, true); // (placement accepted it)
+  calls[0]!.resolve([L4]);
+  await older;
+  await settle();
+  olderP.verdict!(Q, true);
+  assert.deepEqual(await fallbackOf(deps), [], "the newer, empty listing stands");
+});
+
+test("shared listings (1): a start's failed fresh call never replaces the shared listing that reads still use", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  let t = 1_000;
+  const deps = { listers: { runpod: lister }, clock: () => t };
+  const read = sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+  await settle();
+  calls[0]!.resolve([L4]);
+  await read;
+  await settle();
+  t += 1_000;
+  const fresh = sharedPlacement(deps, "fresh").deps.listers.runpod!.listOffers(Q);
+  await settle();
+  calls[1]!.reject(new Error("rate limited"));
+  await fresh.catch(() => undefined);
+  await settle();
+  assert.deepEqual(await sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q), [L4], "the read still gets the good listing");
+  await settle();
+  assert.equal(calls.length, 2, "with no call of its own");
+  t += LISTING_TTL_MS;
+  void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
+  await settle();
+  assert.equal(calls.length, 3, "past the window, a read lists again");
+});
+
+test("shared listings (Codex at 2f30f77 on #673): an answer placement rejects (past its deadline after arriving in time) is never the fallback; reads still see it, as on main", async () => {
+  clearListings();
+  const { lister, calls } = heldLister();
+  const deps = { listers: { runpod: lister }, clock: () => 1_000 };
+  const read = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const p = read.listOffers(Q);
+  await settle();
+  calls[0]!.resolve([L4]);
+  await p;
+  await settle();
+  read.verdict!(Q, false); // (placement's own deadline check rejected it)
+  assert.equal(await fallbackOf(deps), "none");
+  const again = await sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q).then(() => "offers", () => "failed");
+  assert.equal(again, "offers", "a read still reuses it (Codex at 1c9161f, 1: a slow answer never hides stock from a quote)");
+  await settle();
+  assert.equal(calls.length, 1, "and the provider isn't called harder");
+  // (accepted, the same answer would have been the fallback)
+  clearListings();
+  const read2 = sharedPlacement(deps, "read").deps.listers.runpod!;
+  const p2 = read2.listOffers(Q);
+  await settle();
+  calls[1]!.resolve([L4]);
+  await p2;
+  await settle();
+  read2.verdict!(Q, true);
+  assert.deepEqual(await fallbackOf(deps), [L4]);
+});
+
+test("listPlacement gives each provider its verdict: accepted within the deadline, rejected past it", async () => {
+  const seen: Array<boolean> = [];
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => realNow() + skew;
+  try {
+    const lister: OfferLister = { listOffers: async () => [L4], verdict: (_q, ok) => void seen.push(ok) };
+    await listPlacement({ listers: { runpod: lister }, clock: () => 1_000 }, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: "any", maxProviderCostPerHour: 10_000_000 } as never, 1, "L4");
+    const late: OfferLister = { listOffers: async () => { skew = PROVIDER_CALL_DEADLINE_MS + 200; return [L4]; }, verdict: (_q, ok) => void seen.push(ok) };
+    await listPlacement({ listers: { runpod: late }, clock: () => 1_000 }, { allowedGpuTypes: ["L4"], allowedProviders: ["runpod"], locality: "any", maxProviderCostPerHour: 10_000_000 } as never, 1, "L4");
+  } finally {
+    performance.now = realNow;
+  }
+  assert.deepEqual(seen, [true, false]);
 });
