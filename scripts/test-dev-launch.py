@@ -99,9 +99,10 @@ with tempfile.TemporaryDirectory() as d:
         r = subprocess.run([sys.executable, "-I", "-", tpl, out, "dbid", "https://gpu-dev.example.com", "dev.example.com", "dev", "client_01ABC",
                             "gpu-dev.example.com", disc, "", json.dumps(vars_), "https://dev.example.com"], input=body, capture_output=True, text=True)
         got = json.load(open(out))["vars"] if r.returncode == 0 else {}
-        launch = {k: v for k, v in got.items() if k.startswith("SBGPU_") and k != "SBGPU_INSTALLATION"}
+        launch = {k: v for k, v in got.items() if k.startswith("SBGPU_") and k not in ("SBGPU_INSTALLATION", "SBGPU_HARNESS")}
         check(f"the generator writes the launch vars ({name})", r.returncode == 0 and launch == vars_, f"{r.stderr[-300:]} {launch}")
         check(f"the generator writes the pair attestations' aud ({name})", got.get("PAIR_ATTESTATION_AUD") == "https://dev.example.com", str(got))
+        check(f"the generator turns the DEV harness flag on ({name}): served only once HARNESS_SECRET is set", got.get("SBGPU_HARNESS") == "on", str(got.get("SBGPU_HARNESS")))
 
 # (the CLI: stdout one JSON object; a refusal exits 2 with a reason on stderr, nothing on stdout)
 with tempfile.TemporaryDirectory() as d:

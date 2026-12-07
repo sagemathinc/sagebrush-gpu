@@ -27,7 +27,7 @@ import {
 } from "@sbgpu/api";
 import type { Db } from "./db.ts";
 import { SIGN_IN_HANDLERS, authConfigFromEnv, revalidate, type AuthConfig, type SessionRow } from "./auth.ts";
-import { harnessFromEnv, type HarnessConfig } from "./harness.ts";
+import { HARNESS_PROJECT, harnessAccountOk, harnessFromEnv, type HarnessConfig } from "./harness.ts";
 import { HttpError, SECURITY_HEADERS, SESSION_COOKIE, base64url, cookieValue, json, sessionCookie, sha256Hex } from "./http.ts";
 import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
@@ -350,6 +350,10 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
   ctx.userId = s.userId;
   ctx.sessionHash = s.hash;
   if (s.harness) ctx.harness = true;
+  // (and only while its account is still within what the bootstrap gives it: an owner's later change (another project, a
+  // team, a raised allocation) ends what an issued session can do at once, not only the next sign-in (Codex at 7071432);
+  // but it can always sign out, which only ends the session (Codex at 4025c94, 1))
+  if (s.harness && route !== "signOut" && !(await harnessAccountOk(deps.db, s.userId, deps.config.harness?.project ?? HARNESS_PROJECT))) throw new HttpError("forbidden", "refused");
   if (access.scope === "none") return;
   // (a DEV harness session (harness.ts): no organization route, and in a project a member's routes only, as a member
   // whatever role its account was given; SEC's condition 2, Dec 7)
