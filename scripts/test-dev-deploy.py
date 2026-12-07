@@ -326,6 +326,7 @@ if fail and int(code) >= 400:
 if out: open(out, "w").write(body)
 else: sys.stdout.write(body)
 if fmt: sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{content_type}", ctype).replace("%{redirect_url}", loc).replace("\\n", "\n"))
+sys.exit(int(ans.get("rc", 0)))
 """
 
 # (Sagebrush's DEV WorkOS client, the checked-in pin: dev-deploy.sh takes no other)
@@ -333,7 +334,7 @@ CLIENT = json.load(open(os.path.join(ROOT, "scripts", "workos-environments.json"
 GOOD = {
     "/": {"code": 200, "body": "<!doctype html><html><body>app</body></html>"},
     "/v1/me": {"code": 401, "ctype": "application/json", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
-    "/v1/agent/enroll": {"code": 400, "ctype": "application/json", "ua": "sbgpu-agent/", "body": '{"error":{"code":"badRequest","message":"bad enroll"}}'},
+    "/v1/agent/enroll": {"code": 403, "ctype": "application/json", "ua": "sbgpu-agent/", "body": '{"error":{"code":"forbidden","message":"refused"}}'},
     "/v1/staff/alerts": {"code": 401, "ctype": "application/json", "ua": "sbgpu-alerts-watch/", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
     "/v1/auth/start": {"code": 302, "location": "https://api.workos.com/user_management/authorize?client_id=" + CLIENT
                        + "&redirect_uri=https%3A%2F%2Fdev.example.com%2Fv1%2Fauth%2Fcallback&response_type=code"},
@@ -361,6 +362,10 @@ def smoke_rows():
         ("alerts-watch refused at the edge (1010)", bad("/v1/staff/alerts", ua="never-matches/"), 1),
         ("the agent path answered with HTML, not control's JSON", bad("/v1/agent/enroll", ctype="text/html", body="<html>x</html>"), 1),
         ("the agent path a 200 (it must be control's refusal)", bad("/v1/agent/enroll", code=200), 1),
+        ("a JSON-shaped edge refusal on the agent path", bad("/v1/agent/enroll", body='{"error":{"code":"1010"}}'), 1),
+        ("the Worker's generic 404 on the agent path", bad("/v1/agent/enroll", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
+        ("the Worker's generic 404 on the alerts path", bad("/v1/staff/alerts", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
+        ("an incomplete transfer (curl 18) on the agent path", bad("/v1/agent/enroll", rc=18), 1),
         ("sign-in to another WorkOS path", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("/user_management/authorize", "/sso/authorize")), 1),
     ]
 

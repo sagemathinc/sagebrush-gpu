@@ -64,27 +64,29 @@ ua_of() { python3 -I -c 'import re,sys; t=open(sys.argv[1]).read(); m=re.search(
 agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/control.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
 [[ -n "$agent_version" ]] || agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/main.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
 watch_ua="$(ua_of "$here/scripts/alerts-watch.py" 'USER_AGENT = "([0-9A-Za-z./+-]+)"')"
-edge() {  # name, method, path, user agent
-  local b code ctype
+edge() {  # name, method, path, user agent, the status and error code control itself answers
+  local b out rc code ctype
   b="$(mktemp)"
-  if [[ -z "$4" ]]; then fail "$1" "no User-Agent found in its code"; rm -f "$b"; return; fi
+  if [[ -z "$4" || "$4" == */ ]]; then fail "$1" "no User-Agent (or no version) found in its code"; rm -f "$b"; return; fi
   if [[ "$2" == POST ]]; then
-    read -r code ctype < <(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}\n' -X POST -A "$4" -H 'content-type: application/json' -d '{}' "$origin$3" 2>/dev/null || echo "000 -")
+    out="$(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}' -X POST -A "$4" -H 'content-type: application/json' -d '{}' "$origin$3" 2>/dev/null)"; rc=$?
   else
-    read -r code ctype < <(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}\n' -A "$4" "$origin$3" 2>/dev/null || echo "000 -")
+    out="$(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}' -A "$4" "$origin$3" 2>/dev/null)"; rc=$?
   fi
-  if [[ "$code" == 4* && "$ctype" == application/json* ]] \
-     && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if isinstance(e["code"], str) else 1)' "$b" 2>/dev/null; then
-    pass "$1: $2 $3 as $4 reaches control ($code)"
-  elif grep -q '1010' "$b" 2>/dev/null; then
+  read -r code ctype <<<"${out:-000 -}"
+  # (exactly control's own answer: its status and error code, the whole transfer read (curl 0), never an edge page)
+  if [[ $rc -eq 0 && "$code" == "$5" && "$ctype" == application/json* ]] \
+     && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if e["code"] == sys.argv[2] else 1)' "$b" "$6" 2>/dev/null; then
+    pass "$1: $2 $3 as $4 reaches control ($code $6)"
+  elif grep -qiE 'error code: 1010|error 1010' "$b" 2>/dev/null; then
     fail "$1" "$2 $3 as $4 was refused at the edge (Cloudflare 1010), before control"
   else
-    fail "$1" "$2 $3 as $4 answered $code ($ctype); expected control's own JSON error"
+    fail "$1" "$2 $3 as $4 answered $code ($ctype, curl $rc); expected control's own $5 $6"
   fi
   rm -f "$b"
 }
-edge "edge-agent" POST /v1/agent/enroll "sbgpu-agent/$agent_version"
-edge "edge-alerts-watch" GET /v1/staff/alerts "$watch_ua"
+edge "edge-agent" POST /v1/agent/enroll "sbgpu-agent/$agent_version" 403 forbidden
+edge "edge-alerts-watch" GET /v1/staff/alerts "$watch_ua" 401 unauthenticated
 
 # 3. D1: reachable, and migrated (the orgs table exists).
 if [[ $public -eq 1 ]]; then
