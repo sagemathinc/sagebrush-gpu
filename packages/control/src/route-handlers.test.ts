@@ -4,6 +4,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ROUTES, type EndpointName } from "@sbgpu/api";
 import { HANDLERS } from "./app.ts";
 
@@ -37,4 +40,32 @@ test("every contract route has a handler, or is on the shrinking NO_HANDLER_YET 
 test("no handler is registered for a name the contract doesn't have", () => {
   const extra = Object.keys(HANDLERS).filter((n) => !Object.hasOwn(ROUTES, n));
   assert.deepEqual(extra, []);
+});
+
+/** The routes without a handler the UI calls today (each behind its "coming soon" or unavailable state). */
+const UI_CALLS_NO_HANDLER_YET: readonly string[] = [
+  "deleteMachine", "listGpuTypes", "nameSnapshot", "openJupyterLink", "openMachineSession", "quote", "restartMachine", "restoreSnapshot",
+];
+
+/** The .ts files under a directory, tests and the mock backend left out (the mock implements every route). */
+function sources(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) {
+      if (name !== "mock" && name !== "node_modules") out.push(...sources(p));
+    } else if (name.endsWith(".ts") && !name.endsWith(".test.ts")) out.push(p);
+  }
+  return out;
+}
+
+// (gpu1, Dec 7: a new UI call to a route without a handler fails here, instead of a page quietly showing "coming soon")
+test("the UI calls a route without a control handler only where pinned, so a page can't fall back to 'coming soon' silently", () => {
+  const ui = fileURLToPath(new URL("../../ui/src", import.meta.url));
+  const called = new Set<string>();
+  for (const f of sources(ui)) for (const m of readFileSync(f, "utf8").matchAll(/\.call\(\s*"([A-Za-z]+)"/g)) called.add(m[1]!);
+  assert.ok(called.has("startMachine") && called.has("getMe"), "the scan finds the UI's calls");
+  for (const r of called) assert.ok(Object.hasOwn(ROUTES, r), `the UI calls ${r}, which isn't a route of the contract`);
+  const unbuilt = [...called].filter((r) => !Object.hasOwn(HANDLERS, r)).sort();
+  assert.deepEqual(unbuilt, [...UI_CALLS_NO_HANDLER_YET].sort());
 });
