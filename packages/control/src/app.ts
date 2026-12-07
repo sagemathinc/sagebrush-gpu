@@ -358,7 +358,11 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
     return;
   }
   const projectId = await projectOf(deps.db, access, ctx.params);
-  const role = projectId ? await effectiveProjectRole(deps.db, s.userId, projectId) : null;
+  // (a harness session's project is one it's an active member of: never one its account would reach as the
+  // organization's owner, TESTS C1 on #604)
+  const role = !projectId ? null
+    : s.harness ? ((await deps.db.all<{ role: ProjectRole }>(`SELECT role FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, s.userId]))[0]?.role ?? null)
+    : await effectiveProjectRole(deps.db, s.userId, projectId);
   if (!role) throw new HttpError("notFound", access.scope === "machine" ? "no such machine" : "no such project");
   if (!projectRoleAtLeast(role, access.minRole)) throw new HttpError("forbidden", "your role doesn't allow this");
   if (s.harness && access.minRole !== "member") throw new HttpError("forbidden", "your role doesn't allow this");

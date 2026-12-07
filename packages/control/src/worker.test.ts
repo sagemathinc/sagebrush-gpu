@@ -706,3 +706,18 @@ test("the harness sign-in never exists in PROD: PROD's config names neither its 
   assert.equal(r.status, 404);
   assert.equal(r.headers.get("set-cookie"), null);
 });
+
+test("DEV's Worker with the harness on dispatches its path to the sign-in (a wrong secret: its own 'refused'); off, or on without the secret, the same request is the app's 404", async () => {
+  const SECRET = "h".repeat(43);
+  const DEV = { ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev" };
+  const post = (vars: Record<string, string>) =>
+    createWorker({ now: () => 123, log: () => {}, jobs: [] }).fetch(
+      new Request(`${DEV.APP_ORIGIN}/v1/auth/harness`, { method: "POST", headers: { authorization: "Bearer wrong" } }),
+      { DB: recordingD1().d1, ...vars } as never,
+      { waitUntil() {} },
+    );
+  const on = await post({ ...DEV, SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET });
+  assert.equal(on.status, 403);
+  assert.deepEqual(await on.json(), { error: { code: "forbidden", message: "refused" } });
+  for (const vars of [DEV, { ...DEV, SBGPU_HARNESS: "on" }]) assert.equal((await post(vars)).status, 404, JSON.stringify(vars));
+});

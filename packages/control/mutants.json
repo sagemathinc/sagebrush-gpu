@@ -14296,5 +14296,17 @@
   "old": "  if (secret === undefined || secret === \"\") return null;\n",
   "new": "",
   "note": "harness: a removed secret stops the Worker, not just the route"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "    : s.harness ? ((await deps.db.all<{ role: ProjectRole }>(`SELECT role FROM members WHERE project_id = ? AND user_id = ? AND status = 'active'`, [projectId, s.userId]))[0]?.role ?? null)\n",
+  "new": "",
+  "note": "harness: an org owner's projects reached (TESTS C1)"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "    if (url.pathname === HARNESS_PATH && config.harness) {\n      return withSecurityHeaders(await harnessSignIn(",
+  "new": "    if (false) {\n      return withSecurityHeaders(await harnessSignIn(",
+  "note": "harness: DEV never dispatches the route (TESTS C2)"
  }
 ]

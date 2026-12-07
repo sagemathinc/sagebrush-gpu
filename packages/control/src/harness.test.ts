@@ -84,6 +84,8 @@ test("a harness session: its own account and a member's routes in its project; n
   assert.equal((await call(w, "PATCH", `/v1/projects/${w.projectId}`, { cookie, body: { name: "x" } })).res.status, 403);
   assert.equal((await call(w, "GET", `/v1/orgs/${w.orgId}/projects`, { cookie })).res.status, 403);
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
+  // (its organization's owner now, still never another project of that organization: confined to its membership)
+  assert.equal((await call(w, "GET", `/v1/projects/${other}/machines`, { cookie })).res.status, 404, "another project, after the elevation");
   // (inside a member's route too it's a member: every member's machines (all=1) is staff's)
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines?all=1`, { cookie })).res.status, 403);
   // (a manager can't invite the harness account, to this project or any other)
