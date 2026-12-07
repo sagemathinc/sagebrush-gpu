@@ -14218,5 +14218,77 @@
   "old": "const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;",
   "new": "const live = e !== undefined;",
   "note": "listing: a listing reused past its window"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "...SPEND_HANDLERS, ...START_HANDLERS,",
+  "new": "...SPEND_HANDLERS,",
+  "note": "the start route not wired"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (appOrigin !== HARNESS_ORIGIN || installation !== HARNESS_INSTALLATION) throw new Error(\"SBGPU_HARNESS is for DEV only\");\n",
+  "new": "",
+  "note": "harness: the flag accepted outside DEV"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "appOrigin !== HARNESS_ORIGIN || installation !== HARNESS_INSTALLATION",
+  "new": "appOrigin !== HARNESS_ORIGIN",
+  "note": "harness: any installation on DEV's origin"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "if (url.pathname === HARNESS_PATH && config.harness) {",
+  "new": "if (url.pathname === HARNESS_PATH) {",
+  "note": "harness: the route served without its config (PROD)"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && access.scope === \"org\") throw new HttpError(\"forbidden\", \"your role doesn't allow this\");\n",
+  "new": "",
+  "note": "harness: an organization's route admitted"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "  if (s.harness && access.minRole !== \"member\") throw new HttpError(\"forbidden\", \"your role doesn't allow this\");\n",
+  "new": "",
+  "note": "harness: a staff route admitted"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "ctx.projectRole = s.harness ? \"member\" : role;",
+  "new": "ctx.projectRole = role;",
+  "note": "harness: its role not capped at member"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  return diff === 0;",
+  "new": "  return true;",
+  "note": "harness: any secret accepted"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "  if (recent >= HARNESS_SIGNINS_PER_HOUR) {",
+  "new": "  if (false) {",
+  "note": "harness: no rate limit"
+ },
+ {
+  "file": "src/members.ts",
+  "old": "      if (email === HARNESS_EMAIL) throw new HttpError(\"badRequest\", \"this address can't be invited\");\n",
+  "new": "",
+  "note": "harness: its account invited"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "export const HARNESS_SESSION_TTL_MS = 60 * 60_000;",
+  "new": "export const HARNESS_SESSION_TTL_MS = 24 * 60 * 60_000;",
+  "note": "harness: a day-long session"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "kind === \"harness\" };",
+  "new": "kind === \"nope\" };",
+  "note": "harness: the session's kind never read"
  }
 ]

@@ -672,3 +672,33 @@ test("BYO: the scheduled orphan sweep lists each organization's own account with
     assert.deepEqual(listed, ["listMachines"], `${launch}: its account listed`);
   }
 });
+
+// ---------------------------------------------------------------- the DEV harness sign-in is never in PROD (SEC's condition 1)
+
+test("the harness sign-in never exists in PROD: PROD's config names neither its flag nor its secret; with the flag on, PROD's config refuses to start; PROD's Worker answers its path 404", async () => {
+  const wrangler = JSON.parse(readFileSync(new URL("../wrangler.json", import.meta.url), "utf8")) as { vars: Record<string, string>; env: { prod: { vars: Record<string, string> } } };
+  const prod = wrangler.env.prod.vars;
+  for (const k of ["SBGPU_HARNESS", "HARNESS_SECRET"]) {
+    assert.equal(Object.hasOwn(prod, k), false, `PROD's vars name ${k}`);
+    assert.equal(Object.hasOwn(wrangler.vars, k), false, `the default vars name ${k}`);
+  }
+  const SECRET = "h".repeat(43);
+  // (the flag on with PROD's origin and any installation: a startup error, never the route)
+  for (const installation of [undefined, "gpudev", "gpuprod"]) {
+    assert.throws(() => configFromEnv({ ...prod, ...(installation ? { SBGPU_INSTALLATION: installation } : {}), SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }), /DEV only/, String(installation));
+  }
+  // (DEV's origin but another installation, and DEV with a short secret: refused too)
+  assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "other1", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }), /DEV only/);
+  assert.throws(() => configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: "short" }), /HARNESS_SECRET/);
+  assert.equal(configFromEnv({ ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET }).harness?.secret, SECRET);
+  assert.equal(configFromEnv({ ...prod }).harness, undefined, "PROD as configured: no harness");
+  // (PROD's Worker as configured: the path is an unknown endpoint, with the secret or without)
+  const worker = createWorker({ now: () => 123, log: () => {}, jobs: [] });
+  const r = await worker.fetch(
+    new Request(`${prod.APP_ORIGIN}/v1/auth/harness`, { method: "POST", headers: { authorization: `Bearer ${SECRET}`, origin: prod.APP_ORIGIN } }),
+    { DB: recordingD1().d1, ...prod, HARNESS_SECRET: SECRET } as never,
+    { waitUntil() {} },
+  );
+  assert.equal(r.status, 404);
+  assert.equal(r.headers.get("set-cookie"), null);
+});

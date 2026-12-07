@@ -1,0 +1,96 @@
+// The DEV rehearsal harness's sign-in (harness.ts): one fixed account, a constant-time secret, an audited and rate-limited
+// route, and a session that reaches a member's routes in its project and nothing else (SEC's conditions 2-5, Dec 7).
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { newId } from "@sbgpu/api";
+import { stmt } from "./db.ts";
+import { HARNESS_EMAIL, HARNESS_PATH, HARNESS_SESSION_TTL_MS, HARNESS_SIGNINS_PER_HOUR, harnessSignIn, type HarnessConfig } from "./harness.ts";
+import { ORIGIN, addMember, call, person, world, type World } from "./testing/world.ts";
+
+const SECRET = "s3cr3t_".padEnd(48, "x");
+const H: HarnessConfig = { secret: SECRET };
+let w: World;
+beforeEach(async () => {
+  w = await world();
+});
+
+/** The harness account as the DEV bootstrap leaves it: its user, and an active membership in the project. */
+async function harnessAccount(): Promise<string> {
+  const m = await addMember(w, HARNESS_EMAIL, "member");
+  await w.db.batch([
+    stmt(`INSERT INTO users (id, email, created_ms) VALUES (?, ?, ?)`, newId("user"), HARNESS_EMAIL, w.clock.t),
+    stmt(`UPDATE members SET user_id = (SELECT id FROM users WHERE email = ?), status = 'active' WHERE id = ?`, HARNESS_EMAIL, m),
+  ]);
+  return m;
+}
+const signIn = (bearer: string | null, run?: string) =>
+  harnessSignIn(w.deps, new Request(`${ORIGIN}${HARNESS_PATH}${run ? `?run=${encodeURIComponent(run)}` : ""}`, { method: "POST", headers: bearer === null ? {} : { authorization: `Bearer ${bearer}` } }), H);
+const audit = async () => (await w.db.all<{ run_id: string | null; result: string }>(`SELECT run_id, result FROM harness_signins ORDER BY id`)).map((r) => [r.run_id, r.result]);
+const cookieOf = (r: Response) => r.headers.get("set-cookie")!.split(";")[0]!;
+
+test("harness sign-in: only the secret, compared exactly, signs in, and only the fixed account; every attempt is audited; a refusal says only 'refused'", async () => {
+  await harnessAccount();
+  for (const bad of [null, "", SECRET.slice(0, -1), SECRET + "x", SECRET.toUpperCase()]) {
+    const r = await signIn(bad);
+    assert.equal(r.status, 403, String(bad));
+    assert.deepEqual(await r.json(), { error: { code: "forbidden", message: "refused" } });
+    assert.equal(r.headers.get("set-cookie"), null);
+  }
+  const ok = await signIn(SECRET, "run-42.a_b");
+  assert.equal(ok.status, 200);
+  const body = (await ok.json()) as { ok: boolean; expiresAt: string };
+  assert.deepEqual(body, { ok: true, expiresAt: new Date(w.clock.t + HARNESS_SESSION_TTL_MS).toISOString() });
+  // (the session: the harness account's, kind 'harness', at most an hour (SEC's condition 2, a literal bound), no WorkOS refresh)
+  assert.ok(HARNESS_SESSION_TTL_MS <= 3_600_000);
+  const s = await w.db.all<{ email: string; kind: string; ttl: number; refresh_sealed: string | null }>(
+    `SELECT u.email, s.kind, s.expires_ms - s.created_ms AS ttl, s.refresh_sealed FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.kind = 'harness'`,
+  );
+  assert.deepEqual(s.map((r) => ({ ...r })), [{ email: HARNESS_EMAIL, kind: "harness", ttl: HARNESS_SESSION_TTL_MS, refresh_sealed: null }]);
+  // (a run id of another shape isn't recorded: the audit's only caller text)
+  await signIn("nope", "x".repeat(65));
+  assert.deepEqual(await audit(), [[null, "refused"], [null, "refused"], [null, "refused"], [null, "refused"], [null, "refused"], ["run-42.a_b", "ok"], [null, "refused"]]);
+});
+
+test("harness sign-in: no harness account yet, nothing is signed in; over HARNESS_SIGNINS_PER_HOUR attempts an hour are refused, the right secret too, until the hour passes", async () => {
+  assert.equal((await signIn(SECRET)).status, 403, "no account: refused");
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM sessions WHERE kind = 'harness'`), []);
+  await harnessAccount();
+  for (let i = 1; i < HARNESS_SIGNINS_PER_HOUR; i++) await signIn("wrong");
+  const limited = await signIn(SECRET);
+  assert.equal(limited.status, 429);
+  assert.deepEqual(await limited.json(), { error: { code: "rateLimited", message: "refused" } });
+  assert.equal((await audit()).at(-1)![1], "limited");
+  w.clock.t += 3_600_001;
+  assert.equal((await signIn(SECRET)).status, 200, "an hour on");
+});
+
+test("a harness session: its own account and a member's routes in its project; never a manager's route (even made a manager), an organization's, or another project's; it can't be invited anywhere", async () => {
+  const m = await harnessAccount();
+  const cookie = cookieOf(await signIn(SECRET));
+  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 200);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200, "a member's route");
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/members`, { cookie })).res.status, 403, "an assistant's route");
+  assert.equal((await call(w, "GET", `/v1/orgs/${w.orgId}`, { cookie })).res.status, 403, "an organization's route");
+  // (another project of the same organization: not its project, so not found)
+  const other = newId("project");
+  await w.db.batch([stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, w.clock.t, w.clock.t + 86_400_000, w.clock.t)]);
+  assert.equal((await call(w, "GET", `/v1/projects/${other}/machines`, { cookie })).res.status, 404, "another project");
+  // (made a manager, or its organization's owner: still a member's routes only)
+  await w.db.batch([
+    stmt(`UPDATE members SET role = 'manager' WHERE id = ?`, m),
+    stmt(`INSERT INTO org_members (org_id, user_id, role) SELECT ?, id, 'owner' FROM users WHERE email = ?`, w.orgId, HARNESS_EMAIL),
+  ]);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/members`, { cookie })).res.status, 403);
+  assert.equal((await call(w, "PATCH", `/v1/projects/${w.projectId}`, { cookie, body: { name: "x" } })).res.status, 403);
+  assert.equal((await call(w, "GET", `/v1/orgs/${w.orgId}/projects`, { cookie })).res.status, 403);
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
+  // (inside a member's route too it's a member: every member's machines (all=1) is staff's)
+  assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines?all=1`, { cookie })).res.status, 403);
+  // (a manager can't invite the harness account, to this project or any other)
+  const mgr = await person(w, "boss@example.com", "manager");
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/members`, { cookie: mgr.cookie, body: { members: [{ email: HARNESS_EMAIL, role: "member", allocation: 0 }] } });
+  assert.equal(r.json.error?.code, "badRequest");
+  // (an hour on, the session is gone, and there's nothing to refresh)
+  w.clock.t += HARNESS_SESSION_TTL_MS;
+  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 401);
+});

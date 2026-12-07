@@ -3,6 +3,7 @@
 // (migrations/0003) keep the two invariants whatever the order of concurrent requests:
 // allocations stay within the project budget, and the last active owner stays.
 
+import { HARNESS_EMAIL } from "./harness.ts";
 import {
   canInvite,
   canRemoveMember,
@@ -178,6 +179,8 @@ export const MEMBER_HANDLERS: Handlers = {
       const o = raw as Record<string, unknown>;
       const email = normalizeEmail(o.email);
       if (!email) throw new HttpError("badRequest", "each invitation needs a valid email address");
+      // (the DEV harness's account is never invited anywhere: the DEV bootstrap gives it its one project, SEC's condition 2)
+      if (email === HARNESS_EMAIL) throw new HttpError("badRequest", "this address can't be invited");
       if (seen.has(email)) throw new HttpError("badRequest", `${email} is listed twice`);
       seen.add(email);
       const role = o.role === undefined ? "member" : o.role;
