@@ -311,7 +311,7 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 
 **3. Every later request** to `m-<mch><suffix>` (the Worker):
 - **No cookie or an unknown one:** a plain 403 page (open Jupyter from the card). Nothing reaches the object's channel.
-- **WebSocket upgrades** need `Origin: https://m-<mch><suffix>` exactly (cross-site WebSocket hijacking). So do non-GET requests; Jupyter's own XSRF check stays on as well.
+- **The exact `Origin` check is THE CSRF defence:** WebSocket upgrades and every non-GET request need `Origin: https://m-<mch><suffix>` exactly. Jupyter's own XSRF and origin checks don't apply, because Jupyter Server skips both for token-authenticated requests, and the agent adds the token to every request (gpu3, checked against `jupyter_server`'s `base/handlers.py` and `base/websocket.py`). **Invariant:** the Worker's check comes first, before anything reaches the object or the agent.
 - **Re-checks per request** (gpu1's condition 1): the Worker checks the member is active and the machine running at the session's incarnation, with no revoke in flight (one D1 read). The object checks the session's hash, expiry and incarnation against its accepted incarnation and `revokedThrough`. So a session from an earlier incarnation, or after a stop, is dead.
 - **Headers stripped before the object:** `Cookie`, `Authorization`, any `x-sb-*`, the hop-by-hop headers (`Connection`, `Upgrade`, `TE`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-*`) and `Host`. The agent sets `Host` to the loopback Jupyter and adds Jupyter's token itself; the browser never sees that token.
 - **Set-Cookie on the way back:** only Jupyter's own XSRF cookie passes, and every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so). The Worker renames it (sec2's C2):
@@ -321,7 +321,7 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 
   A sibling host on the same registrable domain can set `Domain=` cookies, so a plain host-only `_xsrf` could be tossed; a `__Host-` cookie can't.
 
-  To check when building (sec2): JupyterLab's frontend reads `_xsrf` from `document.cookie` to set `X-XSRFToken`, so after the rename its POSTs may fail with 403. If so, the rename stays (it's the security property), and the Worker supplies the token another way, e.g. by passing Jupyter's own xsrf page-config value through. Never a bare `_xsrf`. The result is recorded here.
+  Checked (sec2 asked, gpu3 answered, Dec 7): the rename doesn't break JupyterLab. Its frontend won't find `_xsrf` in `document.cookie`, so it sends no `X-XSRFToken`, and Jupyter Server doesn't need one for token-authenticated requests. Jupyter also works with every other `Set-Cookie` dropped: token-in-header auth needs no login cookie (gpu1's condition 4).
 - **No CORS, no framing** (sec2, Dec 7). Every `Access-Control-*` header from Jupyter is stripped, and `OPTIONS` is answered 403, so no Jupyter setting can open CORS to another origin that carries the member's cookie. Every machine-host response gets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (overriding Jupyter's `'self'`; the UI opens Jupyter in a new tab, so nothing frames it) and `X-Content-Type-Options: nosniff`.
 - **The 403 page reflects nothing** from the request: no path, no code. The enter code never reaches a log: the Worker logs paths without their query string, and so must Cloudflare's request logging if it's enabled.
 
@@ -338,19 +338,44 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 - **Revoke** (a stop, the member removed, a new incarnation) closes every Jupyter id and WebSocket at once, with ONE receipt for the whole close-out (one audit event per revoke, not one per id; gpu1), and the object's Jupyter sessions die with the incarnation.
 - **Logs and receipts:** method, the path without its query string, status and byte counts only, never bodies or headers.
 
-**The agent's side** (sec2, Dec 7). Jupyter keeps its own token check on (the agent adds the token) and listens on 127.0.0.1 only, never 0.0.0.0. The agent's proxy refuses any `Host` or absolute-URI target other than the loopback Jupyter, so it can't reach the metadata server or the LAN.
+**The agent's side** (sec2 and gpu3, Dec 7):
+- The agent starts Jupyter as the member with `--ServerApp.ip=127.0.0.1 --ServerApp.port=0` (it reads back the bound port), `allow_remote_access=False`, `base_url=/` and no browser. Jupyter keeps its token check on, with a fresh 32-byte token per incarnation (`--IdentityProvider.token`) that's never logged and never leaves the agent.
+- The proxy connects only to `127.0.0.1:<that port>`, never resolving a name, so it can't reach the metadata server or the LAN. It refuses every frame while Jupyter isn't up (`upstream_unreachable`).
+- On each request it drops hop-by-hop headers, `host`, `origin`, `referer`, `cookie` (other than `_xsrf`), `authorization` and `x-sb-*` (defence in depth after the Worker). It then sets `host` and `origin` to `127.0.0.1:<port>` and `authorization: token <its token>`. The `Origin` rewrite keeps a WebSocket handshake independent of when Tornado runs `check_origin`. That's safe only because the Worker's exact check came first.
+- Responses: it drops hop-by-hop headers, every `Set-Cookie` except `_xsrf`, and every `Access-Control-*` (the Worker strips them too).
+- Logs: method, path without the query, status and byte counts only.
 
-**5. Frames on the agent leg, channel `jupyter`** (gpu3's design note, Dec 7, fills in the HTTP meaning; the shape so far):
+**5. Frames on the agent leg, channel `jupyter`** (shape gpu4's, HTTP meaning gpu3's, Dec 7):
 
 ```
 relay -> agent  {"t":"req","id":n,"method":m,"path":p,"headers":[[k,v]...],"ws":bool}
                 {"t":"body","id":n,"b":"<base64>"}   {"t":"end","id":n}
-                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool}   {"t":"close","id":n,"code":c}
+                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool[,"more":true]}
+                {"t":"ack","id":n,"upto":bytes}      {"t":"close","id":n[,"code":c]}
 agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
                 {"t":"body","id":n,"b":"<base64>"}   {"t":"end","id":n}
-                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool}   {"t":"close","id":n,"code":c}
+                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool[,"more":true]}
+                {"t":"ack","id":n,"upto":bytes}      {"t":"close","id":n[,"code":c]}
                 {"t":"error","id":n,"error":e}
 ```
+
+- **`req`:** `method` is one of GET, HEAD, POST, PUT, PATCH, DELETE (anything else: `bad_request`).
+  - `path` is origin-form only (`/…`, query included). An absolute URI, `//…`, `\`, a NUL, or more than 8 KiB is `bad_target`.
+  - `headers` have lower-case names, at most 64 of them and 32 KiB in total.
+  - `ws:true` is a WebSocket upgrade to the same path on loopback, with `sec-websocket-protocol` passed through.
+- **`body`/`end`**, both ways: bodies in chunks of at most 64 KiB decoded, and `end` at the end. A request with no body is `req` then `end`; a HEAD, 204 or 304 is `res` then `end`.
+- **`res`:** status and headers, once. For `ws:true` it's 101 with the chosen subprotocol, or Jupyter's refusal status then `end`.
+- **Flow control**, both ways, per id: `ack upto` counts the decoded bytes taken, as on the terminal. A sender stops at 256 KiB unacknowledged and resumes on `ack`; the agent stops reading from Jupyter while blocked. The object's per-id byte caps (4) are a backstop, not the throttle.
+- **`wsmsg`:** one WebSocket message, `bin` for binary. Messages over 64 KiB are split, with `"more":true` on every frame but the last. A reassembled message over 16 MiB closes that WebSocket with 1009.
+- **`close`:** either side. It carries a WebSocket close code, or, on an HTTP id, it's the relay's cancel (the browser went away). The agent aborts the loopback request and sends nothing more for that id, which is then freed. An unknown or freed id is a protocol error that closes the `jupyter` channel (4).
+- **`error`**, agent to relay, ends the id with one closed word:
+  - `bad_request` or `bad_target`: 400;
+  - `busy` (the agent's own 32 ids and 8 WebSockets, matching the object's): 503;
+  - `upstream_unreachable` (Jupyter not up yet, or gone): 502;
+  - `upstream_timeout` (no response head within 30 s, or 60 s idle): 504;
+  - `too_large`: 400; `protocol`: 502.
+
+  The Worker answers each with a plain page that reflects nothing.
 
 **6. The machine hosts (deploy):**
 - **The host name is `m-<mch><suffix>`, with the suffix as config** (@sagebrush, Dec 7). It replaces `MACHINE_DOMAIN` (the Worker's and the UI build's) with `MACHINE_HOST_SUFFIX`, which starts with `.` or `-`. Every host stays ONE level under its zone's apex, so Cloudflare's free Universal SSL wildcard covers it, with no paid certificate:
