@@ -8,7 +8,7 @@ ALTER TABLE sessions ADD COLUMN kind TEXT CHECK (kind IS NULL OR kind = 'harness
 CREATE TABLE harness_signins (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at_ms INTEGER NOT NULL CHECK (at_ms BETWEEN 0 AND 9007199254740991),
-  run_id TEXT CHECK (run_id IS NULL OR (length(CAST(run_id AS BLOB)) BETWEEN 1 AND 64 AND run_id NOT GLOB '*[^A-Za-z0-9._-]*')),
+  run_id TEXT CHECK (run_id IS NULL OR (length(CAST(run_id AS BLOB)) BETWEEN 1 AND 64 AND instr(CAST(run_id AS BLOB), x'00') = 0 AND run_id NOT GLOB '*[^A-Za-z0-9._-]*')),
   result TEXT NOT NULL CHECK (result IN ('ok', 'refused', 'limited'))
 ) STRICT;
 CREATE INDEX harness_signins_at ON harness_signins (at_ms);

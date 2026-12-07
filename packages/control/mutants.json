@@ -14308,5 +14308,35 @@
   "old": "    if (url.pathname === HARNESS_PATH && config.harness) {\n      return withSecurityHeaders(await harnessSignIn(",
   "new": "    if (false) {\n      return withSecurityHeaders(await harnessSignIn(",
   "note": "harness: DEV never dispatches the route (TESTS C2)"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "}, { \"set-cookie\": sessionCookie(sessionValue, Math.floor(HARNESS_SESSION_TTL_MS / 1000)) });",
+  "new": "});",
+  "note": "harness: a sign-in without its session cookie (Codex C2)"
+ },
+ {
+  "file": "src/staff-alerts.ts",
+  "old": "      if (s.harness) return json(200, { alerts: [], next: since } satisfies StaffAlertsResponse, { \"cache-control\": \"no-store\" });\n",
+  "new": "",
+  "note": "harness: an elevated harness reads staff alerts"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (ctx.harness && body.payer === \"team\") throw new HttpError(\"policy\", \"the rehearsal account charges only its own allocation\");\n",
+  "new": "",
+  "note": "harness: a team charged at the start"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    else if (harnessTeam || (",
+  "new": "    else if ((",
+  "note": "harness: a team charge quoted as startable"
+ },
+ {
+  "file": "migrations/0051_harness_signin.sql",
+  "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
+  "new": "",
+  "note": "harness: a NUL in a run id stored"
  }
 ]

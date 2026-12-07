@@ -286,6 +286,8 @@ export interface Ctx {
   sessionHash: string | null;
   /** The caller's effective role in the route's scope, when it has one. */
   projectRole: ProjectRole | null;
+  /** A DEV rehearsal harness session (harness.ts): a member's routes in its one project, and only its own allocation. */
+  harness?: boolean;
   orgRole: OrgRole | null;
   /** Set for agent routes: the verified agent token's claims. */
   agent: AgentClaims | null;
@@ -345,6 +347,7 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
   const s = await sessionUser(deps, ctx.req, route !== "signOut");
   ctx.userId = s.userId;
   ctx.sessionHash = s.hash;
+  if (s.harness) ctx.harness = true;
   if (access.scope === "none") return;
   // (a DEV harness session (harness.ts): no organization route, and in a project a member's routes only, as a member
   // whatever role its account was given; SEC's condition 2, Dec 7)

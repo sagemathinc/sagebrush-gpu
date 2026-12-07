@@ -166,6 +166,8 @@ export const STAFF_ALERT_HANDLERS: Handlers = {
       const s = await sessionUser(deps, ctx.req);
       // (after authentication: an unauthenticated request never learns its cursor was bad, Codex 12 on #285)
       const since = sinceOf(ctx);
+      // (a DEV harness session is never staff, whatever role its account was given: an empty feed, as a member's (Codex on #604))
+      if (s.harness) return json(200, { alerts: [], next: since } satisfies StaffAlertsResponse, { "cache-control": "no-store" });
       // (staff of the machine's project: an active assistant, manager or owner, or the owner of its organization, who
       // is the project's owner too (effectiveProjectRole): Codex 11 on #285)
       rows = await deps.db.all<Row>(

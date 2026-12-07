@@ -721,3 +721,35 @@ test("DEV's Worker with the harness on dispatches its path to the sign-in (a wro
   assert.deepEqual(await on.json(), { error: { code: "forbidden", message: "refused" } });
   for (const vars of [DEV, { ...DEV, SBGPU_HARNESS: "on" }]) assert.equal((await post(vars)).status, 404, JSON.stringify(vars));
 });
+
+test("DEV's Worker signs the harness in end to end: 200, an hour's cookie that the API accepts, the session's kind and the 'ok' audit row (Codex C2 on #604)", async () => {
+  const { sqliteDb } = await import("./testing/sqlite.ts");
+  const db = sqliteDb();
+  // (a D1 binding over the migrated sqlite database: what the Worker's d1Db calls)
+  type Bound = { sql: string; params: SqlValueLike[]; all(): Promise<{ results: unknown[] }>; run(): Promise<{ meta: { changes: number } }> };
+  type SqlValueLike = string | number | null;
+  const d1 = {
+    prepare: (sql: string) => ({
+      bind: (...params: SqlValueLike[]): Bound => ({
+        sql, params,
+        all: async () => ({ results: await db.all(sql, params) }),
+        run: async () => ({ meta: { changes: (await db.run(sql, params)).changes } }),
+      }),
+    }),
+    batch: async (stmts: Bound[]) => (await db.batch(stmts.map((s) => ({ sql: s.sql, params: s.params })))).map((r) => ({ meta: { changes: r.changes } })),
+  };
+  await db.batch([
+    { sql: `INSERT INTO users (id, email, created_ms) VALUES (?, 'harness@dev.invalid', 0)`, params: [newId("user")] },
+  ]);
+  const SECRET = "h".repeat(43);
+  const env = { DB: d1, ...BASE_VARS, APP_ORIGIN: "https://gpu-dev.sagebrush.space", SBGPU_INSTALLATION: "gpudev", SBGPU_HARNESS: "on", HARNESS_SECRET: SECRET };
+  const worker = createWorker({ now: () => 1_000_000, log: () => {}, jobs: [] });
+  const r = await worker.fetch(new Request(`${env.APP_ORIGIN}/v1/auth/harness?run=r1`, { method: "POST", headers: { authorization: `Bearer ${SECRET}` } }), env as never, { waitUntil() {} });
+  assert.equal(r.status, 200);
+  const cookie = r.headers.get("set-cookie")!;
+  assert.match(cookie, /Max-Age=3600/i);
+  assert.deepEqual((await db.all<object>(`SELECT kind, expires_ms - created_ms AS ttl FROM sessions`)).map((x) => ({ ...x })), [{ kind: "harness", ttl: 3_600_000 }]);
+  assert.deepEqual((await db.all<object>(`SELECT run_id, result FROM harness_signins`)).map((x) => ({ ...x })), [{ run_id: "r1", result: "ok" }]);
+  const me = await worker.fetch(new Request(`${env.APP_ORIGIN}/v1/me`, { headers: { cookie: cookie.split(";")[0]! } }), env as never, { waitUntil() {} });
+  assert.equal(me.status, 200, "the cookie is a usable session");
+});

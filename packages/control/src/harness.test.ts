@@ -96,3 +96,55 @@ test("a harness session: its own account and a member's routes in its project; n
   w.clock.t += HARNESS_SESSION_TTL_MS;
   assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 401);
 });
+
+test("Codex on #604: an elevated harness account reads no staff alerts; it can't charge a team (start and quote); the audit schema refuses a NUL in a run id", async () => {
+  const m = await harnessAccount();
+  const cookie = cookieOf(await signIn(SECRET));
+  await w.db.batch([
+    stmt(`UPDATE members SET role = 'manager' WHERE id = ?`, m),
+    stmt(`INSERT INTO org_members (org_id, user_id, role) SELECT ?, id, 'owner' FROM users WHERE email = ?`, w.orgId, HARNESS_EMAIL),
+  ]);
+  // (an alert on another member's machine in its project: staff see it, the harness never does)
+  const other = await addMember(w, "o@example.com", "member");
+  const alloc = (await w.db.all<{ id: string }>(`SELECT id FROM allocations WHERE holder_id = ?`, [other]))[0]!.id;
+  const mch = newId("machine");
+  await w.db.batch([
+    stmt(`INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms) VALUES (?, ?, ?, ?, 'runpod', 'L4', 1, 'X', 'stopped', 1, ?)`, mch, w.projectId, alloc, other, w.clock.t),
+    stmt(`INSERT INTO staff_alerts (at_ms, kind, machine_id, incarnation) VALUES (?, 'hold', ?, 1)`, w.clock.t, mch),
+  ]);
+  const staff = await person(w, "boss@example.com", "manager");
+  assert.equal(((await call(w, "GET", "/v1/staff/alerts", { cookie: staff.cookie })).json as { alerts: unknown[] }).alerts.length, 1, "staff see it");
+  const mine = await call(w, "GET", "/v1/staff/alerts", { cookie });
+  assert.deepEqual([mine.res.status, (mine.json as { alerts: unknown[] }).alerts], [200, []]);
+  // (in a funded team, its starts still charge only its own allocation)
+  const team = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, w.clock.t),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?)`, newId("allocation"), w.projectId, team, w.clock.t),
+  ]);
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4", chargeTo: "team" } });
+  assert.equal(r.json.error?.code, "policy");
+  // (the schema itself refuses a NUL inside a run id)
+  await assert.rejects(w.db.batch([stmt(`INSERT INTO harness_signins (at_ms, run_id, result) VALUES (?, 'a' || char(0) || 'b', 'ok')`, w.clock.t)]));
+});
+
+test("Codex on #604: the quote says 'policy' for a harness session's team charge", async () => {
+  const lister = { listOffers: async () => [] };
+  w = await world({ placement: { listers: { runpod: lister as never }, clock: () => w.clock.t } });
+  const m = await harnessAccount();
+  const cookie = cookieOf(await signIn(SECRET));
+  const team = newId("team");
+  await w.db.batch([
+    stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, w.clock.t),
+    stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m),
+    // (the team has its allocation and the policy allows L4, so only the harness rule can make the quote's reason 'policy')
+    stmt(`UPDATE projects SET policy_json = ? WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"] }), w.projectId),
+    stmt(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES (?, ?, 'team', ?, 0, ?)`, newId("allocation"), w.projectId, team, w.clock.t),
+  ]);
+  const q = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4", chargeTo: "team" } });
+  assert.equal((q.json as { reason?: string }).reason, "policy", JSON.stringify(q.json));
+  // (the same quote charged to itself: not refused on policy)
+  const own = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4" } });
+  assert.notEqual((own.json as { reason?: string }).reason, "policy", JSON.stringify(own.json));
+});
