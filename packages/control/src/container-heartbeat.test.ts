@@ -533,7 +533,7 @@ test("setup: a required launch is 'installing' from enroll, not ready (no termin
   assert.equal(await tick(c.machineId, with_(st("done", "install"), 90)), 200);
   assert.equal((await setupOf(c.machineId))!.state, "done");
   v = await view(c.machineId);
-  assert.deepEqual([v.startStage, v.terminalAvailable, v.jupyterAvailable], [null, true, true]);
+  assert.deepEqual([v.startStage, v.terminalAvailable, v.jupyterAvailable], [null, true, false], "no Jupyter until its path exists (JUPYTER_PATH)");
 });
 
 test("setup: a delayed older report never moves it back; done and failed are final, even for a later report (a restart reinstalling: done is sticky per incarnation)", async () => {
