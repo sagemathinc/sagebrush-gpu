@@ -199,7 +199,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 const fallbackOf = (deps: { listers: Partial<Record<ProviderId, OfferLister>>; clock: () => number }) =>
   sharedPlacement(deps, "fallback").deps.listers.runpod!.listOffers(Q).then((o) => o, () => "none" as const);
 
-test("shared listings (2): a reply past placement's deadline is kept nowhere: never the start's fallback, never a read's", async () => {
+test("shared listings (2): a reply past placement's deadline is never the start's fallback; reads reuse it as on main", async () => {
   clearListings();
   const { lister, calls } = heldLister();
   const deps = { listers: { runpod: lister }, clock: () => 1_000 };
@@ -223,7 +223,8 @@ test("shared listings (2): a reply past placement's deadline is kept nowhere: ne
     await settle();
     void sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q);
     await settle();
-    assert.equal(calls.length, 3, "the late read wasn't reused");
+    assert.equal(calls.length, 2, "reads reuse the slow answer within the window, as on main (Codex at 1c9161f, 1)");
+    assert.equal(await fallbackOf(deps), "none", "but never the start's fallback");
   } finally {
     performance.now = realNow;
   }
@@ -292,7 +293,7 @@ test("shared listings (1): a start's failed fresh call never replaces the shared
   assert.equal(calls.length, 3, "past the window, a read lists again");
 });
 
-test("shared listings (Codex at 2f30f77 on #673): an answer placement rejects (past its deadline after arriving in time) is never the fallback, and a read reusing it gets the failure", async () => {
+test("shared listings (Codex at 2f30f77 on #673): an answer placement rejects (past its deadline after arriving in time) is never the fallback; reads still see it, as on main", async () => {
   clearListings();
   const { lister, calls } = heldLister();
   const deps = { listers: { runpod: lister }, clock: () => 1_000 };
@@ -305,7 +306,7 @@ test("shared listings (Codex at 2f30f77 on #673): an answer placement rejects (p
   read.verdict!(Q, false); // (placement's own deadline check rejected it)
   assert.equal(await fallbackOf(deps), "none");
   const again = await sharedPlacement(deps, "read").deps.listers.runpod!.listOffers(Q).then(() => "offers", () => "failed");
-  assert.equal(again, "failed", "a read reusing it gets the failure, never the offers");
+  assert.equal(again, "offers", "a read still reuses it (Codex at 1c9161f, 1: a slow answer never hides stock from a quote)");
   await settle();
   assert.equal(calls.length, 1, "and the provider isn't called harder");
   // (accepted, the same answer would have been the fallback)

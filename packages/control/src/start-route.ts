@@ -77,11 +77,13 @@ export const START_HANDLERS: Handlers = {
     // (a fresh listing: admission and billing use the provider's current rate and stock, never a cached one (Codex at
     // 05efd60 on #502). The offers carry their listing's own time, for admission's freshness check)
     const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
-    let placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, body.gpuCount, body.gpuType);
-    // (a listing that answered past placement's deadline by control's clock (a delayed timer may have let it through) is
-    // no answer: treated as the provider unavailable, never admitted (Codex final round on #673, 1))
-    if (placement.offers[0] && deps.now() - placement.offers[0].listedAtMs >= PROVIDER_CALL_DEADLINE_MS) {
-      placement = { ...placement, offers: [], unavailableProviders: [...new Set([...placement.unavailableProviders, ...placement.offers.map((o) => o.offer.provider)])] };
+    const fresh = sharedPlacement(deps.placement, "fresh");
+    let placement = await listPlacement(fresh.deps, pol, body.gpuCount, body.gpuType);
+    // (a listing that answered past placement's deadline by control's clock (a delayed timer may have let it through),
+    // with offers or none, is no answer: the providers unavailable, so never admitted, and the fallback may apply (Codex
+    // final round on #673, 1; at 1c9161f, 3))
+    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {
+      placement = { ...placement, offers: [], unavailableProviders: [...new Set([...placement.unavailableProviders, ...pol.allowedProviders.filter((x) => deps.placement!.listers[x] !== undefined)])] };
     }
     // (only when the fresh call itself failed: the last listing that succeeded within LISTING_TTL_MS, marked below)
     let fallback = false;

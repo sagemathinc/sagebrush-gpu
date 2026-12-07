@@ -81,8 +81,10 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
 export const LISTING_TTL_MS = 30_000;
 interface Entry {
   atMs: number;
-  /** Its offers, once it answered (undefined until then, or once placement rejected it). */
+  /** Its offers, once it answered. */
   result?: Offer[] | undefined;
+  /** Placement rejected it, or it answered late: never a start's fallback (reads still see it, as on main). */
+  rejected?: boolean;
   /** Each provider call's number, in the order made: the newer of two results is the larger, whatever their clock times. */
   seq: number;
   /** The clearListings generation it was made in: a result that lands after a drop is never kept. */
@@ -138,15 +140,11 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
         const key = JSON.stringify([p, q]);
         const e = issued.get(key);
         if (!e) return;
-        // (rejected by placement (late by its own deadline, or not a list): never the fallback, and a read that reuses it
-        // gets the failure, as for a provider that's down (which is reused so it isn't called harder), never its offers)
-        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {
-          e.failed = true;
-          if (e.result !== undefined) {
-            e.result = undefined;
-            e.offers = Promise.reject(new Error("rejected by placement"));
-            e.offers.catch(() => undefined);
-          }
+        // (rejected by placement (late by its own deadline or by control's clock, not a list, failed, or an older
+        // generation's): never the start's fallback. Reads still reuse it within LISTING_TTL_MS as they always have, so a
+        // slow answer never hides stock from a quote (Codex at 1c9161f on #673, 1-2))
+        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {
+          e.rejected = true;
           return;
         }
         // (accepted: shared with others, and the fallback's last good listing, if it's the newest call's)
@@ -168,19 +166,12 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
         const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;
         const usable = live && (use === "read" || (use === "start" && e!.settled && !e!.failed));
         if (!usable) {
-          const started = performance.now();
           const fresh: Entry = { atMs: now, seq: ++callSeq, gen: generation, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
           fresh.offers.then(
             (offers) => {
               fresh.settled = true;
-              // (late by either clock (a late answer changes nothing): never kept. Whether it's kept at all is placement's
-              // verdict, below, which also refuses an older generation's and an older call's (Codex at c659713 on #673, 2-4))
-              // (late by either clock: the timer's (performance) or control's own, as a delayed timer may hide one)
-              if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {
-                fresh.failed = true;
-                if (listings.get(key) === fresh) listings.delete(key);
-                return;
-              }
+              // (whether it's kept at all is placement's verdict, above: in time by both clocks, the current generation's,
+              // and the newest call's (Codex on #673 at c659713, 2f30f77 and 1c9161f))
               fresh.result = offers;
             },
             () => {

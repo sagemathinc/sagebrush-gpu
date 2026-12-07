@@ -14383,8 +14383,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "let placement = await listPlacement(sharedPlacement(deps.placement, \"fresh\").deps, pol, body.gpuCount, body.gpuType);",
-  "new": "let placement = await listPlacement(sharedPlacement(deps.placement, \"start\").deps, pol, body.gpuCount, body.gpuType);",
+  "old": "    const fresh = sharedPlacement(deps.placement, \"fresh\");",
+  "new": "    const fresh = sharedPlacement(deps.placement, \"start\");",
   "note": "prices: a start lists from the shared listing again (stale rate and stock)"
  },
  {
@@ -14413,14 +14413,8 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "if (performance.now() - started >= PROVIDER_CALL_DEADLINE_MS || deps.clock() - fresh.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
-  "new": "if (false) {",
-  "note": "prices: a listing past its deadline is kept"
- },
- {
-  "file": "src/placement.ts",
-  "old": "        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
-  "new": "        if (!accepted || !e.settled || e.failed || e.result === undefined) {",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
   "note": "prices: a listing that lands after a drop is kept"
  },
  {
@@ -14443,7 +14437,7 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (placement.offers[0] && deps.now() - placement.offers[0].listedAtMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
   "new": "    if (false) {",
   "note": "prices: a start admits a listing past its deadline"
  },
@@ -14455,8 +14449,20 @@
  },
  {
   "file": "src/placement.ts",
-  "old": "        if (!accepted || !e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
-  "new": "        if (!e.settled || e.failed || e.result === undefined || e.gen !== generation) {",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
   "note": "prices: an answer placement rejected becomes the fallback"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation) {",
+  "note": "prices: an answer late by control's clock becomes the fallback"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "    if (placement.offers[0] && deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "note": "prices: a late empty answer blocks the fallback"
  }
 ]

@@ -439,3 +439,54 @@ test("Codex final round on #673 (2): a failed cached-start record never aborts t
     w.deps.db = real;
   }
 });
+
+test("Codex at 1c9161f on #673 (1): a quote after a timed-out one, within the window, still shows the stock", async () => {
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  w.clock.t += LISTING_TTL_MS; // (a new window: the next quote lists)
+  const listed = rp.listOffers.bind(rp);
+  rp.listOffers = async (q) => {
+    rp.listOffers = listed;
+    w.clock.t += 5_100; // (this one answers past the quote's deadline)
+    return listed(q);
+  };
+  await quote(s.cookie, { gpuType: "L4" });
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true, "the slow answer, reused, still shows the stock");
+  assert.ok((await gpuTypes(s.cookie)).items.some((i) => i.gpuType === "L4" && i.pricePerHour !== null));
+});
+
+test("Codex at 1c9161f on #673 (2): an answer late only by control's clock is refused by the start and never its fallback", async () => {
+  const s = await student();
+  const listed = rp.listOffers.bind(rp);
+  let calls = 0;
+  rp.listOffers = async (q) => {
+    calls++;
+    if (calls === 1) {
+      const offers = await listed(q);
+      w.clock.t += 5_200; // (control's clock passes the deadline; the timer's doesn't)
+      return offers;
+    }
+    rp.queries.push(q);
+    throw new Error("down");
+  };
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503);
+  const t = await student();
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 503);
+  assert.deepEqual(rp.launched, []);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM cached_starts`), []);
+});
+
+test("Codex at 1c9161f on #673 (3): an empty answer late by control's clock is no answer: the start falls back to the good quote's listing", async () => {
+  const s = await student();
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  const listed = rp.listOffers.bind(rp);
+  rp.listOffers = async (q) => {
+    rp.queries.push(q);
+    w.clock.t += 5_020;
+    return [];
+  };
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.equal(rp.launched.length, 1);
+  rp.listOffers = listed;
+});
