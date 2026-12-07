@@ -15,7 +15,7 @@ import type { StorageDeps } from "../storage.ts";
 import type { PlacementDeps } from "../placement.ts";
 import type { AgentKeysSource, AgentSignerSource } from "../signer.ts";
 import { normalizeEmail } from "../validate.ts";
-import { stmt } from "../db.ts";
+import { stmt, type Db } from "../db.ts";
 import { sqliteDb, type TestDb } from "./sqlite.ts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -166,4 +166,20 @@ export async function signIn(w: World, email: string): Promise<string> {
 export async function person(w: World, email: string, role: string): Promise<{ cookie: string; memberId: string }> {
   const memberId = await addMember(w, email, role);
   return { cookie: await signIn(w, email), memberId };
+}
+
+/**
+ * Machine `id` moved to its next incarnation the only way 0052 allows (stopped, then starting at n+1, as a restart
+ * does), then left in `state`: statements for a batch. Tests that race an incarnation change use this.
+ */
+export const nextIncarnationStmts = (id: string, state: string) => [
+  stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, id),
+  stmt(`UPDATE machines SET state = 'starting', incarnation = incarnation + 1 WHERE id = ?`, id),
+  stmt(`UPDATE machines SET state = ? WHERE id = ?`, state, id),
+];
+
+/** The same, left in the state it was in. */
+export async function nextIncarnation(db: Db, id: string): Promise<void> {
+  const state = (await db.all<{ state: string }>(`SELECT state FROM machines WHERE id = ?`, [id]))[0]!.state;
+  await db.batch(nextIncarnationStmts(id, state));
 }

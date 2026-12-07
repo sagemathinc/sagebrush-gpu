@@ -7,7 +7,7 @@ import { stmt } from "./db.ts";
 import { loadAgentPublicKeys, loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { HEARTBEAT_LOST_MS, HEARTBEAT_WATCHDOG_BATCH, HEARTBEAT_WATCHDOG_SELECT, runHeartbeatWatchdog } from "./heartbeat.ts";
 import { recordActive, recordLaunchIntent, recordProviderId, runVmWatchdog, type InstanceFacts, type JobEnv, type VmProvider } from "./vm.ts";
-import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, world, type World, nextIncarnation } from "./testing/world.ts";
 
 const IP = "203.0.113.7";
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -313,7 +313,7 @@ test("watchdog race: a heartbeat landing after the stale read leaves the launch 
 test("watchdog race: the machine, its incarnation or the launch changing after the read leaves it alone; unchanged, it's marked", async () => {
   const changes: Array<[string, (m: string) => Promise<unknown>]> = [
     ["machine stopping", (m) => w.db.batch([stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, m)])],
-    ["another incarnation", (m) => w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, m)])],
+    ["another incarnation", (m) => nextIncarnation(w.db, m)],
     ["the launch claimed", (m) => w.db.batch([stmt(`UPDATE launches SET watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, m)])],
     ["a heartbeat moved the due time", (m) => w.db.batch([stmt(`UPDATE launches SET heartbeat_due_ms = heartbeat_due_ms + 1 WHERE machine_id = ?`, m)])],
   ];

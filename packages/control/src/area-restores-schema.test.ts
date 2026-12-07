@@ -121,26 +121,27 @@ test("area keys: exactly m:<prj>:<mbr> and t:<prj>:<team>, as bytes; a team key 
   for (const [m, t] of bad) await assert.rejects(machine("stopped", { member: m, team: t }), /CHECK/, `${m} ${t}`);
 });
 
-test("area keys change only while the machine is final, or in the statement that moves it into starting (N1)", async () => {
-  for (const state of ["starting", "running", "saving", "stopping"]) {
+test("area keys change only in the statement that restarts a stopped machine (into starting at its next incarnation: 0052, N1)", async () => {
+  const pinned = /change only on a restart from stopped/;
+  for (const state of ["starting", "running", "saving", "stopping", "stopped", "failed", "deleted"]) {
     const id = await machine(state);
-    await assert.rejects(setMachine(id, `member_area_key = NULL`), /area keys change only through a final state/, state);
-    await assert.rejects(setMachine(id, `team_area_key = ?`, teamKey(teamB)), /area keys change only through a final state/, state);
-    await assert.rejects(setMachine(id, `team_area_key = NULL`), /area keys change only through a final state/, state);
-    // a restart of a live machine can't re-pin, even with the move into starting
-    await assert.rejects(setMachine(id, `state = 'starting', team_area_key = ?`, teamKey(teamB)), /area keys change only through a final state/, state);
+    await assert.rejects(setMachine(id, `member_area_key = NULL`), pinned, state);
+    await assert.rejects(setMachine(id, `team_area_key = ?`, teamKey(teamB)), pinned, state);
+    await assert.rejects(setMachine(id, `team_area_key = NULL`), pinned, state);
+    // (the move into starting re-pins only with the next incarnation, and only from stopped)
+    await assert.rejects(setMachine(id, `state = 'starting', team_area_key = ?`, teamKey(teamB)), pinned, state);
+    if (state !== "stopped") await assert.rejects(setMachine(id, `state = 'starting', incarnation = incarnation + 1, team_area_key = ?`, teamKey(teamB)), pinned, state);
     await setMachine(id, `team_area_key = ?`, teamKey(teamA)); // (the same value: no change)
     await setMachine(id, `state = ?`, state); // (other columns are free)
-    assert.deepEqual(await keysOf(id), { m: mine(), t: teamKey(teamA) });
-  }
-  for (const state of ["stopped", "failed", "deleted"]) {
-    const id = await machine(state);
-    await setMachine(id, `team_area_key = ?`, teamKey(teamB));
-    assert.deepEqual(await keysOf(id), { m: mine(), t: teamKey(teamB) }, state);
+    assert.deepEqual(await keysOf(id), { m: mine(), t: teamKey(teamA) }, state);
   }
   const id = await machine("stopped");
-  await start(id, mine(), teamKey(teamB)); // re-pinned with the move into starting
+  await start(id, mine(), teamKey(teamB)); // re-pinned by the restart itself
   assert.deepEqual(await keysOf(id), { m: mine(), t: teamKey(teamB) });
+  // (a failed machine is never restarted: its keys stay)
+  const failed = await machine("failed");
+  await assert.rejects(start(failed, mine(), teamKey(teamB)), pinned);
+  assert.deepEqual(await keysOf(failed), { m: mine(), t: teamKey(teamA) });
 });
 
 // ---------------------------------------------------------------- area_restores

@@ -6,7 +6,7 @@ import { DEFAULT_POLICY, entrySplit, minuteCharge, newId, reserveCharge, reserve
 import { stmt, type SqlValue } from "./db.ts";
 import { accrueAll, closeAccrual, openAccrual } from "./ledger.ts";
 import { LEDGER_PAGE_SIZE, meters, spendCsv } from "./spend.ts";
-import { ORIGIN, T0, addMember, call, person, signIn, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, call, person, signIn, world, type World, nextIncarnationStmts } from "./testing/world.ts";
 
 const RATE = 1_200_000; // $1.20/h, the provider's
 const MARGIN = 3000; // the seed org's
@@ -89,7 +89,7 @@ test("meter: a restart within the minute keeps that minute at its pinned (first)
   const id = await running(mbr, alloc, T0, 6 * RATE);
   await w.db.batch([
     ...closeAccrual(id, 1, T0 + 5 * MIN + 10_000),
-    stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id),
+    ...nextIncarnationStmts(id, "running"),
     ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 5 * MIN + 20_000 }),
   ]);
   const at = T0 + 5 * MIN + 30_000;
@@ -138,7 +138,7 @@ test("meter: a machine stopped for an hour, then restarted, holds nothing for th
   await w.db.batch(closeAccrual(id, 1, T0 + MIN));
   await accrueAll(w.db, T0 + MIN);
   // (restarted an hour later, billing not yet run since: the billed-through mark is still the first minute's end)
-  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id), ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN })]);
+  await w.db.batch([...nextIncarnationStmts(id, "running"), ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN })]);
   const at = T0 + 61 * MIN;
   const before = await meterOf(alloc, at);
   const report = await accrueAll(w.db, at);
@@ -155,7 +155,7 @@ test("meter: a placement closed but not yet billed before a restart stays held, 
   // (its first minute closed but never billed, then a restart an hour later)
   await w.db.batch([
     ...closeAccrual(id, 1, T0 + MIN),
-    stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id),
+    ...nextIncarnationStmts(id, "running"),
     ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN }),
   ]);
   const m = await meterOf(alloc, T0 + 61 * MIN);
@@ -192,7 +192,7 @@ test("meter: an earlier, dearer placement and a restart not yet billed: the old 
   const id = await running(mbr, alloc, T0, 6 * RATE);
   await w.db.batch([
     ...closeAccrual(id, 1, T0 + MIN),
-    stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, id),
+    ...nextIncarnationStmts(id, "running"),
     ...openAccrual(id, { incarnation: 2, provider: "runpod", providerCostPerHour: RATE, marginBps: MARGIN, startMs: T0 + 61 * MIN }),
   ]);
   const at = T0 + 62 * MIN;
