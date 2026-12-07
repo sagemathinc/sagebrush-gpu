@@ -14158,5 +14158,17 @@
   "old": "unavailableProviders, listed: offers };",
   "new": "unavailableProviders, listed: [] };",
   "note": "placement: the full listing not returned"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs) {",
+  "new": "if (true) {",
+  "note": "prices: every read lists afresh (SEC H1)"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "asOf: toIso(read.listedAt()),",
+  "new": "asOf: toIso(deps.now()),",
+  "note": "prices: asOf not the listing's time"
  }
 ]

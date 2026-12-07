@@ -38,7 +38,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import type { Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { hourlySplit } from "./machines.ts";
-import { listPlacement } from "./placement.ts";
+import { listPlacement, type OfferLister, type PlacementDeps } from "./placement.ts";
 import { meters } from "./spend.ts";
 import { HARD_STOP_PERIODS, capRefusal, memberAreaKey, money, moneyQuery, teamAreaKey, type Money, type MoneyRow } from "./start.ts";
 
@@ -130,9 +130,42 @@ function priced(o: Offer, marginBps: number): PricedOffer | null {
   return { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, country: o.country, pricePerHour: p, stock: o.stock };
 }
 
-function placementOf(ctx: Ctx) {
-  if (!ctx.deps.placement) throw new HttpError("unavailable", "prices aren't configured here");
-  return ctx.deps.placement;
+/**
+ * How long these two read routes reuse a provider's listing (SEC's H1 on #502): every price list and quote would
+ * otherwise be a provider call on the platform's key, and a rate-limited key fails everyone's starts. Per isolate, per
+ * provider and query; a failed listing is reused too, so a provider that's down isn't called harder. The start route
+ * never uses it: it lists fresh, and admission re-checks the offer's price and age.
+ */
+export const LISTING_TTL_MS = 30_000;
+const listings = new Map<string, { atMs: number; offers: Promise<Offer[]> }>();
+/** For tests: forget every reused listing. */
+export function clearListings(): void {
+  listings.clear();
+}
+
+/** The placement deps with each provider's listing reused for LISTING_TTL_MS; listedAt is the oldest listing used. */
+function readPlacement(ctx: Ctx): { deps: PlacementDeps; listedAt: () => number } {
+  const deps = ctx.deps.placement;
+  if (!deps) throw new HttpError("unavailable", "prices aren't configured here");
+  let oldest = Number.POSITIVE_INFINITY;
+  const listers: PlacementDeps["listers"] = {};
+  for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
+    listers[p] = {
+      listOffers: (q) => {
+        const now = deps.clock();
+        const key = JSON.stringify([p, q]);
+        let e = listings.get(key);
+        if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs) {
+          e = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)) };
+          e.offers.catch(() => {});
+          listings.set(key, e);
+        }
+        oldest = Math.min(oldest, e.atMs);
+        return e.offers;
+      },
+    };
+  }
+  return { deps: { ...deps, listers }, listedAt: () => (Number.isFinite(oldest) ? oldest : deps.clock()) };
 }
 
 /** The quote's body in its exact shape, else a 400. */
@@ -159,7 +192,8 @@ export const PRICE_HANDLERS: Handlers = {
     const projectId = ctx.params.projectId as string;
     const pr = await pricing(deps.db, projectId);
     const keys = await keysOf(deps.db, pr.row.org_id, pr.row.billing_mode);
-    const placement = await listPlacement(placementOf(ctx), placementPolicy(pr.policy, pr.marginBps), 1, null);
+    const read = readPlacement(ctx);
+    const placement = await listPlacement(read.deps, placementPolicy(pr.policy, pr.marginBps), 1, null);
     const items: PriceListItem[] = pr.policy.allowedGpuTypes.map((gpuType) => {
       const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && !keys.unusable.has(o.provider) && o.stock !== "none");
       const price = best ? hourPrice(best.providerCostPerHour, pr.marginBps) : null;
@@ -171,7 +205,7 @@ export const PRICE_HANDLERS: Handlers = {
         stock: best && price ? best.stock : "none",
       };
     });
-    return json(200, { items, asOf: toIso(deps.now()), paused: pausesView(keys, pr.policy, (ctx.projectRole as ProjectRole | undefined) ?? null) });
+    return json(200, { items, asOf: toIso(read.listedAt()), paused: pausesView(keys, pr.policy, (ctx.projectRole as ProjectRole | undefined) ?? null) });
   },
 
   /** What a start of this type and count would cost the member or their team now, and whether it would be admitted. */
@@ -188,7 +222,7 @@ export const PRICE_HANDLERS: Handlers = {
     const keys = await keysOf(deps.db, pr.row.org_id, pr.row.billing_mode);
     const pol = placementPolicy(pr.policy, pr.marginBps);
     // (listed once: the policy's ranked offers, and every offer listed, for the price cap and the cheapest one outside)
-    const placement = await listPlacement(placementOf(ctx), pol, body.gpuCount, body.gpuType);
+    const placement = await listPlacement(readPlacement(ctx).deps, pol, body.gpuCount, body.gpuType);
     // (the demo's sets (the mock backend's quote, William's spec, Dec 6), from every offer listed: allowed is this type
     // and count inside the policy but for its price and stock; underCap, within the price cap; live, on a provider the
     // organization can start on; withStock, those with stock, in placement's rank: what a start tries, in order)
