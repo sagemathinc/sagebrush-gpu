@@ -5,7 +5,7 @@ import { newId } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { openAccrual } from "./ledger.ts";
 import { ANNOUNCE_DEADLINE_MS, ANNOUNCE_MAX_BODY_BYTES, BOOT_TOKEN_TTL_MS, PROVIDER_CALL_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, WATCHDOG_SELECT, canonicalIpv4, runVmWatchdog, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv, type VmProvider } from "./vm.ts";
-import { ORIGIN, T0, addMember, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, world, type World, nextIncarnation } from "./testing/world.ts";
 import { BOOT_SCRIPT_VECTOR, bootScriptSha256, renderBootScript } from "@sbgpu/machine";
 import type { HyperstackAdapter } from "@sbgpu/providers";
 
@@ -315,7 +315,7 @@ test("schema: one token per launch, at most 120 s; reasons exactly for terminati
 
 test("announce: a launch of an older incarnation, or an IP that's a prefix of the launch's, is refused untouched", async () => {
   const l = await launch();
-  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, l.machineId)]);
+  await nextIncarnation(w.db, l.machineId);
   assert.equal((await announce(bodyOf(l))).res.status, 403);
   assert.equal((await launchRow(l.machineId)).outcome, "launched");
   const p = await launch({ ipv4: "203.0.113.70" });

@@ -13,7 +13,7 @@ import { CREATE_DEADLINE_MS } from "./vm.ts";
 import { ERADICATION_CHECKS, HEARTBEAT_SECONDS } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
-import { ORIGIN, T0, addMember, world, type World, signIn } from "./testing/world.ts";
+import { ORIGIN, T0, addMember, world, type World, signIn, nextIncarnation } from "./testing/world.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const AGENT = sha("the agent");
@@ -577,7 +577,7 @@ test("Codex HOLD (#167): a known mismatch ends the launch even while the data ce
   // the machine row moved to another incarnation: the launch at incarnation 1 reads nothing to record
   w.clock.t = T0;
   const l = await launched();
-  await w.db.batch([stmt(`UPDATE machines SET incarnation = 2 WHERE id = ?`, l.machineId)]);
+  await nextIncarnation(w.db, l.machineId);
   w.clock.t = T0 + 1000;
   assert.equal(await observeContainer(env(), l.machineId, 1), "gone");
   assert.equal((await state(l.machineId)).launch.first_running_ms, null, "no first running recorded");

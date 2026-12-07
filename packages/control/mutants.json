@@ -6265,14 +6265,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return refuse(\"staleOffer\");",
-  "new": "  if (nowMs - listed.listedAtMs > OFFER_FRESH_MS) return refuse(\"staleOffer\");",
+  "old": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return \"staleOffer\";",
+  "new": "  if (nowMs - listed.listedAtMs > OFFER_FRESH_MS) return \"staleOffer\";",
   "note": "a future listing accepted"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return refuse(\"staleOffer\");",
-  "new": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS + 1) return refuse(\"staleOffer\");",
+  "old": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS) return \"staleOffer\";",
+  "new": "  if (listed.listedAtMs > nowMs || nowMs - listed.listedAtMs > OFFER_FRESH_MS + 1) return \"staleOffer\";",
   "note": "freshness off by one"
  },
  {
@@ -6283,26 +6283,26 @@
  },
  {
   "file": "src/start.ts",
-  "old": " || typeof o.dataCenter !== \"string\" || !DATA_CENTER.test(o.dataCenter)) return refuse(\"offerMismatch\");",
-  "new": ") return refuse(\"offerMismatch\");",
+  "old": " || typeof o.dataCenter !== \"string\" || !DATA_CENTER.test(o.dataCenter)) return \"offerMismatch\";",
+  "new": ") return \"offerMismatch\";",
   "note": "data center unchecked"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (!isCount(o.providerCostPerHour) || o.providerCostPerHour > COST_MAX) return refuse(\"offerMismatch\");",
-  "new": "  if (!isCount(o.providerCostPerHour)) return refuse(\"offerMismatch\");",
+  "old": "  if (!isCount(o.providerCostPerHour) || o.providerCostPerHour > COST_MAX) return \"offerMismatch\";",
+  "new": "  if (!isCount(o.providerCostPerHour)) return \"offerMismatch\";",
   "note": "cost unbounded"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return refuse(\"offerMismatch\");",
-  "new": "  if (o.gpuType !== gpuType) return refuse(\"offerMismatch\");",
+  "old": "  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return \"offerMismatch\";",
+  "new": "  if (o.gpuType !== gpuType) return \"offerMismatch\";",
   "note": "count swap accepted"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return refuse(\"offerMismatch\");",
-  "new": "  if (o.gpuCount !== gpuCount) return refuse(\"offerMismatch\");",
+  "old": "  if (o.gpuType !== gpuType || o.gpuCount !== gpuCount) return \"offerMismatch\";",
+  "new": "  if (o.gpuCount !== gpuCount) return \"offerMismatch\";",
   "note": "type swap accepted"
  },
  {
@@ -6313,19 +6313,19 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (nowMs < ctx.starts_ms) return refuse(\"projectNotStarted\");\n",
+  "old": "  if (nowMs < ctx.starts_ms) return \"projectNotStarted\";\n",
   "new": "",
   "note": "before the project starts"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (nowMs >= ctx.ends_ms) return refuse(\"projectEnded\");",
-  "new": "  if (nowMs > ctx.ends_ms) return refuse(\"projectEnded\");",
+  "old": "  if (nowMs >= ctx.ends_ms) return \"projectEnded\";",
+  "new": "  if (nowMs > ctx.ends_ms) return \"projectEnded\";",
   "note": "the project's end off by one"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (payer === \"team\" && ctx.team_id === null) return refuse(\"noTeam\");\n",
+  "old": "  if (payer === \"team\" && ctx.team_id === null) return \"noTeam\";\n",
   "new": "",
   "note": "team payer without a team"
  },
@@ -6337,13 +6337,13 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (!(price <= policy.maxPricePerHour)) return refuse(\"overPolicyPrice\");",
-  "new": "  if (!(price <= policy.maxPricePerHour * 2)) return refuse(\"overPolicyPrice\");",
+  "old": "  if (!(price <= policy.maxPricePerHour)) return \"overPolicyPrice\";",
+  "new": "  if (!(price <= policy.maxPricePerHour * 2)) return \"overPolicyPrice\";",
   "note": "the policy cap loosened"
  },
  {
   "file": "src/start.ts",
-  "old": "  if (quoteMaxPerHour !== undefined && price > quoteMaxPerHour) return refuse(\"overQuote\");\n",
+  "old": "  if (quoteMaxPerHour !== undefined && price > quoteMaxPerHour) return \"overQuote\";\n",
   "new": "",
   "note": "the quote ignored"
  },
@@ -6361,7 +6361,7 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (shouldHardStop({ unspent: mn.unspent, machines: mn.commitments, unbilledSeconds: mn.unbilledSeconds, ...periods })) return refuse(\"hardStop\");\n",
+  "old": "  if (shouldHardStop({ unspent, machines: mn.commitments, unbilledSeconds: mn.unbilledSeconds, ...periods })) return \"hardStop\";\n",
   "new": "",
   "note": "no hard stop"
  },
@@ -6421,8 +6421,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "         WHERE NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))\n           AND EXISTS",
-  "new": "         WHERE (? IS NOT NULL OR ? IS NOT NULL)\n           AND EXISTS",
+  "old": "const writeGuard = () => `NOT EXISTS (SELECT 1 FROM area_restores r WHERE r.state = 'claimed' AND r.area_key IN (?, ?))\n           AND EXISTS",
+  "new": "const writeGuard = () => `(? IS NOT NULL OR ? IS NOT NULL)\n           AND EXISTS",
   "note": "the restore claim ignored"
  },
  {
@@ -6439,15 +6439,15 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    if (claimed.length > 0) return refuse(\"restoreInProgress\");\n",
+  "old": "  if (claimed.length > 0) return \"restoreInProgress\";\n",
   "new": "",
   "note": "a claim mid-way reported as busy"
  },
  {
   "file": "src/start.ts",
-  "old": "    launch: { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, maxProviderCostPerHour: o.providerCostPerHour },",
-  "new": "    launch: { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, maxProviderCostPerHour: quoteMaxPerHour ?? o.providerCostPerHour },",
-  "note": "the launch ceiling from the quote"
+  "old": "maxProviderCostPerHour: d.o.providerCostPerHour },",
+  "new": "maxProviderCostPerHour: d.o.providerCostPerHour + 1_000_000 },",
+  "note": "the launch ceiling above the admitted rate"
  },
  {
   "file": "src/start.ts",
@@ -6463,14 +6463,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "AND m.created_ms <= ?\n         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = m.id AND l.incarnation = m.incarnation)\n       ORDER BY",
-  "new": "AND m.created_ms <= ?\n       ORDER BY",
+  "old": "AND COALESCE(m.started_ms, m.created_ms) <= ?\n         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = m.id AND l.incarnation = m.incarnation)\n       ORDER BY",
+  "new": "AND COALESCE(m.started_ms, m.created_ms) <= ?\n       ORDER BY",
   "note": "stale cleanup ignores the intent"
  },
  {
   "file": "src/start.ts",
-  "old": "SELECT m.id FROM machines m WHERE m.state = 'starting' AND m.admitted_cost_per_hour IS NOT NULL AND m.created_ms <= ?",
-  "new": "SELECT m.id FROM machines m WHERE m.state IN ('starting', 'running') AND m.admitted_cost_per_hour IS NOT NULL AND m.created_ms <= ?",
+  "old": "SELECT m.id FROM machines m WHERE m.state = 'starting' AND m.admitted_cost_per_hour IS NOT NULL AND COALESCE(m.started_ms, m.created_ms) <= ?",
+  "new": "SELECT m.id FROM machines m WHERE m.state IN ('starting', 'running') AND m.admitted_cost_per_hour IS NOT NULL AND COALESCE(m.started_ms, m.created_ms) <= ?",
   "note": "stale cleanup touches a running machine"
  },
  {
@@ -6541,14 +6541,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
-  "new": "WHERE id = ? AND start_version = ? AND ? IS NOT NULL\n           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
+  "old": "WHERE id = ? AND start_version = ? AND amount = ?\n       AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
+  "new": "WHERE id = ? AND start_version = ? AND ? IS NOT NULL\n       AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
   "note": "the CAS doesn't bind the amount (start_version only)"
  },
  {
   "file": "src/start.ts",
-  "old": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
-  "new": "WHERE id = ? AND start_version = ? AND amount = ?\n           AND ? IS NOT NULL\n",
+  "old": "WHERE id = ? AND start_version = ? AND amount = ?\n       AND (SELECT COALESCE(SUM(e.total), 0) FROM ledger_entries e WHERE e.allocation_id = allocations.id AND e.kind <> 'compute') = ?\n",
+  "new": "WHERE id = ? AND start_version = ? AND amount = ?\n       AND ? IS NOT NULL\n",
   "note": "the CAS doesn't bind adjustments"
  },
  {
@@ -6565,8 +6565,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    return refuse(still.length === 1 ? \"busy\" : \"notMember\");",
-  "new": "    return refuse(\"notMember\");",
+  "old": "  return still.length === 1 ? \"busy\" : \"notMember\";",
+  "new": "  return \"notMember\";",
   "note": "a changed input reported as a membership change"
  },
  {
@@ -6583,14 +6583,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
-  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ? + 1000000`,",
+  "old": "              AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "              AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ? + 1000000`,",
   "note": "a raised save estimate accepted"
  },
  {
   "file": "src/start.ts",
-  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
-  "new": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) >= 0 AND ? IS NOT NULL`,",
+  "old": "              AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "              AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) >= 0 AND ? IS NOT NULL`,",
   "note": "the save estimate unbound"
  },
  {
@@ -9198,7 +9198,7 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    if (capped !== null) return refuse(capped);\n",
+  "old": "  if (capped !== null) return capped;\n",
   "new": "",
   "note": "a place lost to a racing start answered busy"
  },
@@ -9240,7 +9240,7 @@
  },
  {
   "file": "src/start.ts",
-  "old": "  if (why !== null) return refuse(why);\n",
+  "old": "  if (why !== null) return why;\n",
   "new": "",
   "note": "the cap pre-check's refusal ignored (a write is attempted)"
  },
@@ -11140,8 +11140,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n      guard,\n    ]);",
-  "new": "ctx.margin_bps_override, ctx.org_margin_bps, ctx.billing_mode,\n        key?.id ?? null, key?.version ?? null, o.provider,\n        ...capsParams(mKey, projectId, tKey, ctx.team_id, gpuCount, caps),\n      ),\n    ]);",
+  "old": "...writeGuardParams(d, userId, projectId, gpuCount),\n      ),\n      guard,\n    ]);",
+  "new": "...writeGuardParams(d, userId, projectId, gpuCount),\n      ),\n    ]);",
   "note": "the guard after the machine dropped"
  },
  {
@@ -11182,8 +11182,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    if (!k) return refuse(\"credentialUnusable\");",
-  "new": "    if (!k) return refuse(\"busy\");",
+  "old": "    if (!k) return \"credentialUnusable\";",
+  "new": "    if (!k) return \"busy\";",
   "note": "a byok start with no key: not credentialUnusable"
  },
  {
@@ -11212,14 +11212,14 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    if (key && (await db.all(",
-  "new": "    if (false && key && (await db.all(",
+  "old": "  if (key && (await db.all(",
+  "new": "  if (false && key && (await db.all(",
   "note": "a key changed mid-admission answers busy, not credentialUnusable"
  },
  {
   "file": "src/start.ts",
-  "old": "    ...(key ? { credentialKind: \"org\" as const, accountKind: \"org\" as const, credential: key } : { credentialKind: \"ours\" as const, accountKind: \"platform\" as const }),",
-  "new": "    credentialKind: \"ours\" as const, accountKind: \"platform\" as const,",
+  "old": "  ...(d.key ? { credentialKind: \"org\" as const, accountKind: \"org\" as const, credential: d.key } : { credentialKind: \"ours\" as const, accountKind: \"platform\" as const }),",
+  "new": "  credentialKind: \"ours\" as const, accountKind: \"platform\" as const,",
   "note": "a byok start admitted on ours"
  },
  {
@@ -12433,8 +12433,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "    return refuse(\"offerNotAllowed\");",
-  "new": "    return refuse(\"overPolicyPrice\");",
+  "old": "    return \"offerNotAllowed\";",
+  "new": "    return \"overPolicyPrice\";",
   "note": "the wrong refusal"
  },
  {
@@ -12751,19 +12751,19 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      ...(a.credentialKind === \"org\" ? { credential: a.credential } : {}),",
+  "old": "    ...(a.credentialKind === \"org\" ? { credential: a.credential } : {}),",
   "new": "",
   "note": "a byok start launched without its pinned key"
  },
  {
   "file": "src/start-route.ts",
-  "old": "      orgProvider: container.orgProvider,",
+  "old": "    orgProvider: container.orgProvider,",
   "new": "",
   "note": "the start route can't open an organization's key"
  },
  {
   "file": "src/start-route.ts",
-  "old": "      credentialSecrets: credentialSecretsOf(deps.config),",
+  "old": "    credentialSecrets: credentialSecretsOf(deps.config),",
   "new": "",
   "note": "the start route has no credential secrets"
  },
@@ -13315,8 +13315,8 @@
  },
  {
   "file": "src/start.ts",
-  "old": "                  AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
-  "new": "                  AND NOT (0 AND ? IS NOT NULL))) <= ?`,",
+  "old": "              AND NOT ${pastCapSql(\"a.machine_id\", \"a.incarnation\", \"a.start_ms\")})) <= ?`,",
+  "new": "              AND NOT (0 AND ? IS NOT NULL))) <= ?`,",
   "note": "the guarded write counts a pod past its cap the read left out"
  },
  {
@@ -13843,7 +13843,7 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      setupRequired: launch.setupRequired,\n",
+  "old": "    setupRequired: launch.setupRequired,\n",
   "new": "",
   "note": "setup: the start drops the release's SBGPU_SETUP_REQUIRED"
  },
@@ -14203,7 +14203,7 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (!a.ok && a.code === \"credentialUnusable\") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));\n",
+  "old": "  if (!a.ok && a.code === \"credentialUnusable\") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(listed.offer.provider));\n",
   "new": "",
   "note": "start: credentialUnusable answered without its provider"
  },
@@ -14382,6 +14382,24 @@
   "note": "harness: a NUL in a run id stored"
  },
  {
+  "file": "src/start.ts",
+  "old": "        if (extra > 0) unspent = exactUnspent(unspent, 0, [extra]);\n",
+  "new": "",
+  "note": "restart: the pinned minute's extra not held"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if (restart.holder_kind === \"member\" ? restart.holder_id !== ctx.member_id : restart.holder_id !== ctx.team_id) return \"payerMoved\";\n",
+  "new": "",
+  "note": "restart: a member who left the team charges its allocation"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "    if ((await db.all(`SELECT 1 FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [restart.id])).length > 0) return \"notStopped\";\n",
+  "new": "",
+  "note": "restart: a machine with an open accrual restarted"
+ },
+ {
   "file": "src/worker.ts",
   "old": "  if (!isServiceOrigin(aud)) return null;\n",
   "new": "",
@@ -14401,26 +14419,56 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    const fresh = sharedPlacement(deps.placement, \"fresh\");",
-  "new": "    const fresh = sharedPlacement(deps.placement, \"start\");",
+  "old": "throw new HttpError(\"forbidden\", \"only the machine's own member restarts it\");",
+  "new": "{}",
+  "note": "restart: staff restart a member's machine"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE id = ? AND state = 'stopped' AND incarnation = ? AND member_id",
+  "new": "WHERE id = ? AND incarnation = ? AND member_id",
+  "note": "restart: the write ignores the machine's state"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "COALESCE(m.started_ms, m.created_ms) <= ?",
+  "new": "m.created_ms <= ?",
+  "note": "restart: stale starts timed from the machine's creation"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE machine_id = ? AND end_ms > ? AND end_ms > start_ms ORDER BY",
+  "new": "WHERE machine_id = ? AND end_ms >= ? AND end_ms > start_ms ORDER BY",
+  "note": "restart pin: an interval ending at the minute's start counted as its first fragment"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "WHERE machine_id = ? AND end_ms > ? AND end_ms > start_ms ORDER BY",
+  "new": "WHERE machine_id = ? AND end_ms > ? ORDER BY",
+  "note": "restart pin: a zero-length interval counted as the minute's first fragment"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "  const fresh = sharedPlacement(deps.placement, \"fresh\");",
+  "new": "  const fresh = sharedPlacement(deps.placement, \"start\");",
   "note": "prices: a start lists from the shared listing again (stale rate and stock)"
  },
  {
   "file": "src/start-route.ts",
-  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "old": "    clearListings();\n    throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "    throw new HttpError(\"noCapacity\", \"the provider has no room",
   "note": "prices: a sold-out refusal keeps the shared listings"
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
-  "new": "    if (false) {",
+  "old": "  if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
+  "new": "  if (false) {",
   "note": "prices: a start never falls back when its fresh call fails"
  },
  {
   "file": "src/start-route.ts",
-  "old": "started on a cached listing from ${new Date(best.listedAtMs).toISOString()}",
-  "new": "started from ${new Date(best.listedAtMs).toISOString()}",
+  "old": "started on a cached listing from ${new Date(listed.listedAtMs).toISOString()}",
+  "new": "started from ${new Date(listed.listedAtMs).toISOString()}",
   "note": "prices: a start on the fallback listing isn't marked"
  },
  {
@@ -14455,13 +14503,13 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
-  "new": "    if (false) {",
+  "old": "  if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "  if (false) {",
   "note": "prices: a start admits a listing past its deadline"
  },
  {
   "file": "src/start-route.ts",
-  "old": "        .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));",
+  "old": "      .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));",
   "new": ";",
   "note": "prices: a failed cached-start record aborts the admitted start"
  },
@@ -14479,8 +14527,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
-  "new": "    if (placement.offers[0] && deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "old": "  if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
+  "new": "  if (placement.offers[0] && deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {",
   "note": "prices: a late empty answer blocks the fallback"
  },
  {
@@ -14518,5 +14566,23 @@
   "old": "  if (s.harness && route !== \"signOut\" && !(await harnessAccountOk(",
   "new": "  if (s.harness && !(await harnessAccountOk(",
   "note": "harness: a refused session can't sign out"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "...writeGuardParams(d, userId, m.project_id, m.gpu_count),\n      ),\n      guard,\n    ]);",
+  "new": "...writeGuardParams(d, userId, m.project_id, m.gpu_count),\n      ),\n    ]);",
+  "note": "restart: the guard after the machine's update dropped"
+ },
+ {
+  "file": "src/start.ts",
+  "old": "  if (r.capAllocation !== undefined && mn.amount > r.capAllocation) {",
+  "new": "  if (false) {",
+  "note": "harness: a start or restart counts the whole allocation, past its cap"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
+  "new": "    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
+  "note": "harness: a restart isn't capped"
  }
 ]
