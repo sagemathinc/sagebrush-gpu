@@ -351,8 +351,9 @@ async function authorize(ctx: Ctx, access: RouteAccess, route: string): Promise<
   ctx.sessionHash = s.hash;
   if (s.harness) ctx.harness = true;
   // (and only while its account is still within what the bootstrap gives it: an owner's later change (another project, a
-  // team, a raised allocation) ends what an issued session can do at once, not only the next sign-in (Codex at 7071432))
-  if (s.harness && !(await harnessAccountOk(deps.db, s.userId, deps.config.harness?.project ?? HARNESS_PROJECT))) throw new HttpError("forbidden", "refused");
+  // team, a raised allocation) ends what an issued session can do at once, not only the next sign-in (Codex at 7071432);
+  // but it can always sign out, which only ends the session (Codex at 4025c94, 1))
+  if (s.harness && route !== "signOut" && !(await harnessAccountOk(deps.db, s.userId, deps.config.harness?.project ?? HARNESS_PROJECT))) throw new HttpError("forbidden", "refused");
   if (access.scope === "none") return;
   // (a DEV harness session (harness.ts): no organization route, and in a project a member's routes only, as a member
   // whatever role its account was given; SEC's condition 2, Dec 7)

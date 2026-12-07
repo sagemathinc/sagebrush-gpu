@@ -21,6 +21,7 @@ import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
 import { listPlacement, sharedPlacement } from "./placement.ts";
 import { admitStart } from "./start.ts";
+import { HARNESS_MAX_ALLOCATION } from "./harness.ts";
 
 /** The disk every container launch asks for, in GB. */
 export const LAUNCH_DISK_GB = 20;
@@ -92,6 +93,8 @@ export const START_HANDLERS: Handlers = {
       gpuCount: body.gpuCount,
       listed: best,
       ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
+      // (a DEV harness session spends at most its $3.00, even if an owner raises its allocation while this start lists)
+      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
     });
     // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
     if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(best.offer.provider));

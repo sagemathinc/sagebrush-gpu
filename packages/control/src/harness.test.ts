@@ -209,3 +209,45 @@ test("Codex at 7071432 on #606: only DEV's class project, and a session already 
   await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
   assert.equal((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie })).res.status, 200);
 });
+
+test("Codex at 4025c94 on #606 (1): a refused harness session can still sign out, which revokes it", async () => {
+  const m = await harnessAccount();
+  const cookie = cookieOf(await signIn(SECRET));
+  await w.db.batch([stmt(`UPDATE allocations SET amount = 20000000 WHERE holder_id = ?`, m)]);
+  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 403, "refused while beyond its $3.00");
+  assert.equal((await call(w, "POST", "/v1/auth/sign-out", { cookie })).res.status, 200);
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
+  assert.equal((await call(w, "GET", "/v1/me", { cookie })).res.status, 401, "signed out for good");
+});
+
+test("Codex at 4025c94 on #606 (2): a raise made while a harness start lists can't fund it: admission counts at most $3.00", async () => {
+  const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
+  let m = "";
+  const launched: string[] = [];
+  const offer = { provider: "runpod", gpuType: "L4", gpuCount: 1, dataCenter: "EU-SE-1", country: "SE", providerCostPerHour: 20_000_000, stock: "high", observedAt: new Date(0).toISOString() };
+  const rp = {
+    async listOffers() {
+      // (an owner raises the harness's allocation to $20 while the start is listing)
+      await w.db.batch([stmt(`UPDATE allocations SET amount = 20000000 WHERE holder_id = ?`, m)]);
+      return [{ ...offer, observedAt: new Date(w.clock.t).toISOString() }];
+    },
+    async launch(spec: { machineId: string }) { launched.push(spec.machineId); return { providerMachineId: "pod1" }; },
+    async status(id: string) { return { provider: "runpod", providerMachineId: id, state: "terminated" } as never; },
+    async terminate() {},
+    async listMachines() { return []; },
+  };
+  w = await world({
+    container: { provider: rp as never, expect: { image: IMAGE, launcher: ["/opt/sbgpu/launcher", "--boot"], bootEnv: "SBGPU_BOOT_TOKEN" } },
+    placement: { listers: { runpod: rp as never }, clock: () => w.clock.t },
+  });
+  H = { secret: SECRET, project: w.projectId };
+  w.deps.config = { ...w.deps.config, harness: H, containerLaunch: { image: IMAGE, agentUrl: "https://example.com/agent.tgz", agentSha256: "a".repeat(64), setupRequired: false, teamSave: false } };
+  await w.db.batch([stmt(`UPDATE projects SET policy_json = ?, budget = 100000000 WHERE id = ?`, JSON.stringify({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 100_000_000 }), w.projectId)]);
+  m = await harnessAccount();
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
+  const cookie = cookieOf(await signIn(SECRET));
+  const r = await call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body: { gpuType: "L4" } });
+  assert.equal(r.json.error?.code, "allocationTooLow", JSON.stringify(r.json));
+  assert.deepEqual(launched, []);
+  assert.deepEqual(await w.db.all(`SELECT 1 FROM machines`), []);
+});
