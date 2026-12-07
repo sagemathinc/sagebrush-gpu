@@ -18,14 +18,16 @@
 // then launched as incarnation n+1. Only the machine's own member restarts it: staff who can see it are refused (403),
 // anyone else finds no such machine.
 
-import { ERROR_STATUS, credentialUnusableBody, isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy, type ProviderId } from "@sbgpu/api";
+import { ERROR_STATUS, credentialUnusableBody, isGpuTypeId, mergePolicy, DEFAULT_POLICY, type ProjectPolicy } from "@sbgpu/api";
 import { placementPolicy } from "@sbgpu/providers";
 import type { Ctx, Handlers } from "./app.ts";
 import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, memberOf, rowOf, visible } from "./machines.ts";
-import { listPlacement, sharedPlacement } from "./placement.ts";
-import { admitRestart, admitStart, type StartAdmission } from "./start.ts";
+import { clearListings, listPlacement, sharedPlacement } from "./placement.ts";
+import { PROVIDER_CALL_DEADLINE_MS } from "./vm.ts";
+import { admitRestart, admitStart, type ListedOffer, type StartAdmission } from "./start.ts";
+import { HARNESS_MAX_ALLOCATION } from "./harness.ts";
 
 /** The disk every container launch asks for, in GB. */
 export const LAUNCH_DISK_GB = 20;
@@ -61,7 +63,7 @@ export const START_HANDLERS: Handlers = {
     // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && body.payer === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const projectId = ctx.params.projectId as string;
-    const listed = await bestOffer(ctx, projectId, body.gpuType, body.gpuCount);
+    const { listed, fallback } = await bestOffer(ctx, projectId, body.gpuType, body.gpuCount);
     const a = await admitStart(deps.db, deps.now(), {
       userId: ctx.userId as string,
       projectId,
@@ -70,8 +72,10 @@ export const START_HANDLERS: Handlers = {
       gpuCount: body.gpuCount,
       listed,
       ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
+      // (a DEV harness session spends at most its $3.00, even if an owner raises its allocation while this start lists)
+      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
     });
-    return launchAdmitted(ctx, a, listed.offer.provider);
+    return launchAdmitted(ctx, a, listed, fallback);
   },
 
   async restartMachine(ctx: Ctx) {
@@ -94,14 +98,23 @@ export const START_HANDLERS: Handlers = {
     if (!m) throw new HttpError("notFound", "no such machine");
     // (a DEV harness session spends only its own $3.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && m.holder_kind === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
-    const listed = await bestOffer(ctx, row.project_id, m.gpu_type, m.gpu_count);
-    const a = await admitRestart(deps.db, deps.now(), { userId: ctx.userId as string, machineId: row.id, listed });
-    return launchAdmitted(ctx, a, listed.offer.provider);
+    const { listed, fallback } = await bestOffer(ctx, row.project_id, m.gpu_type, m.gpu_count);
+    const a = await admitRestart(deps.db, deps.now(), {
+      userId: ctx.userId as string,
+      machineId: row.id,
+      listed,
+      // (a DEV harness session spends at most its own allocation's cap, as its starts do)
+      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
+    });
+    return launchAdmitted(ctx, a, listed, fallback);
   },
 };
 
-/** The best offer for a start, from the shared listing (placement.ts), or noCapacity. */
-async function bestOffer(ctx: Ctx, projectId: string, gpuType: string, gpuCount: number) {
+/**
+ * The best offer for a start or restart, from a fresh listing (placement.ts), or noCapacity. `fallback`: it came from the
+ * last listing that succeeded within LISTING_TTL_MS, used only when the fresh call itself failed (#673).
+ */
+async function bestOffer(ctx: Ctx, projectId: string, gpuType: string, gpuCount: number): Promise<{ listed: ListedOffer; fallback: boolean }> {
   const { deps } = ctx;
   const container = deps.container;
   const launch = deps.config.containerLaunch;
@@ -120,28 +133,58 @@ async function bestOffer(ctx: Ctx, projectId: string, gpuType: string, gpuCount:
   } catch {
     throw new HttpError("policy", "this project's policy can't be read");
   }
-  // (the shared listing: a start reuses one that already succeeded within LISTING_TTL_MS, so the price reads can't spend
-  // the provider quota it needs; never one still running or failed. With no offer for it there, it lists afresh before
-  // refusing, as stock may be back. The offers carry their listing's own time, for admission's freshness check)
+  // (a fresh listing: admission and billing use the provider's current rate and stock, never a cached one (Codex at
+  // 05efd60 on #502). The offers carry their listing's own time, for admission's freshness check)
   const pol = placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps);
-  let placement = await listPlacement(sharedPlacement(deps.placement, "start").deps, pol, gpuCount, gpuType);
-  if (!placement.offers[0]) placement = await listPlacement(sharedPlacement(deps.placement, "fresh").deps, pol, gpuCount, gpuType);
+  const fresh = sharedPlacement(deps.placement, "fresh");
+  let placement = await listPlacement(fresh.deps, pol, gpuCount, gpuType);
+  // (a listing that answered past placement's deadline by control's clock (a delayed timer may have let it through),
+  // with offers or none, is no answer: the providers unavailable, so never admitted, and the fallback may apply (Codex
+  // final round on #673, 1; at 1c9161f, 3))
+  if (deps.now() - fresh.listedAt() >= PROVIDER_CALL_DEADLINE_MS) {
+    placement = { ...placement, offers: [], unavailableProviders: [...new Set([...placement.unavailableProviders, ...pol.allowedProviders.filter((x) => deps.placement!.listers[x] !== undefined)])] };
+  }
+  // (only when the fresh call itself failed: the last listing that succeeded within LISTING_TTL_MS, marked below)
+  let fallback = false;
+  if (!placement.offers[0] && placement.unavailableProviders.length > 0) {
+    const cached = await listPlacement(sharedPlacement(deps.placement, "fallback").deps, pol, gpuCount, gpuType);
+    if (cached.offers[0]) {
+      placement = cached;
+      fallback = true;
+    }
+  }
   const best = placement.offers[0];
   if (!best) {
     const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";
     throw new HttpError("noCapacity", `no ${gpuType} is available for this project now${why}`);
   }
-  return best;
+  return { listed: best, fallback };
 }
 
 /** An admission's answer: its refusal, or its container launch and the machine as it is then. */
-async function launchAdmitted(ctx: Ctx, a: StartAdmission, provider: ProviderId) {
+async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean) {
   const { deps } = ctx;
   const container = deps.container!;
   const launch = deps.config.containerLaunch!;
   // (credentialUnusable names its provider, as the contract's body does: a plain HttpError with that code throws building its body)
-  if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(provider));
+  if (!a.ok && a.code === "credentialUnusable") return json(ERROR_STATUS.credentialUnusable, credentialUnusableBody(listed.offer.provider));
   if (!a.ok) throw new HttpError(a.code, `this start was refused (${a.why})`);
+  // (admitted on the fallback listing: its rate may be up to LISTING_TTL_MS stale, so the start is recorded for reconciling
+  // (cached_starts, 0052: its machine and incarnation, the listing's time and the admitted rate), and alerted)
+  if (fallback) {
+    // (a failed write never aborts the admitted start, which would strand its place until stale-start cleanup: the
+    // alert below still names it (Codex final round on #673, 2))
+    await deps.db
+      .run(
+        `INSERT INTO cached_starts (machine_id, incarnation, listed_at_ms, admitted_ms, provider_cost_per_hour, margin_bps) VALUES (?, ?, ?, ?, ?, ?)`,
+        [a.machineId, a.incarnation, listed.listedAtMs, deps.now(), a.rate.providerCostPerHour, a.rate.marginBps],
+      )
+      .catch(() => deps.alert(`machine ${a.machineId}/${a.incarnation}: its cached-start record wasn't written; reconcile from this alert`));
+    deps.alert(
+      `machine ${a.machineId}/${a.incarnation}: started on a cached listing from ${new Date(listed.listedAtMs).toISOString()} (its fresh listing failed); ` +
+        `admitted at ${a.rate.providerCostPerHour} micro-USD/h, which may be stale: reconcile against the provider's rate`,
+    );
+  }
   const env: ContainerEnv = {
     installation: deps.config.installation!,
     db: deps.db,
@@ -175,7 +218,11 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, provider: ProviderId)
       maxProviderCostPerHour: a.launch.maxProviderCostPerHour,
     },
   });
-  if (outcome === "next-offer") throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
+  if (outcome === "next-offer") {
+    // (that place is sold out: the shared listings that offered it are dropped, so a retry lists afresh)
+    clearListings();
+    throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
+  }
   const row = await rowOf(deps.db, a.machineId);
   if (!row) throw new HttpError("internal", "the admitted machine can't be read");
   return json(200, machineView(row, true, deps.now()));

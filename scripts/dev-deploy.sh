@@ -34,7 +34,32 @@
 # Secrets: values are read from /run/secrets/cocalc or generated in memory, written only to one mode-0600 JSON
 # file in a mode-0700 temp directory for `wrangler secret bulk`, and that directory is removed on exit. Nothing
 # secret is printed; the script prints names only.
+# (never traced: run as bash -x, a trace would print HARNESS_SECRET's value wherever it's expanded (Codex at 4a7f5d9))
+{ set +x; } 2>/dev/null
 set -uo pipefail
+# (the DEV harness's sign-in secret, when the workflow passes it: a shell variable only from here on, never in any child's
+# environment (installs, builds, wrangler, python); 6d checks it and puts it on stdin (SEC's H1 on #606))
+export -n HARNESS_SECRET 2>/dev/null || true
+# (a malformed one is refused here, before anything is deployed or written; never shown. The base64url alphabet is
+# spelled out and matched in the C locale: a range like A-Z can take other letters in another locale, so a value of
+# non-ASCII letters would reach the Worker, whose own check would then fail its config: DEV down)
+harness_secret_ok() {
+  local LC_ALL=C
+  [[ "$HARNESS_SECRET" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]{43,128}$ ]]
+}
+# (what the harness address holds beyond step 6d's one membership: any organization role, or any active membership (by
+# its address, or linked to its user under another), in a team, or under another address (the bootstrap, keyed by the
+# address, would add a second)
+# other than a member of the class project with at most $3.00. 0 on a fresh or ordinary account; the argument is the
+# class project's fixed id)
+harness_extra_sql() {
+  echo "SELECT (SELECT COUNT(*) FROM org_members o JOIN users u ON u.id = o.user_id WHERE u.email = 'harness@dev.invalid')
+    + (SELECT COUNT(*) FROM members m WHERE (m.email = 'harness@dev.invalid' OR m.user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')) AND m.status = 'active' AND (m.project_id <> '$1' OR m.role <> 'member' OR m.team_id IS NOT NULL OR m.email <> 'harness@dev.invalid'
+         OR EXISTS (SELECT 1 FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id AND a.amount > 3000000))) AS n"
+}
+if [ -n "${HARNESS_SECRET:-}" ] && ! harness_secret_ok; then
+  echo "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)" >&2; exit 1
+fi
 
 DRY=0
 CI=0
@@ -62,6 +87,7 @@ unset CLOUDFLARE_GPU_DEV_TOKEN
 if [ -n "$OWNER" ]; then
   OWNER=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
   [[ "$OWNER" =~ ^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$ && ${#OWNER} -le 254 ]] || { echo "--owner: not an email address: $OWNER" >&2; exit 2; }
+  [ "$OWNER" != "harness@dev.invalid" ] || { echo "--owner: harness@dev.invalid is reserved for the rehearsal harness" >&2; exit 2; }
 fi
 
 DOMAIN=gpu-dev.sagebrush.space
@@ -72,7 +98,7 @@ INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=402e378f58bf60e1467bc677a9aac6727d3c5c25e8002474c47ff48d60fbf5de   # SEC-carried (DEV only; r10: no fixed pin)
+GPU_D1_SUMS_SHA=e08c2a1bf0e73ed0533e73df8b61597295e23408eb563a8d860ba4d584935204   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -94,6 +120,14 @@ step() { echo; echo "== $*"; }
 act() { if [ "$DRY" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from inside the sagebrush-gpu checkout"
+# (GPU control signs in through Sagebrush's own WorkOS environment, per tier: a pair attestation names the member by WorkOS
+# sub, which is per environment, so another client would name another environment's person. The pins are public client ids,
+# read from the checkout only: nothing in the environment can name another file.)
+same_workos_env() {
+  local want
+  want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dev"])' "$ROOT/scripts/workos-environments.json") || return 1
+  [ "$1" = "$want" ]
+}
 cd "$ROOT" || die "cd $ROOT"
 GPU_D1="$ROOT/scripts/gpu-d1"
 CONTROL="$ROOT/packages/control"
@@ -180,6 +214,7 @@ if [ "$CI" = 1 ]; then
   [ -n "$SAVED_ENV_TOKEN" ] || die "--ci: CLOUDFLARE_GPU_DEV_TOKEN is unset (the dev environment's secret)"
   [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || die "--ci: CLOUDFLARE_API_TOKEN must be unset (only the saved DEV token is used)"
   [[ "${DEV_WORKOS_CLIENT_ID:-}" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || die "--ci: DEV_WORKOS_CLIENT_ID isn't a WorkOS client id"
+  same_workos_env "$DEV_WORKOS_CLIENT_ID" || die "--ci: DEV_WORKOS_CLIENT_ID isn't Sagebrush's DEV WorkOS client (scripts/workos-environments.json)"
   echo "  CI: the saved DEV token from CLOUDFLARE_GPU_DEV_TOKEN (value not shown), WorkOS client $DEV_WORKOS_CLIENT_ID"
 else
   for f in workos runpod; do [ -r "$SECRETS/$f" ] || die "missing secret file $SECRETS/$f"; done
@@ -409,6 +444,7 @@ for l in open(sys.argv[1]):
     if k=="WORKOS_CLIENT_ID": print(v.strip())' "$SECRETS/workos") || return 1
   fi
   [[ "$WORKOS_CLIENT_ID" =~ ^client_[A-Za-z0-9]{1,100}$ ]] || { echo "WORKOS_CLIENT_ID in $SECRETS/workos isn't a client id" >&2; return 1; }
+  same_workos_env "$WORKOS_CLIENT_ID" || { echo "WORKOS_CLIENT_ID isn't Sagebrush's DEV WorkOS client (scripts/workos-environments.json): a pair attestation's sub would name another environment's person" >&2; return 1; }
   # (the issuer and key set are the environment's DEFAULT app's, from our client's discovery document: never
   # derived from our client id, which differs when sagebrush-gpu is a second app of the environment)
   DISCOVERY=$(curl -fsS "https://api.workos.com/user_management/$WORKOS_CLIENT_ID/.well-known/openid-configuration") || { echo "WorkOS discovery document unreadable" >&2; return 1; }
@@ -428,6 +464,9 @@ c["vars"] = {
     "APP_ORIGIN": origin,
     "MACHINE_DOMAIN": machine_domain,
     "SBGPU_INSTALLATION": installation,
+    # (the DEV rehearsal harness's sign-in: on, but served only once HARNESS_SECRET is a Worker secret (step 6d); the
+    # Worker refuses this flag anywhere but DEV's origin and installation)
+    "SBGPU_HARNESS": "on",
     "WORKOS_CLIENT_ID": client_id,
     "WORKOS_ISSUER": issuer,
     "WORKOS_JWKS_URL": jwks,
@@ -472,7 +511,7 @@ R2_BUCKET=${R2_BUCKET:-}
 step "6. Worker secrets (only those not set yet; existing ones are never rotated)"
 NAMES="WORKOS_API_KEY STATE_KEY REFRESH_KEYS CREDENTIAL_KEKS CREDENTIAL_FINGERPRINT_KEY AGENT_SIGNING_JWK AGENT_SIGNING_KID AGENT_PUBLIC_KEYS RELAY_TOKEN_KEYS RUNPOD_API_KEY"
 if [ "$DRY" = 1 ] && [ "$CI" = 1 ]; then
-  echo "  would list the Worker's secret names and fail unless all are set: $NAMES (--ci writes none)"
+  echo "  would list the Worker's secret names and fail unless all are set: $NAMES (--ci writes none of them; HARNESS_SECRET is 6d's)"
 elif [ "$DRY" = 1 ]; then
   echo "  would list the Worker's secret names, then set only the missing ones with wrangler secret bulk, from one 0600 file:"
   echo "    WORKOS_API_KEY ($SECRETS/workos), RUNPOD_API_KEY ($SECRETS/runpod),"
@@ -487,7 +526,7 @@ else
     # (the workflow never writes secrets: they were set by a deploy from the host, and must all be there)
     MISSING=$(python3 -I -c 'import sys; have=set(sys.argv[1].split()); print(" ".join(n for n in sys.argv[2].split() if n not in have))' "$HAVE" "$NAMES")
     [ -z "$MISSING" ] || die "--ci: the Worker lacks secrets: $MISSING (run scripts/dev-deploy.sh once from the host, which sets them)"
-    echo "  secrets: all $(echo $NAMES | wc -w) set; none written (--ci)"
+    echo "  secrets: all $(echo $NAMES | wc -w) set; none written by --ci except HARNESS_SECRET (step 6d, when the workflow passes it)"
   else
   umask 077
   python3 -I - "$TMP/secrets.json" "$SECRETS" "$HAVE" <<'EOF' || die "preparing secrets"
@@ -669,6 +708,74 @@ EOF
       || die "the DEV test org bootstrap failed (every row is idempotent and the balances are set once: run again)"
     rm -f "$TMP/bootstrap.sql"
     echo "  bootstrap: org $DEV_ORG_ID (resold), project $DEV_PROJECT_ID; org $DEV_BYO_ORG_ID (byok), project $DEV_BYO_PROJECT_ID; owner $OWNER (sign in again on $ORIGIN)"
+  fi
+fi
+
+# ---------------------------------------------------------------- 6d. the DEV rehearsal harness (HARNESS_SECRET set only)
+# The harness's sign-in secret comes from the dev GitHub environment (main only), minted there once and never seen by
+# anyone. Its shape is checked, then it is put as the Worker secret on stdin: never an argument, never echoed (SEC's
+# E2). Then its one account, idempotently: the harness@dev.invalid user, an active member of the DEV class project, and
+# its $3.00 allocation, which control's admission enforces like any member's. Without the secret nothing here runs, and
+# the route stays off (scripts/DEV-DEPLOY-RUNBOOK.md: the kill switch).
+if [ -n "${HARNESS_SECRET:-}" ]; then
+  step "6d. the DEV rehearsal harness: its sign-in secret and its account"
+  harness_secret_ok || die "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)"
+  if [ "$DRY" = 1 ]; then
+    echo "  would check harness@dev.invalid holds nothing beyond its class membership (else refuse, not put), put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$3.00 allocation"
+  else
+    # (before the route goes on: the address must hold nothing beyond what this step gives it. An account from before
+    # --owner refused the address may own projects or an organization, with their allocations; the harness would reach
+    # them all. That is refused here, and the secret isn't put, until it's cleaned up by hand (the runbook))
+    HARNESS_EXTRA=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "$(harness_extra_sql "$DEV_PROJECT_ID")" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness address's memberships"
+    [ "$HARNESS_EXTRA" = 0 ] || die "harness@dev.invalid already holds $HARNESS_EXTRA membership(s) beyond a member of $DEV_PROJECT_ID with at most \$3.00 (an account from an earlier --owner bootstrap?): HARNESS_SECRET NOT put; clean it up by hand (scripts/DEV-DEPLOY-RUNBOOK.md, the harness section), then rerun"
+    printf %s "$HARNESS_SECRET" | wrangler secret put HARNESS_SECRET --config "$(basename "$GEN")" >/dev/null || die "putting HARNESS_SECRET"
+    # (its account needs the DEV class project, which --owner's bootstrap (6c) creates: without it, nothing, and said so)
+    HAVE_PRJ=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM projects WHERE id = '$DEV_PROJECT_ID'" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the DEV class project"
+    if [ "$HAVE_PRJ" != 1 ]; then
+      echo "  harness: HARNESS_SECRET put (not shown); NO account: the DEV class project $DEV_PROJECT_ID doesn't exist yet (run once with --owner)"
+    else
+    python3 -I - "$TMP/harness.sql" "$DEV_PROJECT_ID" "$(date -u +%s)000" <<'EOF' || die "writing the harness account SQL"
+import re, sys
+out, prj, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+assert re.fullmatch(r"prj_[0-9a-z]{20}", prj)
+email = "harness@dev.invalid"; alloc = 3_000_000
+q = lambda v: "'" + str(v).replace("'", "''") + "'"
+open(out, "w").write(f"""
+INSERT INTO users (id, email, name, created_ms)
+  SELECT 'usr_' || lower(hex(randomblob(10))), {q(email)}, 'DEV rehearsal harness', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {q(email)});
+-- (an invitation for the address from before invites refused it: the harness never signs in through WorkOS, so
+-- nothing else would link it. Its allocation is first capped at $3.00 (an invitation has spent nothing, so 0023's
+-- triggers allow it), then it's linked as an active member with no team, as the insert below would make it.)
+UPDATE allocations SET amount = {alloc}, updated_ms = {now} WHERE project_id = {q(prj)} AND holder_kind = 'member' AND amount > {alloc}
+  AND holder_id IN (SELECT id FROM members WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited');
+UPDATE members SET user_id = (SELECT id FROM users WHERE email = {q(email)}), role = 'member', status = 'active', team_id = NULL
+  WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited';
+INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms)
+  SELECT 'mbr_' || lower(hex(randomblob(10))), {q(prj)}, id, {q(email)}, 'DEV rehearsal harness', 'member', 'active', NULL, {now} FROM users
+  WHERE email = {q(email)} AND EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)})
+    AND NOT EXISTS (SELECT 1 FROM members WHERE project_id = {q(prj)} AND email = {q(email)});
+INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms)
+  SELECT 'alc_' || lower(hex(randomblob(10))), {q(prj)}, 'member', m.id,
+    -- (within the project's budget, or $0 when it's full: never an aborted deploy (0003's trigger), and always an
+    -- allocation row, so the owner sees and can manage the member as any other)
+    CASE WHEN (SELECT COALESCE(SUM(amount), 0) FROM allocations WHERE project_id = {q(prj)}) + {alloc} <= (SELECT budget FROM projects WHERE id = {q(prj)}) THEN {alloc} ELSE 0 END,
+    {now} FROM members m WHERE m.project_id = {q(prj)} AND m.email = {q(email)} AND m.status = 'active'
+    AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
+""")
+EOF
+    wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: run again)"
+    rm -f "$TMP/harness.sql"
+    # (said as it is: an owner may have removed the harness member, and a removal is kept, so then it has no class access)
+    HAVE_MBR=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM members WHERE project_id = '$DEV_PROJECT_ID' AND email = 'harness@dev.invalid' AND status = 'active'" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness account's class membership"
+    if [ "$HAVE_MBR" = 1 ]; then
+      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, at \$3.00 at most (unchanged if already there)"
+    else
+      echo "  harness: HARNESS_SECRET put (not shown); NO class access: harness@dev.invalid's membership in $DEV_PROJECT_ID was removed (kept removed; restore it by hand, scripts/DEV-DEPLOY-RUNBOOK.md)"
+    fi
+    fi
   fi
 fi
 

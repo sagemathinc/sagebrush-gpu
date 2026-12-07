@@ -1,5 +1,5 @@
 {
-  "v": 2,
+  "v": 3,
   "node": {
     "version": "22.23.5",
     "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
@@ -19,5 +19,10 @@
     "version": "0.8.19-dev.1795212",
     "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.1795212/sagebrush-agent-backup",
     "sha256": "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae"
+  },
+  "wheel": {
+    "version": "0.10.6",
+    "url": "https://github.com/sagemathinc/sagebrush/releases/download/wheel-dev-e49ff72f86a6/sagebrush-0.10.6-cp310-abi3-manylinux_2_28_x86_64.whl",
+    "sha256": "fe29410fa1b75bddfd8561384dfb724b31637252fbea38ce85349b26377d4ea7"
   }
 }

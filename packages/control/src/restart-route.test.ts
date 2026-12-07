@@ -2,7 +2,7 @@
 // placement, admission and container launch as a start, for the machine's next incarnation. Through the app with a fake
 // RunPod. SEC's R1-R8 and the coordinator's rulings (Dec 7 2026): owner only (staff 403); only from stopped; the
 // machine's own allocation, a team's only while the member is still in it (policy); a race with a delete answers
-// notFound; the pinned minute held at the dearer rate; stale-start timing from the restart (started_ms, 0052).
+// notFound; the pinned minute held at the dearer rate; stale-start timing from the restart (started_ms, 0053).
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -170,7 +170,7 @@ test("restart: charged to the machine's own allocation; a team's only while the 
   assert.deepEqual([m.allocation_id, m.team_area_key], [alloc, `t:${w.projectId}:${team}`]);
 });
 
-test("restart: the DEV harness session never restarts a machine on a team's allocation", async () => {
+test("restart: the DEV harness session never restarts a machine on a team's allocation (since #606 an account in a team is refused outright; the route's team-charge refusal stays behind it)", async () => {
   const s = await student(0);
   const team = newId("team");
   await w.db.batch([
@@ -180,7 +180,7 @@ test("restart: the DEV harness session never restarts a machine on a team's allo
   ]);
   const id = await stopped(s.cookie, { gpuType: "L4", chargeTo: "team" });
   await w.db.batch([stmt(`UPDATE sessions SET kind = 'harness' WHERE user_id = (SELECT user_id FROM members WHERE id = ?)`, s.memberId)]);
-  assert.equal(code(await restart(s.cookie, id)), "policy");
+  assert.equal(code(await restart(s.cookie, id)), "forbidden");
   assert.equal((await row(id)).state, "stopped");
 });
 

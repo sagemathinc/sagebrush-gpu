@@ -19,6 +19,7 @@ import { isId, type MachineId, type MemberId, type ProjectId, type SnapshotId, t
 import type { MachineState } from "./objects.ts";
 import type { ProviderId } from "./providers.ts";
 import type { IsoTime } from "./time.ts";
+import { PAIRING_CODE_PATTERN } from "./host.ts";
 
 // ---------------------------------------------------------------- boot token
 
@@ -78,7 +79,7 @@ export function bootExchange(
 
 // ---------------------------------------------------------------- signed tokens
 
-export const TOKEN_KINDS = ["agent", "workspace", "page", "jupyter-link", "restore"] as const;
+export const TOKEN_KINDS = ["agent", "workspace", "page", "jupyter-link", "restore", "pair-attestation"] as const;
 export type TokenKind = (typeof TOKEN_KINDS)[number];
 
 /** Lifetime caps, in seconds: a token with exp - iat above its cap is invalid. */
@@ -89,6 +90,8 @@ export const TOKEN_TTL_SECONDS = {
   "jupyter-link": 60,
   /** And control mints it to end at least the clock skew before its claim's lease does (snapshots r3.1, 4.3). */
   restore: 60,
+  /** At most the pairing code's own life (PAIRING_TTL_MAX_MS), so an attestation never outlives its code. */
+  "pair-attestation": 10 * 60,
 } as const satisfies Record<TokenKind, number>;
 
 /** Allowed clock skew for iat in the future. */
@@ -196,9 +199,31 @@ export function restoreAreaPrefix(c: RestoreClaims): string {
   return c.area.kind === "member" ? `prj/${c.prj}/m/${c.area.mbr}` : `prj/${c.prj}/t/${c.area.team}`;
 }
 
-export type TokenClaims = AgentClaims | WorkspaceClaims | PageClaims | JupyterLinkClaims | RestoreClaims;
+/**
+ * The person an attestation names, by one claim kind only: the member's WorkOS user id (`sub`), the same person on both
+ * sides because Sagebrush and this app sign in through one WorkOS environment per tier (ruled Dec 7; the deploy checks the
+ * two client ids match). A verifier takes `sub` from its own verified session and checks exactly this claim, never a
+ * fallback to another (no email).
+ */
+export const PAIR_PERSON_CLAIM = "sub";
+
+/**
+ * Control's word that a pending pairing is its member's GPU machine (Open in Sagebrush, P1'): the pairing code, the host's
+ * key fingerprint, the machine and incarnation, and the member it's for. Signed with its own key, which only the fleet
+ * service's approve page and route pin; never verified by control, never machine-scoped for machineTokenStateOk.
+ */
+export interface PairAttestationClaims extends BaseClaims {
+  kind: "pair-attestation";
+  /** The pairing code, as the host shows it (XXXX-XXXX). */
+  code: string;
+  /** The host's key fingerprint, as the host reported it with the code. */
+  hfp: string;
+  [PAIR_PERSON_CLAIM]: string;
+}
+
+export type TokenClaims = AgentClaims | WorkspaceClaims | PageClaims | JupyterLinkClaims | RestoreClaims | PairAttestationClaims;
 /** The kinds machineTokenStateOk judges. */
-export type MachineTokenClaims = Exclude<TokenClaims, RestoreClaims>;
+export type MachineTokenClaims = Exclude<TokenClaims, RestoreClaims | PairAttestationClaims>;
 export type ClaimsOf<K extends TokenKind> = Extract<TokenClaims, { kind: K }>;
 
 export function isTokenKind(x: unknown): x is TokenKind {
@@ -213,7 +238,18 @@ const KEYS: Record<TokenKind, string[]> = {
   page: [...BASE_KEYS, "mbr"],
   "jupyter-link": [...BASE_KEYS, "mbr"],
   restore: [...COMMON_KEYS, "env", "prj", "area", "op", "actor", "snap", "expectedHead"],
+  "pair-attestation": [...BASE_KEYS, "code", "hfp", PAIR_PERSON_CLAIM],
 };
+
+function pairAttestationError(o: Record<string, unknown>): string | null {
+  if (typeof o.code !== "string" || !PAIRING_CODE_PATTERN.test(o.code)) return "code";
+  // (printable ASCII, 1 to 128: 0041's host_fingerprint)
+  if (typeof o.hfp !== "string" || !/^[!-~]{1,128}$/.test(o.hfp)) return "hfp";
+  // (printable ASCII, 1 to 200: 0008's identities.sub)
+  const sub = o[PAIR_PERSON_CLAIM];
+  if (typeof sub !== "string" || !/^[!-~]{1,200}$/.test(sub)) return PAIR_PERSON_CLAIM;
+  return null;
+}
 
 function isPlainObject(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x) && Object.getPrototypeOf(x) === Object.prototype;
@@ -323,6 +359,10 @@ export function validateClaims<K extends TokenKind>(x: unknown, kind: K, nowSeco
   }
   if (kind === "workspace") {
     const e = workspaceError(x);
+    if (e) return fail(e);
+  }
+  if (kind === "pair-attestation") {
+    const e = pairAttestationError(x);
     if (e) return fail(e);
   }
   return { ok: true, claims: x as unknown as ClaimsOf<K> };

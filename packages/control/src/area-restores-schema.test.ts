@@ -121,7 +121,7 @@ test("area keys: exactly m:<prj>:<mbr> and t:<prj>:<team>, as bytes; a team key 
   for (const [m, t] of bad) await assert.rejects(machine("stopped", { member: m, team: t }), /CHECK/, `${m} ${t}`);
 });
 
-test("area keys change only in the statement that restarts a stopped machine (into starting at its next incarnation: 0052, N1)", async () => {
+test("area keys change only in the statement that restarts a stopped machine (into starting at its next incarnation: 0053, N1)", async () => {
   const pinned = /change only on a restart from stopped/;
   for (const state of ["starting", "running", "saving", "stopping", "stopped", "failed", "deleted"]) {
     const id = await machine(state);

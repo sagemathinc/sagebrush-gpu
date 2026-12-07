@@ -375,10 +375,21 @@ def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep
              "sys.exit(0 if os.path.realpath(m.__file__).startswith(os.path.realpath(sys.argv[1]) + '/') else 3)"
              % WHEEL_MODULE)
     try:
-        for argv in ([python, "-m", "venv", "--system-site-packages", "--without-pip", new],
-                     [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",
-                      "--no-cache-dir", "--disable-pip-version-check", "--no-input", path]):
-            _run_ok(run, argv, env, stopping)
+        # (the venv without pip of its own, the image's pip used through its system packages, as before; only when the
+        #  image has none (ours keeps pip in its tools venv: Codex at cd68f54) is it made again with pip from the
+        #  interpreter's bundled ensurepip, offline. Never both: on Python 3.11 and before ensurepip also seeds its
+        #  setuptools, which would shadow the image's (Codex at 0eab0a3 on #667))
+        _run_ok(run, [python, "-m", "venv", "--system-site-packages", "--without-pip", new], env, stopping)
+        try:
+            _run_ok(run, [vpy, "-m", "pip", "--version"], env, stopping)
+        except InstallError:
+            # (a stop that came as it failed ends the install there, with no second venv (Codex at 05055f6 on #667))
+            if stopping is not None and stopping():
+                raise Stopped()
+            shutil.rmtree(new, ignore_errors=True)
+            _run_ok(run, [python, "-m", "venv", "--system-site-packages", new], env, stopping)
+        _run_ok(run, [vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--only-binary", ":all:", "--ignore-installed",
+                      "--no-cache-dir", "--disable-pip-version-check", "--no-input", path], env, stopping)
         try:
             _relocate_scripts(new, venv)
             _readable(new)

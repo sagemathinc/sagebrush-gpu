@@ -37,7 +37,7 @@ export interface World {
 }
 
 export async function world(
-  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; placement?: PlacementDeps; agentSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; storage?: StorageDeps; credentialSecrets?: { keks?: string; fingerprintKey?: string }; byok?: true } = {},
+  o: { handlers?: Handlers; budget?: number; upgrade?: { at: string; seed(raw: DatabaseSync): void }; before?: string; longPatterns?: true; auth?: AuthConfig; fetch?: Fetch; vm?: VmProvider; container?: ContainerDeps; placement?: PlacementDeps; agentSigner?: AgentSignerSource; pairSigner?: AgentSignerSource; agentPublicKeys?: AgentKeysSource; credentialCheck?: CredentialCheck; storage?: StorageDeps; credentialSecrets?: { keks?: string; fingerprintKey?: string }; byok?: true } = {},
 ): Promise<World> {
   const db = sqliteDb({ ...(o.upgrade ? { upgrade: o.upgrade } : {}), ...(o.before !== undefined ? { before: o.before } : {}), ...(o.longPatterns ? { longPatterns: o.longPatterns } : {}) });
   const pending: Promise<unknown>[] = [];
@@ -73,6 +73,7 @@ export async function world(
     },
     // (no signer unless a test gives one: VM enroll then refuses)
     agentSigner: o.agentSigner ?? (async () => null),
+    pairSigner: o.pairSigner ?? (async () => null),
     agentPublicKeys: o.agentPublicKeys ?? (async () => null),
     alert: (line) => {
       alerts.push(line);
@@ -169,7 +170,7 @@ export async function person(w: World, email: string, role: string): Promise<{ c
 }
 
 /**
- * Machine `id` moved to its next incarnation the only way 0052 allows (stopped, then starting at n+1, as a restart
+ * Machine `id` moved to its next incarnation the only way 0053 allows (stopped, then starting at n+1, as a restart
  * does), then left in `state`: statements for a batch. Tests that race an incarnation change use this.
  */
 export const nextIncarnationStmts = (id: string, state: string) => [

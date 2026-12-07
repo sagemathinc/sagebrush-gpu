@@ -97,9 +97,15 @@ export interface StartRequest {
   listed: ListedOffer;
   /** The most the member agreed to pay per hour, all in (the quote they saw); optional. */
   quoteMaxPerHour?: number;
+  /**
+   * The most of the allocation admission may count (the DEV harness session's $3.00, harness.ts): its amount is reckoned
+   * as at most this, inside admission's own money read, so a raise made while the start was listing can't fund it (the
+   * allocation CAS then refuses any change after the read). Optional; absent, the amount as it is.
+   */
+  capAllocation?: number;
 }
 
-const REQUEST_KEYS = new Set(["userId", "projectId", "payer", "gpuType", "gpuCount", "listed", "quoteMaxPerHour"]);
+const REQUEST_KEYS = new Set(["userId", "projectId", "payer", "gpuType", "gpuCount", "listed", "quoteMaxPerHour", "capAllocation"]);
 
 /** Why an admission was refused: a closed list (the route picks the words). */
 export type StartRefusal =
@@ -354,7 +360,7 @@ interface Decision {
 async function decide(
   db: Db,
   nowMs: number,
-  r: { userId: string; projectId: string; payer: "member" | "team"; gpuType: string; gpuCount: number; listed: ListedOffer; quoteMaxPerHour?: number },
+  r: { userId: string; projectId: string; payer: "member" | "team"; gpuType: string; gpuCount: number; listed: ListedOffer; quoteMaxPerHour?: number; capAllocation?: number },
   restart: RestartRow | null,
 ): Promise<Decision | StartRefusal> {
   const { userId, projectId, payer, gpuType, gpuCount, listed, quoteMaxPerHour } = r;
@@ -447,6 +453,14 @@ async function decide(
     return "hardStop";
   }
   if (!mn) return "allocationTooLow";
+  // (a capped allocation (a harness start or restart): whatever it holds above the cap is not this one's to spend)
+  if (r.capAllocation !== undefined && mn.amount > r.capAllocation) {
+    try {
+      unspent = exactUnspent(unspent, 0, [mn.amount - r.capAllocation]);
+    } catch {
+      return "hardStop";
+    }
+  }
   const periods = { ...HARD_STOP_PERIODS, reserveSeconds: 0 };
   try {
     periods.reserveSeconds = reserveSeconds(ctx.final_save_reserve_minutes, mn.saveEstimateSeconds);
@@ -547,6 +561,7 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   if (typeof userId !== "string" || typeof projectId !== "string" || (payer !== "member" && payer !== "team")) return refuse("badRequest");
   if (!isGpuTypeId(gpuType) || !Number.isSafeInteger(gpuCount) || gpuCount < 1 || gpuCount > 64) return refuse("badRequest");
   if (quoteMaxPerHour !== undefined && !isCount(quoteMaxPerHour)) return refuse("badRequest");
+  if (req.capAllocation !== undefined && !isCount(req.capAllocation)) return refuse("badRequest");
   const d = await decide(db, nowMs, req, null);
   if (typeof d === "string") return refuse(d);
 
@@ -575,12 +590,16 @@ export async function admitStart(db: Db, nowMs: number, req: StartRequest): Prom
   return admitted(d, machineId, 1);
 }
 
+const RESTART_KEYS = new Set(["userId", "machineId", "listed", "capAllocation"]);
+
 export interface RestartRequest {
   /** The session's authenticated user (ctx.userId): only the machine's own member restarts it. */
   userId: string;
   machineId: string;
   /** Control's own fresh listing, of the machine's own GPU type and count. */
   listed: ListedOffer;
+  /** As a start's: the most of the allocation this restart may count on (a harness restart: HARNESS_MAX_ALLOCATION). */
+  capAllocation?: number;
 }
 
 /**
@@ -588,14 +607,15 @@ export interface RestartRequest {
  * ACKed Dec 7 2026, SEC's R1-R8). The same checks as a start, in the same order (decide), on the machine's own GPU type and
  * count, charged to its own allocation (a team's only while the member is still in it: payerMoved, policy). The write is
  * one guarded UPDATE of its row in place of the insert: stopped at the incarnation read, still the member's and on that
- * allocation, under every guard the insert has. It re-pins the provider, data center, admitted rate and area keys (0052
+ * allocation, under every guard the insert has. It re-pins the provider, data center, admitted rate and area keys (0053
  * allows that only here) and stamps started_ms. A racing stop, delete or restart changes nothing: notFound once deleted,
  * else notStopped.
  */
 export async function admitRestart(db: Db, nowMs: number, req: RestartRequest): Promise<StartAdmission> {
-  if (typeof req !== "object" || req === null || Object.keys(req).some((k) => k !== "userId" && k !== "machineId" && k !== "listed")) return refuse("badRequest");
+  if (typeof req !== "object" || req === null || Object.keys(req).some((k) => !RESTART_KEYS.has(k))) return refuse("badRequest");
   const { userId, machineId } = req;
   if (typeof userId !== "string" || typeof machineId !== "string") return refuse("badRequest");
+  if (req.capAllocation !== undefined && !isCount(req.capAllocation)) return refuse("badRequest");
   const m = (
     await db.all<RestartRow>(
       `SELECT m.id, m.project_id, m.allocation_id, m.member_id, m.state, m.incarnation, m.gpu_type, m.gpu_count,
@@ -605,7 +625,7 @@ export async function admitRestart(db: Db, nowMs: number, req: RestartRequest): 
     )
   )[0];
   if (!m || m.state === "deleted") return refuse("noMachine");
-  const d = await decide(db, nowMs, { userId, projectId: m.project_id, payer: m.holder_kind, gpuType: m.gpu_type, gpuCount: m.gpu_count, listed: req.listed }, m);
+  const d = await decide(db, nowMs, { userId, projectId: m.project_id, payer: m.holder_kind, gpuType: m.gpu_type, gpuCount: m.gpu_count, listed: req.listed, ...(req.capAllocation !== undefined ? { capAllocation: req.capAllocation } : {}) }, m);
   if (typeof d === "string") return refuse(d);
   const guard = stmt(`INSERT INTO enroll_guard (ok) SELECT 0 WHERE changes() <> 1`);
   try {
@@ -708,7 +728,7 @@ export function failStartStmts(machineId: string, incarnation: number): Stmt[] {
 }
 
 /**
- * Scheduled: admitted machines still starting START_INTENT_GRACE_MS after their incarnation's admission (started_ms, 0052) with no
+ * Scheduled: admitted machines still starting START_INTENT_GRACE_MS after their incarnation's admission (started_ms, 0053) with no
  * launch intent for their incarnation (a crash between the admission and the intent) fail, which
  * releases their liability. Guarded on the state, the incarnation and no intent, in one statement:
  * an intent recorded first keeps the machine; one arriving after is refused by the launches trigger.

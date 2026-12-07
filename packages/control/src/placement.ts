@@ -6,11 +6,16 @@
 
 import { rankAllowed, rankOffers, type Offer, type OfferQuery, type PlacementPolicy, type ProviderId } from "@sbgpu/providers";
 import { offerAdmissible, type ListedOffer } from "./start.ts";
-import { withDeadline } from "./vm.ts";
+import { PROVIDER_CALL_DEADLINE_MS, withDeadline } from "./vm.ts";
 
 /** The one call placement makes on a provider. */
 export interface OfferLister {
   listOffers(query: OfferQuery): Promise<Offer[]>;
+  /**
+   * Placement's verdict on the answer to `query` it just used: accepted (within its deadline) or not. A shared listing
+   * (sharedPlacement) keeps an answer for others only once placement has accepted it (Codex at 2f30f77 on #673).
+   */
+  verdict?(query: OfferQuery, accepted: boolean): void;
 }
 
 export interface PlacementDeps {
@@ -45,6 +50,8 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
   const lists = await Promise.all(
     providers.map((p) => withDeadline<Offer[] | "unavailable">(() => deps.listers[p]!.listOffers({ gpuCount }).then((x) => (Array.isArray(x) ? [...x] : "unavailable")), "unavailable")),
   );
+  // (each provider's answer, accepted or not, as placement decided it: a shared listing keeps only accepted ones)
+  providers.forEach((p, i) => deps.listers[p]!.verdict?.({ gpuCount }, lists[i] !== "unavailable"));
   const listedAtMs = deps.clock();
   const offers: Offer[] = [];
   const unavailableProviders: ProviderId[] = [];
@@ -72,10 +79,34 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
  * isolate (the Worker builds its listers per request), per provider and query.
  */
 export const LISTING_TTL_MS = 30_000;
-const listings = new Map<string, { atMs: number; offers: Promise<Offer[]>; settled: boolean; failed: boolean }>();
-/** For tests: forget every reused listing. */
+interface Entry {
+  atMs: number;
+  /** Its offers, once it answered. */
+  result?: Offer[] | undefined;
+  /** Placement rejected it, or it answered late: never a start's fallback (reads still see it, as on main). */
+  rejected?: boolean;
+  /** Each provider call's number, in the order made: the newer of two results is the larger, whatever their clock times. */
+  seq: number;
+  /** The clearListings generation it was made in: a result that lands after a drop is never kept. */
+  gen: number;
+  offers: Promise<Offer[]>;
+  settled: boolean;
+  failed: boolean;
+}
+const listings = new Map<string, Entry>();
+/** Each provider and query's newest listing that succeeded in time, for a start's fallback when its own fresh call fails. */
+const lastGood = new Map<string, { atMs: number; seq: number; offers: Offer[] }>();
+let callSeq = 0;
+let generation = 0;
+/**
+ * Forget every reused listing: for tests, and after a provider refused a start's offer (next-offer), so neither a retry's
+ * fallback nor a quote offers that place again from a listing that predates the refusal (Codex at 05efd60 on #502, 1).
+ * A call still in flight then lands in an older generation and is kept nowhere (Codex at c659713 on #673, 3).
+ */
 export function clearListings(): void {
   listings.clear();
+  lastGood.clear();
+  generation++;
 }
 
 /**
@@ -84,10 +115,14 @@ export function clearListings(): void {
  *   reads make one call and a provider that's down isn't called harder;
  * - "start": only a listing that already succeeded within LISTING_TTL_MS, never one still running (a slow or hung call
  *   must not hold a start) nor a failed one;
- * - "fresh": always a new call, which replaces the shared one (a start whose shared listing had no offer for it, Codex
- *   on #502: stock may be back).
+ * - "fresh": always a new call, which replaces the shared one once it has succeeded in time. A start lists this way: admission and billing then use the
+ *   provider's current rate and stock, never a cached one up to LISTING_TTL_MS old (Codex at 05efd60 on #502: a sold-out
+ *   place retried, a valid cap refused after a price drop, and a start billed at the older, higher rate);
+ * - "fallback": only the last listing that succeeded within LISTING_TTL_MS, and never a call: a start's fallback when its
+ *   fresh call failed (a rate-limited or unreachable provider), so a start just after a quote still starts. The start
+ *   route marks a start admitted this way (an alert naming the machine), so a charge at its rate can be reconciled.
  */
-export type ListingUse = "read" | "start" | "fresh";
+export type ListingUse = "read" | "start" | "fresh" | "fallback";
 
 /**
  * The placement deps with each provider's listing shared for LISTING_TTL_MS, as `use` allows. The deps' clock answers
@@ -96,20 +131,48 @@ export type ListingUse = "read" | "start" | "fresh";
  */
 export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: PlacementDeps; listedAt: () => number } {
   let oldest = Number.POSITIVE_INFINITY;
+  /** The entry each query was answered from in this placement, for placement's verdict on it. */
+  const issued = new Map<string, Entry>();
   const listers: PlacementDeps["listers"] = {};
   for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
     listers[p] = {
+      verdict: (q, accepted) => {
+        const key = JSON.stringify([p, q]);
+        const e = issued.get(key);
+        if (!e) return;
+        // (rejected by placement (late by its own deadline or by control's clock, not a list, failed, or an older
+        // generation's): never the start's fallback. Reads still reuse it within LISTING_TTL_MS as they always have, so a
+        // slow answer never hides stock from a quote (Codex at 1c9161f on #673, 1-2))
+        if (!accepted || !e.settled || e.failed || e.rejected || e.result === undefined || e.gen !== generation || deps.clock() - e.atMs >= PROVIDER_CALL_DEADLINE_MS) {
+          e.rejected = true;
+          return;
+        }
+        // (accepted: shared with others, and the fallback's last good listing, if it's the newest call's)
+        const cur = listings.get(key);
+        if (!cur || cur.seq <= e.seq) listings.set(key, e);
+        const g = lastGood.get(key);
+        if (!g || g.seq < e.seq) lastGood.set(key, { atMs: e.atMs, seq: e.seq, offers: e.result });
+      },
       listOffers: (q) => {
         const now = deps.clock();
         const key = JSON.stringify([p, q]);
+        if (use === "fallback") {
+          const g = lastGood.get(key);
+          if (!g || !(now - g.atMs < LISTING_TTL_MS && now >= g.atMs)) return Promise.reject(new Error("no recent listing"));
+          oldest = Math.min(oldest, g.atMs);
+          return Promise.resolve(g.offers.slice());
+        }
         let e = listings.get(key);
         const live = e !== undefined && now - e.atMs < LISTING_TTL_MS && now >= e.atMs;
         const usable = live && (use === "read" || (use === "start" && e!.settled && !e!.failed));
         if (!usable) {
-          const fresh = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
+          const fresh: Entry = { atMs: now, seq: ++callSeq, gen: generation, offers: Promise.resolve().then(() => l.listOffers(q)), settled: false, failed: false };
           fresh.offers.then(
-            () => {
+            (offers) => {
               fresh.settled = true;
+              // (whether it's kept at all is placement's verdict, above: in time by both clocks, the current generation's,
+              // and the newest call's (Codex on #673 at c659713, 2f30f77 and 1c9161f))
+              fresh.result = offers;
             },
             () => {
               fresh.settled = true;
@@ -117,8 +180,11 @@ export function sharedPlacement(deps: PlacementDeps, use: ListingUse): { deps: P
             },
           );
           e = fresh;
-          listings.set(key, e);
+          // (a read shares its call at once, so overlapping reads make one; a start's fresh call is shared only once it has
+          // succeeded in time, so its failure never hides a listing that others can still use (Codex at c659713 on #673, 1))
+          if (use !== "fresh") listings.set(key, e);
         }
+        issued.set(key, e!);
         oldest = Math.min(oldest, e!.atMs);
         return e!.offers;
       },

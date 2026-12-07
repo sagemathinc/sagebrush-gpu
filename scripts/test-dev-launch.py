@@ -99,8 +99,9 @@ with tempfile.TemporaryDirectory() as d:
         r = subprocess.run([sys.executable, "-I", "-", tpl, out, "dbid", "https://gpu-dev.example.com", "dev.example.com", "dev", "client_01ABC",
                             "gpu-dev.example.com", disc, "", json.dumps(vars_)], input=body, capture_output=True, text=True)
         got = json.load(open(out))["vars"] if r.returncode == 0 else {}
-        launch = {k: v for k, v in got.items() if k.startswith("SBGPU_") and k != "SBGPU_INSTALLATION"}
+        launch = {k: v for k, v in got.items() if k.startswith("SBGPU_") and k not in ("SBGPU_INSTALLATION", "SBGPU_HARNESS")}
         check(f"the generator writes the launch vars ({name})", r.returncode == 0 and launch == vars_, f"{r.stderr[-300:]} {launch}")
+        check(f"the generator turns the DEV harness flag on ({name}): served only once HARNESS_SECRET is set", got.get("SBGPU_HARNESS") == "on", str(got.get("SBGPU_HARNESS")))
 
 # (the CLI: stdout one JSON object; a refusal exits 2 with a reason on stderr, nothing on stdout)
 with tempfile.TemporaryDirectory() as d:
@@ -131,12 +132,12 @@ r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), o
 check("the committed scripts/dev-launch.json is valid", r.returncode == 0, r.stderr)
 
 # (the rehearsal's exact configuration, pinned here so a change to any pin is a deliberate test change too, never a
-# silent revert: launches on, the stock image's digest, agent-v0.1.0 and its sha256, the install report required;
+# silent revert: launches on, the stock image's digest, agent-v0.2.0 (the pod wheel: #545, #667, #629) and its sha256, the install report required;
 # Codex on #446)
 REHEARSAL = {
     "image": "runpod/pytorch@sha256:0a360022e8de4375af99430f84e8b38951acc397252163a37ceac7204d01be35",
-    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.1.0/sbgpu-agent.tar.gz",
-    "agentSha256": "36b9bc5e24e94d889f41f435c9c54d0ea15a2836199ce3b658eb9346f1a6f716",
+    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.2.0/sbgpu-agent.tar.gz",
+    "agentSha256": "5c774f9b594fdd0b48ee60363d41f625fe7c537e6d4c1d37a676889146b61afd",
     "setupRequired": True,
 }
 committed = json.load(open(os.path.join(HERE, "dev-launch.json")))
