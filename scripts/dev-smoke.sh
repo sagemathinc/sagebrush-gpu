@@ -74,12 +74,14 @@ edge() {  # name, method, path, user agent, the status and error code control it
     out="$(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}' -A "$4" "$origin$3" 2>/dev/null)"; rc=$?
   fi
   read -r code ctype <<<"${out:-000 -}"
-  # (exactly control's own answer: its status and error code, the whole transfer read (curl 0), never an edge page)
-  if [[ $rc -eq 0 && "$code" == "$5" && "$ctype" == application/json* ]] \
+  ctype="${ctype,,}"
+  # (an edge refusal is named first, whatever shape it comes in: its words anywhere in the answer, error 1010 exactly)
+  if grep -qiE '(error code:? |error )1010([^0-9]|$)' "$b" 2>/dev/null; then
+    fail "$1" "$2 $3 as $4 was refused at the edge (Cloudflare 1010), before control"
+  # (exactly control's own answer: its status and error code, JSON by its media type, the whole transfer read (curl 0))
+  elif [[ $rc -eq 0 && "$code" == "$5" && ( "$ctype" == application/json || "$ctype" == "application/json;"* ) ]] \
      && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if e["code"] == sys.argv[2] else 1)' "$b" "$6" 2>/dev/null; then
     pass "$1: $2 $3 as $4 reaches control ($code $6)"
-  elif grep -qiE 'error code: 1010|error 1010' "$b" 2>/dev/null; then
-    fail "$1" "$2 $3 as $4 was refused at the edge (Cloudflare 1010), before control"
   else
     fail "$1" "$2 $3 as $4 answered $code ($ctype, curl $rc); expected control's own $5 $6"
   fi

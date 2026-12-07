@@ -366,6 +366,10 @@ def smoke_rows():
         ("the Worker's generic 404 on the agent path", bad("/v1/agent/enroll", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
         ("the Worker's generic 404 on the alerts path", bad("/v1/staff/alerts", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
         ("an incomplete transfer (curl 18) on the agent path", bad("/v1/agent/enroll", rc=18), 1),
+        ("an edge refusal shaped as control's own forbidden (its message error code: 1010)", bad("/v1/agent/enroll", body='{"error":{"code":"forbidden","message":"error code: 1010"}}'), 1),
+        ("a media type that only starts as JSON on the agent path", bad("/v1/agent/enroll", ctype="application/jsonp"), 1),
+        ("JSON's media type in another case, with a charset", bad("/v1/agent/enroll", ctype="Application/JSON; charset=utf-8"), 0),
+        ("another error number (10101) on the agent path", bad("/v1/agent/enroll", ctype="text/html", body="Error code: 10101."), 1),
         ("sign-in to another WorkOS path", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("/user_management/authorize", "/sso/authorize")), 1),
     ]
 
