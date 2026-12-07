@@ -14065,6 +14065,18 @@
  },
  {
   "file": "src/machines.ts",
+  "old": "export const JUPYTER_PATH = false;",
+  "new": "export const JUPYTER_PATH = true;",
+  "note": "Jupyter offered before its path exists"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "jupyterAvailable: JUPYTER_PATH && r.state === \"running\" && r.enrolled === 1 && ready,",
+  "new": "jupyterAvailable: r.state === \"running\" && r.enrolled === 1 && ready,",
+  "note": "the view ignores JUPYTER_PATH"
+ },
+ {
+  "file": "src/machines.ts",
   "old": "state IN ('stopped', 'failed')\n         AND NOT EXISTS (SELECT 1 FROM launches",
   "new": "state IN ('stopped', 'failed', 'running', 'starting')\n         AND NOT EXISTS (SELECT 1 FROM launches",
   "note": "deleteMachine: a live machine deleted"

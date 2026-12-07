@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { closeAccrual, openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
+import { JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -112,13 +112,21 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
     pricePerHour: entrySplit(2_000_000, 3600, 3000), state: "running", incarnation: 1, stopReason: null, finalSaveIncomplete: false, saveHeldUntil: null, startStage: null, restorePercent: null, startFailure: null, team: null,
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
-    stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: true, error: null,
+    stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: false, error: null,
     pairing: null, paired: false, sshEndpoint: null,
   });
   // one not yet enrolled offers no terminal; a legacy one (no admitted rate) not yet accruing shows no price
   const b = await machine(a.memberId, "creating", { legacy: true });
   const v = (await call(w, "GET", `/v1/machines/${b}`, { cookie: a.cookie })).json as unknown as Machine;
   assert.deepEqual([v.pricePerHour, v.terminalAvailable, v.startedAt, v.maxSessionEndsAt], [{ providerCost: 0, margin: 0, total: 0 }, false, null, null]);
+});
+
+test("view: no Jupyter while its path doesn't exist (JUPYTER_PATH off): a ready machine offers the terminal only", async () => {
+  assert.equal(JUPYTER_PATH, false, "off until the relay's jupyter channel, the agent's proxy and the machine origin ship");
+  const a = await person(w, "a@example.com", "member");
+  const running = await machine(a.memberId, "enrolled");
+  const v = (await call(w, "GET", `/v1/machines/${running}`, { cookie: a.cookie })).json as unknown as Machine;
+  assert.deepEqual([v.state, v.terminalAvailable, v.jupyterAvailable], ["running", true, false]);
 });
 
 test("view: the ssh line (0045): never shown while product pods run no sshd (SSH_ENDPOINT_SHOWN off); with it on, only while the machine runs with its agent enrolled", async () => {
@@ -1035,7 +1043,7 @@ test("view: the start stage (G13r): provisioning, then booting, before enroll; a
   for (const [state, done, total, stage, pct, ready] of cases) {
     await report(state, done, total, at++);
     const v = await view(r);
-    assert.deepEqual([v.state, v.startStage, v.restorePercent, v.terminalAvailable, v.jupyterAvailable], ["running", stage, pct, ready, ready], `${state} ${done}/${total}`);
+    assert.deepEqual([v.state, v.startStage, v.restorePercent, v.terminalAvailable, v.jupyterAvailable], ["running", stage, pct, ready, false], `${state} ${done}/${total}`);
     assert.deepEqual(v.save.progress, done === null ? null : { bytesDone: done, bytesTotal: total }, `the progress, its total unknown or not: ${done}/${total}`);
   }
 });
