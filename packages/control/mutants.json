@@ -14064,6 +14064,18 @@
   "note": "team: a concurrent duplicate gets 409, not the 429"
  },
  {
+  "file": "src/machines.ts",
+  "old": "export const JUPYTER_PATH = false;",
+  "new": "export const JUPYTER_PATH = true;",
+  "note": "Jupyter offered before its path exists"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "jupyterAvailable: JUPYTER_PATH && r.state === \"running\" && r.enrolled === 1 && ready,",
+  "new": "jupyterAvailable: r.state === \"running\" && r.enrolled === 1 && ready,",
+  "note": "the view ignores JUPYTER_PATH"
+ },
+ {
   "file": "src/prices.ts",
   "old": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && !keys.unusable.has(o.provider) && o.stock !== \"none\");",
   "new": "const best = placement.offers.map((l) => l.offer).find((o) => o.gpuType === gpuType && o.stock !== \"none\");",

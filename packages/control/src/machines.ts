@@ -249,6 +249,12 @@ export function restorePercentOf(r: Pick<Row, "save_bytes_done" | "save_bytes_to
  * Dec 3). The endpoint is still recorded (0045); the PR that turns sshd on turns this on.
  */
 export const SSH_ENDPOINT_SHOWN = false;
+/**
+ * Whether a ready machine offers Jupyter: never. William dropped the Jupyter UI (Dec 6; DESIGN.md 4.2 is superseded),
+ * and openJupyterLink left the contract (Dec 7). The machine is an ordinary Sagebrush agent host, opened in Sagebrush's
+ * hosts frontend. Kept false so the view's field stays honest until it's removed with the view's other GPU-UI fields.
+ */
+export const JUPYTER_PATH = false;
 
 export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolean = SSH_ENDPOINT_SHOWN): Machine {
   const running = r.state === "running" || r.state === "saving";
@@ -301,7 +307,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
     stoppedAt: ended && r.terminated_ms !== null ? toIso(r.terminated_ms) : null,
     maxSessionEndsAt: running && r.max_end_ms !== null ? toIso(r.max_end_ms) : null,
     terminalAvailable: r.state === "running" && r.enrolled === 1 && ready,
-    jupyterAvailable: r.state === "running" && r.enrolled === 1 && ready,
+    jupyterAvailable: JUPYTER_PATH && r.state === "running" && r.enrolled === 1 && ready,
     error: null,
     // (the code while the host waits for the member's approval, to the member only, while it's live)
     pairing:
