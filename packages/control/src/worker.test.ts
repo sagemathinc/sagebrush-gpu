@@ -76,13 +76,15 @@ test("the deploy config: the Worker runs before every asset, the SPA fallback, a
   assert.doesNotMatch(text, /account_id/);
   for (const id of text.match(/"database_id":\s*"([^"]*)"/g) ?? []) assert.match(id, /"0{8}-0{4}-0{4}-0{4}-0{12}"/);
   // the app's origin is decided per environment (top level is DEV, env.prod is PROD); the machine domain is still
-  // example.com; WorkOS ids are the all-zero placeholder (the issuer and JWKS are the environment's, set at deploy)
+  // example.com; WorkOS ids are the all-zero placeholder (the issuer and JWKS are the environment's, set at deploy); the
+  // pair attestations' aud is the tier's fleet service origin, never control's (P1')
   const prod = (WRANGLER as unknown as { env: { prod: typeof WRANGLER } }).env.prod;
   assert.deepEqual(Object.keys((WRANGLER as unknown as { env: object }).env), ["prod"]);
-  for (const [vars, origin] of [[WRANGLER.vars, "https://gpu-dev.sagebrush.space"], [prod.vars, "https://gpu.sagebrush.space"]] as const) {
-    assert.deepEqual(Object.keys(vars).sort(), ["APP_ORIGIN", "MACHINE_DOMAIN", "WORKOS_CLIENT_ID", "WORKOS_ISSUER", "WORKOS_JWKS_URL"]);
+  for (const [vars, origin, aud] of [[WRANGLER.vars, "https://gpu-dev.sagebrush.space", "https://dev.sagebrush.space"], [prod.vars, "https://gpu.sagebrush.space", "https://sagebrush.space"]] as const) {
+    assert.deepEqual(Object.keys(vars).sort(), ["APP_ORIGIN", "MACHINE_DOMAIN", "PAIR_ATTESTATION_AUD", "WORKOS_CLIENT_ID", "WORKOS_ISSUER", "WORKOS_JWKS_URL"]);
     for (const [k, v] of Object.entries(vars)) {
       if (k === "APP_ORIGIN") assert.equal(v, origin, k);
+      else if (k === "PAIR_ATTESTATION_AUD") assert.equal(v, aud, k);
       else if (k.startsWith("WORKOS_")) assert.match(v, /client_0{26}$/, k);
       else assert.match(v, /example\.com$/, k);
     }
@@ -683,9 +685,14 @@ test("the Worker's pair signer is the separate pair key (P1'): absent with only 
   const a = await make("agent-only");
   const p = await make("pair-only");
   const env = { DB: recordingD1().d1, ...BASE_VARS, AGENT_SIGNING_JWK: a.jwk, AGENT_SIGNING_KID: a.kid, AGENT_PUBLIC_KEYS: a.pins,
-    PAIR_ATTESTATION_JWK: p.jwk, PAIR_ATTESTATION_KID: p.kid, PAIR_ATTESTATION_PUBLIC_KEYS: p.pins };
+    PAIR_ATTESTATION_JWK: p.jwk, PAIR_ATTESTATION_KID: p.kid, PAIR_ATTESTATION_PUBLIC_KEYS: p.pins, PAIR_ATTESTATION_AUD: "https://dev.sagebrush.space" };
   const deps = (e: object) => apiDeps(e as never, configFromEnv(BASE_VARS), () => 7, () => {}, () => {});
   assert.equal((await deps(env).pairSigner())?.kid, "pair-only");
+  assert.equal((await deps(env).pairSigner())?.aud, "https://dev.sagebrush.space");
+  // (no verifier, or not a bare https origin: no signer, so no attestation without its aud (SEC, P1'))
+  for (const aud of [undefined, "", "http://dev.sagebrush.space", "https://dev.sagebrush.space/", "https://dev.sagebrush.space/approve", "https://u:p@dev.sagebrush.space", "https://DEV.sagebrush.space", 1]) {
+    assert.equal(await deps({ ...env, PAIR_ATTESTATION_AUD: aud }).pairSigner(), null, String(aud));
+  }
   assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: undefined, PAIR_ATTESTATION_KID: undefined, PAIR_ATTESTATION_PUBLIC_KEYS: undefined }).pairSigner(), null, "only the agent key: none");
   // (the agent's own key configured as the pair key, under its kid or another: refused)
   assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: a.pins }).pairSigner(), null);
