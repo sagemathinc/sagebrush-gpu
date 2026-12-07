@@ -3,9 +3,12 @@
 // (placement.ts) and the same checks admission makes (start.ts), so a quote never says yes to a start admission
 // would refuse for the same reasons. Neither writes anything.
 //
-// - A price is the hourly rate's split at the project's margin (the organization's, or the project's override), as the
-//   machine's own view shows it once started (machines.ts hourlySplit). The policy's cap is applied by placement, in
-//   admission's own arithmetic (providerCapForTotal), so an offer listed here is one admission accepts on price.
+// - A price is what admission charges and compares for an hour (start.ts hourlyPrice): a full minute's entry at the
+//   project's margin (the organization's, or the project's override), times 60. So a start whose maxPricePerHour is the
+//   quote's total is never refused on price (Codex final 2 on #502). The policy's cap is applied by placement in the same
+//   arithmetic (providerCapForTotal), so an offer listed here is one admission accepts on price.
+// - Listings are placement's shared ones (sharedPlacement): one provider call per query in LISTING_TTL_MS, for these
+//   reads and the start route alike, so reads can't spend the provider quota a start needs.
 // - A byok organization's offers on a provider whose key is paused, or that has no key, are left out; "paused" lists
 //   the allowed providers whose key is paused (the status only for a manager and above, as the contract says).
 // - The quote's reason is the first that applies, in the contract's order (QUOTE_REFUSALS).
@@ -13,6 +16,8 @@
 import {
   DEFAULT_POLICY,
   PROVIDER_IDS,
+  checkedMul,
+  entrySplit,
   isGpuTypeId,
   isPausingCredentialStatus,
   mergePolicy,
@@ -37,8 +42,7 @@ import { GPU_TYPES, placementPolicy, policyMiss, quoteOffers, type Offer } from 
 import type { Ctx, Handlers } from "./app.ts";
 import type { Db } from "./db.ts";
 import { HttpError, json } from "./http.ts";
-import { hourlySplit } from "./machines.ts";
-import { listPlacement, type OfferLister, type PlacementDeps } from "./placement.ts";
+import { listPlacement, sharedPlacement, type PlacementDeps } from "./placement.ts";
 import { meters } from "./spend.ts";
 import { HARD_STOP_PERIODS, capRefusal, memberAreaKey, money, moneyQuery, teamAreaKey, type Money, type MoneyRow } from "./start.ts";
 
@@ -81,10 +85,11 @@ async function pricing(db: Db, projectId: string): Promise<Pricing> {
   return { row, policy, marginBps: row.margin_bps_override ?? row.org_margin_bps };
 }
 
-/** An offer's hourly price as the started machine's view shows it; null when it can't be priced. */
+/** An offer's hourly price as admission charges and compares it: a full minute's entry, times 60; null when it can't be priced. */
 export function hourPrice(providerCostPerHour: number, marginBps: number): PriceSplit | null {
   try {
-    return hourlySplit(providerCostPerHour, marginBps);
+    const m = entrySplit(providerCostPerHour, 60, marginBps);
+    return { providerCost: checkedMul(m.providerCost, 60), margin: checkedMul(m.margin, 60), total: checkedMul(m.total, 60) };
   } catch {
     return null;
   }
@@ -130,42 +135,10 @@ function priced(o: Offer, marginBps: number): PricedOffer | null {
   return { provider: o.provider, gpuType: o.gpuType, gpuCount: o.gpuCount, dataCenter: o.dataCenter, country: o.country, pricePerHour: p, stock: o.stock };
 }
 
-/**
- * How long these two read routes reuse a provider's listing (SEC's H1 on #502): every price list and quote would
- * otherwise be a provider call on the platform's key, and a rate-limited key fails everyone's starts. Per isolate, per
- * provider and query; a failed listing is reused too, so a provider that's down isn't called harder. The start route
- * never uses it: it lists fresh, and admission re-checks the offer's price and age.
- */
-export const LISTING_TTL_MS = 30_000;
-const listings = new Map<string, { atMs: number; offers: Promise<Offer[]> }>();
-/** For tests: forget every reused listing. */
-export function clearListings(): void {
-  listings.clear();
-}
-
-/** The placement deps with each provider's listing reused for LISTING_TTL_MS; listedAt is the oldest listing used. */
 function readPlacement(ctx: Ctx): { deps: PlacementDeps; listedAt: () => number } {
-  const deps = ctx.deps.placement;
-  if (!deps) throw new HttpError("unavailable", "prices aren't configured here");
-  let oldest = Number.POSITIVE_INFINITY;
-  const listers: PlacementDeps["listers"] = {};
-  for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
-    listers[p] = {
-      listOffers: (q) => {
-        const now = deps.clock();
-        const key = JSON.stringify([p, q]);
-        let e = listings.get(key);
-        if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs) {
-          e = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)) };
-          e.offers.catch(() => {});
-          listings.set(key, e);
-        }
-        oldest = Math.min(oldest, e.atMs);
-        return e.offers;
-      },
-    };
-  }
-  return { deps: { ...deps, listers }, listedAt: () => (Number.isFinite(oldest) ? oldest : deps.clock()) };
+  if (!ctx.deps.placement) throw new HttpError("unavailable", "prices aren't configured here");
+  // (the read routes reuse a failed listing too, so a provider that's down isn't called harder: SEC's H1 on #502)
+  return sharedPlacement(ctx.deps.placement, { reuseFailures: true });
 }
 
 /** The quote's body in its exact shape, else a 400. */

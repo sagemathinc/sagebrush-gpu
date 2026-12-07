@@ -14161,14 +14161,32 @@
  },
  {
   "file": "src/prices.ts",
-  "old": "if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs) {",
-  "new": "if (true) {",
-  "note": "prices: every read lists afresh (SEC H1)"
- },
- {
-  "file": "src/prices.ts",
   "old": "asOf: toIso(read.listedAt()),",
   "new": "asOf: toIso(deps.now()),",
   "note": "prices: asOf not the listing's time"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs || (e.failed && !o.reuseFailures)) {",
+  "new": "if (true) {",
+  "note": "listing: every read and start lists afresh (SEC H1, Codex final 1)"
+ },
+ {
+  "file": "src/placement.ts",
+  "old": "|| (e.failed && !o.reuseFailures)) {",
+  "new": ") {",
+  "note": "listing: a start answers from a failed listing"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "sharedPlacement(deps.placement, { reuseFailures: false }).deps",
+  "new": "deps.placement",
+  "note": "listing: a start makes its own call (reads spend its quota)"
+ },
+ {
+  "file": "src/prices.ts",
+  "old": "    const m = entrySplit(providerCostPerHour, 60, marginBps);\n    return { providerCost: checkedMul(m.providerCost, 60), margin: checkedMul(m.margin, 60), total: checkedMul(m.total, 60) };",
+  "new": "    const m = entrySplit(providerCostPerHour, 3600, marginBps);\n    return m;",
+  "note": "prices: a price other than admission's"
  }
 ]

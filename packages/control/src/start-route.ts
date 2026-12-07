@@ -19,7 +19,7 @@ import type { Ctx, Handlers } from "./app.ts";
 import { credentialSecretsOf, launchContainer, type ContainerEnv } from "./container.ts";
 import { HttpError, json } from "./http.ts";
 import { machineView, rowOf } from "./machines.ts";
-import { listPlacement } from "./placement.ts";
+import { listPlacement, sharedPlacement } from "./placement.ts";
 import { admitStart } from "./start.ts";
 
 /** The disk every container launch asks for, in GB. */
@@ -71,7 +71,9 @@ export const START_HANDLERS: Handlers = {
     } catch {
       throw new HttpError("policy", "this project's policy can't be read");
     }
-    const placement = await listPlacement(deps.placement, placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps), body.gpuCount, body.gpuType);
+    // (the shared listing: one provider call per query in LISTING_TTL_MS with the price reads, so they can't spend the quota a
+    // start needs; a failed one is listed again; its offers carry the listing's own time, for admission's freshness check)
+    const placement = await listPlacement(sharedPlacement(deps.placement, { reuseFailures: false }).deps, placementPolicy(policy, p.margin_bps_override ?? p.org_margin_bps), body.gpuCount, body.gpuType);
     const best = placement.offers[0];
     if (!best) {
       const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";

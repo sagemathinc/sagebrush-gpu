@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { type PriceListItem, type Quote } from "@sbgpu/api";
 import { type Offer, type OfferQuery } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
-import { LISTING_TTL_MS, clearListings } from "./prices.ts";
+import { hourPrice } from "./prices.ts";
+import { LISTING_TTL_MS, clearListings } from "./placement.ts";
 import { T0, call, person, signIn, world, type World } from "./testing/world.ts";
 
 const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
@@ -68,8 +69,8 @@ const quote = async (cookie: string, body: unknown) => {
   return r.json as unknown as Quote;
 };
 const start = (cookie: string, body: unknown) => call(w, "POST", `/v1/projects/${w.projectId}/machines`, { cookie, body });
-// (the org's 30% margin on 440,000: the machine view's split)
-const PRICE = { providerCost: COST, margin: 132_000, total: 572_000 };
+// (the org's 30% margin on 440,000, as admission charges and compares it: a full minute's entry, times 60)
+const PRICE = hourPrice(COST, 3000)!;
 
 test("gpu types: each allowed type at its cheapest allowed offer with stock, priced as the started machine shows it; none for a type with no offer", async () => {
   rp.offers = [offer({ providerCostPerHour: COST + 5, dataCenter: "US-TX-3", country: "US" }), offer(), offer({ gpuType: "A40", stock: "none" }), offer({ gpuType: "RTX-4090" })];
@@ -83,9 +84,8 @@ test("gpu types: each allowed type at its cheapest allowed offer with stock, pri
   assert.deepEqual(g.paused, []);
   assert.equal(g.asOf, new Date(w.clock.t).toISOString());
   assert.deepEqual(rp.queries, [{ gpuCount: 1 }]);
-  // (the price a started machine shows: the same)
-  const m = await start(s.cookie, { gpuType: "L4" });
-  assert.deepEqual((m.json as { pricePerHour: unknown }).pricePerHour, PRICE);
+  // (a start capped at the shown total is admitted: it's admission's own price, Codex final 2 on #502)
+  assert.equal((await start(s.cookie, { gpuType: "L4", maxPricePerHour: PRICE.total })).res.status, 200);
 });
 
 test("gpu types: an offer over the policy's price cap is never listed; a provider that can't be listed leaves its types empty", async () => {
@@ -213,7 +213,7 @@ test("byok: offers on a provider whose key is paused are dropped; the quote says
   assert.deepEqual([refused.res.status, refused.json.error?.code, (refused.json.error as { provider?: string }).provider], [409, "credentialUnusable", "runpod"], "a start answers the same, naming the provider (it used to throw building that body)");
 });
 
-test("one provider listing serves the price list and quotes for LISTING_TTL_MS (SEC's H1): N reads, one call; asOf is the listing's time; a start still lists fresh", async () => {
+test("one provider listing serves the price list and quotes for LISTING_TTL_MS (SEC's H1): N reads, one call; asOf is the listing's time; a start shares a fresh listing but never a failed one", async () => {
   const s = await student();
   const t0 = w.clock.t;
   for (let i = 0; i < 5; i++) await quote(s.cookie, { gpuType: "L4" });
@@ -232,6 +232,45 @@ test("one provider listing serves the price list and quotes for LISTING_TTL_MS (
   w.clock.t += LISTING_TTL_MS;
   assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
   assert.equal(rp.queries.length, 3);
+  // (a start shares the fresh listing too (Codex final 1 on #502): no call of its own, so reads can't spend its quota)
   assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
-  assert.equal(rp.queries.length, 4, "the start's own fresh listing");
+  assert.equal(rp.queries.length, 3, "the start reused the listing");
+  // (but a failed listing isn't a start's answer: it lists again)
+  w.clock.t += LISTING_TTL_MS;
+  rp.listFails = true;
+  assert.equal((await quote(s.cookie, { gpuType: "L4", gpuCount: 1 })).reason, "noCapacity");
+  rp.listFails = false;
+  const t = await student();
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200, "listed again after the failure");
+  assert.equal(rp.queries.length, 5);
+});
+
+test("a quote's price is admission's own (Codex final 2 on #502): at 790,000 and a 30% margin, a start capped at the quoted total is admitted", async () => {
+  rp.offers = [offer({ providerCostPerHour: 790_000 })];
+  await policy({ allowedProviders: ["runpod"], allowedGpuTypes: ["L4"], maxPricePerHour: 2_000_000 });
+  const s = await student();
+  const q = await quote(s.cookie, { gpuType: "L4" });
+  assert.equal(q.canStart, true);
+  const total = q.offers[0]!.pricePerHour.total;
+  assert.equal(total, hourPrice(790_000, 3000)!.total);
+  assert.equal((await start(s.cookie, { gpuType: "L4", maxPricePerHour: total })).res.status, 200);
+});
+
+test("reads can't spend a start's provider quota (Codex final 1 on #502): with two listings allowed, a price list and quotes for one and two GPUs, then another member's start of one, is admitted", async () => {
+  const listed = rp.listOffers.bind(rp);
+  rp.listOffers = async (q) => {
+    if (rp.queries.length >= 2) {
+      rp.queries.push(q);
+      throw new Error("rate limited");
+    }
+    return listed(q);
+  };
+  rp.offers = [offer(), offer({ gpuCount: 2, providerCostPerHour: 2 * COST })];
+  const s = await student();
+  await gpuTypes(s.cookie);
+  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  assert.equal((await quote(s.cookie, { gpuType: "L4", gpuCount: 2 })).canStart, true);
+  const t = await student();
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200);
+  assert.equal(rp.queries.length, 2, "two listings in all");
 });

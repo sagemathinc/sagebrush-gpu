@@ -65,3 +65,47 @@ export async function listPlacement(deps: PlacementDeps, policy: PlacementPolicy
   });
   return { offers: best.map((offer) => ({ offer, listedAtMs })), unavailableProviders, listed: offers };
 }
+
+/**
+ * How long a provider's listing is reused (SEC's H1 and Codex's final 1 on #502): every price list, quote and start would
+ * otherwise be a provider call on the platform's key, and reads spending a rate-limited key would fail the starts. Per
+ * isolate (the Worker builds its listers per request), per provider and query.
+ */
+export const LISTING_TTL_MS = 30_000;
+const listings = new Map<string, { atMs: number; offers: Promise<Offer[]>; failed: boolean }>();
+/** For tests: forget every reused listing. */
+export function clearListings(): void {
+  listings.clear();
+}
+
+/**
+ * The placement deps with each provider's listing shared for LISTING_TTL_MS. A listing still running is shared too (one
+ * call for overlapping requests). reuseFailures: whether a failed listing is reused (the read routes, so a provider
+ * that's down isn't called harder) or listed again (a start). The deps' clock answers the OLDEST listing used, which is
+ * the time listPlacement stamps on its offers, so admission's freshness check (OFFER_FRESH_MS) sees the listing's real age.
+ */
+export function sharedPlacement(deps: PlacementDeps, o: { reuseFailures: boolean }): { deps: PlacementDeps; listedAt: () => number } {
+  let oldest = Number.POSITIVE_INFINITY;
+  const listers: PlacementDeps["listers"] = {};
+  for (const [p, l] of Object.entries(deps.listers) as [ProviderId, OfferLister][]) {
+    listers[p] = {
+      listOffers: (q) => {
+        const now = deps.clock();
+        const key = JSON.stringify([p, q]);
+        let e = listings.get(key);
+        if (!e || now - e.atMs >= LISTING_TTL_MS || now < e.atMs || (e.failed && !o.reuseFailures)) {
+          const fresh = { atMs: now, offers: Promise.resolve().then(() => l.listOffers(q)), failed: false };
+          fresh.offers.catch(() => {
+            fresh.failed = true;
+          });
+          e = fresh;
+          listings.set(key, e);
+        }
+        oldest = Math.min(oldest, e.atMs);
+        return e.offers;
+      },
+    };
+  }
+  const listedAt = () => (Number.isFinite(oldest) ? oldest : deps.clock());
+  return { deps: { listers, clock: listedAt }, listedAt };
+}
