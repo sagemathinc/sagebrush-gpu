@@ -299,9 +299,10 @@ Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the re
 **The browser never holds a relay page leg for Jupyter** (gpu1 agreed, Dec 7). Jupyter loads dozens of assets per page, so a page token and a hello per request won't do. The Worker authenticates the browser by a cookie on the machine's host and hands each request to the machine's `MachineRelay` object by an internal call. The object multiplexes it over the agent's leg, on channel `jupyter`, with the agent leg, the caps, the receipts and the revoke all in one place.
 
 **1. The link** (`POST /v1/machines/{id}/jupyter-link`, the machine's own member only):
-- Refused (`conflict`) unless the machine is running at its current incarnation, enrolled and ready (not installing, restoring or awaiting the key), the member is active, no revoke for it is in flight or unacknowledged (the lifecycle contract's (b), as for page tokens), and `JUPYTER_PATH` is on.
+- Refused (`invalidState`, the demo's texts: "the machine is not running", "the machine isn't ready yet") unless the machine is running at its current incarnation, enrolled and ready (not installing, restoring or awaiting the key), the member is active, no revoke for it is in flight or unacknowledged (the lifecycle contract's (b), as for page tokens), and `JUPYTER_PATH` is on.
 - It mints a code of 32 random bytes (base64url), stored only as its sha256 in D1 with the machine, incarnation, member, user and an expiry 60 s ahead. It answers `{url: "https://m-<mch>.<machine-domain>/_sb/enter?c=<code>", expiresAt}`.
 - The UI opens the URL in a new tab with `noopener,noreferrer`.
+- Matches the demo (William, Dec 7: the mock backend is the spec): the same shape, own-machine rule, refusals and 60 s expiry. The one difference is the path. The demo's link is `/?code=…`; real control uses `/_sb/enter?c=…`, a path Jupyter never serves, so the Worker never has to tell a code from Jupyter's own query strings. The UI checks only the host (`jupyterUrl`), so it needs no change.
 
 **2. Entering** (`GET https://m-<mch>.<machine-domain>/_sb/enter?c=…`, the Worker):
 - The code is consumed by one atomic update (unused, unexpired, for this host's machine), whatever happens next. A code that's used, expired, malformed or for another machine gets a plain 403 page saying to open Jupyter again from the machine's card.
