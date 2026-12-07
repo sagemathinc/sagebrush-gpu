@@ -234,7 +234,7 @@ test("the pod check's USD 1.00 cap is control's own hard stop: $1.00 (literal) s
   assert.deepEqual([r.status, r.headers.get("set-cookie")], [403, null], "$1.000001: no sign-in");
 });
 
-test("Codex at 4025c94 on #606 (2):a raise made while a harness start lists can't fund it: admission counts at most $1.00", async () => {
+test("Codex at 4025c94 on #606 (2): a raise made while a harness start lists can't fund it: admission counts at most $1.00", async () => {
   const IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
   let m = "";
   const launched: string[] = [];

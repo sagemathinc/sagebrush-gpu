@@ -107,10 +107,11 @@ class FakeDev:
 
     def __init__(self, allocation=1_000_000, price=400_000, stages=("provisioning", "booting", "installing", "awaiting_key"),
                  fail_start=None, stop_states=("stopping", "stopped"), delete_answers=((409, "invalidState"), (200, None)),
-                 after_delete=404, signin_status=200):
+                 after_delete=404, signin_status=200, start_mode="ok", list_status=200):
         self.allocation, self.price, self.stages = allocation, price, list(stages)
         self.fail_start, self.stop_states, self.delete_answers = fail_start, list(stop_states), list(delete_answers)
         self.after_delete, self.signin_status = after_delete, signin_status
+        self.start_mode, self.list_status = start_mode, list_status
         self.calls, self.started, self.stopped, self.deleted = [], 0, False, False
 
     def __call__(self, method, path, body=None, cookie=None, auth=None):
@@ -129,9 +130,19 @@ class FakeDev:
         if (method, path) == ("POST", f"/v1/projects/{PRJ}/quote"):
             return 200, {}, {"offers": [{"gpuType": "rtx_4000_ada", "gpuCount": 1, "pricePerHour": {"providerCost": self.price, "margin": 0, "total": self.price}}]}
         if (method, path) == ("POST", f"/v1/projects/{PRJ}/machines"):
-            self.started += 1
             assert body["maxPricePerHour"] == self.price
+            if self.start_mode == "lost-before":  # (no answer, and nothing made)
+                return 0, {}, None
+            self.started += 1
+            if self.start_mode == "lost":  # (made, but the answer never arrives)
+                return 0, {}, None
+            if self.start_mode == "malformed":
+                return 200, {}, {"id": "not-an-id"}
             return 200, {}, {"id": MID, "state": "starting"}
+        if (method, path) == ("GET", f"/v1/projects/{PRJ}/machines"):
+            if self.list_status != 200:
+                return self.list_status, {}, {"error": {"code": "unavailable"}}
+            return 200, {}, {"items": [{"id": MID, "state": "running"}] if self.started and not self.deleted else [], "next": None}
         if path == f"/v1/machines/{MID}":
             if method == "GET":
                 if self.deleted:
@@ -253,6 +264,23 @@ def driver_problems(src):
     res, out, sd = scenario(mod, fk)
     if res.get("cleanup") != "ok" or ("POST", "/v1/auth/sign-out") not in [(c[0], c[1]) for c in fk.calls] or os.path.exists(os.path.join(sd, "cookie")):
         p.append("cleanup with nothing started doesn't sign out and clear the cookie")
+    # (SEC's Q1: a start whose answer is lost or malformed: run fails; cleanup finds the harness's machine in its own list
+    #  and retires it like a recorded one; a list it can't read fails loudly and deletes nothing)
+    for name, mode in [("a start lost after it made the machine", "lost"), ("a malformed start answer", "malformed")]:
+        fk = FakeDev(start_mode=mode)
+        res, out, sd = scenario(mod, fk)
+        if not res.get("run", "").startswith("fail") or res.get("cleanup") != "ok" or not fk.deleted or "reads 404" not in out:
+            p.append(f"{name}: not retired ({res})")
+        if os.path.exists(os.path.join(sd, "started")):
+            p.append(f"{name}: the started marker is left behind")
+    fk = FakeDev(start_mode="lost", list_status=503)
+    res, out, _ = scenario(mod, fk)
+    if not res.get("cleanup", "").startswith("fail") or [c for c in fk.calls if c[0] == "DELETE"] or "a pod may run" not in out:
+        p.append(f"a lost start with an unreadable list: not loud, or deleted something ({res.get('cleanup')})")
+    fk = FakeDev(start_mode="lost-before")
+    res, out, _ = scenario(mod, fk)
+    if res.get("cleanup") != "ok" or [c for c in fk.calls if c[0] == "DELETE"] or "none" not in out:
+        p.append(f"a lost start that made nothing: {res.get('cleanup')}")
     # (sign-in: a malformed secret sends nothing; a refusal leaves no cookie)
     fk = FakeDev()
     res, _, _ = scenario(mod, fk, steps=("signin",), secret="short")
@@ -268,6 +296,16 @@ def driver_problems(src):
     return p
 
 
+def transport_problems(src):
+    """The real transport against a closed local port (no network): no answer must come back as status 0."""
+    try:
+        m = load(src)
+        m.ORIGIN = "https://127.0.0.1:9"
+        return [] if m.http("GET", "/v1/me")[0] == 0 else ["no answer isn't status 0"]
+    except Exception as e:
+        return [f"no answer raises {type(e).__name__}"]
+
+
 wtext = open(WORKFLOW).read()
 check("the workflow keeps every rule (P1, P2)", workflow_problems(wtext) == [], workflow_problems(wtext))
 dsrc = open(DRIVER).read()
@@ -275,6 +313,10 @@ check("the driver keeps every rule (P2-P5)", driver_problems(dsrc) == [], driver
 
 # (the transport itself: never follows a redirect; sends the app's Origin)
 mod = load(dsrc)
+old_origin = mod.ORIGIN
+mod.ORIGIN = "https://127.0.0.1:9"  # (a closed local port: connection refused, no network)
+check("the transport turns no answer into status 0 (SEC's Q1c)", mod.http("GET", "/v1/me")[0] == 0)
+mod.ORIGIN = old_origin
 check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
 check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 1_000_000)
 
@@ -316,21 +358,25 @@ DMUT = [
     ("no allocation check", "        if not isinstance(amount, int) or amount > CAP:", "        if not isinstance(amount, int):"),
     ("no price fit check", "price * BILLED_MINUTES > CAP * 60", "price * BILLED_MINUTES > CAP * 6000"),
     ("no maxPricePerHour", '"maxPricePerHour": price}', '"maxPricePerHour": price * 10}'),
-    ("delete after a stop that never came", '                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped', '                    break\n                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped'),
-    ("no 404 read-back", "            if status != 404:", "            if False:"),
-    ("no wait through control's settle (a 409 taken as final)", "                if status != 409 or self.code(j) != \"invalidState\" or self.clock() >= deadline:", "                if True:"),
+    ("delete after a stop that never came", '                raise Fail(f"cleanup: machine {mid} NOT confirmed stopped', '                break\n                raise Fail(f"cleanup: machine {mid} NOT confirmed stopped'),
+    ("no 404 read-back", "        if status != 404:", "        if False:"),
+    ("no wait through control's settle (a 409 taken as final)", "            if status != 409 or self.code(j) != \"invalidState\" or self.clock() >= deadline:", "            if True:"),
     ("the cookie file world-readable", "os.O_NOFOLLOW, 0o600)", "os.O_NOFOLLOW, 0o644)"),
     ("the cookie printed", '        self._write("cookie", m.group(1))', '        self.out(m.group(1))\n        self._write("cookie", m.group(1))'),
-    ("files left behind", '            for name in ("cookie", "machine"):', '            for name in ():'),
+    ("files left behind", '            for name in ("cookie", "machine", "started"):', '            for name in ():'),
     ("no sign-out", '                status, _, _ = self.call("POST", "/v1/auth/sign-out", {})', '                status = 0'),
     ("a failed start passes", '                raise Fail(f"install: FAIL, the start failed', '                return\n                raise Fail(f"install: FAIL, the start failed'),
+    ("no started marker (a lost start forgotten)", '        self._write("started", "1")\n', ''),
+    ("a lost start's machines left alone", '            elif self._read("started"):', '            elif False:'),
+    ("no answer raised, not status 0", "    except (urllib.error.URLError, TimeoutError, OSError):\n", "    except ZeroDivisionError:\n"),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
     if dsrc.count(old) != 1:
         check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
         continue
-    check(f"driver mutant refused: {name}", driver_problems(dsrc.replace(old, new)) != [], "accepted")
+    mt = dsrc.replace(old, new)
+    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) != [], "accepted")
 
 print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

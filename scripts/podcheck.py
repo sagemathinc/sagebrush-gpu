@@ -14,7 +14,8 @@ gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
            (retried while control's settle answers invalidState) and reads it back as 404. If the machine never reads
            stopped or failed in time it is NOT deleted: the run fails loudly with its id, so a running pod is never
            hidden (P4). Reports spent.total and spent.providerCost (control's ledger, not the provider's invoice),
-           signs out and deletes the cookie file.
+           signs out and deletes the cookie file. A start whose answer was lost (no id recorded, the "started" marker
+           there) has the harness's own machines in the class project read and each retired the same way (SEC's Q1).
 
 Prints only HTTP statuses, error codes, state words, the machine id and amounts. Exits non-zero on any failure.
 The HTTP transport is injectable (scripts/test-rehearsal-podcheck.py runs every path against a fake one)."""
@@ -60,6 +61,9 @@ def http(method, path, body=None, cookie=None, auth=None):
         status, headers, raw = r.status, r.headers, r.read()
     except urllib.error.HTTPError as e:
         status, headers, raw = e.code, e.headers, e.read()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        # (no answer: a connection lost, a timeout. Status 0, so every caller reaches its explicit failure, SEC's Q1)
+        return 0, {}, None
     try:
         parsed = json.loads(raw) if raw else None
     except ValueError:
@@ -137,6 +141,8 @@ class Driver:
         if not isinstance(price, int) or price <= 0 or price * BILLED_MINUTES > CAP * 60:
             raise Fail(f"quote: the cheapest offer {usd(price)}/h for {BILLED_MINUTES} min exceeds USD 1.00: refused")
         self.out(f"offer: {offer.get('gpuType')} x{offer.get('gpuCount')} at {usd(price)}/h")
+        # (the marker before the start: if its answer is lost, cleanup still finds the machine it may have made, Q1)
+        self._write("started", "1")
         status, _, m = self.call("POST", f"/v1/projects/{PROJECT}/machines",
                                  {"gpuType": offer.get("gpuType"), "gpuCount": offer.get("gpuCount", 1), "maxPricePerHour": price})
         mid = (m or {}).get("id") if isinstance(m, dict) else None
@@ -167,56 +173,82 @@ class Driver:
     def cleanup(self):
         mid = self._read("machine")
         try:
-            if mid is None:
+            if mid is not None:
+                if not ID_RE.fullmatch(mid):
+                    raise Fail("cleanup: the recorded machine id is malformed")
+                self._retire(mid)
+            elif self._read("started"):
+                # (a start was sent but no id came back: lost, timed out or malformed (SEC's Q1). The harness account's
+                #  own machines in the class project are read (never another's: the list is the member's own), and each
+                #  is retired as the recorded one would be; an unreadable list fails loudly)
+                status, _, page = self.call("GET", f"/v1/projects/{PROJECT}/machines")
+                items = (page or {}).get("items") if isinstance(page, dict) else None
+                if status != 200 or not isinstance(items, list) or (page or {}).get("next"):
+                    raise Fail(f"cleanup: a start was sent with no id back, and the harness's machines can't be read "
+                               f"(HTTP {status}): a pod may run; check DEV by hand (P4)")
+                ids = [m.get("id") for m in items if isinstance(m, dict)]
+                if any(not (isinstance(x, str) and ID_RE.fullmatch(x)) for x in ids):
+                    raise Fail("cleanup: the harness's machine list holds a malformed id: check DEV by hand (P4)")
+                self.out(f"cleanup: a start was sent with no id back; the harness's machines: {', '.join(ids) or 'none'}")
+                problems = []
+                for x in ids:
+                    try:
+                        self._retire(x)
+                    except Fail as e:
+                        problems.append(str(e))
+                if problems:
+                    raise Fail("; ".join(problems))
+            else:
                 self.out("cleanup: no machine was started")
-                return
-            if not ID_RE.fullmatch(mid):
-                raise Fail("cleanup: the recorded machine id is malformed")
-            status, _, m = self.call("POST", f"/v1/machines/{mid}/stop", {})
-            self.out(f"stop: HTTP {status} {self.code(m) or ''}".rstrip())
-            deadline, last, m = self.clock() + STOP_MINUTES * 60, None, None
-            while True:
-                status, _, m = self.call("GET", f"/v1/machines/{mid}")
-                if status == 200 and m.get("state") in ("stopped", "failed"):
-                    break
-                now = (status, (m or {}).get("state") if isinstance(m, dict) else None)
-                if now != last:
-                    self.out(f"machine: HTTP {status} state={now[1]}")
-                    last = now
-                if self.clock() >= deadline:
-                    raise Fail(f"cleanup: machine {mid} NOT confirmed stopped within {STOP_MINUTES} min "
-                               f"(state={now[1]}): NOT deleted; its pod may still run. Stop it by hand (P4)")
-                self.sleep(POLL_S)
-            spent = m.get("spent") or {}
-            self.out(f"machine: state={m.get('state')}; "
-                     f"spent.total {usd(spent.get('total'))}, spent.providerCost {usd(spent.get('providerCost'))} "
-                     "(control's ledger, not the provider's invoice)")
-            self.summary.append(f"cost (control's ledger, not the provider's invoice): spent.total {usd(spent.get('total'))}, "
-                                f"spent.providerCost {usd(spent.get('providerCost'))}")
-            deadline = self.clock() + DELETE_MINUTES * 60
-            while True:
-                status, _, j = self.call("DELETE", f"/v1/machines/{mid}")
-                if status == 200:
-                    break
-                if status != 409 or self.code(j) != "invalidState" or self.clock() >= deadline:
-                    raise Fail(f"cleanup: delete of machine {mid}: HTTP {status} {self.code(j)}: NOT deleted (P4)")
-                self.sleep(POLL_S)
-            status, _, j = self.call("GET", f"/v1/machines/{mid}")
-            if status != 404:
-                raise Fail(f"cleanup: machine {mid} still reads HTTP {status} after its delete (P4)")
-            self.out(f"delete: HTTP 200; machine {mid} reads 404")
-            # (control's DELETE succeeds only once every launch of the machine is terminated, i.e. the provider confirmed
-            #  its pod gone, its accruals closed and the settle passed (#476): the 200 is the gone proof, for a failed start too)
-            self.summary.append("cleanup: stopped, deleted (control: every launch terminated, pod confirmed gone), reads 404")
         finally:
             if self._read("cookie"):
                 status, _, _ = self.call("POST", "/v1/auth/sign-out", {})
                 self.out(f"sign-out: HTTP {status}")
-            for name in ("cookie", "machine"):
+            for name in ("cookie", "machine", "started"):
                 try:
                     os.unlink(self._path(name))
                 except FileNotFoundError:
                     pass
+
+    def _retire(self, mid):
+        """Stop machine `mid`, wait until control reads it stopped or failed (else NOT deleted: Fail), report its cost,
+        delete it (through control's settle) and read it back as 404."""
+        status, _, m = self.call("POST", f"/v1/machines/{mid}/stop", {})
+        self.out(f"stop {mid}: HTTP {status} {self.code(m) or ''}".rstrip())
+        deadline, last, m = self.clock() + STOP_MINUTES * 60, None, None
+        while True:
+            status, _, m = self.call("GET", f"/v1/machines/{mid}")
+            if status == 200 and isinstance(m, dict) and m.get("state") in ("stopped", "failed"):
+                break
+            now = (status, m.get("state") if isinstance(m, dict) else None)
+            if now != last:
+                self.out(f"machine {mid}: HTTP {status} state={now[1]}")
+                last = now
+            if self.clock() >= deadline:
+                raise Fail(f"cleanup: machine {mid} NOT confirmed stopped within {STOP_MINUTES} min "
+                           f"(state={now[1]}): NOT deleted; its pod may still run. Stop it by hand (P4)")
+            self.sleep(POLL_S)
+        spent = m.get("spent") or {}
+        self.out(f"machine {mid}: state={m.get('state')}; "
+                 f"spent.total {usd(spent.get('total'))}, spent.providerCost {usd(spent.get('providerCost'))} "
+                 "(control's ledger, not the provider's invoice)")
+        self.summary.append(f"cost of `{mid}` (control's ledger, not the provider's invoice): spent.total "
+                            f"{usd(spent.get('total'))}, spent.providerCost {usd(spent.get('providerCost'))}")
+        deadline = self.clock() + DELETE_MINUTES * 60
+        while True:
+            status, _, j = self.call("DELETE", f"/v1/machines/{mid}")
+            if status == 200:
+                break
+            if status != 409 or self.code(j) != "invalidState" or self.clock() >= deadline:
+                raise Fail(f"cleanup: delete of machine {mid}: HTTP {status} {self.code(j)}: NOT deleted (P4)")
+            self.sleep(POLL_S)
+        status, _, j = self.call("GET", f"/v1/machines/{mid}")
+        if status != 404:
+            raise Fail(f"cleanup: machine {mid} still reads HTTP {status} after its delete (P4)")
+        self.out(f"delete: HTTP 200; machine {mid} reads 404")
+        # (control's DELETE succeeds only once every launch of the machine is terminated, i.e. the provider confirmed its
+        #  pod gone, its accruals closed and the settle passed (#476): the 200 is the gone proof, for a failed start too)
+        self.summary.append(f"cleanup of `{mid}`: stopped, deleted (control: every launch terminated, pod confirmed gone), reads 404")
 
 
 def usd(micros):
