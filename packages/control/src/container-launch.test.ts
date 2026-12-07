@@ -1230,8 +1230,9 @@ test("create deadline: the alert's status read never holds up the ends: a slow r
     const l = await launch(m);
     assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"], m);
   }
+  // (the first launch taken, whichever it is, got its slow read's word; the second had no room left for a read)
   assert.equal(lines.length, 2, "both alerted, the first read awaited before the run returned");
-  assert.ok(lines.some((l) => l.startsWith(`control: alert: launch ${a}/1 `) && !l.endsWith("says unavailable")), lines.join("\n"));
+  assert.deepEqual(lines.map((l) => l.endsWith("says unavailable")).sort(), [false, true], lines.join("\n"));
 });
 
 test("create deadline: a state the adapter doesn't know reads unknown, never a JavaScript value (Codex backlog on #726)", async () => {
