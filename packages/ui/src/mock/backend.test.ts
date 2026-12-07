@@ -1227,6 +1227,7 @@ test("G13r (demo restore on): provisioning, booting, then running but restoring;
   demo.backend.advance((RESTORE_SECONDS * 1000) / 2);
   m = await get();
   assert.deepEqual([m.state, m.startStage, m.restorePercent, m.save.state, m.save.progress, m.terminalAvailable], ["running", null, null, "idle", null, true]);
+  assert.equal(m.jupyterAvailable, false, "a completed restore never advertises Jupyter (Codex backlog, round 2 on #531)");
 });
 
 test("G13r: a stop while restoring saves nothing (no partial home), and a failed restore leaves it running, not ready", async () => {
