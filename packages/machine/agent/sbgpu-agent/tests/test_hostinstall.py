@@ -40,11 +40,12 @@ esac
 
 
 def alive(pid):
-    """`pid` running (a zombie, or gone, is not)."""
+    """`pid` running (a zombie, or gone, is not).  Gone between the open and the read is gone too: the read then
+    raises ProcessLookupError (seen in CI on #575)."""
     try:
         with open("/proc/%d/stat" % pid) as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 

@@ -7666,5 +7666,11 @@
   "old": "        os.close(fd)\n        _unlink(dest)\n        raise",
   "new": "        raise",
   "note": "hostinstall: a worker that can't start leaks dest and its descriptor (tests4 at 150f023)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/terminal.py",
+  "old": "self.sweep_timer = self.host.timers.set_timeout(self._sweep, 1000 if late else TERMINAL_LIMITS[\"sweepMs\"])",
+  "new": "self.sweep_timer = self.host.timers.set_timeout(self._sweep, 1000 if late else TERMINAL_LIMITS[\"sweepCapMs\"])",
+  "note": "terminal: no 50 ms census repeat; the second census only at the cap (tests4 on #575)"
  }
 ]
