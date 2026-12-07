@@ -22,7 +22,7 @@ import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
-import { loadAgentPublicKeys, loadAgentSigner, type AgentSigner } from "./signer.ts";
+import { loadAgentPublicKeys, loadAgentSigner, parsePins, type AgentSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
 import { errorBody, type ErrorCode } from "@sbgpu/api";
@@ -171,6 +171,10 @@ export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null
   if (s.kid === env.AGENT_SIGNING_KID) return null;
   const x = jwkX(env.PAIR_ATTESTATION_JWK);
   if (x === null || x === jwkX(env.AGENT_SIGNING_JWK)) return null;
+  // (nor any key the agents' pins hold, a retiring one included, under its own kid or another: an attestation must never
+  // verify as an agent token. Pins that don't parse: no signer, rather than an unchecked one)
+  const agentPins = env.AGENT_PUBLIC_KEYS === undefined ? new Map<string, { x: string }>() : parsePins(env.AGENT_PUBLIC_KEYS);
+  if (!agentPins || agentPins.has(s.kid) || [...agentPins.values()].some((p) => p.x === x)) return null;
   return s;
 }
 

@@ -692,4 +692,15 @@ test("the Worker's pair signer is the separate pair key (P1'): absent with only 
   assert.equal(await deps({ ...env, PAIR_ATTESTATION_JWK: a.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: { kty: a.pub.kty, crv: a.pub.crv, x: a.pub.x } }) }).pairSigner(), null);
   // (a distinct pair key that merely reuses the agent's kid: refused too)
   assert.equal(await deps({ ...env, PAIR_ATTESTATION_KID: a.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [a.kid]: { kty: p.pub.kty, crv: p.pub.crv, x: p.pub.x } }) }).pairSigner(), null);
+  // (a retiring agent key, still in AGENT_PUBLIC_KEYS but no longer the signing key, as the pair key under its own kid
+  // or another: refused, so no attestation ever verifies against the agents' pins)
+  const r = await make("agent-retiring");
+  const agentPins = JSON.stringify({ ...JSON.parse(a.pins), ...JSON.parse(r.pins) });
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: r.pins }).pairSigner(), null, "a retiring agent key");
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_JWK: r.jwk, PAIR_ATTESTATION_KID: "renamed", PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ renamed: JSON.parse(r.pins)[r.kid] }) }).pairSigner(), null, "a retiring agent key renamed");
+  // (a distinct pair key under a retiring agent key's kid: refused; the same pair key beside the retiring pin: kept)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins, PAIR_ATTESTATION_KID: r.kid, PAIR_ATTESTATION_PUBLIC_KEYS: JSON.stringify({ [r.kid]: JSON.parse(p.pins)[p.kid] }) }).pairSigner(), null, "a retiring agent kid");
+  assert.equal((await deps({ ...env, AGENT_PUBLIC_KEYS: agentPins }).pairSigner())?.kid, "pair-only");
+  // (agent pins that don't parse: no signer, never an unchecked one)
+  assert.equal(await deps({ ...env, AGENT_PUBLIC_KEYS: "{" }).pairSigner(), null, "unparseable agent pins");
 });

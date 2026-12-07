@@ -356,14 +356,23 @@ export function hourlySplit(rate: number, marginBps: number): PriceSplit {
  * The pair attestation for a view's pairing (Open in Sagebrush, P1'): control's signed word, for Sagebrush's approve page
  * and the fleet service, that this code and host key are this machine's, at this incarnation, for this member (by WorkOS
  * `sub`). Only a view that shows its pairing has one, and that's the member's own machine (machineView); none without
- * an attestation key or without the caller's identity. It lives no longer than the code, nor than a pair attestation may.
+ * an attestation key, without the caller's identity under the configured issuer, or when reading it fails. It lives no longer than the code, nor than a pair attestation may.
  */
 async function attest(ctx: Ctx, v: Machine): Promise<void> {
   const p = v.pairing;
   if (!p) return;
   const signer = await ctx.deps.pairSigner();
-  const sub = (await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ?`, [ctx.userId as string]))[0]?.sub;
-  if (!signer || sub === undefined) return;
+  const a = ctx.deps.config.auth;
+  if (!signer || !a) return;
+  // (the member as the configured WorkOS issuer names them, never an earlier issuer's subject; a failed read is no
+  // attestation, so the hand-typed flow still answers)
+  let sub: string | undefined;
+  try {
+    sub = (await ctx.deps.db.all<{ sub: string }>(`SELECT sub FROM identities WHERE user_id = ? AND iss = ?`, [ctx.userId as string, a.workos.issuer]))[0]?.sub;
+  } catch {
+    return;
+  }
+  if (sub === undefined) return;
   const iat = Math.floor(ctx.deps.now() / 1000);
   const exp = Math.min(Math.floor(Date.parse(p.expiresAt) / 1000), iat + TOKEN_TTL_SECONDS["pair-attestation"]);
   if (!(exp > iat)) return;

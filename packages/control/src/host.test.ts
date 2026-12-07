@@ -4,10 +4,11 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { newId, signToken, verifyToken, type AgentClaims, type Key, type Machine } from "@sbgpu/api";
+import { isMachinePairing, newId, signToken, verifyToken, type AgentClaims, type Key, type Machine } from "@sbgpu/api";
 import { stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
+import { CONFIG } from "./testing/fake-workos.ts";
 import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
@@ -310,17 +311,26 @@ test("P1': the member's own pairing carries control's pair attestation (code, ho
   const ASIGNER = (await loadAgentSigner(JSON.stringify(AK.priv), "att1", APINS))!;
   const AKEYS = (await loadAgentPublicKeys(APINS))!;
   w = await world({ agentSigner: async () => SIGNER, agentPublicKeys: async () => KEYS, pairSigner: async () => ASIGNER });
+  // (the configured WorkOS issuer, set after the sessions so they need no revalidation round trip)
   const s = await person(w, "s@example.com", "member");
   const staff = await person(w, "boss@example.com", "manager");
+  w.deps.config = { ...w.deps.config, auth: { workos: CONFIG, stateKey: "s".repeat(40), refreshKeys: `v1:${btoa("k".repeat(32))}` } };
   const m = await machine(s.memberId);
   await pair(m.token, codeBody());
   const view = async (cookie: string) => (await call(w, "GET", `/v1/machines/${m.id}`, { cookie })).json as unknown as Machine;
   // (no identity yet for the member: no attestation, the hand-typed flow)
   assert.equal((await view(s.cookie)).pairing!.attestation, null);
   const SUB = "user_01HXYZABCDEFGHJKMNPQRSTVWX";
-  await w.db.batch([stmt(`INSERT INTO identities (iss, sub, user_id, email, email_ticket, created_ms) SELECT 'https://api.workos.com/user_management/client_x', ?, id, email, 0, 0 FROM users WHERE email = 's@example.com'`, SUB)]);
+  await w.db.batch([stmt(`INSERT INTO identities (iss, sub, user_id, email, email_ticket, created_ms) SELECT ?, ?, id, email, 0, 0 FROM users WHERE email = 's@example.com'`, CONFIG.issuer, SUB)]);
   const p = (await view(s.cookie)).pairing!;
   assert.ok(p.attestation);
+  // (the owner's answer is the API's own pairing shape)
+  assert.equal(isMachinePairing(p), true, JSON.stringify(p));
+  // (the configured issuer switched: the identity is the earlier issuer's, so its subject is never attested)
+  const auth = w.deps.config.auth!;
+  w.deps.config = { ...w.deps.config, auth: { ...auth, workos: { ...auth.workos, issuer: `${CONFIG.issuer}_next` } } };
+  assert.equal((await view(s.cookie)).pairing!.attestation, null, "an earlier issuer's subject");
+  w.deps.config = { ...w.deps.config, auth };
   const now = Math.floor(w.clock.t / 1000);
   const r = await verifyToken(p.attestation, AKEYS, "pair-attestation", now);
   assert.ok(r.ok, JSON.stringify(r));
@@ -338,7 +348,21 @@ test("P1': the member's own pairing carries control's pair attestation (code, ho
   const listed = ((await call(w, "GET", `/v1/projects/${w.projectId}/machines`, { cookie: s.cookie })).json.items as Machine[]).find((x) => x.id === m.id)!;
   assert.ok(listed.pairing?.attestation);
   assert.equal((await view(staff.cookie)).pairing, null);
+  // (the identity read failing: no attestation, the code still shown, with the key or without it)
+  const all = w.deps.db.all.bind(w.deps.db);
+  w.deps.db.all = (async (sql: string, params?: unknown[]) => {
+    if (sql.includes("FROM identities")) throw new Error("injected identity read failure");
+    return all(sql, params as never);
+  }) as typeof w.deps.db.all;
+  for (const signer of [async () => ASIGNER, async () => null]) {
+    w.deps.pairSigner = signer;
+    const r = await call(w, "GET", `/v1/machines/${m.id}`, { cookie: s.cookie });
+    assert.equal(r.res.status, 200);
+    assert.deepEqual([(r.json as unknown as Machine).pairing!.code, (r.json as unknown as Machine).pairing!.attestation], ["AB12-CD34", null]);
+  }
+  w.deps.db.all = all;
   // (no attestation key: none, the code still shown)
   w.deps.pairSigner = async () => null;
   assert.deepEqual([(await view(s.cookie)).pairing!.code, (await view(s.cookie)).pairing!.attestation], ["AB12-CD34", null]);
+  assert.equal(isMachinePairing((await view(s.cookie)).pairing), true);
 });

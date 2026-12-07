@@ -95,10 +95,11 @@ act() { if [ "$DRY" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from inside the sagebrush-gpu checkout"
 # (GPU control signs in through Sagebrush's own WorkOS environment, per tier: a pair attestation names the member by WorkOS
-# sub, which is per environment, so another client would name another environment's person. The pins are public client ids.)
+# sub, which is per environment, so another client would name another environment's person. The pins are public client ids,
+# read from the checkout only: nothing in the environment can name another file.)
 same_workos_env() {
   local want
-  want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dev"])' "${WORKOS_ENVS_FILE:-$ROOT/scripts/workos-environments.json}") || return 1
+  want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["dev"])' "$ROOT/scripts/workos-environments.json") || return 1
   [ "$1" = "$want" ]
 }
 cd "$ROOT" || die "cd $ROOT"
