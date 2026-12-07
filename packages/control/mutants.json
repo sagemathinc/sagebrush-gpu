@@ -14260,5 +14260,23 @@
   "old": "      if (!now || now.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");",
   "new": "      if (!now) throw new HttpError(\"notFound\", \"no such machine\");",
   "note": "deleteMachine: the loser of two racing deletes answers invalidState (Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " OR l.terminated_ms > ?))",
+  "new": "))",
+  "note": "deleteMachine: no settle after a launch's end (a late create's pod hidden: Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "[r.id, ctx.deps.now() - DELETE_SETTLE_MS],",
+  "new": "[r.id, ctx.deps.now()],",
+  "note": "deleteMachine: the settle dropped from the bound"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "  if (!r || r.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
+  "new": "  if (!r) throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
+  "note": "get/save/stop: a machine deleted before the response's read is answered (Codex on #476)"
  }
 ]

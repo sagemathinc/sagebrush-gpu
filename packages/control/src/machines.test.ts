@@ -7,7 +7,7 @@ import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { closeAccrual, openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
-import { JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
+import { DELETE_SETTLE_MS, JUPYTER_PATH, MACHINES_PAGE_SIZE, SSH_ENDPOINT_SHOWN, STOP_ALL_BATCH, hourlySplit, machineView, rowOf, startFailureOf, stopOne, stopReasonOf, stopRowOf, type Row } from "./machines.ts";
 import { runContainerWatchdog, type ContainerProvider } from "./container.ts";
 import type { ProviderMachineStatus } from "@sbgpu/providers";
 import { T0, call, person, world, type World } from "./testing/world.ts";
@@ -1239,10 +1239,11 @@ test("a hold on a time limit's stop is visible: the machine says it was stopped 
 // ---------------------------------------------------------------- delete
 
 const del = (cookie: string, id: string) => call(w, "DELETE", `/v1/machines/${id}`, { cookie });
-/** A machine ended the way a real stop ends it: its launch terminated and its accrual closed. */
+/** A machine ended the way a real stop ends it: its launch terminated (at T0 + 1 min) and its accrual closed; the clock past the settle. */
 async function ended(memberId: string, state: "stopped" | "failed" = "stopped") {
   const id = await machine(memberId, "stopped");
   await w.db.batch([...closeAccrual(id, 1, T0 + 60_000), stmt(`UPDATE machines SET state = ? WHERE id = ?`, state, id)]);
+  w.clock.t = Math.max(w.clock.t, T0 + 60_000 + DELETE_SETTLE_MS);
   return id;
 }
 
@@ -1345,3 +1346,52 @@ test("delete: of two deletes racing past visibility, the loser answers notFound 
     w.deps.db.run = real;
   }
 });
+
+test("delete: within the settle after its launch ended it's invalidState and stays (a late create's pod, which no row records, may still run: Codex on #476); after it, deleted", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const id = await ended(a.memberId);
+  for (const t of [T0 + 60_000, T0 + 60_000 + DELETE_SETTLE_MS - 1]) {
+    w.clock.t = t;
+    const r = await del(a.cookie, id);
+    assert.equal(r.res.status, 409, String(t - T0));
+    assert.equal((r.json as { error: { code: string } }).error.code, "invalidState");
+    assert.equal(await stateOf(id), "stopped");
+  }
+  // (the latest launch's end counts, whatever its incarnation: an earlier one long ended doesn't let it through)
+  w.clock.t = T0 + 60_000 + DELETE_SETTLE_MS;
+  assert.equal((await del(a.cookie, id)).res.status, 200);
+  assert.equal(await stateOf(id), "deleted");
+});
+
+test("get, save and stop: a delete committed between the visibility read and the response's read answers notFound, never the deleted machine (Codex on #476)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  // (a save is queued only for a running machine, which a delete refuses: its row is the response read's alone, forced)
+  const routes: [string, (id: string) => Promise<Awaited<ReturnType<typeof call>>>, () => Promise<string>][] = [
+    ["get", (id) => call(w, "GET", `/v1/machines/${id}`, { cookie: a.cookie }), () => ended(a.memberId)],
+    ["stop", (id) => stop(a.cookie, id, {}), () => ended(a.memberId)],
+    ["save", (id) => save(a.cookie, id), () => machine(a.memberId, "enrolled")],
+  ];
+  for (const [what, go, make] of routes) {
+    const id = await make();
+    const real = w.deps.db.all.bind(w.deps.db);
+    let reads = 0;
+    w.deps.db.all = (async (sql: string, params?: SqlValue[]) => {
+      // (the first read of the full row, after visibility: the delete commits just before it)
+      // (the view's select alone sums the ledger; visibility's doesn't)
+      if (reads === 0 && params?.[0] === id && sql.includes("AS spent_provider")) {
+        reads++;
+        await w.db.batch([stmt(`UPDATE machines SET state = 'deleted' WHERE id = ?`, id)]);
+      }
+      return real(sql, params);
+    }) as typeof w.deps.db.all;
+    let r: Awaited<ReturnType<typeof call>>;
+    try {
+      r = await go(id);
+    } finally {
+      w.deps.db.all = real;
+    }
+    assert.equal(reads, 1, `${what}: the response's read was reached`);
+    assert.equal(r.res.status, 404, what);
+  }
+});
+
