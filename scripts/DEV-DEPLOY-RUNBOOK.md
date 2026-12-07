@@ -6,7 +6,7 @@ Four steps. Everything else is in `scripts/dev-deploy.sh`, which is idempotent a
 
 **Automatic DEV deploys (GitHub):** `.github/workflows/dev-deploy.yml` deploys DEV on every push to main (so after every merge), and on demand: Actions -> dev-deploy -> Run workflow, from main, with an optional owner email that sets up the DEV test orgs (step 6c; first run only). It runs `scripts/dev-deploy.sh --ci` and then a signed-out smoke (`scripts/dev-smoke.sh --public`).
 - The token is the **"dev" environment's** secret `CLOUDFLARE_GPU_DEV_TOKEN`, with the same permissions and expiry rule as the saved token above. The environment lets only main deploy, so no branch's copy of the workflow can read it.
-- `--ci` never writes the Worker's secrets or WorkOS's redirect. A deploy from the host sets those once; `--ci` fails if any is missing.
+- `--ci` never writes the Worker's secrets or WorkOS's redirect, with one exception: `HARNESS_SECRET`, which step 6d puts on stdin when the workflow passes it (the harness section below). A deploy from the host sets the rest once; `--ci` fails if any is missing.
 - A failure fails the run visibly. The merging agent reads the run's log and reports.
 - **Setup, once (William): one paste.** Open https://github.com/sagemathinc/sagebrush-gpu/settings/environments/29382244212/edit, then Environment secrets -> Add environment secret. Name it `CLOUDFLARE_GPU_DEV_TOKEN` and paste the token. **Never add it as a repository secret:** every branch could read that.
 - **Check after the paste:** `gh secret list -R sagemathinc/sagebrush-gpu` must NOT list `CLOUDFLARE_GPU_DEV_TOKEN`, and `gh secret list -R sagemathinc/sagebrush-gpu --env dev` must.

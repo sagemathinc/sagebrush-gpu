@@ -470,6 +470,26 @@ def harness_bootstrap_problems(src):
             db.close()
     return p
 
+def stdin_handoff_problems(src):
+    """Step 6d's put, run as written with a mock wrangler: wrangler gets exactly the fixture's bytes on stdin, and
+    neither its arguments nor its environment hold them (Codex's later rounds on #606)."""
+    fixture = "hArNeSsSeCrEt_" + "s" * 40  # (a well-formed test value)
+    m = re.search(r'^\s*(printf %s "\$HARNESS_SECRET" \| wrangler secret put HARNESS_SECRET [^\n]*)$', src, re.M)
+    if not m:
+        return ["step 6d's put of HARNESS_SECRET on stdin is missing"]
+    with tempfile.TemporaryDirectory() as d:
+        got = os.path.join(d, "got")
+        script = (f'die() {{ echo "$*" >&2; exit 1; }}\nGEN={d}/gen.json\nHARNESS_SECRET={fixture}\n'
+                  f'wrangler() {{ cat > {got}; for a in "$@"; do case "$a" in *{fixture}*) echo ARG >> {got}.bad;; esac; done; '
+                  f'env | grep -qF -- {fixture} && echo ENV >> {got}.bad; return 0; }}\n' + m.group(1) + "\n")
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+        p = []
+        if r.returncode != 0 or not os.path.exists(got) or open(got, "rb").read() != fixture.encode():
+            p.append("wrangler did not get exactly the fixture's bytes on stdin")
+        if os.path.exists(got + ".bad"):
+            p.append(f"the fixture reached wrangler's {open(got + '.bad').read().split()}")
+        return p
+
 def dry(args, env_extra, unset=()):
     env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID", *unset)}
     env.update(env_extra)
@@ -488,6 +508,13 @@ def main():
         if not problems(mutated):
             fails.append(f"workflow mutant not refused: {name}")
     src = open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read()
+    fails += [f"stdin handoff: {x}" for x in stdin_handoff_problems(src)]
+    put = 'printf %s "$HARNESS_SECRET" | wrangler secret put'
+    for name, s2 in [("empty stdin", src.replace(put, 'printf %s "" | wrangler secret put')),
+                     ("a trailing newline", src.replace(put, 'echo "$HARNESS_SECRET" | wrangler secret put')),
+                     ("the value exported to wrangler", src.replace(put, 'printf %s "$HARNESS_SECRET" | HARNESS_SECRET="$HARNESS_SECRET" wrangler secret put'))]:
+        if not stdin_handoff_problems(s2):
+            fails.append(f"stdin handoff mutant not refused: {name}")
     pkg = open(os.path.join(ROOT, "scripts", "wrangler", "package.json")).read()
     lock = open(os.path.join(ROOT, "scripts", "wrangler", "package-lock.json")).read()
     got = wrangler_problems(src, pkg, lock)
