@@ -34,6 +34,8 @@
 # Secrets: values are read from /run/secrets/cocalc or generated in memory, written only to one mode-0600 JSON
 # file in a mode-0700 temp directory for `wrangler secret bulk`, and that directory is removed on exit. Nothing
 # secret is printed; the script prints names only.
+# (never traced: run as bash -x, a trace would print HARNESS_SECRET's value wherever it's expanded (Codex at 4a7f5d9))
+{ set +x; } 2>/dev/null
 set -uo pipefail
 # (the DEV harness's sign-in secret, when the workflow passes it: a shell variable only from here on, never in any child's
 # environment (installs, builds, wrangler, python); 6d checks it and puts it on stdin (SEC's H1 on #606))

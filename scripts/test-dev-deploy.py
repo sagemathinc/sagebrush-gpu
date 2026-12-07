@@ -848,6 +848,12 @@ def main():
             r = subprocess.run([os.path.join(shim, "git"), "--version"], env={**os.environ, var: val}, capture_output=True)
             if r.returncode != 0 or open(seen).read().split()[-1] != verdict:
                 fails.append(f"the child-environment probe missed {verdict}")
+        # (run as bash -x: the script turns the trace off before anything expands the secret, so it never prints)
+        envx = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", SECRET, "DEV_WORKOS_CLIENT_ID")}
+        envx.update({**ci, "HARNESS_SECRET": HARNESS})
+        rx = subprocess.run(["bash", "-x", os.path.join(ROOT, "scripts", "dev-deploy.sh"), "--dry-run", "--ci"], cwd=ROOT, env=envx, capture_output=True, text=True, timeout=120)
+        if rx.returncode != 0 or HARNESS in rx.stdout + rx.stderr:
+            fails.append(f"bash -x: exit {rx.returncode}, the harness secret printed {(rx.stdout + rx.stderr).count(HARNESS)} time(s)")
         for name, args, env, want_rc, want in rows:
             rc, out = dry(args, env)
             if HARNESS in out or "bad-secret==" in out:

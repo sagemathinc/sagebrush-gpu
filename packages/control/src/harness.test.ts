@@ -4,7 +4,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { newId } from "@sbgpu/api";
 import { stmt } from "./db.ts";
-import { HARNESS_EMAIL, HARNESS_PATH, HARNESS_SESSION_TTL_MS, HARNESS_SIGNINS_PER_HOUR, harnessSignIn, type HarnessConfig } from "./harness.ts";
+import { HARNESS_EMAIL, HARNESS_MAX_ALLOCATION, HARNESS_PATH, HARNESS_SESSION_TTL_MS, HARNESS_SIGNINS_PER_HOUR, harnessSignIn, type HarnessConfig } from "./harness.ts";
 import { ORIGIN, addMember, call, person, world, type World } from "./testing/world.ts";
 
 const SECRET = "s3cr3t_".padEnd(48, "x");
@@ -147,4 +147,30 @@ test("Codex on #604: the quote says 'policy' for a harness session's team charge
   // (the same quote charged to itself: not refused on policy)
   const own = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie, body: { gpuType: "L4" } });
   assert.notEqual((own.json as { reason?: string }).reason, "policy", JSON.stringify(own.json));
+});
+
+test("Codex at 4a7f5d9 on #606: the account signs in only while it holds no more than the bootstrap gives it; an owner's later change refuses the next sign-in", async () => {
+  const m = await harnessAccount();
+  await w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)]);
+  assert.equal((await signIn(SECRET)).status, 200, "a plain member with $3.00");
+  const userId = (await w.db.all<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [HARNESS_EMAIL]))[0]!.id;
+  const team = newId("team");
+  await w.db.batch([stmt(`INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'T', ?)`, team, w.projectId, w.clock.t)]);
+  const other = newId("project");
+  await w.db.batch([stmt(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'Other', ?, ?, 0, ?)`, other, w.orgId, w.clock.t, w.clock.t + 86_400_000, w.clock.t)]);
+  const cases: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
+    ["in a team", () => w.db.batch([stmt(`UPDATE members SET team_id = ? WHERE id = ?`, team, m)]), () => w.db.batch([stmt(`UPDATE members SET team_id = NULL WHERE id = ?`, m)])],
+    ["more than $3.00", () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION + 1, m)]), () => w.db.batch([stmt(`UPDATE allocations SET amount = ? WHERE holder_id = ?`, HARNESS_MAX_ALLOCATION, m)])],
+    ["a manager", () => w.db.batch([stmt(`UPDATE members SET role = 'manager' WHERE id = ?`, m)]), () => w.db.batch([stmt(`UPDATE members SET role = 'member' WHERE id = ?`, m)])],
+    ["an organization role", () => w.db.batch([stmt(`INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, 'viewer')`, w.orgId, userId)]), () => w.db.batch([stmt(`DELETE FROM org_members WHERE user_id = ?`, userId)])],
+    ["a second membership", () => w.db.batch([stmt(`INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_2nd0000000000000000', ?, ?, ?, 'member', 'active', ?)`, other, userId, HARNESS_EMAIL, w.clock.t)]), () => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = 'mbr_2nd0000000000000000'`)])],
+    ["a membership under another address", () => w.db.batch([stmt(`UPDATE members SET status = 'removed' WHERE id = ?`, m), stmt(`INSERT INTO members (id, project_id, user_id, email, role, status, created_ms) VALUES ('mbr_alt0000000000000000', ?, ?, 'alt@example.com', 'member', 'active', ?)`, other, userId, w.clock.t)]), async () => undefined],
+  ];
+  for (const [what, change, undo] of cases) {
+    await change();
+    w.clock.t += 3_600_001; // (past the hourly sign-in limit's window)
+    const r = await signIn(SECRET);
+    assert.deepEqual([r.status, r.headers.get("set-cookie")], [403, null], what);
+    await undo();
+  }
 });

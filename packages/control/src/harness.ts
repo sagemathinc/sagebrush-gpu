@@ -5,7 +5,10 @@
 // flag is a startup error, and without it the path is the app's ordinary 404.
 //
 // - One fixed account: HARNESS_EMAIL, never one the caller names. Its user must already exist (the DEV bootstrap
-//   writes it, with its one project and its allocation); the route creates nothing but the session.
+//   writes it, with its one project and its allocation); the route creates nothing but the session. And it signs in only
+//   while it holds no more than that: at most one active membership, a plain member with no team, at most
+//   HARNESS_MAX_ALLOCATION, under its own address, and no organization role. So an owner's later change (a team, a
+//   raised allocation) refuses the next sign-in, whatever the deploy saw (Codex at 4a7f5d9 on #606).
 // - The credential: a high-entropy secret (HARNESS_SECRET, a Worker secret), sent as a bearer token and compared in
 //   constant time (sha256 of both, then every byte). Removing the secret or the flag removes the route.
 // - The session: kind 'harness' (0051), HARNESS_SESSION_TTL_MS at most, no WorkOS refresh token (so never refreshed).
@@ -25,6 +28,8 @@ export const HARNESS_ORIGIN = "https://gpu-dev.sagebrush.space";
 export const HARNESS_INSTALLATION = "gpudev";
 export const HARNESS_SESSION_TTL_MS = 60 * 60_000;
 export const HARNESS_SIGNINS_PER_HOUR = 10;
+/** The most the account's one allocation may hold: the DEV bootstrap's $3.00 (scripts/dev-deploy.sh, step 6d). */
+export const HARNESS_MAX_ALLOCATION = 3_000_000;
 /** A secret of at least 256 bits as base64url (43 characters), at most 128. */
 const SECRET = /^[A-Za-z0-9_-]{43,128}$/;
 const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
@@ -82,12 +87,17 @@ export async function harnessSignIn(deps: AppDeps, req: Request, h: HarnessConfi
   const sessionValue = base64url(deps.randomBytes(32));
   const r = await deps.db.batch([
     {
-      sql: `INSERT INTO sessions (id_sha256, user_id, created_ms, expires_ms, kind) SELECT ?, id, ?, ?, 'harness' FROM users WHERE email = ?`,
-      params: [await sha256Hex(sessionValue), now, now + HARNESS_SESSION_TTL_MS, HARNESS_EMAIL],
+      sql: `INSERT INTO sessions (id_sha256, user_id, created_ms, expires_ms, kind) SELECT ?, u.id, ?, ?, 'harness' FROM users u WHERE u.email = ?
+              AND NOT EXISTS (SELECT 1 FROM org_members o WHERE o.user_id = u.id)
+              AND (SELECT COUNT(*) FROM members m WHERE (m.user_id = u.id OR m.email = u.email) AND m.status = 'active') <= 1
+              AND NOT EXISTS (SELECT 1 FROM members m WHERE (m.user_id = u.id OR m.email = u.email) AND m.status = 'active'
+                AND (m.role <> 'member' OR m.team_id IS NOT NULL OR m.email <> u.email OR m.user_id IS NOT u.id
+                  OR EXISTS (SELECT 1 FROM allocations a WHERE a.project_id = m.project_id AND a.holder_kind = 'member' AND a.holder_id = m.id AND a.amount > ?)))`,
+      params: [await sha256Hex(sessionValue), now, now + HARNESS_SESSION_TTL_MS, HARNESS_EMAIL, HARNESS_MAX_ALLOCATION],
     },
     { sql: `INSERT INTO harness_signins (at_ms, run_id, result) SELECT ?, ?, CASE WHEN changes() = 1 THEN 'ok' ELSE 'refused' END`, params: [now, runId] },
   ]);
-  // (no harness user yet: nothing signed in, refused as any other)
+  // (no harness user yet, or one holding more than the bootstrap gives it: nothing signed in, refused as any other)
   if (r[0]?.changes !== 1) return refused(403);
   return json(200, { ok: true, expiresAt: new Date(now + HARNESS_SESSION_TTL_MS).toISOString() }, { "set-cookie": sessionCookie(sessionValue, Math.floor(HARNESS_SESSION_TTL_MS / 1000)) });
 }

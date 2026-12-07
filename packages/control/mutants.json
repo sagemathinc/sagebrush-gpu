@@ -14338,5 +14338,17 @@
   "old": " AND instr(CAST(run_id AS BLOB), x'00') = 0",
   "new": "",
   "note": "harness: a NUL in a run id stored"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "m.role <> 'member' OR m.team_id IS NOT NULL OR",
+  "new": "m.role <> 'member' OR",
+  "note": "harness: signs in while in a team"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "AND a.amount > ?)))`,",
+  "new": "AND a.amount > ? + 1e15)))`,",
+  "note": "harness: signs in with more than its $3.00"
  }
 ]
