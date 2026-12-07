@@ -290,9 +290,113 @@ The agent's implementation is `sbgpu_agent/terminal.py` and `terminal_output.py`
 - **What a terminal stop covers:** the terminal's original POSIX session only: its shell, its jobs, and every process group still in that session. This applies to `kill`, the 24 h detached-idle stop and the terminals' `stop_all`. A process the member moves out of the session (`setsid`, a daemon) is their own process on their own machine (they have root), and no terminal stop reaches it (product ruling, Nov 24). Such a process still counts as activity for idle detection (3.2).
 - **What the machine's stop covers:** every process in the container. At a stop, a revoke or the agent's end, the agent (PID 1 in container mode) sends SIGTERM to every other process (`kill(-1)`, which spares only PID 1), waits up to 2 s, then SIGKILLs. It repeats the census until /proc shows no other process, for at most 10 s (`proctree.stop_everything`). The provider's termination of the machine (at a stop, the budget's hard stop, or from the watchdog) remains the outer boundary.
 
-### 4.2 Jupyter
+### 4.2 Jupyter (SUPERSEDED, not built)
 
-Jupyter runs on the machine on loopback only, with a random token known to the agent. The browser reaches it on **its own origin per machine** (`https://m-<mch>.<machine-domain>/`), in a new tab, never on the UI's origin, so a notebook's output can't call the API with the member's session. The UI asks `POST /v1/machines/{id}/jupyter-link` for a URL carrying a 60 s single-use code; the relay swaps it for an HttpOnly, Secure, SameSite=Lax cookie scoped to that host, then proxies HTTP requests and WebSockets over the agent's leg (channel `jupyter`: request and response heads, bodies chunked, base64, under the channel's caps). This proxying is new code, built after the terminal. Until it exists, the fallback is the provider's own Jupyter proxy, where one exists.
+> **Superseded, Dec 6, 2026 (William):** "what sagebrush should have is obviously... sagebrush, not jupyter." No Jupyter path will be built: no machine-host Worker or cookie, no relay `jupyter` channel, no agent proxy. The card offers no Jupyter (`JUPYTER_PATH` stays off), and `openJupyterLink` leaves the contract. The machine's UI is Sagebrush itself, its notebook and terminal running against the machine; "Open in Sagebrush" gets its own design. The reviewed design below is kept only as a record (sec2's CLEAR at 3893ac8). Its security analysis (machine hosts on a user-content domain, the Origin and Fetch Metadata rules, the Public Suffix List) may be reused by whatever serves member content from a machine.
+
+Jupyter runs on the machine on loopback only, with a random token known to the agent. The browser reaches it on **its own origin per machine** (`https://m-<mch><suffix>/`), in a new tab, never on the UI's origin, so a notebook's output can't call the API with the member's session. The provider's own Jupyter proxy (a bearer URL with no member binding) is not used (@sagebrush, Dec 7). Until this whole path ships, control's view offers no Jupyter (`JUPYTER_PATH` off in `machines.ts`), and `openJupyterLink` has no handler.
+
+Owners (@sagebrush, Dec 7): the link, the machine host's Worker route and the relay's Jupyter entry (gpu4, gpu1 reviewing the relay); the agent's proxy to the loopback Jupyter and the frames' HTTP meaning (gpu3); DNS and the certificate for the machine hosts (deploy). Target: DEV by Dec 12 if possible, Feb 1 at the latest.
+
+**The browser never holds a relay page leg for Jupyter** (gpu1 agreed, Dec 7). Jupyter loads dozens of assets per page, so a page token and a hello per request won't do. The Worker authenticates the browser by a cookie on the machine's host and hands each request to the machine's `MachineRelay` object by an internal call. The object multiplexes it over the agent's leg, on channel `jupyter`, with the agent leg, the caps, the receipts and the revoke all in one place.
+
+**1. The link** (`POST /v1/machines/{id}/jupyter-link`, the machine's own member only):
+- Refused (`invalidState`, the demo's texts: "the machine is not running", "the machine isn't ready yet") unless the machine is running at its current incarnation, enrolled and ready (not installing, restoring or awaiting the key), the member is active, no revoke for it is in flight or unacknowledged (the lifecycle contract's (b), as for page tokens), and `JUPYTER_PATH` is on.
+- It mints a code of 32 random bytes (base64url), stored only as its sha256 in D1 with the machine, incarnation, member, user and an expiry 60 s ahead. It answers `{url: "https://m-<mch><suffix>/_sb/enter?c=<code>", expiresAt}`.
+- The UI opens the URL in a new tab with `noopener,noreferrer`.
+- Matches the demo (William, Dec 7: the mock backend is the spec): the same shape, own-machine rule, refusals and 60 s expiry. The one difference is the path. The demo's link is `/?code=…`; real control uses `/_sb/enter?c=…`, a path Jupyter never serves, so the Worker never has to tell a code from Jupyter's own query strings. The UI checks only the host (`jupyterUrl`), so it needs no change.
+
+**2. Entering** (`GET https://m-<mch><suffix>/_sb/enter?c=…`, the Worker):
+- The code is consumed by one atomic update (unused, unexpired, for this host's machine), whatever happens next. A code that's used, expired, malformed or for another machine gets a plain 403 page saying to open Jupyter again from the machine's card.
+- The member and machine are re-checked as for the link (machine running at the code's incarnation, member active, no revoke in flight).
+- Then the Worker asks the machine's object to open a Jupyter session: 32 random bytes, kept only as a sha256 in the object's storage, with the member, the incarnation and an expiry 12 h ahead. It sets `__Host-sbj=<value>; Path=/; Secure; HttpOnly; SameSite=Lax` and answers 303 to `/lab` (so the code leaves the address bar), with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+
+**3. Every later request** to `m-<mch><suffix>` (the Worker):
+- **No cookie or an unknown one:** a plain 403 page (open Jupyter from the card). Nothing reaches the object's channel.
+- **The exact `Origin` check is THE CSRF defence:** WebSocket upgrades and every non-GET request need `Origin: https://m-<mch><suffix>` exactly. Jupyter's own XSRF and origin checks don't apply, because Jupyter Server skips both for token-authenticated requests, and the agent adds the token to every request (gpu3, checked against `jupyter_server`'s `base/handlers.py` and `base/websocket.py`). **Invariant:** the Worker's check comes first, before anything reaches the object or the agent.
+  - **O1:** an upgrade, or any request other than GET or HEAD, with `Origin` missing or `null` is refused (403), not only a mismatched one.
+  - **O2, Fetch Metadata as a second layer:** any request whose `Sec-Fetch-Site` is `same-site` or `cross-site` is refused (403), unless it's a GET or HEAD with `Sec-Fetch-Mode: navigate`. Requests without `Sec-Fetch-*` fall back to `Origin` alone. Why: the Lax `__Host-sbj` cookie rides on same-site subresource GETs from the UI's other hosts (the DEV interim) or from a sibling on the user-content domain (before the Public Suffix listing). Some Jupyter GETs have side effects: `GET /terminals/new` creates a terminal, and the token makes it authorized.
+  - **O3:** the Worker's methods are the agent's list (GET, HEAD, POST, PUT, PATCH, DELETE). `OPTIONS` is 403 (as above), and anything else is 405.
+  (sec2, Dec 7)
+- **Re-checks per request** (gpu1's condition 1): the Worker checks the member is active and the machine running at the session's incarnation, with no revoke in flight (one D1 read). The object checks the session's hash, expiry and incarnation against its accepted incarnation and `revokedThrough`. So a session from an earlier incarnation, or after a stop, is dead.
+- **Headers stripped before the object:** `Cookie`, `Authorization`, any `x-sb-*`, the hop-by-hop headers (`Connection`, `Upgrade`, `TE`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-*`) and `Host`. The agent sets `Host` to the loopback Jupyter and adds Jupyter's token itself; the browser never sees that token.
+- **Set-Cookie on the way back:** only Jupyter's own XSRF cookie passes, and every other `Set-Cookie` is dropped (gpu1's condition 4; gpu3 to confirm Jupyter works so). The Worker renames it (sec2's C2):
+  - going out, `_xsrf` becomes `__Host-sbjx` (`Path=/`, `Secure`, no `Domain`);
+  - coming in, `__Host-sbjx` is mapped back to `_xsrf`;
+  - a request carrying a bare `_xsrf`, or a duplicate of either, is refused with 400.
+
+  A sibling host on the same registrable domain can set `Domain=` cookies, so a plain host-only `_xsrf` could be tossed; a `__Host-` cookie can't.
+
+  Checked (sec2 asked, gpu3 answered, Dec 7): the rename doesn't break JupyterLab. Its frontend won't find `_xsrf` in `document.cookie`, so it sends no `X-XSRFToken`, and Jupyter Server doesn't need one for token-authenticated requests. Jupyter also works with every other `Set-Cookie` dropped: token-in-header auth needs no login cookie (gpu1's condition 4).
+- **No CORS, no framing** (sec2, Dec 7). Every `Access-Control-*` header from Jupyter is stripped, and `OPTIONS` is answered 403, so no Jupyter setting can open CORS to another origin that carries the member's cookie. Every machine-host response gets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (overriding Jupyter's `'self'`; the UI opens Jupyter in a new tab, so nothing frames it) and `X-Content-Type-Options: nosniff`.
+- **The 403 page reflects nothing** from the request: no path, no code. The enter code never reaches a log: the Worker logs paths without their query string, and so must Cloudflare's request logging if it's enabled.
+
+**4. The internal entry** (`MachineRelay`, gpu1's conditions):
+- **Reachable only from the Worker's own call** (a Durable Object stub fetch with an internal request shape no browser request can produce: an internal URL scheme and path the public routes never pass on). It never depends on a header the Worker might forward. The public relay routes keep accepting only the documented `peer` and `page` upgrades.
+- **Caps, per machine, enforced in the object** (never trusted from the agent):
+  - 64 KiB per frame;
+  - at most 32 open request ids and 8 WebSockets;
+  - per id, 16 MiB of request body and 64 MiB of response, then the id is closed with an error;
+  - idle timeouts per id: 60 s for HTTP, 15 min for a WebSocket;
+  - a frames-per-second budget per leg, shared round-robin between channels, so a busy kernel can't starve the terminal.
+
+  Everything passes through the machine's byte bucket as the terminal's frames do (4, caps). An id the object didn't open, or one already closed, is a protocol error that closes the agent's `jupyter` channel, not the whole leg.
+- **Revoke** (a stop, the member removed, a new incarnation) closes every Jupyter id and WebSocket at once, with ONE receipt for the whole close-out (one audit event per revoke, not one per id; gpu1), and the object's Jupyter sessions die with the incarnation.
+- **Logs and receipts:** method, the path without its query string, status and byte counts only, never bodies or headers.
+
+**The agent's side** (sec2 and gpu3, Dec 7):
+- The agent starts Jupyter as the member with `--ServerApp.ip=127.0.0.1 --ServerApp.port=0` (it reads back the bound port), `allow_remote_access=False`, `base_url=/` and no browser. Jupyter keeps its token check on, with a fresh 32-byte token per incarnation (`--IdentityProvider.token`) that's never logged and never leaves the agent.
+- The proxy connects only to `127.0.0.1:<that port>`, never resolving a name, so it can't reach the metadata server or the LAN. It refuses every frame while Jupyter isn't up (`upstream_unreachable`).
+- On each request it drops hop-by-hop headers, `host`, `origin`, `referer`, `cookie` (other than `_xsrf`), `authorization` and `x-sb-*` (defence in depth after the Worker). It then sets `host` and `origin` to `127.0.0.1:<port>` and `authorization: token <its token>`. The `Origin` rewrite keeps a WebSocket handshake independent of when Tornado runs `check_origin`. That's safe only because the Worker's exact check came first.
+- Responses: it drops hop-by-hop headers, every `Set-Cookie` except `_xsrf`, and every `Access-Control-*` (the Worker strips them too).
+- Logs: method, path without the query, status and byte counts only.
+
+**5. Frames on the agent leg, channel `jupyter`** (shape gpu4's, HTTP meaning gpu3's, Dec 7):
+
+```
+relay -> agent  {"t":"req","id":n,"method":m,"path":p,"headers":[[k,v]...],"ws":bool}
+                {"t":"body","id":n,"b":"<base64>"}   {"t":"end","id":n}
+                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool[,"more":true]}
+                {"t":"ack","id":n,"upto":bytes}      {"t":"close","id":n[,"code":c]}
+agent -> relay  {"t":"res","id":n,"status":s,"headers":[[k,v]...]}
+                {"t":"body","id":n,"b":"<base64>"}   {"t":"end","id":n}
+                {"t":"wsmsg","id":n,"b":"<base64>","bin":bool[,"more":true]}
+                {"t":"ack","id":n,"upto":bytes}      {"t":"close","id":n[,"code":c]}
+                {"t":"error","id":n,"error":e}
+```
+
+- **`req`:** `method` is one of GET, HEAD, POST, PUT, PATCH, DELETE (anything else: `bad_request`).
+  - `path` is origin-form only (`/…`, query included). An absolute URI, `//…`, `\`, a NUL, or more than 8 KiB is `bad_target`.
+  - `headers` have lower-case names, at most 64 of them and 32 KiB in total.
+  - `ws:true` is a WebSocket upgrade to the same path on loopback, with `sec-websocket-protocol` passed through.
+- **`body`/`end`**, both ways: bodies in chunks of at most 64 KiB decoded, and `end` at the end. A request with no body is `req` then `end`; a HEAD, 204 or 304 is `res` then `end`.
+- **`res`:** status and headers, once. For `ws:true` it's 101 with the chosen subprotocol, or Jupyter's refusal status then `end`.
+- **Flow control**, both ways, per id: `ack upto` counts the decoded bytes taken, as on the terminal. A sender stops at 256 KiB unacknowledged and resumes on `ack`; the agent stops reading from Jupyter while blocked. The object's per-id byte caps (4) are a backstop, not the throttle.
+- **`wsmsg`:** one WebSocket message, `bin` for binary. Messages over 64 KiB are split, with `"more":true` on every frame but the last. A reassembled message over 16 MiB closes that WebSocket with 1009.
+- **`close`:** either side. It carries a WebSocket close code, or, on an HTTP id, it's the relay's cancel (the browser went away). The agent aborts the loopback request and sends nothing more for that id, which is then freed. An unknown or freed id is a protocol error that closes the `jupyter` channel (4).
+- **`error`**, agent to relay, ends the id with one closed word:
+  - `bad_request` or `bad_target`: 400;
+  - `busy` (the agent's own 32 ids and 8 WebSockets, matching the object's): 503;
+  - `upstream_unreachable` (Jupyter not up yet, or gone): 502;
+  - `upstream_timeout` (no response head within 30 s, or 60 s idle): 504;
+  - `too_large`: 400; `protocol`: 502.
+
+  The Worker answers each with a plain page that reflects nothing.
+
+**6. The machine hosts (deploy):**
+- **The host name is `m-<mch><suffix>`, with the suffix as config** (@sagebrush, Dec 7). It replaces `MACHINE_DOMAIN` (the Worker's and the UI build's) with `MACHINE_HOST_SUFFIX`, which starts with `.` or `-`. Every host stays ONE level under its zone's apex, so Cloudflare's free Universal SSL wildcard covers it, with no paid certificate:
+  - PROD: `.sagebrushusercontent.com`; DEV: `.sagebrushusercontent.dev`. Both are already ours and were settled by @sagebrush, Dec 7, with sec2's C1-C3 below.
+  - Until DEV's DNS for `sagebrushusercontent.dev` exists (William's pending DNS step), DEV runs on `-mdev.sagebrush.space` (hosts `m-<mch>-mdev.sagebrush.space`), under sec2's H1-H3 (Dec 7). A route can only wildcard the start of a name, so the suffix must end no other host's name: `-mdev` rather than `-dev`, which `keys-dev`, `control-dev` and others share. The Worker accepts only `^m-<mch>-mdev\.sagebrush\.space$`, lowercase, with `<mch>` in its exact control-issued form; anything else gets a 404 before D1 or the object. DNS is one proxied record per pattern, or a proxied wildcard that shadows no existing record, and control holds no DNS-edit token.
+- DNS and a Worker route for those hosts (deploy). The UI's `jupyterUrl` and the Worker's host match both build the name from the same suffix.
+- **On the user-content domain** (sec2's conditions, Dec 7). Its `render.`, `run.` and `files.` hosts serve ANY user's untrusted content, so another user's page would be same-site with a member's machine host. Today the exact `Origin` check, the stripped CORS and `frame-ancestors 'none'` stop that; these conditions add the second layer:
+  - **C1, Public Suffix List before PROD:** `sagebrushusercontent.com` (and `.dev`, if DEV is to match) goes on the Public Suffix List, so every host is its own site. That needs a `_psl` TXT record and a PR to publicsuffix/list, and takes weeks to reach browsers, so submit early. It's safe because those hosts set no cookies. Until it's listed, DEV is fine, but PROD needs it listed or a dedicated domain.
+  - **C2:** the XSRF cookie is renamed `__Host-sbjx` (3 above).
+  - **C3, the `m-` prefix is the machines':** no other user-content host name may start with `m-` or be chosen by a user. `render.`, `run.` and `files.` never set cookies, checked by a test or deploy check that their responses carry no `Set-Cookie`.
+  - Noted, no action: a sibling could cookie-bomb the apex (oversized `Domain` cookies that break requests to a machine host), a nuisance only; C1 removes it.
+- **Why the machine hosts get their own registrable domain** (sec2, Dec 7; settled above).
+  - **Why the DEV interim on `sagebrush.space` is tolerable:** every `sagebrush.space` service checks `Origin` exactly on state changes and upgrades (control's router, Share, Sync's account socket), and all their session cookies are `__Host-`. Only the machine's own member ever gets a machine host's JavaScript, so the risk is untrusted content in the member's own notebook, not one member against another.
+  - **Why a separate domain anyway:** it removes the whole class, so no future endpoint's CSRF defence, passkey rpId or Lax cookie depends on everyone remembering the rule.
+  - **While DEV's machine hosts share `sagebrush.space`, a standing rule for every `sagebrush.space` service:** a new state-changing or upgrade endpoint must check `Origin` exactly, and no WebAuthn rpId may be the apex. (Recorded in 7, Threats.)
 
 ### 4.3 The machine image (classroom GPU, item 2)
 
@@ -485,6 +589,8 @@ A repository per team, served behind the same gateway and token scheme, cloned a
 
 | threat | answer |
 |---|---|
+| A machine host on the user-content domain, same-site with other users' `render.`/`run.`/`files.` pages (4.2) | the exact `Origin` check on non-GET requests and WebSockets, CORS stripped, `frame-ancestors 'none'`; the XSRF cookie `__Host-sbjx`; the `m-` prefix reserved for machines; no cookies from those hosts; the domain on the Public Suffix List before PROD (sec2's C1-C3, Dec 7) |
+| A machine host shares the UI's site (the DEV interim `-mdev.sagebrush.space`, until DEV's `sagebrushusercontent.dev` DNS exists; 4.2): a notebook's own content runs same-site | every `sagebrush.space` service checks `Origin` exactly on each state-changing or upgrade endpoint; all their session cookies are `__Host-`; no WebAuthn rpId may be `sagebrush.space` itself (sec2, Dec 7) |
 | A tampered agent (CDN or transit) | the hash pinned per launch from a CI-signed manifest that control verifies; enroll compares the agent's hash with the launch record; HTTPS only; installed only after a full match |
 | A copied boot token | single use, at most 120 s from first running (containers), bound to the launch and the provider machine id (a cross-check, not attestation); a reuse attempt flags the machine; VM mode refused until it can meet the same window |
 | RunPod's pod API key, readable by root | the launcher is PID 1 and execs the agent with an allowlisted environment; the agent checks before any access, and aborts on doubt (1.4); the probe (1.5) gates admission |
