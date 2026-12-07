@@ -838,6 +838,26 @@ class WheelTest(unittest.TestCase):
         self.assertEqual(caught.exception.error, "install_failed")
         self.assertFalse(os.path.exists(self.venv))
 
+    def test_a_module_that_imports_from_outside_the_new_venv_fails(self):
+        # (Codex final round at bb69072, 3: the image's own sagebrush, which pip left in place, is never the kernel)
+        outside = os.path.join(self.tmp, "image-site")
+        os.makedirs(os.path.join(outside, "sagebrush", "remote"))
+        for f in ("sagebrush/__init__.py", "sagebrush/remote/__init__.py", "sagebrush/remote/fd.py"):
+            open(os.path.join(outside, f), "w").close()
+
+        def pip_elsewhere(argv, env, timeout, stopping=None, **kw):
+            if "pip" in argv:
+                import glob
+                site = glob.glob(os.path.join(self.venv + ".new", "lib", "python*", "site-packages"))[0]
+                with open(os.path.join(site, "image.pth"), "w") as f:
+                    f.write(outside + "\n")
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return self.run_(argv, env, timeout, stopping, **kw)
+        with self.assertRaises(hostinstall.InstallError) as caught:
+            self.go(run=pip_elsewhere)
+        self.assertEqual(caught.exception.error, "install_failed")
+        self.assertFalse(os.path.exists(self.venv))
+
     def test_a_module_that_doesnt_import_is_install_failed_and_the_old_venv_stays(self):
         # (Codex final round at bb69072, 4: the import itself, not only that the module can be found)
         self.go()
