@@ -441,6 +441,33 @@ def harness_bootstrap_problems(src):
         if list(db.execute("SELECT status FROM members WHERE id = 'mbr_x'")) != [("removed",)] or list(db.execute("SELECT 1 FROM allocations")):
             p.append("a removed harness member was revived or given an allocation")
         db.close()
+        # (an invitation for the address from before invites refused it: linked to the harness user as an active member
+        # with no team, its allocation $3.00 at most, made if missing; a rerun changes nothing)
+        for name, role, team, invite_alloc, want in [
+            ("an invitation with no allocation, in a team", "member", "tm_x", None, 3_000_000),
+            ("an invitation holding $20.00", "member", None, 20_000_000, 3_000_000),
+            ("an invitation holding $1.00, as a manager", "manager", None, 1_000_000, 1_000_000),
+        ]:
+            db = sqlite3.connect(":memory:")
+            db.execute("PRAGMA foreign_keys = ON")
+            for f in migrations:
+                db.executescript(open(os.path.join(ROOT, "packages", "control", "migrations", f)).read())
+            db.execute("INSERT INTO orgs (id, name, billing_mode, margin_bps, created_ms, total_credit) VALUES ('o', 'fixture', 'resold', 3000, 1, 0)")
+            db.execute("INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, 'o', 'fixture', 1, 999999, 30000000, 1)", (prj,))
+            if team:
+                db.execute("INSERT INTO teams (id, project_id, name, created_ms) VALUES (?, ?, 'fixture', 1)", (team, prj))
+            db.execute("INSERT INTO members (id, project_id, user_id, email, role, status, team_id, created_ms) VALUES ('mbr_i', ?, NULL, 'harness@dev.invalid', ?, 'invited', ?, 1)", (prj, role, team))
+            if invite_alloc is not None:
+                db.execute("INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_i', ?, 'member', 'mbr_i', ?, 1)", (prj, invite_alloc))
+            db.commit()
+            db.executescript(sql)
+            first = list(db.execute(q))
+            if len(first) != 1 or first[0][1:6] != ("mbr_i", prj, "member", "active", None) or first[0][7] != want:
+                p.append(f"{name}: the harness account is {first}, wanted mbr_i linked, an active member with no team and {want}")
+            db.executescript(sql)
+            if list(db.execute(q)) != first:
+                p.append(f"{name}: a rerun changed the harness account")
+            db.close()
     return p
 
 def dry(args, env_extra, unset=()):
@@ -517,18 +544,32 @@ def main():
             ("host: an environment token, the write round trip", [], {"CLOUDFLARE_API_TOKEN": "x", "DEV_CF_TOKEN_FILE": tokfile, "DEV_SECRETS_DIR": secrets}, 0, ["CLOUDFLARE_API_TOKEN from the environment", "R2_SMOKE=write"]),
             ("host: no token, the cf sign-in path, the write round trip", [], {"DEV_CF_TOKEN_FILE": none, "DEV_SECRETS_DIR": secrets}, 0, ["cf auth whoami", "R2_SMOKE=write"]),
         ]
-        # (no child of the script ever sees HARNESS_SECRET in its environment: a git shim first on PATH records the
-        # environment of every git call the dry run makes, then runs the real git; SEC's H1 on #606)
+        # (no child of the script ever sees HARNESS_SECRET in its environment: a git shim first on PATH notes, for every
+        # git call the dry run makes, only whether the name or the fixture's value is in its environment, then runs the
+        # real git; SEC's H1 on #606. It stores no environment value: an inert marker in the caller's environment must
+        # never reach the file (Codex's later rounds on #606).)
         shim = os.path.join(t, "shim"); os.mkdir(shim); seen = os.path.join(t, "child-env")
         real_git = "/usr/bin/git" if os.path.exists("/usr/bin/git") else shutil.which("git")
-        open(os.path.join(shim, "git"), "w").write(f"#!/bin/sh\nenv >> {seen}\nexec {real_git} \"$@\"\n")
+        marker = "inert-ambient-marker-" + "7" * 12
+        open(os.path.join(shim, "git"), "w").write(
+            "#!/bin/sh\nv=clean\n"
+            "if env | grep -q '^HARNESS_SECRET='; then v=named; fi\n"
+            f"if env | grep -qF -- '{HARNESS}'; then v=value; fi\n"
+            f"echo $v >> {seen}\nexec {real_git} \"$@\"\n")
         os.chmod(os.path.join(shim, "git"), 0o755)
-        rc, out = dry(["--ci"], {**ci, "HARNESS_SECRET": HARNESS, "PATH": shim + os.pathsep + os.environ["PATH"]})
-        child = open(seen).read() if os.path.exists(seen) else ""
+        rc, out = dry(["--ci"], {**ci, "HARNESS_SECRET": HARNESS, "SBGPU_TEST_MARKER": marker, "PATH": shim + os.pathsep + os.environ["PATH"]})
+        child = open(seen).read().split() if os.path.exists(seen) else []
         if not child:
             fails.append("the child-environment probe saw no git call")
-        elif "HARNESS_SECRET" in child or HARNESS in child:
-            fails.append("HARNESS_SECRET reached a child process's environment")
+        elif set(child) != {"clean"}:
+            fails.append(f"HARNESS_SECRET reached a child process's environment ({sorted(set(child) - {'clean'})})")
+        if os.path.exists(seen) and marker in open(seen).read():
+            fails.append("the child-environment probe stored an ambient environment value")
+        # (the probe itself is live: a child given the name, or the value under another name, is caught)
+        for var, val, verdict in (("HARNESS_SECRET", "x" * 43, "named"), ("SOME_OTHER_NAME", HARNESS, "value")):
+            r = subprocess.run([os.path.join(shim, "git"), "--version"], env={**os.environ, var: val}, capture_output=True)
+            if r.returncode != 0 or open(seen).read().split()[-1] != verdict:
+                fails.append(f"the child-environment probe missed {verdict}")
         for name, args, env, want_rc, want in rows:
             rc, out = dry(args, env)
             if HARNESS in out or "bad-secret==" in out:

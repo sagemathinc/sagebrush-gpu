@@ -711,6 +711,13 @@ q = lambda v: "'" + str(v).replace("'", "''") + "'"
 open(out, "w").write(f"""
 INSERT INTO users (id, email, name, created_ms)
   SELECT 'usr_' || lower(hex(randomblob(10))), {q(email)}, 'DEV rehearsal harness', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {q(email)});
+-- (an invitation for the address from before invites refused it: the harness never signs in through WorkOS, so
+-- nothing else would link it. Its allocation is first capped at $3.00 (an invitation has spent nothing, so 0023's
+-- triggers allow it), then it's linked as an active member with no team, as the insert below would make it.)
+UPDATE allocations SET amount = {alloc}, updated_ms = {now} WHERE project_id = {q(prj)} AND holder_kind = 'member' AND amount > {alloc}
+  AND holder_id IN (SELECT id FROM members WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited');
+UPDATE members SET user_id = (SELECT id FROM users WHERE email = {q(email)}), role = 'member', status = 'active', team_id = NULL
+  WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited';
 INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms)
   SELECT 'mbr_' || lower(hex(randomblob(10))), {q(prj)}, id, {q(email)}, 'DEV rehearsal harness', 'member', 'active', NULL, {now} FROM users
   WHERE email = {q(email)} AND EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)})
@@ -726,7 +733,7 @@ INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated
 EOF
     wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: run again)"
     rm -f "$TMP/harness.sql"
-    echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00, or \$0 if the project's budget was full (unchanged if already there)"
+    echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$3.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, at \$3.00 at most (unchanged if already there)"
     fi
   fi
 fi
