@@ -19,7 +19,7 @@ import { isId, type MachineId, type MemberId, type ProjectId, type SnapshotId, t
 import type { MachineState } from "./objects.ts";
 import type { ProviderId } from "./providers.ts";
 import type { IsoTime } from "./time.ts";
-import { PAIRING_CODE_PATTERN } from "./host.ts";
+import { isServiceOrigin, PAIRING_CODE_PATTERN } from "./host.ts";
 
 // ---------------------------------------------------------------- boot token
 
@@ -219,6 +219,11 @@ export interface PairAttestationClaims extends BaseClaims {
   /** The host's key fingerprint, as the host reported it with the code. */
   hfp: string;
   [PAIR_PERSON_CLAIM]: string;
+  /**
+   * The verifier it's for: the fleet service's exact origin for this tier (https, as URL serializes it, no path), which
+   * the verifier compares to its own exactly. Control signs only with a configured one (PAIR_ATTESTATION_AUD).
+   */
+  aud: string;
 }
 
 export type TokenClaims = AgentClaims | WorkspaceClaims | PageClaims | JupyterLinkClaims | RestoreClaims | PairAttestationClaims;
@@ -238,7 +243,7 @@ const KEYS: Record<TokenKind, string[]> = {
   page: [...BASE_KEYS, "mbr"],
   "jupyter-link": [...BASE_KEYS, "mbr"],
   restore: [...COMMON_KEYS, "env", "prj", "area", "op", "actor", "snap", "expectedHead"],
-  "pair-attestation": [...BASE_KEYS, "code", "hfp", PAIR_PERSON_CLAIM],
+  "pair-attestation": [...BASE_KEYS, "code", "hfp", PAIR_PERSON_CLAIM, "aud"],
 };
 
 function pairAttestationError(o: Record<string, unknown>): string | null {
@@ -248,6 +253,7 @@ function pairAttestationError(o: Record<string, unknown>): string | null {
   // (printable ASCII, 1 to 200: 0008's identities.sub)
   const sub = o[PAIR_PERSON_CLAIM];
   if (typeof sub !== "string" || !/^[!-~]{1,200}$/.test(sub)) return PAIR_PERSON_CLAIM;
+  if (!isServiceOrigin(o.aud)) return "aud";
   return null;
 }
 

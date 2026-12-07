@@ -14382,6 +14382,24 @@
   "note": "harness: a NUL in a run id stored"
  },
  {
+  "file": "src/worker.ts",
+  "old": "  if (!isServiceOrigin(aud)) return null;\n",
+  "new": "",
+  "note": "pair signer: no aud configured, still signs"
+ },
+ {
+  "file": "src/worker.ts",
+  "old": "  return { ...s, aud };",
+  "new": "  return { ...s, aud: \"https://sagebrush.space\" };",
+  "note": "pair signer: aud not the configured one"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "sub, aud: signer.aud };",
+  "new": "sub, aud: ctx.deps.config.appOrigin };",
+  "note": "pair attestation: aud is control's origin, not the verifier's"
+ },
+ {
   "file": "src/start-route.ts",
   "old": "    const fresh = sharedPlacement(deps.placement, \"fresh\");",
   "new": "    const fresh = sharedPlacement(deps.placement, \"start\");",

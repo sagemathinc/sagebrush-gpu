@@ -34,7 +34,7 @@ const base = (kind: TokenKind) => ({ v: 1, kind, jti, iat: NOW - 10, exp: NOW - 
 const agent = () => base("agent");
 const page = () => ({ ...base("page"), mbr });
 const jl = () => ({ ...base("jupyter-link"), mbr });
-const att = () => ({ ...base("pair-attestation"), code: "ABCD-1234", hfp: "SHA256:abc", sub: "user_01HXYZABCDEFGHJKMNPQRSTVWX" });
+const att = () => ({ ...base("pair-attestation"), code: "ABCD-1234", hfp: "SHA256:abc", sub: "user_01HXYZABCDEFGHJKMNPQRSTVWX", aud: "https://dev.sagebrush.space" });
 const ws = (o: Record<string, unknown> = {}) => ({
   ...base("workspace"),
   mbr,
@@ -288,7 +288,7 @@ test("token kinds", () => {
   assert.equal(isTokenKind("session"), false);
 });
 
-test("pair-attestation: the code, the host fingerprint and the member's WorkOS sub, exactly (no email); anything else refused", () => {
+test("pair-attestation: the code, the host fingerprint, the member's WorkOS sub (no email) and the verifier's bare https origin, exactly; anything else refused", () => {
   assert.equal(reason(att(), "pair-attestation"), "ok");
   for (const [bad, why] of [
     [{ ...att(), code: "abcd-1234" }, "code"],
@@ -299,6 +299,13 @@ test("pair-attestation: the code, the host fingerprint and the member's WorkOS s
     [{ ...att(), sub: "user 1" }, "sub"],
     [{ ...att(), sub: "u".repeat(201) }, "sub"],
     [{ ...att(), email: "m@example.com" }, "keys"],
+    [(({ aud: _, ...c }) => c)(att()), "keys"],
+    [{ ...att(), aud: "" }, "aud"],
+    [{ ...att(), aud: "http://dev.sagebrush.space" }, "aud"],
+    [{ ...att(), aud: "https://dev.sagebrush.space/" }, "aud"],
+    [{ ...att(), aud: "https://dev.sagebrush.space/approve" }, "aud"],
+    [{ ...att(), aud: "https://u:p@dev.sagebrush.space" }, "aud"],
+    [{ ...att(), aud: ["https://dev.sagebrush.space"] }, "aud"],
   ] as const) assert.equal(reason(bad, "pair-attestation"), why, JSON.stringify(bad));
   // (a pairing code's whole life, no longer)
   assert.equal(TOKEN_TTL_SECONDS["pair-attestation"], 600);
