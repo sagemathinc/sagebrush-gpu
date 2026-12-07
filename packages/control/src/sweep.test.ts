@@ -185,7 +185,8 @@ test("back-off (0030): a new orphan is tried at once; each refused attempt doubl
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 1000].map(backoffMs), [1, 2, 4, 8, 16, 32, 60, 60, 60].map((m) => m * 60_000));
   assert.equal(backoffMs(7), SWEEP_BACKOFF_CAP_MS);
   for (const n of [0, -1, 1.5, NaN]) assert.throws(() => backoffMs(n), RangeError, String(n));
-  rp.add("pod-x", name(newId("machine")));
+  const mx = newId("machine");
+  rp.add("pod-x", name(mx));
   rp.terminateFails.add("pod-x");
   const t0 = w.clock.t;
   const asked: number[] = [];
@@ -197,8 +198,13 @@ test("back-off (0030): a new orphan is tried at once; each refused attempt doubl
     if (rp.calls > before) asked.push(minute);
   }
   assert.deepEqual(asked, [0, 1, 3, 7, 15, 31, 63, 123]);
-  const row = await w.db.all<{ attempts: number; last_ms: number }>(`SELECT attempts, last_ms FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`);
-  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 8, last_ms: t0 + 123 * 60_000 }]);
+  const row = await w.db.all<{ attempts: number; last_ms: number; machine_id: string }>(`SELECT attempts, last_ms, machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`);
+  // (with the pod's machine, from its name, so deleteMachine waits for it all this time (0053; Codex on #476 at 796de50))
+  assert.deepEqual(row.map((r) => ({ ...r })), [{ attempts: 8, last_ms: t0 + 123 * 60_000, machine_id: mx }]);
+  // (a row from before 0053, with no machine: the next claim writes it)
+  await w.db.batch([stmt(`UPDATE sweep_attempts SET machine_id = NULL, last_ms = ? WHERE provider_machine_id = 'pod-x'`, w.clock.t - SWEEP_BACKOFF_CAP_MS)]);
+  await runContainerSweep(env()).catch(() => {});
+  assert.deepEqual((await w.db.all<{ machine_id: string }>(`SELECT machine_id FROM sweep_attempts WHERE provider_machine_id = 'pod-x'`)).map((r) => r.machine_id), [mx], "refreshed at its next claim");
   // another orphan seen meanwhile is tried at once, not behind the first one's back-off
   rp.add("pod-y", name(newId("machine")));
   const before = rp.calls;

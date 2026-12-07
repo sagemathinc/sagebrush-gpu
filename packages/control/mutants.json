@@ -14527,8 +14527,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.machine_id = machines.id AND l.outcome <> 'terminated')",
-  "new": "",
+  "old": "(l.outcome <> 'terminated' OR l.terminated_ms > ?)",
+  "new": "(l.terminated_ms > ?)",
   "note": "deleteMachine: a failed machine whose pod may still run is deleted (hidden from every list)"
  },
  {
@@ -14563,8 +14563,8 @@
  },
  {
   "file": "src/machines.ts",
-  "old": " OR l.terminated_ms > ?))",
-  "new": "))",
+  "old": "(l.outcome <> 'terminated' OR l.terminated_ms > ?)",
+  "new": "(l.outcome <> 'terminated' OR (l.terminated_ms > ? AND 0))",
   "note": "deleteMachine: no settle after a launch's end (a late create's pod hidden: Codex on #476)"
  },
  {
@@ -14578,5 +14578,23 @@
   "old": "  if (!r || r.state === \"deleted\") throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
   "new": "  if (!r) throw new HttpError(\"notFound\", \"no such machine\");\n  return r;\n}\n",
   "note": "get/save/stop: a machine deleted before the response's read is answered (Codex on #476)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "\n         AND NOT EXISTS (SELECT 1 FROM sweep_attempts s WHERE s.machine_id = machines.id)",
+  "new": "",
+  "note": "deleteMachine: a machine whose pod the sweep is still ending deleted (Codex on #476 at 796de50)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": "machine_id) VALUES (?1, ?2, 1, ?3, ?6)",
+  "new": "machine_id) VALUES (?1, ?2, 1, ?3, NULL)",
+  "note": "sweep: an attempt without its machine (deleteMachine can't wait for it: 0053)"
+ },
+ {
+  "file": "src/sweep.ts",
+  "old": ",\n         machine_id = excluded.machine_id",
+  "new": "",
+  "note": "sweep: a row from before 0053 never gets its machine"
  }
 ]

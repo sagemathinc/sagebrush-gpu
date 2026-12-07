@@ -44,11 +44,13 @@ const SWEEP_PROVIDER = "runpod";
 /**
  * An orphan's attempt claimed, re-checking the back-off in the database: 1 change when this run may
  * call the provider, 0 when another run's claim (or the back-off) says to wait. Params: provider,
- * machine id, now, the cap, the base.
+ * the provider's machine id, now, the cap, the base, and control's machine (from the pod's name: 0053, so
+ * deleteMachine waits while the sweep is still ending that machine's pod; a claim refreshes it).
  */
-export const SWEEP_CLAIM = `INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms) VALUES (?, ?, 1, ?)
-       ON CONFLICT (provider, provider_machine_id) DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms
-       WHERE excluded.last_ms >= last_ms + min(?, ? * (1 << min(attempts - 1, 30)))`;
+export const SWEEP_CLAIM = `INSERT INTO sweep_attempts (provider, provider_machine_id, attempts, last_ms, machine_id) VALUES (?1, ?2, 1, ?3, ?6)
+       ON CONFLICT (provider, provider_machine_id) DO UPDATE SET attempts = min(attempts + 1, 1000000), last_ms = excluded.last_ms,
+         machine_id = excluded.machine_id
+       WHERE excluded.last_ms >= last_ms + min(?4, ?5 * (1 << min(attempts - 1, 30)))`;
 
 /** How long after an orphan's n-th attempt (n >= 1) the next may be made: deterministic, capped. */
 export function backoffMs(attempts: number): number {
@@ -239,7 +241,7 @@ async function sweepList(env: SweepEnv, p: ContainerProvider, account: Account, 
     const claimedAt = env.clock();
     const claim = await env.db.run(
       SWEEP_CLAIM,
-      [SWEEP_PROVIDER, s.providerMachineId, claimedAt, SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS],
+      [SWEEP_PROVIDER, s.providerMachineId, claimedAt, SWEEP_BACKOFF_CAP_MS, SWEEP_BACKOFF_BASE_MS, n.machineId],
     );
     if (claim.changes !== 1) {
       // (another run claimed it meanwhile: at least one attempt more than we read)
