@@ -2436,5 +2436,17 @@
   "old": "  \"pair-attestation\": 10 * 60,",
   "new": "  \"pair-attestation\": 60 * 60,",
   "note": "pair-attestation: an hour's life"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "  if (!isServiceOrigin(o.aud)) return \"aud\";\n",
+  "new": "",
+  "note": "pair-attestation: any aud accepted"
+ },
+ {
+  "file": "src/tokens.ts",
+  "old": "PAIR_PERSON_CLAIM, \"aud\"],",
+  "new": "PAIR_PERSON_CLAIM],",
+  "note": "pair-attestation: aud not in the claim set"
  }
 ]

@@ -305,10 +305,11 @@ test("0041: a checked text with a NUL (and anything after it) is refused, though
   await w.db.batch([stmt(pairing, m.id, "AB12-CD34", "host:fp"), stmt(fleet, userId, "SHA256:x", "https://fleet.example.com")]);
 });
 
-test("P1': the member's own pairing carries control's pair attestation (code, host key, machine, incarnation, the member's WorkOS sub), verifiable with the pinned public key; none for staff, without the member's identity, or without the key", async () => {
+test("P1': the member's own pairing carries control's pair attestation (code, host key, machine, incarnation, the member's WorkOS sub, the verifier's origin), verifiable with the pinned public key; none for staff, without the member's identity, or without the key", async () => {
   const AK = await keyPair();
   const APINS = JSON.stringify({ att1: AK.pub });
-  const ASIGNER = (await loadAgentSigner(JSON.stringify(AK.priv), "att1", APINS))!;
+  const AUD = "https://dev.sagebrush.space";
+  const ASIGNER = { ...(await loadAgentSigner(JSON.stringify(AK.priv), "att1", APINS))!, aud: AUD };
   const AKEYS = (await loadAgentPublicKeys(APINS))!;
   w = await world({ agentSigner: async () => SIGNER, agentPublicKeys: async () => KEYS, pairSigner: async () => ASIGNER });
   // (the configured WorkOS issuer, set after the sessions so they need no revalidation round trip)
@@ -335,7 +336,7 @@ test("P1': the member's own pairing carries control's pair attestation (code, ho
   const r = await verifyToken(p.attestation, AKEYS, "pair-attestation", now);
   assert.ok(r.ok, JSON.stringify(r));
   const c = r.ok ? r.claims : null;
-  assert.deepEqual([c!.code, c!.hfp, c!.mch, c!.inc, c!.sub, c!.iat], ["AB12-CD34", "host:fp", m.id, 1, SUB, now]);
+  assert.deepEqual([c!.code, c!.hfp, c!.mch, c!.inc, c!.sub, c!.aud, c!.iat], ["AB12-CD34", "host:fp", m.id, 1, SUB, AUD, now]);
   assert.equal(c!.exp, Math.floor((w.clock.t + 10 * 60_000) / 1000), "never past the code's own expiry");
   // (five minutes on, the code has five left: the attestation ends with it, not ten minutes on)
   const codeEnds = w.clock.t + 10 * 60_000;

@@ -18,6 +18,7 @@
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "vars": {
     "APP_ORIGIN": "https://gpu-dev.sagebrush.space",
+    "PAIR_ATTESTATION_AUD": "https://dev.sagebrush.space",
     "MACHINE_DOMAIN": "machines.example.com",
     "WORKOS_CLIENT_ID": "client_00000000000000000000000000",
     "WORKOS_ISSUER": "https://api.workos.com/user_management/client_00000000000000000000000000",
@@ -32,6 +33,7 @@
       "triggers": { "crons": ["* * * * *"] },
       "vars": {
         "APP_ORIGIN": "https://gpu.sagebrush.space",
+        "PAIR_ATTESTATION_AUD": "https://sagebrush.space",
         "MACHINE_DOMAIN": "machines.example.com",
         "WORKOS_CLIENT_ID": "client_00000000000000000000000000",
         "WORKOS_ISSUER": "https://api.workos.com/user_management/client_00000000000000000000000000",

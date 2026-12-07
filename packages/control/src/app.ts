@@ -33,7 +33,7 @@ import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
 import type { ContainerDeps } from "./container.ts";
 import { ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
-import type { AgentKeysSource, AgentSignerSource } from "./signer.ts";
+import type { AgentKeysSource, AgentSignerSource, PairSignerSource } from "./signer.ts";
 import { agentAuth } from "./agent-auth.ts";
 import { HEARTBEAT_HANDLERS, HEARTBEAT_MAX_BODY_BYTES } from "./heartbeat.ts";
 import { COMMAND_HANDLERS, SAVE_STATUS_MAX_BODY_BYTES } from "./commands.ts";
@@ -187,7 +187,7 @@ export interface AppDeps {
   /** The agent-token signer, proved ready per use; null when it isn't (VM enroll then refuses). */
   agentSigner: AgentSignerSource;
   /** The pair-attestation key (Open in Sagebrush, P1'), its own: only the fleet service pins its public half. Null: no attestations. */
-  pairSigner: AgentSignerSource;
+  pairSigner: PairSignerSource;
   /** The pinned public keys by kid, for verifying agent tokens; null when the pins are malformed. */
   agentPublicKeys: AgentKeysSource;
   /** An operator alert: a fixed line (never a token, key, address or other value). */

@@ -23,10 +23,10 @@ import { providerCredentialCheck } from "./provider-check.ts";
 import { d1Db, type D1Like, type Db } from "./db.ts";
 import { json } from "./http.ts";
 import { AFTER_CLEANUP_JOBS, SCHEDULED_JOBS, type ScheduledJob } from "./jobs.ts";
-import { loadAgentPublicKeys, loadAgentSigner, parsePins, type AgentSigner } from "./signer.ts";
+import { loadAgentPublicKeys, loadAgentSigner, parsePins, type AgentSigner, type PairSigner } from "./signer.ts";
 import { AlertThrottle, STRIPE_WEBHOOK_PATH, handleStripeWebhook, stripeFromEnv, type StripeEnv } from "./stripe-route.ts";
 import { reconcilePendingTopups } from "./stripe-reconcile.ts";
-import { errorBody, type ErrorCode } from "@sbgpu/api";
+import { errorBody, isServiceOrigin, type ErrorCode } from "@sbgpu/api";
 
 export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   /** The DEV rehearsal harness (harness.ts): on only with DEV's origin and installation, and its secret (a Worker secret). */
@@ -47,6 +47,8 @@ export interface WorkerEnv extends RelayRouteEnv, StripeEnv {
   PAIR_ATTESTATION_JWK?: unknown;
   PAIR_ATTESTATION_KID?: unknown;
   PAIR_ATTESTATION_PUBLIC_KEYS?: unknown;
+  /** The verifier the attestations are for (their `aud`): the fleet service's exact https origin for this tier, a var. */
+  PAIR_ATTESTATION_AUD?: unknown;
   /** Container launches: "on" or "off" (the default), and the release they pin (see configFromEnv). */
   SBGPU_CONTAINER_LAUNCH?: unknown;
   SBGPU_INSTALLATION?: unknown;
@@ -169,9 +171,12 @@ function jwkX(jwk: unknown): string | null {
 
 /**
  * The pair-attestation key (P1'), never the agent signer's (SEC's nit on #532): a pair key whose kid or public key is the
- * agent key's is refused, so a copy-paste at deploy can't make one key sign both, and there are no attestations.
+ * agent key's is refused, so a copy-paste at deploy can't make one key sign both, and there are no attestations. Nor are
+ * there any without the verifier they're for: PAIR_ATTESTATION_AUD, a bare https origin (SEC, P1').
  */
-export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null> {
+export async function loadPairSigner(env: WorkerEnv): Promise<PairSigner | null> {
+  const aud = env.PAIR_ATTESTATION_AUD;
+  if (!isServiceOrigin(aud)) return null;
   const s = await loadAgentSigner(env.PAIR_ATTESTATION_JWK, env.PAIR_ATTESTATION_KID, env.PAIR_ATTESTATION_PUBLIC_KEYS);
   if (!s) return null;
   if (s.kid === env.AGENT_SIGNING_KID) return null;
@@ -183,7 +188,7 @@ export async function loadPairSigner(env: WorkerEnv): Promise<AgentSigner | null
   for (const pins of [env.AGENT_PUBLIC_KEYS === undefined ? new Map<string, { x: string }>() : parsePins(env.AGENT_PUBLIC_KEYS), relayPins(env.RELAY_TOKEN_KEYS)]) {
     if (!pins || pins.has(s.kid) || [...pins.values()].some((p) => p.x === x)) return null;
   }
-  return s;
+  return { ...s, aud };
 }
 
 /**
