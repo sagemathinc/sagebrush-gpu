@@ -19,7 +19,7 @@ gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
 
 Prints only HTTP statuses, error codes, state words, the machine id and amounts. Exits non-zero on any failure.
 The HTTP transport is injectable (scripts/test-rehearsal-podcheck.py runs every path against a fake one)."""
-import json, os, re, sys, time, urllib.error, urllib.request
+import json, os, queue, re, sys, threading, time, urllib.error, urllib.request
 
 ORIGIN = "https://gpu-dev.sagebrush.space"
 PROJECT = "prj_dev00000000000000001"  # (DEV's class project: the harness account's one membership)
@@ -48,15 +48,37 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _now = time.time  # (the stamp's clock; a test sets its own)
+DRAIN_S = 10  # (how long main() waits for the log to be written before it returns)
+_lines = queue.Queue()
+_writer = []
+
+
+def _write_lines():
+    while True:
+        line = _lines.get()
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass
+        finally:
+            _lines.task_done()
 
 
 def say(line):
-    """One output line, stamped with UTC time and flushed at once: the run's log times each step (provisioning, the stop).
-    Best effort: a closed or broken stdout never stops a run, and above all never a cleanup's stop and delete."""
-    try:
-        print(f"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}", flush=True)
-    except (OSError, ValueError):
-        pass
+    """One output line, stamped with UTC time when it is said and written at once by a writer thread: the run's log
+    times each step (provisioning, the stop). The run never waits on stdout: a broken pipe loses the line, and a full
+    one (its reader idle) holds only the writer, never a cleanup's stop and delete."""
+    _lines.put(f"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}")
+    if not _writer:
+        _writer.append(threading.Thread(target=_write_lines, daemon=True))
+        _writer[0].start()
+
+
+def drain(timeout):
+    """Wait up to `timeout` seconds for every line said so far to be written."""
+    deadline = time.monotonic() + timeout
+    while _lines.unfinished_tasks and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 def http(method, path, body=None, cookie=None, auth=None):
@@ -305,8 +327,12 @@ def main(argv, stdin=sys.stdin, transport=http):
     if summary and d.summary:
         with open(summary, "a") as f:
             f.write("".join(f"- {s}\n" for s in d.summary))
+    drain(DRAIN_S)
     return rc
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # (os._exit: main() has drained the log as far as it will go; skipping the interpreter's final stdout flush keeps the
+    #  step's exit status main()'s own even when stdout is broken (Python's 120) or full with the writer blocked on it
+    #  (a fatal abort at shutdown))
+    os._exit(main(sys.argv[1:]))

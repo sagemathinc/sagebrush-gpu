@@ -12,7 +12,7 @@
    leave the cookie or machine file behind; keep a cookie file anything but 0600.
 3. Each rule's mutant (of the workflow's text or the driver's source) must be refused.
 """
-import importlib.util, io, os, re, stat, sys, tempfile, time, types
+import importlib.util, io, os, re, stat, subprocess, sys, tempfile, threading, time, types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "rehearsal-podcheck.yml")
@@ -224,6 +224,7 @@ def stamp_problems(src):
         sys.stdout = out
         m.say("provisioning")
         m.say("booting")
+        m.drain(5)
     except Exception as e:
         return [f"say() raises {type(e).__name__}"]
     finally:
@@ -264,16 +265,23 @@ def refusal_problems(src):
 
 
 def output_problems(src):
-    """A whole run through main(): every line, the provisioning polls included, is flushed as it's printed; and a stdout
-    that breaks (its reader gone) still lets the cleanup stop, delete and sign out, exiting 0."""
+    """A whole run through main(): every line, the provisioning polls included, stamped and flushed as it's written;
+    then, for each bad stdout (its reader gone; failing only on flush; full, its reader idle), a fresh run's cleanup
+    still stops, deletes and signs out within seconds (the run never waits on stdout)."""
     p = []
     m = load(src)
-    m.POLL_S = 0  # (the fake answers at once; never the real clock's 15 s)
+    m.POLL_S, m.DRAIN_S = 0, 0.3  # (the fake answers at once; main() waits for the log only briefly)
     flushed = []
+    release = threading.Event()
 
     class Counting(io.StringIO):
         def flush(self):
             flushed.append(self.getvalue().count("\n"))
+
+    class Slow(Counting):
+        def write(self, s):
+            time.sleep(0.02)  # (a slow reader: main() must still return with its whole log written)
+            return io.StringIO.write(self, s)
 
     class Broken(io.StringIO):
         def write(self, s):
@@ -282,31 +290,78 @@ def output_problems(src):
         def flush(self):
             raise BrokenPipeError(32, "Broken pipe")
 
+    class FlushBroken(io.StringIO):
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    class Full(io.StringIO):
+        def write(self, s):
+            release.wait()  # (a pipe whose reader never reads: the write never returns while the test runs)
+            return len(s)
+
+    def run_main(argv, fk, **k):
+        out = {}
+        th = threading.Thread(target=lambda: out.setdefault("rc", m.main(argv, transport=fk, **k)), daemon=True)
+        th.start()
+        th.join(5)
+        return out.get("rc", "blocked")
+
     real = sys.stdout
     with tempfile.TemporaryDirectory() as d:
         env = {k: os.environ.get(k) for k in ("RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "RUN_ID")}
         os.environ.update(RUNNER_TEMP=d, GITHUB_STEP_SUMMARY=os.path.join(d, "summary.md"), RUN_ID="47865640681")
         try:
+            sys.stdout = out = Slow()
+            m.DRAIN_S = 4
             fk = FakeDev()
-            sys.stdout = out = Counting()
-            rcs = [m.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), m.main(["run"], transport=fk)]
-            sys.stdout = Broken()
-            rcs.append(m.main(["cleanup"], transport=fk))
+            rcs = [run_main(["signin"], fk, stdin=io.StringIO(SECRET)), run_main(["run"], fk), run_main(["cleanup"], fk)]
+            lines = out.getvalue().splitlines()  # (read the moment cleanup returned)
+            m.DRAIN_S = 0.3
+            if not lines or not lines[-1].endswith("sign-out: HTTP 200"):
+                p.append(f"main() returns before its log is written: last line {lines[-1:] }")
+            if rcs != [0, 0, 0] or not any("machine: state=" in l for l in lines) \
+                    or not all(re.match(r"[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z ", l) for l in lines) \
+                    or flushed[:len(lines)] != list(range(1, len(lines) + 1)):
+                p.append(f"a line (a poll?) isn't stamped, or isn't flushed as it's written: {rcs} {lines[:4]} {flushed[:8]}")
+            for name, bad in (("its reader gone", Broken), ("failing only on flush", FlushBroken), ("full, its reader idle", Full)):
+                sys.stdout = Counting()
+                fk = FakeDev()
+                rcs = [run_main(["signin"], fk, stdin=io.StringIO(SECRET)), run_main(["run"], fk)]
+                sys.stdout = bad()
+                rcs.append(run_main(["cleanup"], fk))
+                if rcs != [0, 0, 0] or not fk.deleted:
+                    p.append(f"a stdout {name} stops the cleanup: {rcs}, deleted={fk.deleted}")
         except Exception as e:
-            return [f"main() raises {type(e).__name__}"]
+            return p + [f"main() raises {type(e).__name__}: {e}"]
         finally:
             sys.stdout = real
+            release.set()
             for k, v in env.items():
                 if v is None:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-    lines = out.getvalue().splitlines()
-    if not any("machine: state=" in l for l in lines) or flushed[:len(lines)] != list(range(1, len(lines) + 1)):
-        p.append(f"a line (a provisioning poll?) isn't flushed as it's printed: {len(lines)} lines, flushes {flushed[:12]}")
-    if rcs != [0, 0, 0] or not fk.deleted:
-        p.append(f"a broken stdout stops the cleanup: {rcs}, deleted={fk.deleted}")
     return p
+
+
+def exit_problems(src):
+    """As a script whose stdout reader has gone, a refused sign-in (a malformed secret: no request is made) still exits
+    with main()'s own status 1, not Python's 120 for a stdout it couldn't flush at exit."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "podcheck.py")
+        open(path, "w").write(src)
+        env = {"PATH": "/usr/bin:/bin", "RUN_ID": "47865640681", "RUNNER_TEMP": d}
+        pr = subprocess.Popen([sys.executable, "-I", path, "signin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env)
+        pr.stdout.close()  # (the reader is gone before anything is written)
+        pr.stdin.write(b"not-a-secret")
+        pr.stdin.close()
+        try:
+            rc = pr.wait(20)
+        except subprocess.TimeoutExpired:
+            pr.kill()
+            return ["a refused sign-in into a closed stdout hangs"]
+    return [] if rc == 1 else [f"a refused sign-in into a closed stdout exits {rc}, not main()'s 1"]
 
 
 def driver_problems(src):
@@ -485,6 +540,7 @@ check("the transport turns no answer into status 0 (SEC's Q1c)", mod.http("GET",
 mod.ORIGIN = old_origin
 check("the transport sends its own User-Agent and the app's Origin", sent_headers(mod).get("user-agent") == "sbgpu-podcheck/1"
       and sent_headers(mod).get("origin") == "https://gpu-dev.sagebrush.space", sent_headers(mod))
+check("into a closed stdout the script still exits with main()'s own status", exit_problems(dsrc) == [], exit_problems(dsrc))
 check("every line (the polls too) is flushed as printed; a broken stdout never stops the cleanup", output_problems(dsrc) == [], output_problems(dsrc))
 check("a refused run prints its stamped FAIL line and exits 1", refusal_problems(dsrc) == [], refusal_problems(dsrc))
 check("the stamp is the clock's UTC time (two moments across UTC midnight, TZ=EST5)", stamp_problems(dsrc) == [], stamp_problems(dsrc))
@@ -569,8 +625,11 @@ DMUT = [
     ("a frozen stamp", "time.gmtime(_now())", "time.gmtime(0)"),
     ("local time labelled UTC", "time.gmtime(_now())", "time.localtime(_now())"),
     ("no FAIL line printed", '        say(f"podcheck: FAIL: {e}")\n', '        pass\n'),
-    ("a broken stdout raises (the cleanup stops before the stop)", "    except (OSError, ValueError):\n        pass\n", "    except ZeroDivisionError:\n        pass\n"),
-    ("polls left buffered", "line}\", flush=True)", "line}\", flush=not line.startswith(\"machine: state=\"))"),
+    ("say() writes inline (a full pipe blocks the cleanup)", "    _lines.put(f\"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}\")\n", "    print(f\"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}\", flush=True)\n    return\n"),
+    ("main() returns before the log is written", "    drain(DRAIN_S)\n    return rc\n", "    return rc\n"),
+    ("the interpreter's exit flush decides the status", "    os._exit(main(sys.argv[1:]))\n", "    sys.exit(main(sys.argv[1:]))\n"),
+    ("polls left buffered", "            print(line, flush=True)\n", "            print(line, flush=\"machine: state=\" not in line)\n"),
+    ("polls unstamped", "    _lines.put(f\"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}\")\n", "    _lines.put(line if line.startswith(\"machine: state=\") else f\"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}\")\n"),
     ("the secret checked loosely", 'SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")', 'SECRET_RE = re.compile(r".+")'),
 ]
 for name, old, new in DMUT:
@@ -578,7 +637,7 @@ for name, old, new in DMUT:
         check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
         continue
     mt = dsrc.replace(old, new)
-    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) + output_problems(mt) != [], "accepted")
+    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) + output_problems(mt) + exit_problems(mt) != [], "accepted")
 
 print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
