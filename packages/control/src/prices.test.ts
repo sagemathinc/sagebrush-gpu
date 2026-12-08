@@ -310,17 +310,24 @@ test("Codex at 05efd60 on #502 (1): a start after a quote whose first-ranked pla
   assert.deepEqual(rp.launched, [rp.offers.find((o) => o.dataCenter !== first)!.dataCenter]);
 });
 
-test("Codex at 05efd60 on #502 (1): a place the provider refuses as sold out drops the shared listings, so the retry lists afresh and starts elsewhere", async () => {
+test("Codex at 05efd60 on #502 (1): a place the provider refuses as sold out falls through to the next at once; every place refused drops the shared listings, so the retry lists afresh and starts elsewhere", async () => {
   rp.offers = [offer({ providerCostPerHour: 480_000, dataCenter: "EU-SE-1" }), offer({ providerCostPerHour: 490_000, dataCenter: "US-TX-3", country: "US" })];
   const s = await student();
   rp.soldOut.add("EU-SE-1");
-  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 503, "noCapacity: the provider refused that place");
+  const fell = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(fell.res.status, 200, "the next place, in the same start");
+  assert.deepEqual(rp.launched, ["US-TX-3"]);
+  rp.launched = [];
+  const t = await student();
+  rp.soldOut.add("US-TX-3");
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 503, "noCapacity: the provider refused every place");
+  rp.soldOut.delete("US-TX-3");
   // (the listing still shows it, but the provider now reports it sold out: the retry's fresh listing is what counts)
   rp.offers = [offer({ providerCostPerHour: 480_000, dataCenter: "EU-SE-1", stock: "none" }), offer({ providerCostPerHour: 490_000, dataCenter: "US-TX-3", country: "US" })];
   const before = rp.queries.length;
-  assert.equal((await quote(s.cookie, { gpuType: "L4" })).canStart, true);
+  assert.equal((await quote(t.cookie, { gpuType: "L4" })).canStart, true);
   assert.equal(rp.queries.length, before + 1, "the quote lists afresh: the shared listing was dropped");
-  const r = await start(s.cookie, { gpuType: "L4" });
+  const r = await start(t.cookie, { gpuType: "L4" });
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
   assert.deepEqual(rp.launched, ["US-TX-3"]);
 });
