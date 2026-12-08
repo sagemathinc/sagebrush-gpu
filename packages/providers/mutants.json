@@ -6030,5 +6030,11 @@
   "old": "/^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
   "new": "/^(0x[0-9a-f]*|[0-9]+)$/.test(l));",
   "note": "upper-case hex IPv4 parts pass (tests4)"
+ },
+ {
+  "file": "src/vast/catalog.ts",
+  "old": "export const VAST_GPUS: Readonly<Record<string, GpuTypeId>> = {\n",
+  "new": "export const VAST_GPUS: Readonly<Record<string, GpuTypeId>> = {\n  \"RTX 4060 Ti\": \"RTX-4060-TI-16GB\",\n",
+  "note": "catalog: an unverified Vast name offered before M0"
  }
 ]
