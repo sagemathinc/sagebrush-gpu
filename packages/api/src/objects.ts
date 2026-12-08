@@ -697,7 +697,19 @@ export interface AgentAbortDiagnostic {
   others: number;
   /** Their executables, distinct, at most AGENT_DIAGNOSTIC_MAX_EXES. */
   exes: AgentDiagnosticExe[];
+  /**
+   * Only when PID 1 is unexplained (SEC P1-P2 and A5, Dec 8): pid1_exe "unknown", or AGENT_PID1_INIT_EXE whose bytes
+   * didn't match the agent's pinned list. Then both: the sha256 of PID 1's binary CONTENTS (64 lowercase hex), and its
+   * basename when it matches AGENT_DIAGNOSTIC_PID1_BASE (and isn't "." or ".."), else "unknown". Never a directory,
+   * the bytes, argv or environment. The agent omits both when the bytes couldn't be hashed.
+   */
+  pid1_exe_sha256?: string;
+  pid1_exe_base?: string;
 }
+/** The one PID 1 the agent may allow above it, by path and pinned content sha (SEC A1; RunPod's --init). */
+export const AGENT_PID1_INIT_EXE = "/usr/sbin/docker-init";
+/** The shape of a diagnostic's pid1_exe_base (SEC P2). */
+export const AGENT_DIAGNOSTIC_PID1_BASE = /^[a-z0-9._-]{1,32}$/;
 
 /** Uses up the boot token; control terminates the machine at once. */
 export interface AgentAbortRequest {

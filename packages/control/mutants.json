@@ -7380,13 +7380,13 @@
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);",
+  "old": "        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);",
   "new": "        void 0;"
  },
  {
   "file": "src/stripe-api.ts",
-  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
-  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} \u2026${this.#c.apiKey.slice(-4)}`);"
+  "old": "      try {\n        this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);\n      } catch {\n        // (an alert hook that fails must not turn a retry into a refusal)\n      }",
+  "new": "      this.#c.keyRefused?.(r.status, `${this.#c.livemode ? \"live\" : \"test\"} …${this.#c.apiKey.slice(-4)}`);"
  },
  {
   "file": "migrations/0023_allocation_commitments.sql",
@@ -15040,5 +15040,41 @@
   "old": "(length(abort_claim) = 32 AND abort_claim NOT GLOB '*[^0-9a-f]*')",
   "new": "(length(abort_claim) = 32)",
   "note": "abort: 0056 takes a non-hex claim id"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (x.pid1_exe !== \"unknown\" && x.pid1_exe !== AGENT_PID1_INIT_EXE) return null;\n",
+  "new": "",
+  "note": "abort diagnostic: PID 1 naming taken with any listed pid1_exe (SEC P1)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " && x.pid1_exe !== AGENT_PID1_INIT_EXE",
+  "new": "",
+  "note": "abort diagnostic: another host's docker-init sha dropped (SEC P1 as widened)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "!/^[0-9a-f]{64}$/.test(x.pid1_exe_sha256)",
+  "new": "!/^([0-9a-fA-F]{1,64}|unknown)$/.test(x.pid1_exe_sha256)",
+  "note": "abort diagnostic: pid1_exe_sha256 shape loosened (SEC P3, option a)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || !AGENT_DIAGNOSTIC_PID1_BASE.test(x.pid1_exe_base)",
+  "new": "",
+  "note": "abort diagnostic: pid1_exe_base free text (SEC P3)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || x.pid1_exe_base === \".\" || x.pid1_exe_base === \"..\"",
+  "new": "",
+  "note": "abort diagnostic: pid1_exe_base . or .. taken (SEC P2)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "${d.pid1_exe_base !== undefined ? ` [base ${d.pid1_exe_base}, sha256 ${d.pid1_exe_sha256}]` : \"\"}",
+  "new": "",
+  "note": "abort diagnostic: PID 1's naming never alerted"
  }
 ]

@@ -1351,6 +1351,128 @@ class StartTest(unittest.TestCase):
         d = eradication.processes_diagnostic(self.fs.proc, 1)
         self.assertEqual((d["others"], d["exes"]), (0, []))
 
+    def pid1_binary(self, fs, name, data, pid1_exe=None, stat_children=()):
+        """PID 1 as a real file `name` (under fs.dir) holding `data`; /proc/1/exe links to it.  Returns its sha256."""
+        import hashlib
+        os.makedirs(fs.dir + "/bin", exist_ok=True)
+        path = fs.dir + "/bin/" + name
+        with open(path, "wb") as f:
+            f.write(data)
+        if os.path.lexists(fs.proc + "/1/exe"):
+            os.remove(fs.proc + "/1/exe")
+        fs.process(1, b"init", exe=path)
+        return path, hashlib.sha256(data).hexdigest()
+
+    def stat(self, fs, pid, ppid):
+        os.makedirs("%s/%d" % (fs.proc, pid), exist_ok=True)
+        with open("%s/%d/stat" % (fs.proc, pid), "w") as f:
+            f.write("%d (a (b) c) S %d 0 0\n" % (pid, ppid))
+
+    def allowed_init(self, data=b"docker-init bytes"):
+        """The fake docker-init: the pinned path and sha patched to this fixture (the real ones are checked below)."""
+        path, sha = self.pid1_binary(self.fs, "docker-init", data)
+        self.enterContext(mock.patch.object(eradication, "PID1_INIT_EXE", path))
+        self.enterContext(mock.patch.object(eradication, "PID1_INIT_SHA256", (sha,)))
+        eradication._pid1_samples.clear()
+        return path, sha
+
+    def test_the_pinned_docker_init_is_exact(self):
+        # (SEC A1: one path, and the content sha from gpu1's probe, as source constants)
+        self.assertEqual(eradication.PID1_INIT_EXE, "/usr/sbin/docker-init")
+        self.assertEqual(eradication.PID1_INIT_SHA256, ("ce40746f0d66b0e7dc97042cc9a597a251d460672d70ddac5c67da27b05e0c9d",))
+        self.assertIn("/usr/sbin/docker-init", eradication.DIAGNOSTIC_EXES)
+
+    def test_docker_init_as_pid1_with_the_agent_its_only_child_passes(self):
+        # (SEC A1-A2: the allowed case; and a child of the agent is fine)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        self.stat(self.fs, 80, 57)
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_each_allowance_rule_on_its_own_fails(self):
+        # (SEC A4: each rule removed fails; the agent is pid 57)
+        cases = {
+            "wrong contents, right path": lambda: (self.allowed_init(), self.pid1_binary(self.fs, "docker-init", b"other bytes")),
+            "wrong path, right contents": lambda: (self.allowed_init(), self.pid1_binary(self.fs, "tini", b"docker-init bytes")),
+            "unreadable exe": lambda: (self.allowed_init(), os.remove(self.fs.proc + "/1/exe")),
+            "a second child of PID 1": lambda: (self.allowed_init(), self.stat(self.fs, 90, 1)),
+            # (its parent not listed at all, so only the parent rule can catch it)
+            "the agent's parent is not PID 1": lambda: (self.allowed_init(), self.stat(self.fs, 57, 40)),
+            "a process outside the agent's tree": lambda: (self.allowed_init(), self.stat(self.fs, 91, 92), self.stat(self.fs, 92, 0)),
+            "too large to hash": lambda: (self.allowed_init(), self.enterContext(mock.patch.object(eradication, "PID1_HASH_MAX", 4))),
+        }
+        for name, spoil in cases.items():
+            self.fs = Fs()
+            self.addCleanup(shutil.rmtree, self.fs.dir, True)
+            self.stat(self.fs, 57, 1)
+            with self.subTest(name):
+                spoil()
+                eradication._pid1_samples.clear()
+                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), name)
+
+    def test_an_unexplained_pid1_is_named_by_its_contents_sha256_and_a_plain_basename(self):
+        # (SEC P1-P2, A5: whenever PID 1 is someone else and not the allowed init; never its directory or bytes)
+        path, sha = self.pid1_binary(self.fs, "rp-init", b"some init")
+        d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d, {"pid1": False, "pid1_exe": "unknown", "others": 1, "exes": ["unknown"],
+                             "pid1_exe_sha256": sha, "pid1_exe_base": "rp-init"})
+        self.assertNotIn(self.fs.dir, json.dumps(d))
+
+    def test_a_docker_init_with_other_contents_names_its_new_sha(self):
+        # (A5's purpose: another host's docker-init fails closed and names its sha)
+        self.allowed_init()
+        path, sha = self.pid1_binary(self.fs, "docker-init", b"another host's build")
+        eradication._pid1_samples.clear()
+        d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual((d["pid1_exe_sha256"], d["pid1_exe_base"]), (sha, "docker-init"))
+
+    def test_an_odd_pid1_basename_is_unknown(self):
+        for name, base in (("Init", "unknown"), ("a" * 33, "unknown"), ("a b", "unknown"), ("ok.1_2-3", "ok.1_2-3")):
+            fs = Fs()
+            self.addCleanup(shutil.rmtree, fs.dir)
+            self.pid1_binary(fs, name, b"x")
+            d = eradication.processes_diagnostic(fs.proc, 7)
+            self.assertEqual(d["pid1_exe_base"], base, name)
+            self.assertRegex(d["pid1_exe_sha256"], r"\A[0-9a-f]{64}\Z")
+
+    def test_no_naming_for_the_allowed_init_another_listed_exe_or_the_agent_as_pid1(self):
+        self.allowed_init()
+        self.assertNotIn("pid1_exe_sha256", eradication.processes_diagnostic(self.fs.proc, 7))
+        self.assertNotIn("pid1_exe_sha256", eradication.processes_diagnostic(self.fs.proc, 1))
+        fs = Fs()
+        self.addCleanup(shutil.rmtree, fs.dir, True)
+        self.pid1_binary(fs, "tini", b"x")
+        with mock.patch.object(eradication, "DIAGNOSTIC_EXES", (fs.dir + "/bin/tini", "unknown", "unreadable")):
+            eradication._pid1_samples.clear()
+            d = eradication.processes_diagnostic(fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d), (fs.dir + "/bin/tini", False))
+
+    def test_naming_is_omitted_whole_when_pid1s_bytes_cant_be_hashed(self):
+        # (SEC option a: over the cap, or an unreadable /proc/1/exe: both fields omitted)
+        self.pid1_binary(self.fs, "rp-init", b"xyz")
+        with mock.patch.object(eradication, "PID1_HASH_MAX", 2):
+            eradication._pid1_samples.clear()
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(("pid1_exe_sha256" in d, "pid1_exe_base" in d), (False, False))
+        fs = Fs()
+        self.addCleanup(shutil.rmtree, fs.dir, True)
+        fs.process(1, b"x")  # (no exe link: unreadable)
+        d = eradication.processes_diagnostic(fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d), ("unreadable", False))
+
+    def test_pid1_is_read_once_for_both_fields(self):
+        # (Codex's #718 item: one sample names PID 1 in pid1_exe and in exes)
+        self.fs.process(1, b"init", exe="/usr/bin/tini")
+        reads, real = [], os.readlink
+
+        def counting(path, *a, **k):
+            reads.append(path)
+            return real(path, *a, **k)
+        with mock.patch.object(os, "readlink", counting):
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d["exes"], ["/usr/bin/tini"])
+        self.assertEqual(sum(1 for r in reads if r.endswith("/1/exe")), 1)
+
     def test_log_line_ignores_sigttou_only_while_it_writes(self):
         import signal as sig
         self.addCleanup(sig.signal, sig.SIGTTOU, sig.signal(sig.SIGTTOU, sig.SIG_DFL))  # (a known handler before)
