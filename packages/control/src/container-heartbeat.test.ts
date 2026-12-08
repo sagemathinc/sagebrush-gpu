@@ -532,12 +532,14 @@ test("0055 over a populated 0054: machine_setup's rows kept with their values; s
         raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
         raw.prepare(
           `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
-           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 3, 0)`,
+           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 4, 0)`,
         ).run(mch, P, M);
         const ins = raw.prepare(`INSERT INTO machine_setup (machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
         ins.run(mch, 1, "failed", "install", "install_failed", "io", 40, 5, 6);
         ins.run(mch, 2, "done", "install", null, null, 50, 7, 8);
         ins.run(mch, 3, "installing", "fetch_node", null, null, 10, 9, 10);
+        // (a word with no error, which 0049's pair check let through: the upgrade keeps the row, without the word)
+        ins.run(mch, 4, "done", "install", null, "io", 60, 11, 12);
       },
     },
   });
@@ -546,6 +548,7 @@ test("0055 over a populated 0054: machine_setup's rows kept with their values; s
     { machine_id: mch, incarnation: 1, state: "failed", step: "install", error: "install_failed", detail: "io", uptime_s: 40, since_ms: 5, updated_ms: 6 },
     { machine_id: mch, incarnation: 2, state: "done", step: "install", error: null, detail: null, uptime_s: 50, since_ms: 7, updated_ms: 8 },
     { machine_id: mch, incarnation: 3, state: "installing", step: "fetch_node", error: null, detail: null, uptime_s: 10, since_ms: 9, updated_ms: 10 },
+    { machine_id: mch, incarnation: 4, state: "done", step: "install", error: null, detail: null, uptime_s: 60, since_ms: 11, updated_ms: 12 },
   ]);
   const set = (inc: number, sets: string, ...p: SqlValue[]) => u.db.batch([stmt(`UPDATE machine_setup SET ${sets} WHERE machine_id = ? AND incarnation = ?`, ...p, mch, inc)]);
   // (the trigger, made again: a final row is never changed, nor a row's identity)

@@ -108,7 +108,9 @@ export interface ContainerLaunchConfig {
 const IMAGE_NAME = /^[a-z0-9][a-z0-9._\/:@-]{0,255}$/;
 // (as scripts/dev-launch.py takes them: a digest, or RunPod's default PyTorch image by its exact versioned tag, never a
 // floating one such as latest (SEC's I1 on #756))
-const IMAGE_DIGEST = /@sha256:[0-9a-f]{64}$/;
+// (Docker's reference grammar by digest, as dev-launch.py's DIGEST_REF: an optional registry host, path components of
+// lower-case alphanumerics with their separators, then @sha256:<64 hex>)
+const IMAGE_DIGEST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?\/)?[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$/;
 const RUNPOD_TAG = /^runpod\/pytorch:[0-9]+\.[0-9]+\.[0-9]+-cu[0-9]+-torch[0-9]+-ubuntu[0-9]+$/;
 
 /**

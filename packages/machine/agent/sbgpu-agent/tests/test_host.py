@@ -1041,14 +1041,16 @@ class BootInstallTest(unittest.TestCase):
         # (William, Dec 7: the provider's default image, checked in code; SEC's I4: nothing installed, a fixed word)
         from sbgpu_agent import hostinstall
         for word in hostinstall.PREFLIGHT_DETAILS:
-            sent, flushed, installed = [], [], []
-            hooks = {"setup": sent.append, "setup_flush": lambda: flushed.append(1)}
+            sent, flushed, installed, order = [], [], [], []
+            hooks = {"setup": lambda x: (sent.append(x), order.append("setup")),
+                     "setup_flush": lambda: (flushed.append(1), order.append("flush"))}
             with self.assertRaises(hostinstall.InstallError) as e:
                 host.boot_install(hooks, exists=lambda p: False, install=lambda *a, **k: installed.append(1),
                                   load=lambda: {}, envcheck=lambda w=word: w)
             self.assertEqual(e.exception.setup(), {"state": "failed", "step": "preflight", "error": "preflight", "detail": word})
             self.assertEqual(sent, [{"state": "failed", "step": "preflight", "error": "preflight", "detail": word}])
             self.assertEqual(flushed, [1])
+            self.assertEqual(order, ["setup", "flush"], "the report, then its flush (Codex final round on #756)")
             self.assertEqual(installed, [], "nothing installed after a failed check")
 
     def test_the_check_runs_even_when_the_image_holds_the_host(self):

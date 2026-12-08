@@ -7714,5 +7714,11 @@
   "old": "TORCH_CHECK = \"import sys, torch; sys.exit(0 if torch.cuda.is_available() else 3)\"",
   "new": "TORCH_CHECK = \"import torch\"",
   "note": "preflight: torch without CUDA taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n        (hooks.get(\"setup_flush\") or (lambda: None))()\n",
+  "new": "        (hooks.get(\"setup_flush\") or (lambda: None))()\n        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n",
+  "note": "preflight: the flush before the report"
  }
 ]

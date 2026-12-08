@@ -14764,5 +14764,17 @@
   "old": "    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;",
   "new": "    if (await terminateContainerAttempt(env, r, reason)) attempted++;",
   "note": "create deadline: the watchdog's ends wait for each alert's read"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "CASE WHEN error IS NULL THEN NULL ELSE detail END",
+  "new": "detail",
+  "note": "preflight: 0055's copy aborts on a legacy word with no error"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:\\/[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*@sha256:",
+  "new": "[a-z0-9@/._-]+@sha256:",
+  "note": "image: the Worker takes a malformed digest reference"
  }
 ]
