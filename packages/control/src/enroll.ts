@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
@@ -28,6 +28,8 @@ import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts,
 import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
+/** An abort's body: its boot token and one reason word. */
+export const ABORT_MAX_BODY_BYTES = 256;
 export const HEARTBEAT_SECONDS = 30;
 /** Below this GPU use (percent) a machine counts as idle. */
 export const IDLE_GPU_UTIL_PCT = 5;
@@ -172,6 +174,10 @@ async function definitiveFailure(ctx: Ctx, r: TokenRow, reason: EnrollFailure, g
 }
 
 export const ENROLL_HANDLERS: Handlers = {
+  async agentAbort(ctx: Ctx) {
+    return containerAbort(ctx);
+  },
+
   async agentEnroll(ctx: Ctx) {
     const { deps } = ctx;
     // 0. the signer ready, before anything else: else refused, the token untouched
@@ -404,6 +410,43 @@ async function containerFailure(ctx: Ctx, env: ContainerEnv, r: ContainerTokenRo
   const cur = await containerRow(deps.db, r.machine_id, r.incarnation);
   if (cur && cur.outcome === "terminate") deps.waitUntil(terminateContainerAttempt(env, cur, reason));
   throw REFUSED();
+}
+
+/** An abort's body in its exact shape: the boot token, and a reason word; a word outside the closed list is "other". */
+function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABORT_REASONS)[number] } | null {
+  if (typeof b !== "object" || b === null || Array.isArray(b) || Object.getPrototypeOf(b) !== Object.prototype) return null;
+  const o = b as Record<string, unknown>;
+  if (Object.keys(o).length !== 2 || !Object.hasOwn(o, "bootToken") || !Object.hasOwn(o, "reason")) return null;
+  if (!isBootTokenShape(o.bootToken)) return null;
+  const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? "other";
+  return { bootToken: o.bootToken, reason };
+}
+
+/**
+ * A container agent's abort (POST /v1/agent/abort, the contract's agentAbort): its checks before any access failed, so
+ * its launch ends now rather than at the create deadline. Authenticated by that launch's boot token alone (a hashed
+ * lookup; the body names no machine): only an unused, unexpired token of a launch still creating or issued, its machine
+ * starting at that incarnation. The end is the watchdog's own claim (terminateContainerAttempt: one batch that marks the
+ * launch to terminate at the version read, burns the token and stops the machine; then its pod ended by id and confirmed,
+ * the accrual closed), so a second abort, or one after any other claim or an enroll, finds the token used or the version
+ * moved and changes nothing. The answer is {} or refused, nothing more; the reason word goes to the alert only.
+ */
+async function containerAbort(ctx: Ctx): Promise<Response> {
+  const { deps } = ctx;
+  const env = containerEnv(ctx);
+  if (!env) throw REFUSED();
+  const req = parseAbort(ctx.body);
+  if (!req) throw REFUSED();
+  const r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [await sha256Hex(req.bootToken)]))[0];
+  if (!r || r.used_ms !== null) throw REFUSED();
+  const now = deps.now();
+  if ((r.outcome !== "creating" && r.outcome !== "issued") || r.machine_state !== "starting" || r.machine_incarnation !== r.incarnation) throw REFUSED();
+  if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();
+  // (the claim at the version this read saw: an enroll or another claim since then moved it, and this one loses)
+  const row = { machine_id: r.machine_id, incarnation: r.incarnation, provider_machine_id: r.provider_machine_id, watchdog_version: r.watchdog_version, outcome: r.outcome, created_ms: r.created_ms };
+  if (!(await terminateContainerAttempt(env, row, "abort"))) throw REFUSED();
+  deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id ?? "none"}) was aborted by its agent: ${req.reason}`);
+  return json(200, {});
 }
 
 /** Container mode's enroll (see the header): the same three endings as VM mode's. */
