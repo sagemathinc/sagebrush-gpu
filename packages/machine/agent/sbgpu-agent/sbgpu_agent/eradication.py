@@ -143,7 +143,7 @@ CHECKS = (
 #  from this closed list (resolved paths, as readlink(/proc/N/exe) gives them), else "unknown"; "unreadable" when the
 #  link can't be read.  @sbgpu/api AGENT_DIAGNOSTIC_EXES is the same list: the agent's contract test pins this copy)
 DIAGNOSTIC_EXES = (
-    "/sbin/docker-init", "/usr/bin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
+    "/sbin/docker-init", "/usr/bin/docker-init", "/usr/sbin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
     "/usr/bin/dumb-init", "/usr/local/bin/dumb-init", "/usr/bin/dash", "/bin/dash", "/usr/bin/bash", "/bin/bash", "/usr/bin/bash.real",
     "/usr/bin/env", "/usr/bin/python3.10", "/usr/bin/python3.11", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/local/bin/python3",
     "/usr/local/bin/python3.12", "/usr/bin/sleep", "/usr/bin/tail", "/usr/bin/nvidia-smi", "/usr/sbin/sshd", "/usr/sbin/nginx",
