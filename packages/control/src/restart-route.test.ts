@@ -7,7 +7,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { newId, type Machine } from "@sbgpu/api";
-import { nameFields, type LaunchSpec, type Offer, type OfferQuery, type ProviderMachineStatus } from "@sbgpu/providers";
+import { ProviderError, nameFields, type LaunchSpec, type Offer, type OfferQuery, type ProviderMachineStatus } from "@sbgpu/providers";
 import { stmt } from "./db.ts";
 import type { ContainerProvider } from "./container.ts";
 import { START_INTENT_GRACE_MS, admitRestart, failStaleStarts } from "./start.ts";
@@ -23,6 +23,8 @@ class FakeRunPod implements ContainerProvider {
   offers: Offer[] = [];
   specs: LaunchSpec[] = [];
   queries: OfferQuery[] = [];
+  /** Data centers whose creates are refused for want of room. */
+  full = new Set<string>();
   n = 0;
   async listOffers(q: OfferQuery): Promise<Offer[]> {
     this.queries.push(q);
@@ -30,6 +32,7 @@ class FakeRunPod implements ContainerProvider {
   }
   async launch(spec: LaunchSpec): Promise<{ providerMachineId: string }> {
     this.specs.push(spec);
+    if (this.full.has(spec.dataCenter)) throw new ProviderError("runpod", "no_capacity", "no instances available");
     return { providerMachineId: `pod${++this.n}` };
   }
   async status(id: string): Promise<ProviderMachineStatus> {
@@ -103,6 +106,19 @@ test("restart: a stopped machine started again as incarnation 2 on a fresh offer
   assert.deepEqual(rates.map((x) => ({ ...x })), [{ incarnation: 1, c: COST }, { incarnation: 2, c: COST + 10_000 }]);
   assert.deepEqual([rp.specs.length, rp.specs[1]!.machineId, rp.specs[1]!.dataCenter, rp.specs[1]!.maxProviderCostPerHour], [2, id, "US-TX-3", COST + 10_000]);
   assert.equal((await w.db.all(`SELECT 1 FROM boot_tokens WHERE machine_id = ? AND incarnation = 2`, [id])).length, 1);
+});
+
+test("restart: a refused place doesn't fall through (the start's fall-through is for new machines): noCapacity, one create, the listings dropped", async () => {
+  const s = await student();
+  const id = await stopped(s.cookie);
+  rp.offers = [offer({ dataCenter: "EU-RO-1", country: "RO" }), offer({ providerCostPerHour: COST + 1, dataCenter: "US-TX-3", country: "US" })];
+  rp.full = new Set(["EU-RO-1"]);
+  const r = await restart(s.cookie, id);
+  assert.equal(code(r), "noCapacity");
+  assert.deepEqual(rp.specs.slice(1).map((x) => x.dataCenter), ["EU-RO-1"]);
+  const before = rp.queries.length;
+  await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie: s.cookie, body: { gpuType: "L4" } });
+  assert.equal(rp.queries.length, before + 1, "the next quote lists afresh: the shared listing was dropped");
 });
 
 test("restart: only the machine's own member; staff who can see it get 403, another member finds nothing; nothing written either way", async () => {

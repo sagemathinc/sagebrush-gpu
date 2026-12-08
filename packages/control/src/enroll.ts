@@ -18,9 +18,9 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ABORT_REASONS, AGENT_ERADICATION_CHECKS, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
-import type { Stmt } from "./db.ts";
+import type { Db, Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
@@ -29,7 +29,10 @@ import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, t
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
 /** An abort's body: its boot token and one reason word. */
-export const ABORT_MAX_BODY_BYTES = 256;
+export const ABORT_MAX_BODY_BYTES = 1024;
+/** An abort read again this many times (with ABORT_RETRY_MS between) while its launch's pod id isn't recorded yet, or its claim lost a race that left it eligible. */
+export const ABORT_TRIES = 3;
+export const ABORT_RETRY_MS = 500;
 export const HEARTBEAT_SECONDS = 30;
 /** Below this GPU use (percent) a machine counts as idle. */
 export const IDLE_GPU_UTIL_PCT = 5;
@@ -412,15 +415,40 @@ async function containerFailure(ctx: Ctx, env: ContainerEnv, r: ContainerTokenRo
   throw REFUSED();
 }
 
-/** An abort's body in its exact shape: the boot token, and a reason word; a word outside the closed list is "other". */
-function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABORT_REASONS)[number] } | null {
-  if (typeof b !== "object" || b === null || Array.isArray(b) || Object.getPrototypeOf(b) !== Object.prototype) return null;
-  const o = b as Record<string, unknown>;
-  if (Object.keys(o).length !== 2 || !Object.hasOwn(o, "bootToken") || !Object.hasOwn(o, "reason")) return null;
+const plain = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x) && Object.getPrototypeOf(x) === Object.prototype;
+const isExe = (x: unknown) => AGENT_DIAGNOSTIC_EXES.some((e) => e === x);
+
+/**
+ * An abort's diagnostic (pod-supplied, untrusted; SEC D2-D3): exactly its four fields, each in its closed form, or
+ * null, the whole of it dropped, for anything off that shape. It never refuses the abort itself.
+ */
+export function parseAbortDiagnostic(x: unknown): AgentAbortDiagnostic | null {
+  if (!plain(x)) return null;
+  const keys = Object.keys(x);
+  if (keys.length !== 4 || !["pid1", "pid1_exe", "others", "exes"].every((k) => Object.hasOwn(x, k))) return null;
+  if (typeof x.pid1 !== "boolean" || !isExe(x.pid1_exe)) return null;
+  if (!Number.isSafeInteger(x.others) || (x.others as number) < 0 || (x.others as number) > AGENT_DIAGNOSTIC_MAX_OTHERS) return null;
+  if (!Array.isArray(x.exes) || x.exes.length > AGENT_DIAGNOSTIC_MAX_EXES || !x.exes.every(isExe) || new Set(x.exes).size !== x.exes.length) return null;
+  return { pid1: x.pid1, pid1_exe: x.pid1_exe as AgentAbortDiagnostic["pid1_exe"], others: x.others as number, exes: [...x.exes] as AgentAbortDiagnostic["exes"] };
+}
+
+/**
+ * An abort's body in its exact shape: the boot token, a reason word (outside the closed list it is "other"), and an
+ * optional diagnostic (dropped, never refused, when off its shape).
+ */
+function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABORT_REASONS)[number]; diagnostic: AgentAbortDiagnostic | null } | null {
+  if (!plain(b)) return null;
+  const o = b;
+  const keys = Object.keys(o);
+  if (!Object.hasOwn(o, "bootToken") || !Object.hasOwn(o, "reason") || !keys.every((k) => k === "bootToken" || k === "reason" || k === "diagnostic")) return null;
   if (!isBootTokenShape(o.bootToken)) return null;
   const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? "other";
-  return { bootToken: o.bootToken, reason };
+  return { bootToken: o.bootToken, reason, diagnostic: Object.hasOwn(o, "diagnostic") ? parseAbortDiagnostic(o.diagnostic) : null };
 }
+
+/** A diagnostic as alert text: only its parsed, closed-form values. */
+const diagnosticText = (d: AgentAbortDiagnostic | null) =>
+  d === null ? "" : ` (pid1 ${d.pid1}, pid1_exe ${d.pid1_exe}, others ${d.others}, exes ${d.exes.length > 0 ? d.exes.join(",") : "none"})`;
 
 /**
  * A container agent's abort (POST /v1/agent/abort, the contract's agentAbort): its checks before any access failed, so
@@ -437,16 +465,58 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
   if (!env) throw REFUSED();
   const req = parseAbort(ctx.body);
   if (!req) throw REFUSED();
-  const r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [await sha256Hex(req.bootToken)]))[0];
-  if (!r || r.used_ms !== null) throw REFUSED();
-  const now = deps.now();
-  if ((r.outcome !== "creating" && r.outcome !== "issued") || r.machine_state !== "starting" || r.machine_incarnation !== r.incarnation) throw REFUSED();
-  if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();
-  // (the claim at the version this read saw: an enroll or another claim since then moved it, and this one loses)
-  const row = { machine_id: r.machine_id, incarnation: r.incarnation, provider_machine_id: r.provider_machine_id, watchdog_version: r.watchdog_version, outcome: r.outcome, created_ms: r.created_ms };
-  if (!(await terminateContainerAttempt(env, row, "abort"))) throw REFUSED();
-  deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id ?? "none"}) was aborted by its agent: ${req.reason}`);
-  return json(200, {});
+  const hash = await sha256Hex(req.bootToken);
+  for (let attempt = 1; ; attempt++) {
+    const r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [hash]))[0];
+    if (!r || r.used_ms !== null) throw REFUSED();
+    const now = deps.now();
+    if ((r.outcome !== "creating" && r.outcome !== "issued") || r.machine_state !== "starting" || r.machine_incarnation !== r.incarnation) throw REFUSED();
+    if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();
+    // (only once the pod's id is recorded: its create's reply may still be on its way, and a launch ended with no id
+    // is found by its name alone, which a lagging list can miss, ending it while its pod runs unbilled (Codex on #772, 2).
+    // Until then it is read again; past the tries, refused, and the watchdog ends it by name at its create deadline)
+    let won = false;
+    if (r.provider_machine_id !== null) {
+      // (the claim at the version this read saw, while the token is still unused and unexpired at the claim's own time
+      // (the coordinator's review of #772): an enroll or another claim since then moves the version and this one loses)
+      const row = { machine_id: r.machine_id, incarnation: r.incarnation, provider_machine_id: r.provider_machine_id, watchdog_version: r.watchdog_version, outcome: r.outcome, created_ms: r.created_ms };
+      const live: Stmt = {
+        sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM boot_tokens WHERE token_sha256 = ? AND machine_id = ? AND incarnation = ?
+                AND mode = 'container' AND used_ms IS NULL AND (expires_ms IS NULL OR ? < expires_ms))`,
+        params: [hash, r.machine_id, r.incarnation, env.clock()],
+      };
+      try {
+        won = await terminateContainerAttempt(env, row, "abort", [], undefined, [live]);
+      } catch {
+        // (a failure after the claim committed (its provider's account unreadable, say): the claim is durable and the
+        // watchdog ends the pod, so the abort is answered as taken (Codex backlog on #772))
+        won = await abortClaimed(deps.db, hash, r.machine_id, r.incarnation);
+      }
+    }
+    if (won) {
+      deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id}) was aborted by its agent: ${req.reason}${diagnosticText(req.diagnostic)}`);
+      return json(200, {});
+    }
+    // (a lost claim or no id yet: read again, as the next read finds it: used or moved on is refused there; a pod id
+    // just recorded, or a version moved by that record, is claimed again (Codex on #772, 1))
+    if (attempt >= ABORT_TRIES) throw REFUSED();
+    await new Promise((res) => setTimeout(res, ABORT_RETRY_MS));
+  }
+}
+
+/** Whether this token's launch was claimed by an abort: the token used, the launch marked to terminate (or ended) for abort. */
+async function abortClaimed(db: Db, hash: string, machineId: string, incarnation: number): Promise<boolean> {
+  try {
+    const x = (await db.all<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM boot_tokens b JOIN launches v ON v.machine_id = b.machine_id AND v.incarnation = b.incarnation
+        WHERE b.token_sha256 = ? AND b.machine_id = ? AND b.incarnation = ? AND b.used_ms IS NOT NULL
+          AND v.outcome IN ('terminate', 'terminated') AND v.terminate_reason = 'abort'`,
+      [hash, machineId, incarnation],
+    ))[0];
+    return (x?.n ?? 0) === 1;
+  } catch {
+    return false;
+  }
 }
 
 /** Container mode's enroll (see the header): the same three endings as VM mode's. */

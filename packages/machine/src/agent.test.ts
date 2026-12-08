@@ -44,7 +44,8 @@ const ACTIVITY_FIELDS: Record<keyof AgentHeartbeatRequest["activity"], true> = {
 };
 const SAVE_FIELDS: Record<keyof SaveStatus, true> = { state: true, lastSavedAt: true, progress: true, error: true, snapshotId: true };
 const SAVE_STATUS_FIELDS: Record<keyof AgentSaveStatusRequest, true> = { incarnation: true, commandId: true, save: true };
-const ABORT_FIELDS: Record<keyof AgentAbortRequest, true> = { bootToken: true, reason: true };
+// (the fields every abort carries; the diagnostic (SEC D2, Dec 8) is optional, sent only by an agent that has one)
+const ABORT_FIELDS: Record<Exclude<keyof AgentAbortRequest, "diagnostic">, true> = { bootToken: true, reason: true };
 const keys = (r: object) => Object.keys(r).sort();
 
 test("the agent's requests have the contract's fields", () => {

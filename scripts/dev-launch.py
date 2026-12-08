@@ -5,8 +5,11 @@
 
 - All of image, agentUrl and agentSha256 empty: launches stay off ({"SBGPU_CONTAINER_LAUNCH": "off"}), as before.
 - All three set: launches on, with the release they pin, each checked as control checks it (app.ts
-  containerLaunchFromEnv): the image by digest only (name@sha256:<64 hex>, so DEV records exactly what each launch ran),
-  the agent URL plain https, its sha256 64 lowercase hex; setupRequired (a boolean) becomes SBGPU_SETUP_REQUIRED.
+  containerLaunchFromEnv): the image either by digest (name@sha256:<64 hex>) or RunPod's own PyTorch image by a fully
+  versioned tag (runpod/pytorch:<x.y.z>-cu<n>-torch<n>-ubuntu<n>, never "latest" or another floating tag, never
+  another runpod/* repository): RunPod's default template image, which its hosts keep cached (William, Dec 7: "we
+  should definitely be using whatever their default is"; SEC's I1). The agent URL plain https, its sha256 64
+  lowercase hex; setupRequired (a boolean) becomes SBGPU_SETUP_REQUIRED.
 - Anything else (some set and some empty, a bad value, an unknown key) exits 2 with a reason, so the deploy stops
   rather than deploying a half-pinned release. The Worker re-checks every value at startup.
 """
@@ -23,6 +26,8 @@ DIGEST_REF = re.compile(rf"^{_HOST}{_COMPONENT}(?:/{_COMPONENT})*@sha256:[0-9a-f
 # (exactly the launcher's own URL_RE, packages/machine/src/boot/boot.ts: renderBootCommand refuses anything else)
 URL = re.compile(r"^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]{0,1024})?$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
+# (RunPod's official PyTorch image, by one exact versioned tag: changing it is a reviewed one-line change of the pin)
+RUNPOD_TAG_REF = re.compile(r"^runpod/pytorch:[0-9]+\.[0-9]+\.[0-9]+-cu[0-9]+-torch[0-9]+-ubuntu[0-9]+$")
 
 
 class Bad(Exception):
@@ -41,8 +46,9 @@ def launch_vars(pins):
         return {"SBGPU_CONTAINER_LAUNCH": "off"}
     if "" in (image, url, sha):
         raise Bad("image, agentUrl and agentSha256 are all set or all empty")
-    if not IMAGE.fullmatch(image) or not DIGEST_REF.fullmatch(image):
-        raise Bad("image must be an image reference pinned by digest (name@sha256:<64 hex>)")
+    if not IMAGE.fullmatch(image) or not (DIGEST_REF.fullmatch(image) or RUNPOD_TAG_REF.fullmatch(image)):
+        raise Bad("image must be pinned by digest (name@sha256:<64 hex>) or be runpod/pytorch at a fully versioned tag "
+                  "(<x.y.z>-cu<n>-torch<n>-ubuntu<n>)")
     reg = re.match(r"^[^/@]+:([0-9]+)/", image)
     if reg and not 1 <= int(reg.group(1)) <= 65535:
         raise Bad("image's registry port must be 1 to 65535")

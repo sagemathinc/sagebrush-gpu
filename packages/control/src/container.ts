@@ -409,11 +409,15 @@ export function stopMachineStmt(machineId: string, incarnation: number): Stmt {
  * ACCRUAL_WAIT_MS), except cleanup ids a list read without them. Confirmed gone (each cleanup id
  * by its own status) marks it terminated and closes the accrual. Returns whether the claim was won.
  */
-export async function terminateContainerAttempt(env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[]): Promise<boolean> {
+export async function terminateContainerAttempt(
+  env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[], guards: readonly Stmt[] = [],
+): Promise<boolean> {
   const now = env.clock();
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x) && x !== r.provider_machine_id))];
   try {
     await env.db.batch([
+      // (a caller's own conditions, checked in the claim's transaction first: any that fails loses the claim)
+      ...guards,
       {
         sql: `UPDATE launches SET watchdog_version = watchdog_version + 1, next_ms = ?,
                 outcome = CASE WHEN outcome IN ('creating', 'issued') THEN 'terminate' ELSE outcome END,
@@ -637,6 +641,10 @@ export interface ContainerLaunch {
   teamSave?: boolean;
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
+  /** No create is sent at or after this time (control's clock): the launch is ended uncreated instead ("too-late"). */
+  notAfterMs?: number;
+  /** Called just before the create is sent to the provider. */
+  onCreate?: () => void;
 }
 
 /**
@@ -667,7 +675,7 @@ const DEFINITIVE_REFUSALS: ReadonlySet<ProviderErrorKind> = new Set([...NEXT_OFF
  * that isn't the adapter's) is "unknown". Throws HeldPodsUnknown (from abandonContainer) when a
  * pod it holds could be neither recorded nor confirmed gone.
  */
-export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "next-offer" | "abandoned"> {
+export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "next-offer" | "abandoned" | "too-late"> {
   // the pod's name first: one that can't be built (no installation, or an incarnation past the
   // name's bound) is a launch not started, with nothing written
   let name: string;
@@ -703,12 +711,24 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     await endUncreated(env, l.machineId, l.incarnation);
     return "abandoned";
   }
-  type Created = { id: string } | { error: unknown } | "late";
+  type Created = { id: string } | { error: unknown } | "late" | "too-late";
   const created = await withDeadline<Created>(
-    () => p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e })),
+    () => {
+      // (the caller's time for a create, read in the same callback that sends it, so no time passes between the two:
+      // past it, none is sent, and the launch is ended as one with no adapter is (a start's fall-through bounds when a
+      // further create may begin; Codex on #766). onCreate likewise marks the create's own moment)
+      if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) return Promise.resolve("too-late" as const);
+      l.onCreate?.();
+      return p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e }));
+    },
     "late",
     LAUNCH_CALL_DEADLINE_MS,
   );
+  if (created === "too-late") {
+    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    await endUncreated(env, l.machineId, l.incarnation);
+    return "too-late";
+  }
   if (created === "late") return "unknown";
   if ("error" in created) {
     const e = created.error;

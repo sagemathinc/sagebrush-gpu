@@ -953,7 +953,7 @@ def _usable(path):
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None):
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
@@ -962,6 +962,14 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
     fails.  A stop (`stopping()`) ends the install at its next step or downloaded chunk, and no member is made after
     it: Stopping (Codex at b82343e, 1).  Returns the steps' timings, or None when nothing was installed."""
     from sbgpu_agent.lifecycle import Stopping
+    # (the provider's stock image first: what our own image used to guarantee, checked in code (William, Dec 7). A
+    #  lack fails the start with its word, flushed to control, before anything is installed or any member made)
+    why = (envcheck or hostinstall.environment_problem)()
+    if why is not None:
+        failed = hostinstall.InstallError("preflight", "preflight", why)
+        (hooks.get("setup") or (lambda setup: None))(failed.setup())
+        (hooks.get("setup_flush") or (lambda: None))()
+        raise failed
     host = not exists(AGENT)
     if not host:
         # (the host is there; a v3 pin's wheel is still installed unless the venv already holds it: an earlier start

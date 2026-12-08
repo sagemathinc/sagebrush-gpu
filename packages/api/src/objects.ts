@@ -669,10 +669,42 @@ export const AGENT_ERADICATION_CHECKS = ["env", "processes", "files", "ssh"] as 
 export const AGENT_ABORT_REASONS = ["env-not-clean", "extra-process", "key-file", "ssh-access", "other"] as const;
 export type AgentAbortReason = (typeof AGENT_ABORT_REASONS)[number];
 
+/**
+ * The executables an abort's diagnostic may name (the extra-process check, SEC D2, Dec 8): resolved paths, as
+ * readlink(/proc/N/exe) gives them. Anything else is "unknown"; a readlink error is "unreadable". A closed list: the
+ * machine never sends a path of its own choosing. The agent's copy is pinned to this one by its test.
+ */
+export const AGENT_DIAGNOSTIC_EXES = [
+  "/sbin/docker-init", "/usr/bin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
+  "/usr/bin/dumb-init", "/usr/local/bin/dumb-init", "/usr/bin/dash", "/bin/dash", "/usr/bin/bash", "/bin/bash", "/usr/bin/bash.real",
+  "/usr/bin/env", "/usr/bin/python3.10", "/usr/bin/python3.11", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/local/bin/python3",
+  "/usr/local/bin/python3.12", "/usr/bin/sleep", "/usr/bin/tail", "/usr/bin/nvidia-smi", "/usr/sbin/sshd", "/usr/sbin/nginx",
+  "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/ttyd", "/usr/local/bin/ttyd",
+  "/usr/sbin/cron", "/usr/bin/sudo", "unknown", "unreadable",
+] as const;
+export type AgentDiagnosticExe = (typeof AGENT_DIAGNOSTIC_EXES)[number];
+/** At most this many processes are counted, and this many distinct executables named. */
+export const AGENT_DIAGNOSTIC_MAX_OTHERS = 64;
+export const AGENT_DIAGNOSTIC_MAX_EXES = 8;
+
+/** Why the processes check failed, in closed form (report only: the check aborts as before; SEC D1-D3). */
+export interface AgentAbortDiagnostic {
+  /** Whether the agent is PID 1. */
+  pid1: boolean;
+  /** PID 1's executable (the agent's own when it is PID 1). */
+  pid1_exe: AgentDiagnosticExe;
+  /** How many other processes there are, capped at AGENT_DIAGNOSTIC_MAX_OTHERS. */
+  others: number;
+  /** Their executables, distinct, at most AGENT_DIAGNOSTIC_MAX_EXES. */
+  exes: AgentDiagnosticExe[];
+}
+
 /** Uses up the boot token; control terminates the machine at once. */
 export interface AgentAbortRequest {
   bootToken: string;
   reason: AgentAbortReason;
+  /** Optional, untrusted: control drops the whole of it if anything is off this shape. */
+  diagnostic?: AgentAbortDiagnostic;
 }
 
 export interface AgentEnrollResponse {
