@@ -14797,8 +14797,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
-  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\" || answer === \"too-late\") {",
+  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\" || answer === \"too-late\") {",
   "note": "harness: a restart isn't capped"
  },
  {
