@@ -409,15 +409,24 @@ export function stopMachineStmt(machineId: string, incarnation: number): Stmt {
  * ACCRUAL_WAIT_MS), except cleanup ids a list read without them. Confirmed gone (each cleanup id
  * by its own status) marks it terminated and closes the accrual. Returns whether the claim was won.
  */
+/** What a claim did, for a caller that must know (the agent's abort): its time (written as the token's use), and whether its batch committed, was refused, or is unknown (its answer lost). */
+export interface ClaimInfo {
+  now?: number;
+  outcome?: "committed" | "refused" | "unknown";
+}
+
 export async function terminateContainerAttempt(
-  env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[], guards: readonly Stmt[] = [],
+  env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[], guards: readonly Stmt[] | ((now: number) => readonly Stmt[]) = [],
+  claim?: ClaimInfo,
 ): Promise<boolean> {
   const now = env.clock();
+  if (claim) claim.now = now;
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x) && x !== r.provider_machine_id))];
   try {
     await env.db.batch([
-      // (a caller's own conditions, checked in the claim's transaction first: any that fails loses the claim)
-      ...guards,
+      // (a caller's own conditions, checked in the claim's transaction first, at the claim's own time: any that fails
+      // loses the claim)
+      ...(typeof guards === "function" ? guards(now) : guards),
       {
         sql: `UPDATE launches SET watchdog_version = watchdog_version + 1, next_ms = ?,
                 outcome = CASE WHEN outcome IN ('creating', 'issued') THEN 'terminate' ELSE outcome END,
@@ -436,9 +445,13 @@ export async function terminateContainerAttempt(
         params: [r.machine_id, r.incarnation, id],
       })),
     ]);
-  } catch {
+  } catch (e) {
+    // (a constraint the batch failed (a guard, or the version moved) rolled it back: refused. Anything else (a lost
+    // answer) leaves it unknown whether the batch committed)
+    if (claim) claim.outcome = /constraint failed/i.test(String((e as Error)?.message ?? e)) ? "refused" : "unknown";
     return false;
   }
+  if (claim) claim.outcome = "committed";
   const p = await providerFor(env, r.machine_id, r.incarnation);
   if (!p) return true; // (no adapter: the row stays due)
   // (a create-deadline claim just won by this run, its pod not yet ended: the provider's last word on that pod, for the
