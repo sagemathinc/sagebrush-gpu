@@ -18,7 +18,6 @@ const NO_HANDLER_YET: { readonly [K in EndpointName]?: string } = {
   getOrphanReport: "operator-only, no HTTP (ruled Dec 7), as addOrgCredit",
   agentWorkspaceToken: "unassigned",
   agentProvision: "unassigned",
-  agentAbort: "unassigned",
 };
 
 test("every contract route has a handler, or is on the shrinking NO_HANDLER_YET list", () => {

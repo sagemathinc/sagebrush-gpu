@@ -32,7 +32,7 @@ import { HttpError, SECURITY_HEADERS, SESSION_COOKIE, base64url, cookieValue, js
 import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
 import type { ContainerDeps } from "./container.ts";
-import { ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
+import { ABORT_MAX_BODY_BYTES, ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
 import type { AgentKeysSource, AgentSignerSource, PairSignerSource } from "./signer.ts";
 import { agentAuth } from "./agent-auth.ts";
 import { HEARTBEAT_HANDLERS, HEARTBEAT_MAX_BODY_BYTES } from "./heartbeat.ts";
@@ -223,7 +223,7 @@ export function withSecurityHeaders(res: Response): Response {
 
 export const MAX_BODY_BYTES = 64 * 1024;
 /** Routes whose bodies are smaller still (read, counted and refused the same way, before any handler). */
-const ROUTE_BODY_CAPS: Partial<Record<EndpointName, number>> = { agentAnnounce: ANNOUNCE_MAX_BODY_BYTES, agentEnroll: ENROLL_MAX_BODY_BYTES, agentHeartbeat: HEARTBEAT_MAX_BODY_BYTES, agentSaveStatus: SAVE_STATUS_MAX_BODY_BYTES, verifyCredentialAssurance: ASSURANCE_MAX_BODY_BYTES, putCredential: PUT_MAX_BODY_BYTES };
+const ROUTE_BODY_CAPS: Partial<Record<EndpointName, number>> = { agentAbort: ABORT_MAX_BODY_BYTES, agentAnnounce: ANNOUNCE_MAX_BODY_BYTES, agentEnroll: ENROLL_MAX_BODY_BYTES, agentHeartbeat: HEARTBEAT_MAX_BODY_BYTES, agentSaveStatus: SAVE_STATUS_MAX_BODY_BYTES, verifyCredentialAssurance: ASSURANCE_MAX_BODY_BYTES, putCredential: PUT_MAX_BODY_BYTES };
 
 function fail(e: HttpError): Response {
   return json(ERROR_STATUS[e.code], errorBody(e.code, e.message), e.headers);

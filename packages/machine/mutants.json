@@ -7720,5 +7720,41 @@
   "old": "        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n        (hooks.get(\"setup_flush\") or (lambda: None))()\n",
   "new": "        (hooks.get(\"setup_flush\") or (lambda: None))()\n        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n",
   "note": "preflight: the flush before the report"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        log_line(eradication.abort_line(report, reason))\n",
+  "new": "",
+  "note": "agent: an abort prints no line (the container log can't say which check failed) [re-anchored: the print became log_line, after the abort (Codex on #771)]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "              and c.get(\"name\") in names]",
+  "new": "              ]",
+  "note": "agent: the abort line's failed names aren't limited to CHECKS' names"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"abort\": reason if reason in REASONS else \"other\"",
+  "new": "\"abort\": reason",
+  "note": "agent: the abort line's reason isn't limited to REASONS"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "if isinstance(c, dict) and c.get(\"ok\") is not True",
+  "new": "if isinstance(c, dict) and c.get(\"ok\") is False",
+  "note": "agent: a check with a non-boolean result isn't named as failed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        os.set_blocking(STDERR_FD, False)\n",
+  "new": "",
+  "note": "agent: the abort line blocks on a stalled log reader, before the agent exits (Codex on #771)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            os.set_blocking(STDERR_FD, blocking)\n    except Exception:\n",
+  "new": "            os.set_blocking(STDERR_FD, blocking)\n    except OSError:\n",
+  "note": "agent: an unexpected error writing the abort line escapes (Codex on #771's backlog)"
  }
 ]
