@@ -645,6 +645,8 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
   // (an image by digest is taken too, as DEV pinned it before the tag)
   const digest = "runpod/pytorch@sha256:" + "0a".repeat(32);
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_IMAGE: digest, SBGPU_CONTAINER_LAUNCH: "on" }).containerLaunch?.image, digest);
+  const hosted = "ghcr.io:443/sagemathinc/sbgpu-image@sha256:" + "0a".repeat(32);
+  assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_IMAGE: hosted, SBGPU_CONTAINER_LAUNCH: "on" }).containerLaunch?.image, hosted);
   // anything else refused at startup
   const bad: Array<[Record<string, unknown>, RegExp]> = [
     [{ SBGPU_CONTAINER_LAUNCH: "yes" }, /SBGPU_CONTAINER_LAUNCH/],
@@ -662,6 +664,9 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404-dev" }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "evil/pytorch:1.0.2-cu1281-torch280-ubuntu2404" }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch@sha256:" + "0".repeat(63) }, /SBGPU_CONTAINER_IMAGE/],
+    // (a malformed reference by digest, as dev-launch.py refuses it (Codex final round on #756))
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch@@sha256:" + "a".repeat(64) }, /SBGPU_CONTAINER_IMAGE/],
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "repo//image@sha256:" + "a".repeat(64) }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_URL: undefined }, /SBGPU_AGENT_URL/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_SHA256: undefined }, /SBGPU_AGENT_SHA256/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_URL: "http://cdn.example.com/a.tgz" }, /SBGPU_AGENT_URL/],

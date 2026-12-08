@@ -25,8 +25,10 @@ CREATE TABLE machine_setup_new (
     OR (COALESCE(error, '') = 'install_failed' AND detail IN ('usage', 'not_regular', 'untrusted_path', 'hash_mismatch', 'unsafe_member', 'extract_failed', 'not_a_bundle', 'engine_pin', 'node_broken', 'io'))
     OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))
 );
+-- (a detail with no error, which 0049's pair check let through, is dropped in the copy: the new CHECK refuses it, and
+-- no word means anything without its error)
 INSERT INTO machine_setup_new (machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms)
-  SELECT machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms FROM machine_setup;
+  SELECT machine_id, incarnation, state, step, error, CASE WHEN error IS NULL THEN NULL ELSE detail END, uptime_s, since_ms, updated_ms FROM machine_setup;
 DROP TABLE machine_setup;
 ALTER TABLE machine_setup_new RENAME TO machine_setup;
 -- (only forward: a final row is never changed, nor its identity; 0049's trigger, made again on the rebuilt table)

@@ -32,7 +32,7 @@ import { HttpError, SECURITY_HEADERS, SESSION_COOKIE, base64url, cookieValue, js
 import { logoutUrl, type Fetch } from "./workos.ts";
 import { ANNOUNCE_MAX_BODY_BYTES, VM_HANDLERS, type VmProvider } from "./vm.ts";
 import type { ContainerDeps } from "./container.ts";
-import { ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
+import { ABORT_MAX_BODY_BYTES, ENROLL_HANDLERS, ENROLL_MAX_BODY_BYTES } from "./enroll.ts";
 import type { AgentKeysSource, AgentSignerSource, PairSignerSource } from "./signer.ts";
 import { agentAuth } from "./agent-auth.ts";
 import { HEARTBEAT_HANDLERS, HEARTBEAT_MAX_BODY_BYTES } from "./heartbeat.ts";
@@ -108,7 +108,9 @@ export interface ContainerLaunchConfig {
 const IMAGE_NAME = /^[a-z0-9][a-z0-9._\/:@-]{0,255}$/;
 // (as scripts/dev-launch.py takes them: a digest, or RunPod's default PyTorch image by its exact versioned tag, never a
 // floating one such as latest (SEC's I1 on #756))
-const IMAGE_DIGEST = /@sha256:[0-9a-f]{64}$/;
+// (Docker's reference grammar by digest, as dev-launch.py's DIGEST_REF: an optional registry host, path components of
+// lower-case alphanumerics with their separators, then @sha256:<64 hex>)
+const IMAGE_DIGEST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?\/)?[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*@sha256:[0-9a-f]{64}$/;
 const RUNPOD_TAG = /^runpod\/pytorch:[0-9]+\.[0-9]+\.[0-9]+-cu[0-9]+-torch[0-9]+-ubuntu[0-9]+$/;
 
 /**
@@ -221,7 +223,7 @@ export function withSecurityHeaders(res: Response): Response {
 
 export const MAX_BODY_BYTES = 64 * 1024;
 /** Routes whose bodies are smaller still (read, counted and refused the same way, before any handler). */
-const ROUTE_BODY_CAPS: Partial<Record<EndpointName, number>> = { agentAnnounce: ANNOUNCE_MAX_BODY_BYTES, agentEnroll: ENROLL_MAX_BODY_BYTES, agentHeartbeat: HEARTBEAT_MAX_BODY_BYTES, agentSaveStatus: SAVE_STATUS_MAX_BODY_BYTES, verifyCredentialAssurance: ASSURANCE_MAX_BODY_BYTES, putCredential: PUT_MAX_BODY_BYTES };
+const ROUTE_BODY_CAPS: Partial<Record<EndpointName, number>> = { agentAbort: ABORT_MAX_BODY_BYTES, agentAnnounce: ANNOUNCE_MAX_BODY_BYTES, agentEnroll: ENROLL_MAX_BODY_BYTES, agentHeartbeat: HEARTBEAT_MAX_BODY_BYTES, agentSaveStatus: SAVE_STATUS_MAX_BODY_BYTES, verifyCredentialAssurance: ASSURANCE_MAX_BODY_BYTES, putCredential: PUT_MAX_BODY_BYTES };
 
 function fail(e: HttpError): Response {
   return json(ERROR_STATUS[e.code], errorBody(e.code, e.message), e.headers);
