@@ -4566,8 +4566,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image)) throw new Error(\"SBGPU_CONTAINER_IMAGE must be an image name\");\n",
-  "new": "",
+  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image) || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": "  if (typeof image !== \"string\") {",
   "note": "any container image"
  },
  {
@@ -14676,6 +14676,36 @@
   "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
  },
  {
+  "file": "src/heartbeat.ts",
+  "old": "(x.error === \"preflight\" && among(PREFLIGHT_DETAILS, x.detail))",
+  "new": "among(PREFLIGHT_DETAILS, x.detail)",
+  "note": "preflight: a preflight word taken with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "new": "    OR (detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "note": "preflight: 0055's CHECK takes a preflight word with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "WHEN OLD.state IN ('done', 'failed') OR",
+  "new": "WHEN",
+  "note": "preflight: 0055 makes the trigger again without its final-row guard"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'install_failed' AND detail IN",
+  "new": "    OR (error = 'install_failed' AND detail IN",
+  "note": "preflight: 0055's CHECK passes a word with error NULL"
+ },
+ {
+  "file": "src/app.ts",
+  "old": " || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": ") {",
+  "note": "image: the Worker takes a floating tag"
+ },
+ {
   "file": "src/container.ts",
   "old": "    await deadlineAlert(env, p, r, r.provider_machine_id);\n",
   "new": "",
@@ -14734,6 +14764,18 @@
   "old": "    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;",
   "new": "    if (await terminateContainerAttempt(env, r, reason)) attempted++;",
   "note": "create deadline: the watchdog's ends wait for each alert's read"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "CASE WHEN error IS NULL THEN NULL ELSE detail END",
+  "new": "detail",
+  "note": "preflight: 0055's copy aborts on a legacy word with no error"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:\\/[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*@sha256:",
+  "new": "[a-z0-9@/._-]+@sha256:",
+  "note": "image: the Worker takes a malformed digest reference"
  },
  {
   "file": "src/enroll.ts",

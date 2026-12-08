@@ -4722,168 +4722,6 @@
   "note": "enroll retry: a non-OSError lookup failure lost in its thread"
  },
  {
-  "file": "image/Dockerfile",
-  "old": "FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
-  "new": "FROM ubuntu:24.04",
-  "note": "image: base not pinned by digest"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r",
-  "new": "pip install --no-cache-dir --no-deps --only-binary :all: -r",
-  "note": "image: uv installed without hashes"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "--no-cache --require-hashes --no-deps",
-  "new": "--no-cache --no-deps",
-  "note": "image: the env installed without hashes"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "      --index-strategy unsafe-best-match -r /opt/sbgpu/lock/env.txt",
-  "new": "      --index-strategy unsafe-best-match torch sagebrush",
-  "note": "image: the env not from its lock file"
- },
- {
-  "file": "image/env.in",
-  "old": "torch==2.14.1+cu126",
-  "new": "torch==2.14.1",
-  "note": "image: torch pin not the CUDA 12.6 build"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "for tool in sh python3 curl tar gzip sha256sum wc timeout env sed uv sagebrush; do",
-  "new": "for tool in sh python3 curl tar gzip sha256sum wc env sed uv sagebrush; do",
-  "note": "image: smoke skips timeout"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \\\n",
-  "new": "RUN rm -f /etc/apt/sources.list.d/snapshot.sources \\\n",
-  "note": "image: the live archive sources kept"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "\"URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT\"",
-  "new": "\"URIs: https://snapshot.ubuntu.com/ubuntu/\"",
-  "note": "image: the snapshot not bound to the instant"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "update --error-on=any",
-  "new": "update",
-  "note": "image: an index failure not fatal"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'",
-  "new": "'Trusted: yes'",
-  "note": "image: the snapshot not signature-checked"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "[ \"$(ls /etc/apt/sources.list.d)\" = snapshot.sources ] || { echo \"another apt source\" >&2; exit 1; }\n",
-  "new": "",
-  "note": "image smoke: another apt source accepted"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" = \"$(want jupyterlab env.txt)\" ] || { echo \"jupyter lab version\" >&2; exit 1; }\n",
-  "new": "",
-  "note": "image smoke: JupyterLab not checked"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "--no-cache --require-hashes --no-deps --no-build \\",
-  "new": "--no-cache --require-hashes --no-deps \\",
-  "note": "image: the env may build source archives"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "--require-hashes --only-binary :all: -r",
-  "new": "--require-hashes -r",
-  "note": "image: uv may be built from a source archive"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "-r /opt/sbgpu/lock/env.txt",
-  "new": "-r /opt/sbgpu/lock/tools.txt",
-  "note": "image: the env installed from the tools lock"
- },
- {
-  "file": "image/lock.sh",
-  "old": "uv pip compile env.in --no-build ",
-  "new": "uv pip compile env.in ",
-  "note": "image lock: the env locked with source-only pins"
- },
- {
-  "file": "image/env.txt",
-  "old": "\nnvidia-cuda-runtime-cu12==",
-  "new": "\nnvidia-cuda-runtimx-cu12==",
-  "note": "image: the CUDA runtime missing from the env lock"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "assert torch.version.cuda == \"12.6\", torch.version.cuda\n",
-  "new": "",
-  "note": "image smoke: CUDA version not checked"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "import ipykernel  # noqa: F401  (the kernel JupyterLab starts)\n",
-  "new": "",
-  "note": "image smoke: ipykernel not imported"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "sagebrush remote --help >/dev/null\n",
-  "new": "",
-  "note": "image smoke: the CLI not run"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "jl_version=\"$(/opt/sbgpu/env/bin/jupyter lab --version)\"\n[ \"$jl_version\" =",
-  "new": "[ \"$(/opt/sbgpu/env/bin/jupyter lab --version)\" =",
-  "note": "image smoke: jupyter's exit status lost"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "ubuntu/20261126T000000Z' 'Suites",
-  "new": "ubuntu/20261125T000000Z' 'Suites",
-  "note": "image smoke: another snapshot accepted"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "assert torch.__version__ == want_torch, (torch.__version__, want_torch)\n",
-  "new": "",
-  "note": "image smoke: any torch version accepted"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "assert version(\"sagebrush\") == want_sb, version(\"sagebrush\")\n",
-  "new": "",
-  "note": "image smoke: any sagebrush version accepted"
- },
- {
-  "file": "image/Dockerfile",
-  "old": " && [ \"${#APT_SNAPSHOT}\" -eq 16 ] && case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac \\\n",
-  "new": "",
-  "note": "image: any snapshot build argument written into apt's source"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "case \"$APT_SNAPSHOT\" in *[!0-9TZ]*) false ;; esac",
-  "new": "case \"$APT_SNAPSHOT\" in *[!0-9TZ\n]*) false ;; esac",
-  "note": "image: a newline allowed in the snapshot build argument"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "[ \"${#APT_SNAPSHOT}\" -eq 16 ] && case",
-  "new": "[ \"${#APT_SNAPSHOT}\" -ge 16 ] && case",
-  "note": "image: a longer snapshot build argument accepted"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/s3.py",
   "old": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/\\Z\" % (_ID, _ID, _ID))",
   "new": "PREFIX_RE = re.compile(r\"\\Ap/prj_%s/m/mbr_%s/mch_%s/?\\Z\" % (_ID, _ID, _ID))",
@@ -6768,54 +6606,6 @@
   "note": "main: a held save's heartbeat (flush) isn't serialized with one in flight (cx3 round 2 at 88d685c)"
  },
  {
-  "file": "image/Dockerfile",
-  "old": "      sleep $((15 << n)); \\",
-  "new": "      sleep 30; \\",
-  "note": "image: the apt retry's backoff is flat (#292)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "      && break; \\",
-  "new": "      ; \\",
-  "note": "image: a successful apt attempt doesn't end the retry loop (#292)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "      apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update",
-  "new": "      apt-get -o Acquire::https::CaInfo=/opt/sbgpu/apt-ca.pem update",
-  "note": "image: apt's own per-file retries are off (#292)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "      [ \"$n\" -lt 4 ] || { echo \"the apt snapshot is unreachable: 4 attempts failed\" >&2; exit 1; }; \\",
-  "new": "      :; \\",
-  "note": "image: a snapshot still down after 4 attempts doesn't fail the build (#292)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "download/v0.8.19-dev.1795212/sagebrush-agent-0.8.19-dev.1795212.tgz",
-  "new": "download/v0.8.19-dev.b12156e/sagebrush-agent-0.8.19-dev.b12156e.tgz",
-  "note": "image: the agent tarball's URL is an older release's (Codex auto-review at 3aa67cd, 1) [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "download/v0.8.19-dev.1795212/sagebrush-agent-backup",
-  "new": "download/v0.8.19-dev.1795212/sagebrush-agent-backup-missing",
-  "note": "image: the backup engine's URL names a missing asset (Codex auto-review at 3aa67cd, 1) [re-anchored: pin bump to v0.8.19-dev.1795212, pins v2]"
- },
- {
-  "file": "image/Dockerfile",
-  "old": "  agent.tgz\" | sha256sum -c - \\",
-  "new": "  agent.tgz\" | sha256sum -c - || true \\",
-  "note": "image: the agent tarball's checksum failure is swallowed (Codex auto-review at 3aa67cd, 2)"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "echo \"sagebrush-agent version\" >&2; exit 1; }",
-  "new": "echo \"sagebrush-agent version\" >&2; exit 0; }",
-  "note": "smoke: a wrong agent version passes the smoke (Codex auto-review at 3aa67cd, 3)"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
   "old": "                                                       restore_credential=restore_credential_writer(\n                                                           control, enrolled[\"incarnation\"])))",
   "new": "                                                       restore_credential=None))",
@@ -6898,30 +6688,6 @@
   "old": "SHA256 = re.compile(r\"\\A[0-9a-f]{64}\\Z\")",
   "new": "SHA256 = re.compile(r\"^[0-9a-f]{64}$\")",
   "note": "pins: a sha256 with a trailing newline is accepted (Codex auto-review at 9ff82f0, 6)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
-  "new": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
-  "note": "image: node.tar.xz downloaded again after its check (Codex auto-review at 9ff82f0, 2)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": " && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n",
-  "new": " && mkdir /opt/node && tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \\\n && echo \"cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8  node.tar.xz\" | sha256sum -c - \\\n",
-  "note": "image: node.tar.xz used before its check (Codex auto-review at 9ff82f0, 2)"
- },
- {
-  "file": "image/Dockerfile",
-  "old": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
-  "new": " && curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz # https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
-  "note": "image: Node's pinned URL only in a comment (Codex auto-review at 9ff82f0, 2)"
- },
- {
-  "file": "image/smoke.sh",
-  "old": "agent_version=\"$(/opt/node/bin/node -p 'require(\"/opt/sagebrush-agent/package.json\").version')\"",
-  "new": "agent_version=0.8.19-dev.b12156e",
-  "note": "smoke: the agent version a literal, not the installed one (Codex auto-review at 9ff82f0, 3)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
@@ -7870,6 +7636,90 @@
   "old": "USER_AGENT = \"sbgpu-agent/\" + AGENT_VERSION\n",
   "new": "USER_AGENT = \"Python-urllib/3.12\"\n",
   "note": "agent: the User-Agent is urllib's default signature"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if tuple(version[:2]) < MIN_PYTHON:\n        return \"python\"\n",
+  "new": "",
+  "note": "preflight: an old Python taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if any(which(x) is None for x in TOOLS):\n        return \"tools\"",
+  "new": "    if all(which(x) is None for x in TOOLS):\n        return \"tools\"",
+  "note": "preflight: one missing tool taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if not devices():\n        return \"no_gpu\"\n",
+  "new": "",
+  "note": "preflight: no NVIDIA device taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if r.returncode != 0 or not GPU_LINE.search(r.stdout or b\"\"):",
+  "new": "    if r.returncode != 0:",
+  "note": "preflight: nvidia-smi listing no GPU taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    return None if r.returncode == 0 else \"torch\"",
+  "new": "    return None",
+  "note": "preflight: torch without CUDA taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        return \"torch\"\n    return None",
+  "new": "        return None\n    return None",
+  "note": "preflight: a torch check that hangs or can't run taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "or (self.error == \"preflight\" and self.detail in PREFLIGHT_DETAILS)",
+  "new": "or (self.error == \"preflight\")",
+  "note": "preflight: a word outside the closed list reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if why is not None:\n        failed",
+  "new": "    if False:\n        failed",
+  "note": "preflight: a failed check ignored, the install goes on"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        (hooks.get(\"setup_flush\") or (lambda: None))()\n        raise failed",
+  "new": "        raise failed",
+  "note": "preflight: the failure not flushed to control before the start fails"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "GPU_LINE = re.compile(rb\"^GPU [0-9]+: \", re.M)",
+  "new": "GPU_LINE = re.compile(rb\"GPU \", re.M)",
+  "note": "preflight: nvidia-smi's error text naming a GPU's bus taken as a listing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if r.returncode != 0:\n        return \"tools\"\n",
+  "new": "",
+  "note": "preflight: an image without venv taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "def environment_problem(run=owned.run,",
+  "new": "def environment_problem(run=subprocess.run,",
+  "note": "preflight: children run outside the agent's own runner (PID 1's reaper may take their status)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "TORCH_CHECK = \"import sys, torch; sys.exit(0 if torch.cuda.is_available() else 3)\"",
+  "new": "TORCH_CHECK = \"import torch\"",
+  "note": "preflight: torch without CUDA taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n        (hooks.get(\"setup_flush\") or (lambda: None))()\n",
+  "new": "        (hooks.get(\"setup_flush\") or (lambda: None))()\n        (hooks.get(\"setup\") or (lambda setup: None))(failed.setup())\n",
+  "note": "preflight: the flush before the report"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",

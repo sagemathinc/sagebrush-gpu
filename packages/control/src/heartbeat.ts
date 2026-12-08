@@ -43,6 +43,8 @@ export const SETUP_STEPS = ["preflight", "fetch_node", "fetch_agent", "fetch_eng
 export const SETUP_ERRORS = ["no_space", "preflight", "fetch_failed", "hash_mismatch", "install_failed"] as const;
 /** The installer's own words (fleet2's user-install.sh), only with install_failed. */
 export const SETUP_DETAILS = ["usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_member", "extract_failed", "not_a_bundle", "engine_pin", "node_broken", "io"] as const;
+/** The boot preflight's own words (0055): which check of the provider's stock image failed, with error "preflight". */
+export const PREFLIGHT_DETAILS = ["no_gpu", "driver", "python", "torch", "tools"] as const;
 /**
  * A launch whose install isn't done this long after its enroll fails its start (error 'deadline'): the agent's own step
  * bounds end a hung step long before, so this is the backstop for one that keeps heartbeating but never ends (the
@@ -63,7 +65,7 @@ interface Setup {
   state: "installing" | "done" | "failed";
   step: (typeof SETUP_STEPS)[number];
   error: (typeof SETUP_ERRORS)[number] | null;
-  detail: (typeof SETUP_DETAILS)[number] | null;
+  detail: (typeof SETUP_DETAILS)[number] | (typeof PREFLIGHT_DETAILS)[number] | null;
 }
 
 /** The team folder as the agent reports it (layout C, 0050): its state, and whether its stop copied unsaved team edits into the home. */
@@ -162,7 +164,7 @@ function parseSetup(x: unknown): Setup {
   if (!exactKeys(x, "detail,error,state,step") || !among(SETUP_STEPS, x.step)) throw BAD();
   if ((x.state === "installing" || x.state === "done") && x.error === null && x.detail === null) return { state: x.state, step: x.step, error: null, detail: null };
   if (x.state !== "failed" || !among(SETUP_ERRORS, x.error)) throw BAD();
-  if (x.detail !== null && !(x.error === "install_failed" && among(SETUP_DETAILS, x.detail))) throw BAD();
+  if (x.detail !== null && !((x.error === "install_failed" && among(SETUP_DETAILS, x.detail)) || (x.error === "preflight" && among(PREFLIGHT_DETAILS, x.detail)))) throw BAD();
   return { state: "failed", step: x.step, error: x.error, detail: x.detail as Setup["detail"] };
 }
 
