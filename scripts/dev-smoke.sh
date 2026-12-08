@@ -55,6 +55,41 @@ else
 fi
 rm -f "$apibody"
 
+# 2b. The edge lets our non-browser callers through to control. Cloudflare refuses urllib's default
+# "Python-urllib/x.y" with its own 403 (error code 1010) before control sees a request, and a container's agent
+# that can't reach control never enrolls. Each caller's own User-Agent, as its code defines it, must get control's
+# own JSON error: the agent's on POST /v1/agent/enroll (no token, an empty body: nothing can enroll) and
+# alerts-watch's on GET /v1/staff/alerts (no token).
+ua_of() { python3 -I -c 'import re,sys; t=open(sys.argv[1]).read(); m=re.search(sys.argv[2], t); print(m.group(1) if m else "")' "$@" 2>/dev/null; }
+agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/control.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
+[[ -n "$agent_version" ]] || agent_version="$(ua_of "$here/packages/machine/agent/sbgpu-agent/sbgpu_agent/main.py" 'AGENT_VERSION = "([0-9A-Za-z.+-]+)"')"
+watch_ua="$(ua_of "$here/scripts/alerts-watch.py" 'USER_AGENT = "([0-9A-Za-z./+-]+)"')"
+edge() {  # name, method, path, user agent, the status and error code control itself answers
+  local b out rc code ctype
+  b="$(mktemp)"
+  if [[ -z "$4" || "$4" == */ ]]; then fail "$1" "no User-Agent (or no version) found in its code"; rm -f "$b"; return; fi
+  if [[ "$2" == POST ]]; then
+    out="$(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}' -X POST -A "$4" -H 'content-type: application/json' -d '{}' "$origin$3" 2>/dev/null)"; rc=$?
+  else
+    out="$(curl -q -sS --max-time 20 -o "$b" -w '%{http_code} %{content_type}' -A "$4" "$origin$3" 2>/dev/null)"; rc=$?
+  fi
+  read -r code ctype <<<"${out:-000 -}"
+  ctype="${ctype,,}"
+  # (an edge refusal is named first, whatever shape it comes in: its words anywhere in the answer, error 1010 exactly)
+  if grep -qiE '(error code:? |error )1010([^0-9]|$)' "$b" 2>/dev/null; then
+    fail "$1" "$2 $3 as $4 was refused at the edge (Cloudflare 1010), before control"
+  # (exactly control's own answer: its status and error code, JSON by its media type, the whole transfer read (curl 0))
+  elif [[ $rc -eq 0 && "$code" == "$5" && ( "$ctype" == application/json || "$ctype" == "application/json;"* ) ]] \
+     && python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["error"]; sys.exit(0 if e["code"] == sys.argv[2] else 1)' "$b" "$6" 2>/dev/null; then
+    pass "$1: $2 $3 as $4 reaches control ($code $6)"
+  else
+    fail "$1" "$2 $3 as $4 answered $code ($ctype, curl $rc); expected control's own $5 $6"
+  fi
+  rm -f "$b"
+}
+edge "edge-agent" POST /v1/agent/enroll "sbgpu-agent/$agent_version" 403 forbidden
+edge "edge-alerts-watch" GET /v1/staff/alerts "$watch_ua" 401 unauthenticated
+
 # 3. D1: reachable, and migrated (the orgs table exists).
 if [[ $public -eq 1 ]]; then
   echo "SKIP  d1 and r2 (--public: signed out, no credentials)"
