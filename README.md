@@ -40,3 +40,11 @@ One shared runner, `scripts/mutants.py`, fails closed (see its header). Each pac
 keeps its list in `packages/<pkg>/mutants.json`: `[{"file": "src/...", "old": "...",
 "new": "...", "note": "optional"}]`, paths relative to the package; tests are the
 package's `src/**/*.test.ts`. Run `python3 -I scripts/mutants.py packages/<pkg>`.
+
+## License
+
+Copyright SageMath, Inc. This repository is licensed under the Microsoft Reference Source
+License (MS-RSL); see [LICENSE.md](LICENSE.md). SageMath, Inc. is the Licensor. The GPU
+service only makes sense together with the infrastructure that runs it, so its source is
+published for reference only. The parts of Sagebrush that run on your own computer are
+under permissive licenses.
