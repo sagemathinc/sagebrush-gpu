@@ -47,6 +47,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_now = time.time  # (the stamp's clock; a test sets its own)
+
+
+def say(line):
+    """One output line, stamped with UTC time and flushed at once: the run's log times each step (provisioning, the stop).
+    Best effort: a closed or broken stdout never stops a run, and above all never a cleanup's stop and delete."""
+    try:
+        print(f"{time.strftime('%H:%M:%SZ', time.gmtime(_now()))} {line}", flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def http(method, path, body=None, cookie=None, auth=None):
     """(status, headers dict lower-cased, parsed JSON or None) for one request to ORIGIN: no redirects followed."""
     data = None if body is None else json.dumps(body).encode()
@@ -76,7 +88,7 @@ def http(method, path, body=None, cookie=None, auth=None):
 
 
 class Driver:
-    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=print, state_dir=None):
+    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=say, state_dir=None):
         self.t, self.sleep, self.clock, self.out = transport, sleep, clock, out
         self.dir = state_dir or os.path.join(os.environ.get("RUNNER_TEMP") or "/nonexistent", "podcheck")
         self.summary = []
@@ -286,7 +298,7 @@ def main(argv, stdin=sys.stdin, transport=http):
             print("usage: podcheck.py signin|run|cleanup", file=sys.stderr)
             return 2
     except Fail as e:
-        print(f"podcheck: FAIL: {e}")
+        say(f"podcheck: FAIL: {e}")
         d.summary.append(f"**FAIL**: {e}")
         rc = 1
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
