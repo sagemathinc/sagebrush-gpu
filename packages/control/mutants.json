@@ -14674,5 +14674,119 @@
   "old": "export const HARNESS_MAX_ALLOCATION = 1_000_000;",
   "new": "export const HARNESS_MAX_ALLOCATION = 3_000_000;",
   "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    await deadlineAlert(env, p, r, r.provider_machine_id);\n",
+  "new": "",
+  "note": "create deadline: no alert naming the provider's status"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (env.elapsedMs() + PROVIDER_CALL_DEADLINE_MS < WATCHDOG_BUDGET_MS) {",
+  "new": "    if (true) {",
+  "note": "create deadline: the alert's status read spends the tick's last time (Codex final round on #726, 2)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "reason === \"create-deadline\" && r.outcome === \"creating\" && r.provider_machine_id",
+  "new": "reason === \"create-deadline\" && r.provider_machine_id",
+  "note": "create deadline: alerted again on every tick of a claimed launch"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, \"\").slice(0, 32) || \"none\";",
+  "new": "const statusWord = (x: string) => x || \"none\";",
+  "note": "create deadline: the provider's status string logged as it came"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "if (s !== \"unavailable\" && s.providerMachineId === id) said",
+  "new": "if (s !== \"unavailable\") said",
+  "note": "create deadline: another pod's status reported as this one's"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "const stateWord = (x: unknown) => (typeof x === \"string\" && /^[a-z_]{1,32}$/.test(x) ? x : \"unknown\");",
+  "new": "const stateWord = (x: unknown) => String(x);",
+  "note": "create deadline: an unknown provider state rendered as a JavaScript value"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  } catch {\n    // (a log sink that fails changes nothing: the claim is already written)\n  }",
+  "new": "  } finally {\n  }",
+  "note": "create deadline: a failing log sink throws past the claim (SEC on #726)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (later) later.push(said);\n    else await said;",
+  "new": "    await said;",
+  "note": "create deadline: the watchdog waits for the alert's status read before ending the launch (Codex at f9732d1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  } finally {\n    await Promise.all(later);\n  }",
+  "new": "  } finally {\n  }",
+  "note": "create deadline: the run returns before its alerts' reads are done"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;",
+  "new": "    if (await terminateContainerAttempt(env, r, reason)) attempted++;",
+  "note": "create deadline: the watchdog's ends wait for each alert's read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (!r || r.used_ms !== null) throw REFUSED();",
+  "new": "  if (!r) throw REFUSED();",
+  "note": "abort: a used token taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if ((r.outcome !== \"creating\" && r.outcome !== \"issued\") || r.machine_state !== \"starting\" || r.machine_incarnation !== r.incarnation) throw REFUSED();\n",
+  "new": "",
+  "note": "abort: a launch past creating or issued taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();",
+  "new": "",
+  "note": "abort: an expired token taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? \"other\";",
+  "new": "  const reason = o.reason as \"other\";",
+  "note": "abort: the machine's free text alerted"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (Object.keys(o).length !== 2 || !Object.hasOwn(o, \"bootToken\")",
+  "new": "  if (!Object.hasOwn(o, \"bootToken\")",
+  "note": "abort: extra fields taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (!(await terminateContainerAttempt(env, row, \"abort\"))) throw REFUSED();",
+  "new": "  await terminateContainerAttempt(env, row, \"abort\");",
+  "note": "abort: a lost claim answered as ok"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  deps.alert(`container-abort: launch",
+  "new": "  void (`container-abort: launch",
+  "note": "abort: no alert with the reason word"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "{ agentAbort: ABORT_MAX_BODY_BYTES, agentAnnounce:",
+  "new": "{ agentAnnounce:",
+  "note": "abort: no body cap of its own"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "watchdog_version: r.watchdog_version, outcome: r.outcome",
+  "new": "watchdog_version: r.watchdog_version + 1, outcome: r.outcome",
+  "note": "abort: the claim at a version the read didn't see"
  }
 ]

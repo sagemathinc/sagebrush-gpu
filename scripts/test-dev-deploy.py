@@ -305,22 +305,28 @@ def bundle_mutants(b):
 # content_type and redirect_url, and -q/-s/-S/--max-time (the flags dev-smoke.sh uses).
 STUB_CURL = r"""#!/usr/bin/env python3
 import json, os, sys, urllib.parse as u
-a = sys.argv[1:]; out = None; fmt = None; fail = False; url = None; i = 0
+a = sys.argv[1:]; out = None; fmt = None; fail = False; url = None; ua = "curl/8"; i = 0
 while i < len(a):
     x = a[i]
     if x == "-o": out = a[i + 1]; i += 2; continue
+    if x == "-A": ua = a[i + 1]; i += 2; continue
+    if x in ("-H", "-d", "-X"): i += 2; continue
     if x == "-w": fmt = a[i + 1]; i += 2; continue
     if x == "--max-time": i += 2; continue
     if x.startswith("-"):
         fail = fail or ("f" in x and not x.startswith("--")); i += 1; continue
     url = x; i += 1
 ans = json.loads(os.environ["STUB_ANSWERS"])[u.urlparse(url).path]
+# (Cloudflare's 1010: a request whose User-Agent doesn't start as the answer requires is refused at the edge)
+if "ua" in ans and not ua.startswith(ans["ua"]):
+    ans = {"code": 403, "ctype": "text/plain", "body": "error code: 1010\n"}
 code, ctype, body, loc = ans["code"], ans.get("ctype", "text/html"), ans.get("body", ""), ans.get("location", "")
 if fail and int(code) >= 400:
     sys.stderr.write("curl: (22) The requested URL returned error: %s\n" % code); sys.exit(22)
 if out: open(out, "w").write(body)
 else: sys.stdout.write(body)
 if fmt: sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{content_type}", ctype).replace("%{redirect_url}", loc).replace("\\n", "\n"))
+sys.exit(int(ans.get("rc", 0)))
 """
 
 # (Sagebrush's DEV WorkOS client, the checked-in pin: dev-deploy.sh takes no other)
@@ -328,6 +334,8 @@ CLIENT = json.load(open(os.path.join(ROOT, "scripts", "workos-environments.json"
 GOOD = {
     "/": {"code": 200, "body": "<!doctype html><html><body>app</body></html>"},
     "/v1/me": {"code": 401, "ctype": "application/json", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
+    "/v1/agent/enroll": {"code": 403, "ctype": "application/json", "ua": "sbgpu-agent/", "body": '{"error":{"code":"forbidden","message":"refused"}}'},
+    "/v1/staff/alerts": {"code": 401, "ctype": "application/json", "ua": "sbgpu-alerts-watch/", "body": '{"error":{"code":"unauthenticated","message":"sign in first"}}'},
     "/v1/auth/start": {"code": 302, "location": "https://api.workos.com/user_management/authorize?client_id=" + CLIENT
                        + "&redirect_uri=https%3A%2F%2Fdev.example.com%2Fv1%2Fauth%2Fcallback&response_type=code"},
 }
@@ -350,6 +358,18 @@ def smoke_rows():
         ("the API 401 JSON-typed with another body", bad("/v1/me", body="<html>oops</html>"), 1),
         ("the API 401 JSON without our error", bad("/v1/me", body='{"ok":true}'), 1),
         ("sign-in to a look-alike host", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("api.workos.com", "api.evilworkos.com")), 1),
+        ("the agent refused at the edge (1010)", bad("/v1/agent/enroll", ua="never-matches/"), 1),
+        ("alerts-watch refused at the edge (1010)", bad("/v1/staff/alerts", ua="never-matches/"), 1),
+        ("the agent path answered with HTML, not control's JSON", bad("/v1/agent/enroll", ctype="text/html", body="<html>x</html>"), 1),
+        ("the agent path a 200 (it must be control's refusal)", bad("/v1/agent/enroll", code=200), 1),
+        ("a JSON-shaped edge refusal on the agent path", bad("/v1/agent/enroll", body='{"error":{"code":"1010"}}'), 1),
+        ("the Worker's generic 404 on the agent path", bad("/v1/agent/enroll", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
+        ("the Worker's generic 404 on the alerts path", bad("/v1/staff/alerts", code=404, body='{"error":{"code":"notFound","message":"no such route"}}'), 1),
+        ("an incomplete transfer (curl 18) on the agent path", bad("/v1/agent/enroll", rc=18), 1),
+        ("an edge refusal shaped as control's own forbidden (its message error code: 1010)", bad("/v1/agent/enroll", body='{"error":{"code":"forbidden","message":"error code: 1010"}}'), 1),
+        ("a media type that only starts as JSON on the agent path", bad("/v1/agent/enroll", ctype="application/jsonp"), 1),
+        ("JSON's media type in another case, with a charset", bad("/v1/agent/enroll", ctype="Application/JSON; charset=utf-8"), 0),
+        ("another error number (10101) on the agent path", bad("/v1/agent/enroll", ctype="text/html", body="Error code: 10101."), 1),
         ("sign-in to another WorkOS path", bad("/v1/auth/start", location=GOOD["/v1/auth/start"]["location"].replace("/user_management/authorize", "/sso/authorize")), 1),
     ]
 
