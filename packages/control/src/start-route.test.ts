@@ -11,6 +11,7 @@ import { stmt } from "./db.ts";
 import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { failStaleStarts } from "./start.ts";
 import { clearListings } from "./placement.ts";
+import { START_FALL_THROUGH_MS } from "./start-route.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
@@ -24,6 +25,10 @@ class FakeRunPod implements ContainerProvider {
   mode: "ok" | "next-offer" | "unknown" | "refused" = "ok";
   specs: LaunchSpec[] = [];
   queries: OfferQuery[] = [];
+  /** Data centers whose creates are refused for want of room (NEXT_OFFER), whatever `mode` says. */
+  full = new Set<string>();
+  /** Called at each create, before its answer. */
+  onLaunch: ((spec: LaunchSpec) => void | Promise<void>) | null = null;
   n = 0;
   async listOffers(q: OfferQuery): Promise<Offer[]> {
     this.queries.push(q);
@@ -32,6 +37,8 @@ class FakeRunPod implements ContainerProvider {
   }
   async launch(spec: LaunchSpec): Promise<{ providerMachineId: string }> {
     this.specs.push(spec);
+    await this.onLaunch?.(spec);
+    if (this.full.has(spec.dataCenter)) throw new ProviderError("runpod", "no_capacity", "no instances available");
     if (this.mode === "next-offer") throw new ProviderError("runpod", "no_capacity", "no instances available");
     if (this.mode === "refused") throw new ProviderError("runpod", "invalid_request", "refused");
     if (this.mode === "unknown") throw new TypeError("a lost reply");
@@ -168,6 +175,105 @@ test("start: the provider refusing that offer (it made nothing) is noCapacity, r
   const u = await start(t.cookie, { gpuType: "L4" });
   assert.equal(u.res.status, 200);
   assert.equal((u.json as unknown as Machine).state, "starting", "the watchdog owns an unknown create");
+});
+
+// ================================================================ falling through to the next offer
+
+const at = (dataCenter: string, cost = COST) => offer({ dataCenter, providerCostPerHour: cost, country: dataCenter.slice(0, 2) });
+const states = async () => (await w.db.all<{ state: string }>(`SELECT state FROM machines ORDER BY created_ms, rowid`)).map((x) => x.state);
+
+test("start falls through: a refused offer (nothing made) is followed by the next data center's, admitted afresh; the first that launches is the answer", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1), at("US-TX-3", COST + 2), at("US-CA-2", COST + 3)];
+  rp.full = new Set(["EU-RO-1", "EU-SE-1"]);
+  // (at each create: every earlier attempt is already ended (its machine failed, no accrual left open), and only this
+  // one is starting, so no allocation is held twice)
+  const seen: Array<{ dc: string; states: string[]; open: number }> = [];
+  rp.onLaunch = async (spec) => {
+    const open = (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machine_accruals WHERE end_ms IS NULL`))[0]!.n;
+    seen.push({ dc: spec.dataCenter, states: await states(), open });
+  };
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  const m = r.json as unknown as Machine;
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1", "US-TX-3"]);
+  assert.deepEqual(seen, [
+    { dc: "EU-RO-1", states: ["starting"], open: 0 },
+    { dc: "EU-SE-1", states: ["failed", "starting"], open: 0 },
+    { dc: "US-TX-3", states: ["failed", "failed", "starting"], open: 0 },
+  ]);
+  // (the machine answered is the third admission's, at its own offer's rate and data center)
+  assert.deepEqual([m.state, m.dataCenter, m.pricePerHour.providerCost], ["starting", "US-TX-3", COST + 2]);
+  assert.deepEqual(rp.specs.map((x) => x.maxProviderCostPerHour), [COST, COST + 1, COST + 2], "each create capped at its own offer's cost");
+  assert.equal(new Set(rp.specs.map((x) => x.machineId)).size, 3, "each a machine of its own");
+  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), [], "no alert when one launched");
+});
+
+test("start falls through at most 3 creates; all refused is noCapacity, the listings dropped, and an alert naming each refused offer", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1), at("US-TX-3", COST + 2), at("US-CA-2", COST + 3)];
+  rp.full = new Set(["EU-RO-1", "EU-SE-1", "US-TX-3", "US-CA-2"]);
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"], JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1", "US-TX-3"]);
+  assert.deepEqual(await states(), ["failed", "failed", "failed"]);
+  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), [
+    "start: L4 x1 refused by the provider at 3 offer(s): runpod/EU-RO-1/L4 (no room), runpod/EU-SE-1/L4 (no room), runpod/US-TX-3/L4 (no room)",
+  ]);
+  // (the listings were dropped: the retry lists afresh)
+  const before = rp.queries.length;
+  rp.full = new Set();
+  const t = await student();
+  assert.equal((await start(t.cookie, { gpuType: "L4" })).res.status, 200);
+  assert.equal(rp.queries.length, before + 1, "listed again");
+});
+
+test("start falls through only within its window: no create begins START_FALL_THROUGH_MS after the first", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1), at("US-TX-3", COST + 2)];
+  rp.full = new Set(["EU-RO-1", "EU-SE-1", "US-TX-3"]);
+  // (the first create's refusal takes the whole window)
+  rp.onLaunch = () => {
+    if (rp.specs.length === 1) w.clock.t += START_FALL_THROUGH_MS;
+  };
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"]);
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"]);
+  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), ["start: L4 x1 refused by the provider at 1 offer(s): runpod/EU-RO-1/L4 (no room)"]);
+  // (just inside it, the next one is tried; then the window has passed)
+  rp.specs = [];
+  clearListings();
+  rp.onLaunch = () => {
+    w.clock.t += rp.specs.length === 1 ? START_FALL_THROUGH_MS - 1 : 1;
+  };
+  const t = await student();
+  await start(t.cookie, { gpuType: "L4" });
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
+});
+
+test("start falls through with each offer admitted on its own: a next offer past the member's price is refused as priceCap, and nothing more is created", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST * 2), at("US-TX-3", COST * 2)];
+  rp.full = new Set(["EU-RO-1"]);
+  const s = await student();
+  // (572,000 a hour at the org's 30% fits; the next offer's 1,144,000 doesn't)
+  const r = await start(s.cookie, { gpuType: "L4", maxPricePerHour: 600_000 });
+  assert.deepEqual([r.res.status, r.json.error?.code], [422, "priceCap"], JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"]);
+  assert.deepEqual(await states(), ["failed"], "the refused offer's machine failed; the priced-out one never written");
+});
+
+test("start doesn't fall through past a launch that isn't a clean refusal: a lost create answers its starting machine", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
+  rp.mode = "unknown";
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"]);
+  rp.mode = "refused";
+  const t = await student();
+  const u = await start(t.cookie, { gpuType: "L4" });
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-RO-1"], "a refusal other than no room: no fall-through");
+  assert.notEqual(u.res.status, 503);
 });
 
 test("start: the request's shape; and not configured here is unavailable", async () => {

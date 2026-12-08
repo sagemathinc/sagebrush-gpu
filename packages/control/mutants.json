@@ -12691,8 +12691,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "const best = placement.offers[0];",
-  "new": "const best = placement.offers.at(-1);",
+  "old": "  return { offers: placement.offers, fallback };",
+  "new": "  return { offers: [...placement.offers].reverse(), fallback };",
   "note": "the worst offer admitted"
  },
  {
@@ -14455,8 +14455,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    clearListings();\n    throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "new": "    throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
   "note": "prices: a sold-out refusal keeps the shared listings"
  },
  {
@@ -14581,8 +14581,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
-  "new": "    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
   "note": "harness: a restart isn't capped"
  },
  {
@@ -14692,5 +14692,49 @@
   "old": "WHEN OLD.state IN ('done', 'failed') OR",
   "new": "WHEN",
   "note": "preflight: 0055 makes the trigger again without its final-row guard"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "export const START_MAX_CREATES = 3;",
+  "new": "export const START_MAX_CREATES = 4;",
+  "note": "fall-through: a fourth create"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (refused.length >= START_MAX_CREATES) break;\n",
+  "new": "",
+  "note": "fall-through: no bound on the creates"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (firstMs !== null && deps.now() - firstMs >= START_FALL_THROUGH_MS) break;\n",
+  "new": "",
+  "note": "fall-through: no window"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      firstMs ??= deps.now();",
+  "new": "      firstMs = deps.now();",
+  "note": "fall-through: the window restarts at each create"
+ },
+ {
+  "file": "src/start-route.ts",
+
+  "file": "src/start-route.ts",
+  "old": "    // (every place tried is sold out: the shared listings that offered them are dropped, so a retry lists afresh)\n    clearListings();\n",
+  "new": "",
+  "note": "fall-through: the listings kept after every place refused"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    deps.alert(\n      `start: ${body.gpuType}",
+  "new": "    ((_: string) => {})(\n      `start: ${body.gpuType}",
+  "note": "fall-through: no alert naming the refused offers"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (answer !== \"next-offer\") return answer;",
+  "new": "      if (answer !== \"next-offer\") return answer;\n      break;",
+  "note": "fall-through: no fall-through at all"
  }
 ]
