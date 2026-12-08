@@ -269,8 +269,11 @@ class Control:
         self.token = token
         return r
 
-    def abort(self, boot_token, reason):
-        return self.post("/v1/agent/abort", {"bootToken": boot_token, "reason": reason}, auth=False)
+    def abort(self, boot_token, reason, diagnostic=None):
+        body = {"bootToken": boot_token, "reason": reason}
+        if diagnostic is not None:
+            body["diagnostic"] = diagnostic  # (the processes check's closed-form report: SEC D2; control drops it if off-shape)
+        return self.post("/v1/agent/abort", body, auth=False)
 
     def heartbeat(self, request):
         r = self.post("/v1/agent/heartbeat", request)

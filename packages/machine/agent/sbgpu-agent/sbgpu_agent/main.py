@@ -39,14 +39,23 @@ STDERR_FD = 2  # (where log_line writes; a test sets its own)
 def log_line(line):
     """One line to the container's log, best effort: written straight to the descriptor, non-blocking, so a stalled
     or gone reader never holds the agent, and nothing is left in sys.stderr's buffer for the exit to flush (a failed
-    flush there would turn the exit status into 120).  Any error loses the line, nothing more."""
+    flush there would turn the exit status into 120).  `line` may be a callable that builds it, so an error while
+    building is caught here too.  SIGTTOU is ignored for the write on the main thread (a terminal with TOSTOP would
+    otherwise stop the agent; Codex on #771).  Any error loses the line, nothing more."""
     try:
-        blocking = os.get_blocking(STDERR_FD)
-        os.set_blocking(STDERR_FD, False)
+        text = line() if callable(line) else line
+        main_thread = threading.current_thread() is threading.main_thread()
+        ttou = signal.signal(signal.SIGTTOU, signal.SIG_IGN) if main_thread else None
         try:
-            os.write(STDERR_FD, (line + "\n").encode())
+            blocking = os.get_blocking(STDERR_FD)
+            os.set_blocking(STDERR_FD, False)
+            try:
+                os.write(STDERR_FD, (text + "\n").encode())
+            finally:
+                os.set_blocking(STDERR_FD, blocking)
         finally:
-            os.set_blocking(STDERR_FD, blocking)
+            if main_thread:
+                signal.signal(signal.SIGTTOU, ttou)
     except Exception:
         pass
 BOOT_JSON_MAX = 4096
@@ -798,13 +807,19 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     control = Control(boot["controlUrl"], transport) if transport else Control(boot["controlUrl"])
     report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot["mode"] == "container")
     if reason is not None:
+        # (the processes check's closed-form diagnostic, report only: SEC D1-D5)
         try:
-            control.abort(boot["bootToken"], reason)
+            failed = [c.get("name") for c in report.get("checks", []) if isinstance(c, dict) and c.get("ok") is not True]
+            diagnostic = eradication.processes_diagnostic(proc, os.getpid() if pid is None else pid) if "processes" in failed else None
+        except Exception:
+            diagnostic = None  # (a report it can't read: the abort goes without one)
+        # (the container's log names the failing check FIRST: control ends the pod before it answers the abort (Codex on
+        #  #794), and the write never waits or raises, so it can't hold the abort back)
+        log_line(lambda: eradication.abort_line(report, reason, diagnostic))
+        try:
+            control.abort(boot["bootToken"], reason, diagnostic)
         except ControlError:
             pass  # control terminates an unenrolled machine within its TTL anyway
-        # (then the container's log names the failing check: closed-list words only, after the abort is sent and
-        #  without ever waiting on the log or changing the exit status)
-        log_line(eradication.abort_line(report, reason))
         return EXIT_REFUSED
     try:
         enrolled = enroll_retrying(control, enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()),

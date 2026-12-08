@@ -139,7 +139,57 @@ CHECKS = (
 )
 
 
-def abort_line(report, reason):
+# (the processes check's diagnostic, report only (SEC D1-D5, Dec 8): which executables run beside the agent, named only
+#  from this closed list (resolved paths, as readlink(/proc/N/exe) gives them), else "unknown"; "unreadable" when the
+#  link can't be read.  @sbgpu/api AGENT_DIAGNOSTIC_EXES is the same list: the agent's contract test pins this copy)
+DIAGNOSTIC_EXES = (
+    "/sbin/docker-init", "/usr/bin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
+    "/usr/bin/dumb-init", "/usr/local/bin/dumb-init", "/usr/bin/dash", "/bin/dash", "/usr/bin/bash", "/bin/bash", "/usr/bin/bash.real",
+    "/usr/bin/env", "/usr/bin/python3.10", "/usr/bin/python3.11", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/local/bin/python3",
+    "/usr/local/bin/python3.12", "/usr/bin/sleep", "/usr/bin/tail", "/usr/bin/nvidia-smi", "/usr/sbin/sshd", "/usr/sbin/nginx",
+    "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/ttyd", "/usr/local/bin/ttyd",
+    "/usr/sbin/cron", "/usr/bin/sudo", "unknown", "unreadable",
+)
+DIAGNOSTIC_MAX_OTHERS = 64
+DIAGNOSTIC_MAX_EXES = 8
+
+
+def _exe_word(proc, n):
+    """Process n's executable as a DIAGNOSTIC_EXES word: only readlink(/proc/n/exe) is read (never cmdline, environ,
+    cwd, fd or maps), and the error is never reported, only "unreadable".  FileNotFoundError: the process is gone."""
+    try:
+        path = os.readlink("%s/%d/exe" % (proc, n))
+    except FileNotFoundError:
+        raise
+    except OSError:
+        return "unreadable"
+    return path if path in DIAGNOSTIC_EXES[:-2] else "unknown"
+
+
+def processes_diagnostic(proc, pid):
+    """Why the processes check failed, in closed form, or None when it can't be told (report only: the check aborts
+    as before).  {"pid1": the agent is PID 1, "pid1_exe": PID 1's executable, "others": how many other processes
+    (capped), "exes": their distinct executables in PID order (at most DIAGNOSTIC_MAX_EXES)}."""
+    try:
+        try:
+            pid1_exe = _exe_word(proc, 1)
+        except FileNotFoundError:
+            pid1_exe = "unreadable"
+        count, exes = 0, []
+        for n in sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid):
+            try:
+                word = _exe_word(proc, n)
+            except FileNotFoundError:
+                continue  # (it exited while read)
+            count += 1
+            if word not in exes and len(exes) < DIAGNOSTIC_MAX_EXES:
+                exes.append(word)
+        return {"pid1": pid == 1, "pid1_exe": pid1_exe, "others": min(count, DIAGNOSTIC_MAX_OTHERS), "exes": exes}
+    except Exception:
+        return None
+
+
+def abort_line(report, reason, diagnostic=None):
     """The one stderr line an abort prints, so the container's log names the failing check (the provider keeps it; the
     abort's body is control's alone): SBGPU-AGENT {"v":1,"abort":<word>,"failed":[<names>]}.  Every token is taken from
     this module's closed lists (REASONS, CHECKS' names): never a path, a value, an environment entry, a process's name
@@ -147,8 +197,10 @@ def abort_line(report, reason):
     names = [n for n, _ in CHECKS]
     failed = [c["name"] for c in (report or {}).get("checks", []) if isinstance(c, dict) and c.get("ok") is not True
               and c.get("name") in names]
-    return "SBGPU-AGENT " + json.dumps({"v": 1, "abort": reason if reason in REASONS else "other", "failed": failed},
-                                       separators=(",", ":"))
+    out = {"v": 1, "abort": reason if reason in REASONS else "other", "failed": failed}
+    if diagnostic is not None:
+        out["diagnostic"] = diagnostic
+    return "SBGPU-AGENT " + json.dumps(out, separators=(",", ":"))
 
 
 def run_checks(proc="/proc", root="", pid=None, container=True):
