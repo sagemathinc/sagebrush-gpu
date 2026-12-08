@@ -4566,8 +4566,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image)) throw new Error(\"SBGPU_CONTAINER_IMAGE must be an image name\");\n",
-  "new": "",
+  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image) || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": "  if (typeof image !== \"string\") {",
   "note": "any container image"
  },
  {
@@ -12691,12 +12691,6 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "  return { offers: placement.offers, fallback };",
-  "new": "  return { offers: [...placement.offers].reverse(), fallback };",
-  "note": "the worst offer admitted"
- },
- {
-  "file": "src/start-route.ts",
   "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
   "new": "\n    });",
   "note": "the price ceiling ignored"
@@ -14455,12 +14449,6 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "note": "prices: a sold-out refusal keeps the shared listings"
- },
- {
-  "file": "src/start-route.ts",
   "old": "  if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
   "new": "  if (false) {",
   "note": "prices: a start never falls back when its fresh call fails"
@@ -14580,12 +14568,6 @@
   "note": "harness: a start or restart counts the whole allocation, past its cap"
  },
  {
-  "file": "src/start-route.ts",
-  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
-  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
-  "note": "harness: a restart isn't capped"
- },
- {
   "file": "src/machines.ts",
   "old": "state IN ('stopped', 'failed')\n         AND NOT EXISTS (SELECT 1 FROM launches",
   "new": "state IN ('stopped', 'failed', 'running', 'starting')\n         AND NOT EXISTS (SELECT 1 FROM launches",
@@ -14683,7 +14665,7 @@
  },
  {
   "file": "migrations/0055_setup_preflight_detail.sql",
-  "old": "    OR (error = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "old": "    OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
   "new": "    OR (detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
   "note": "preflight: 0055's CHECK takes a preflight word with another error"
  },
@@ -14692,6 +14674,96 @@
   "old": "WHEN OLD.state IN ('done', 'failed') OR",
   "new": "WHEN",
   "note": "preflight: 0055 makes the trigger again without its final-row guard"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'install_failed' AND detail IN",
+  "new": "    OR (error = 'install_failed' AND detail IN",
+  "note": "preflight: 0055's CHECK passes a word with error NULL"
+ },
+ {
+  "file": "src/app.ts",
+  "old": " || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": ") {",
+  "note": "image: the Worker takes a floating tag"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    await deadlineAlert(env, p, r, r.provider_machine_id);\n",
+  "new": "",
+  "note": "create deadline: no alert naming the provider's status"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (env.elapsedMs() + PROVIDER_CALL_DEADLINE_MS < WATCHDOG_BUDGET_MS) {",
+  "new": "    if (true) {",
+  "note": "create deadline: the alert's status read spends the tick's last time (Codex final round on #726, 2)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "reason === \"create-deadline\" && r.outcome === \"creating\" && r.provider_machine_id",
+  "new": "reason === \"create-deadline\" && r.provider_machine_id",
+  "note": "create deadline: alerted again on every tick of a claimed launch"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "const statusWord = (x: string) => x.replace(/[^A-Za-z0-9_.-]/g, \"\").slice(0, 32) || \"none\";",
+  "new": "const statusWord = (x: string) => x || \"none\";",
+  "note": "create deadline: the provider's status string logged as it came"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "if (s !== \"unavailable\" && s.providerMachineId === id) said",
+  "new": "if (s !== \"unavailable\") said",
+  "note": "create deadline: another pod's status reported as this one's"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "const stateWord = (x: unknown) => (typeof x === \"string\" && /^[a-z_]{1,32}$/.test(x) ? x : \"unknown\");",
+  "new": "const stateWord = (x: unknown) => String(x);",
+  "note": "create deadline: an unknown provider state rendered as a JavaScript value"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  } catch {\n    // (a log sink that fails changes nothing: the claim is already written)\n  }",
+  "new": "  } finally {\n  }",
+  "note": "create deadline: a failing log sink throws past the claim (SEC on #726)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (later) later.push(said);\n    else await said;",
+  "new": "    await said;",
+  "note": "create deadline: the watchdog waits for the alert's status read before ending the launch (Codex at f9732d1)"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  } finally {\n    await Promise.all(later);\n  }",
+  "new": "  } finally {\n  }",
+  "note": "create deadline: the run returns before its alerts' reads are done"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "    if (await terminateContainerAttempt(env, r, reason, [], later)) attempted++;",
+  "new": "    if (await terminateContainerAttempt(env, r, reason)) attempted++;",
+  "note": "create deadline: the watchdog's ends wait for each alert's read"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "  return { offers: placement.offers, fallback };",
+  "new": "  return { offers: [...placement.offers].reverse(), fallback };",
+  "note": "the worst offer admitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "note": "prices: a sold-out refusal keeps the shared listings"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "note": "harness: a restart isn't capped"
  },
  {
   "file": "src/start-route.ts",

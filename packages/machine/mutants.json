@@ -7657,7 +7657,7 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
-  "old": "    if r.returncode != 0 or b\"GPU \" not in (r.stdout or b\"\"):",
+  "old": "    if r.returncode != 0 or not GPU_LINE.search(r.stdout or b\"\"):",
   "new": "    if r.returncode != 0:",
   "note": "preflight: nvidia-smi listing no GPU taken"
  },
@@ -7690,5 +7690,29 @@
   "old": "        (hooks.get(\"setup_flush\") or (lambda: None))()\n        raise failed",
   "new": "        raise failed",
   "note": "preflight: the failure not flushed to control before the start fails"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "GPU_LINE = re.compile(rb\"^GPU [0-9]+: \", re.M)",
+  "new": "GPU_LINE = re.compile(rb\"GPU \", re.M)",
+  "note": "preflight: nvidia-smi's error text naming a GPU's bus taken as a listing"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if r.returncode != 0:\n        return \"tools\"\n",
+  "new": "",
+  "note": "preflight: an image without venv taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "def environment_problem(run=owned.run,",
+  "new": "def environment_problem(run=subprocess.run,",
+  "note": "preflight: children run outside the agent's own runner (PID 1's reaper may take their status)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "TORCH_CHECK = \"import sys, torch; sys.exit(0 if torch.cuda.is_available() else 3)\"",
+  "new": "TORCH_CHECK = \"import torch\"",
+  "note": "preflight: torch without CUDA taken"
  }
 ]

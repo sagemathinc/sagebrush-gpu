@@ -32,6 +32,9 @@ class Fail(Exception):
 
 
 #: Pages a run reads at most (a backlog is caught up within the run, so a new hold is printed at once).
+# (every request names this script: Cloudflare in front of control refuses urllib's default "Python-urllib/x.y" with
+# its own 403, error code 1010, before control sees it; fixed and non-secret)
+USER_AGENT = "sbgpu-alerts-watch/1"
 MAX_PAGES = 25
 
 
@@ -129,7 +132,7 @@ def main(argv):
         return 4
     lines, cursor = [], since
     for _ in range(MAX_PAGES):
-        req = urllib.request.Request(f"{base.rstrip('/')}/v1/staff/alerts?since={cursor}", headers={"authorization": f"Bearer {tok}"})
+        req = urllib.request.Request(f"{base.rstrip('/')}/v1/staff/alerts?since={cursor}", headers={"authorization": f"Bearer {tok}", "user-agent": USER_AGENT})
         try:
             with OPENER.open(req, timeout=30) as r:
                 body = json.load(r)

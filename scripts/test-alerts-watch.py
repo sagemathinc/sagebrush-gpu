@@ -7,6 +7,7 @@ SCRIPT = os.path.join(HERE, "alerts-watch.py")
 TOKEN = "t" * 43
 fails = 0
 seen = []  # (path, authorization)
+agents = []  # (each request's User-Agent)
 answer = {"status": 200, "body": {}, "location": None}
 stolen = []  # requests the redirect's target received
 
@@ -20,6 +21,7 @@ def check(name, cond, detail=""):
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         seen.append((self.path, self.headers.get("authorization")))
+        agents.append(self.headers.get("user-agent"))
         body = answer["body"](self.path) if callable(answer["body"]) else answer["body"]
         b = json.dumps(body).encode()
         self.send_response(answer["status"])
@@ -77,6 +79,8 @@ with tempfile.TemporaryDirectory() as d:
     check("first read: exit 0", r.returncode == 0, r.stderr)
     check("first read: the cursor starts at 0", seen[-1][0] == "/v1/staff/alerts?since=0", seen[-1][0])
     check("the token goes only in the Authorization header", seen[-1][1] == f"Bearer {TOKEN}")
+    # (Cloudflare refuses urllib's default "Python-urllib/x.y" with 1010 before control sees it: the script names itself)
+    check("every request carries the script's own User-Agent, never urllib's default", agents and all(a == "sbgpu-alerts-watch/1" for a in agents), str(agents))
     check("the watched kinds printed, ids only, oldest first; other skipped", r.stdout.splitlines() == [
         f"alert hold at 2027-02-01T09:00:00.000Z machine {M}/3 member mbr_{'b' * 20} until 2027-02-01T10:00:00.000Z",
         f"alert heartbeat-lost at 2027-02-01T09:00:00.000Z machine {M}/3",
