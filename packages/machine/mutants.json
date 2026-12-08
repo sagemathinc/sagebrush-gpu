@@ -7822,5 +7822,29 @@
   "old": "        if os.path.isdir(\"%s/%d\" % (proc, n)):\n            return \"unreadable\"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)\n",
   "new": "",
   "note": "agent diagnostic: a listed process without an exe link (a zombie) is dropped (Codex on #798)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if pid1[0] == \"unknown\" and pid1[1] is not None:\n",
+  "new": "        if pid1[1] is not None:\n",
+  "note": "agent diagnostic: PID 1 named even when on the closed list (SEC P1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"pid1_exe_base\": base if PID1_BASE_RE.match(base) and base not in (\".\", \"..\") else \"unknown\"}",
+  "new": "\"pid1_exe_base\": base}",
+  "note": "agent diagnostic: PID 1's basename unfiltered (SEC P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    base = path.rsplit(\"/\", 1)[-1]\n",
+  "new": "    base = path\n",
+  "note": "agent diagnostic: PID 1's directory leaks into its base (SEC P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if n == 1:\n                word = pid1[0]\n            else:\n",
+  "new": "            if False:\n                pass\n            else:\n",
+  "note": "agent diagnostic: PID 1 read twice (pid1_exe and exes may disagree; Codex #718)"
  }
 ]

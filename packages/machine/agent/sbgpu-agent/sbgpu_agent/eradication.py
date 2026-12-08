@@ -9,8 +9,10 @@ It also checks that nobody can get in over ssh (SEC's ruling for the container p
 local port 22, and no authorized_keys or authorized_keys2 with anything in it under any passwd home, walked as the VM
 gate walks them (vmgate.check_keys: no link followed, no mount crossed)."""
 
+import hashlib
 import json
 import os
+import re
 
 from sbgpu_agent import vmgate
 
@@ -154,39 +156,63 @@ DIAGNOSTIC_MAX_OTHERS = 64
 DIAGNOSTIC_MAX_EXES = 8
 
 
-def _exe_word(proc, n):
-    """Process n's executable as a DIAGNOSTIC_EXES word: only readlink(/proc/n/exe) is read (never cmdline, environ,
-    cwd, fd or maps), and the error is never reported, only "unreadable".  FileNotFoundError: the process is gone."""
+PID1_BASE_RE = re.compile(r"\A[a-z0-9._-]{1,32}\Z")
+
+
+def _exe_read(proc, n):
+    """(word, path) for process n: the word as DIAGNOSTIC_EXES names it, and the resolved path when it was read (None
+    otherwise).  Only readlink(/proc/n/exe) is read (never cmdline, environ, cwd, fd or maps), and an error is never
+    reported, only "unreadable".  FileNotFoundError: the process is gone."""
     try:
         path = os.readlink("%s/%d/exe" % (proc, n))
     except FileNotFoundError:
         if os.path.isdir("%s/%d" % (proc, n)):
-            return "unreadable"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)
+            return "unreadable", None  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)
         raise
     except OSError:
-        return "unreadable"
-    return path if path in DIAGNOSTIC_EXES[:-2] else "unknown"
+        return "unreadable", None
+    return (path if path in DIAGNOSTIC_EXES[:-2] else "unknown"), path
+
+
+def _exe_word(proc, n):
+    return _exe_read(proc, n)[0]
+
+
+def _pid1_naming(path):
+    """PID 1's executable named for SEC's P1-P2 (Dec 8), only when it is off the closed list: the sha256 of its resolved
+    path string, and its basename when that is a short plain word, else "unknown".  Never its directory, argv or env."""
+    base = path.rsplit("/", 1)[-1]
+    return {"pid1_exe_sha256": hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest(),
+            "pid1_exe_base": base if PID1_BASE_RE.match(base) and base not in (".", "..") else "unknown"}
 
 
 def processes_diagnostic(proc, pid):
     """Why the processes check failed, in closed form, or None when it can't be told (report only: the check aborts
     as before).  {"pid1": the agent is PID 1, "pid1_exe": PID 1's executable, "others": how many other processes
-    (capped), "exes": their distinct executables in PID order (at most DIAGNOSTIC_MAX_EXES)}."""
+    (capped), "exes": their distinct executables in PID order (at most DIAGNOSTIC_MAX_EXES)}; when pid1_exe is
+    "unknown", also "pid1_exe_sha256" and "pid1_exe_base" (SEC P1-P2).  PID 1 is read once: the same sample names it
+    in pid1_exe and in exes."""
     try:
         try:
-            pid1_exe = _exe_word(proc, 1)
+            pid1 = _exe_read(proc, 1)
         except FileNotFoundError:
-            pid1_exe = "unreadable"
+            pid1 = ("unreadable", None)
         count, exes = 0, []
         for n in sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid):
-            try:
-                word = _exe_word(proc, n)
-            except FileNotFoundError:
-                continue  # (it exited while read)
+            if n == 1:
+                word = pid1[0]
+            else:
+                try:
+                    word = _exe_word(proc, n)
+                except FileNotFoundError:
+                    continue  # (it exited while read)
             count += 1
             if word not in exes and len(exes) < DIAGNOSTIC_MAX_EXES:
                 exes.append(word)
-        return {"pid1": pid == 1, "pid1_exe": pid1_exe, "others": min(count, DIAGNOSTIC_MAX_OTHERS), "exes": exes}
+        out = {"pid1": pid == 1, "pid1_exe": pid1[0], "others": min(count, DIAGNOSTIC_MAX_OTHERS), "exes": exes}
+        if pid1[0] == "unknown" and pid1[1] is not None:
+            out.update(_pid1_naming(pid1[1]))
+        return out
     except Exception:
         return None
 

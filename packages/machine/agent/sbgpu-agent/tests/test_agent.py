@@ -1351,6 +1351,48 @@ class StartTest(unittest.TestCase):
         d = eradication.processes_diagnostic(self.fs.proc, 1)
         self.assertEqual((d["others"], d["exes"]), (0, []))
 
+    def test_an_unlisted_pid1_is_named_by_sha256_and_a_plain_basename(self):
+        # (SEC P1-P2, Dec 8: PID 1 only, only when off the closed list; never its directory, argv or env)
+        import hashlib
+        self.fs.process(1, b"init", exe="/opt/rp/bin/rp-init")
+        d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d, {"pid1": False, "pid1_exe": "unknown", "others": 1, "exes": ["unknown"],
+                             "pid1_exe_sha256": hashlib.sha256(b"/opt/rp/bin/rp-init").hexdigest(), "pid1_exe_base": "rp-init"})
+        self.assertNotIn("/opt/rp", json.dumps(d))
+
+    def test_an_odd_pid1_basename_is_unknown(self):
+        for exe, base in (("/x/Init", "unknown"), ("/x/" + "a" * 33, "unknown"), ("/x/a b", "unknown"), ("/x/..", "unknown"),
+                          ("/x/ok.1_2-3", "ok.1_2-3")):
+            fs = Fs()
+            self.addCleanup(shutil.rmtree, fs.dir)
+            fs.process(1, b"init", exe=exe)
+            d = eradication.processes_diagnostic(fs.proc, 7)
+            self.assertEqual(d["pid1_exe_base"], base, exe)
+            self.assertRegex(d["pid1_exe_sha256"], r"\A[0-9a-f]{64}\Z")
+
+    def test_a_listed_or_unreadable_pid1_carries_no_naming(self):
+        self.fs.process(1, b"tini", exe="/usr/bin/tini")
+        d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d, "pid1_exe_base" in d), ("/usr/bin/tini", False, False))
+        fs = Fs()
+        self.addCleanup(shutil.rmtree, fs.dir)
+        fs.process(1, b"x")  # (no exe link: unreadable)
+        d = eradication.processes_diagnostic(fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d), ("unreadable", False))
+
+    def test_pid1_is_read_once_for_both_fields(self):
+        # (Codex's #718 item: one sample names PID 1 in pid1_exe and in exes)
+        self.fs.process(1, b"init", exe="/usr/bin/tini")
+        reads, real = [], os.readlink
+
+        def counting(path, *a, **k):
+            reads.append(path)
+            return real(path, *a, **k)
+        with mock.patch.object(os, "readlink", counting):
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d["exes"], ["/usr/bin/tini"])
+        self.assertEqual(sum(1 for r in reads if r.endswith("/1/exe")), 1)
+
     def test_log_line_ignores_sigttou_only_while_it_writes(self):
         import signal as sig
         self.addCleanup(sig.signal, sig.SIGTTOU, sig.signal(sig.SIGTTOU, sig.SIG_DFL))  # (a known handler before)

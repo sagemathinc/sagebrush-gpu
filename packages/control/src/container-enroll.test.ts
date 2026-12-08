@@ -1301,3 +1301,22 @@ test("abort: a diagnostic in its closed form is alerted; anything off it is drop
   assert.deepEqual(parseAbortDiagnostic({ ...good, others: 64, exes: eight }), { ...good, others: 64, exes: eight });
 });
 
+test("abort: an unlisted PID 1 is named by its path's sha256 and a plain basename only, and alerted; anything off that is dropped whole (SEC P1-P3)", async () => {
+  const sha = "a".repeat(64);
+  const named = { pid1: false, pid1_exe: "unknown", others: 1, exes: ["unknown"], pid1_exe_sha256: sha, pid1_exe_base: "rp-init" };
+  assert.deepEqual(parseAbortDiagnostic(named), named);
+  assert.deepEqual(parseAbortDiagnostic({ ...named, pid1_exe_base: "unknown" }), { ...named, pid1_exe_base: "unknown" });
+  const bad: unknown[] = [
+    { ...named, pid1_exe: "/sbin/docker-init" }, // (named only when unknown: P1)
+    { ...named, pid1_exe_sha256: undefined }, (({ pid1_exe_base, ...r }) => r)(named), (({ pid1_exe_sha256, ...r }) => r)(named),
+    { ...named, pid1_exe_sha256: "A".repeat(64) }, { ...named, pid1_exe_sha256: "a".repeat(63) }, { ...named, pid1_exe_sha256: 1 },
+    { ...named, pid1_exe_base: "Init" }, { ...named, pid1_exe_base: "a".repeat(33) }, { ...named, pid1_exe_base: "/opt/rp-init" },
+    { ...named, pid1_exe_base: "a b" }, { ...named, pid1_exe_base: "." }, { ...named, pid1_exe_base: ".." }, { ...named, pid1_exe_base: "" },
+    { ...named, pid1_exe_base: "x\nRUNPOD_API_KEY" }, { ...named, extra: 1 },
+  ];
+  for (const d of bad) assert.equal(parseAbortDiagnostic(d), null, JSON.stringify(d));
+  const l = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: named })).status, 200);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe unknown [base rp-init, sha256 ${sha}], others 1, exes unknown)`]);
+});
+

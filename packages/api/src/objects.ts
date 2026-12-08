@@ -697,7 +697,16 @@ export interface AgentAbortDiagnostic {
   others: number;
   /** Their executables, distinct, at most AGENT_DIAGNOSTIC_MAX_EXES. */
   exes: AgentDiagnosticExe[];
+  /**
+   * Only when pid1_exe is "unknown" (SEC P1-P2, Dec 8), and then both: the sha256 of PID 1's resolved executable path
+   * (64 lowercase hex), and its basename when it matches AGENT_DIAGNOSTIC_PID1_BASE (and isn't "." or ".."), else
+   * "unknown". Never a directory, argv or environment.
+   */
+  pid1_exe_sha256?: string;
+  pid1_exe_base?: string;
 }
+/** The shape of a diagnostic's pid1_exe_base (SEC P2). */
+export const AGENT_DIAGNOSTIC_PID1_BASE = /^[a-z0-9._-]{1,32}$/;
 
 /** Uses up the boot token; control terminates the machine at once. */
 export interface AgentAbortRequest {
