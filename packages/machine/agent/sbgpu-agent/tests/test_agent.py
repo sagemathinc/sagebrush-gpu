@@ -1176,25 +1176,87 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.sleeps, [30, 30, 30])
         self.assertFalse(os.path.exists(self.fs.root + "/run/sbgpu/boot.json"), "boot.json is removed")
 
+    def log_pipe(self):
+        """A real pipe as the agent's log descriptor: (read end, write end), restored and closed after the test."""
+        r, w = os.pipe()
+        self.addCleanup(lambda: [os.close(fd) for fd in (r, w) if self._open(fd)])
+        real = main.STDERR_FD
+        main.STDERR_FD = w
+        self.addCleanup(setattr, main, "STDERR_FD", real)
+        return r, w
+
+    @staticmethod
+    def _open(fd):
+        try:
+            os.fstat(fd)
+            return True
+        except OSError:
+            return False
+
+    def start_bounded(self, control, seconds=10):
+        """self.start in a thread: (exit code, or 'blocked' when it hasn't returned within `seconds`)."""
+        out = {}
+        th = threading.Thread(target=lambda: out.setdefault("rc", self.start(control)), daemon=True)
+        th.start()
+        th.join(seconds)
+        return out.get("rc", "blocked")
+
     def test_failed_check_aborts_and_never_enrolls(self):
         self.fs.boot()
         self.fs.write("/etc/rp_environment", b"")
         control = FakeControl({"/v1/agent/abort": [(200, {})]})
-        err = io.StringIO()
-        with mock.patch.object(sys, "stderr", err):
-            self.assertEqual(self.start(control), 3)
+        r, _ = self.log_pipe()
+        self.assertEqual(self.start(control), 3)
         self.assertEqual(control.calls, [("/v1/agent/abort", control.calls[0][1], {"bootToken": TOKEN, "reason": "key-file"})])
         # (the container's log names the failing check, from closed lists only: SEC, Dec 8)
-        self.assertEqual(err.getvalue(), 'SBGPU-AGENT {"v":1,"abort":"key-file","failed":["files"]}\n')
-        self.assertNotIn(TOKEN, err.getvalue())
+        os.set_blocking(r, False)
+        try:
+            line = os.read(r, 4096).decode()
+        except BlockingIOError:
+            line = ""  # (nothing was written)
+        self.assertEqual(line, 'SBGPU-AGENT {"v":1,"abort":"key-file","failed":["files"]}\n')
+        self.assertNotIn(TOKEN, line)
+
+    def test_a_stalled_or_gone_log_reader_never_holds_the_abort(self):
+        # (Codex at c4b3e0b: a full pipe must not keep the abort from being sent, nor a broken one change the exit)
+        def full(r, w):
+            os.set_blocking(w, False)
+            try:
+                while True:
+                    os.write(w, b"x" * 65536)
+            except BlockingIOError:
+                pass
+            os.set_blocking(w, True)  # (as a real stderr is: blocking, its reader idle)
+
+        def gone(r, w):
+            os.close(r)
+
+        def raising(r, w):
+            real = os.write
+            os.write = lambda fd, data: (_ for _ in ()).throw(RuntimeError("odd")) if fd == w else real(fd, data)
+            self.addCleanup(setattr, os, "write", real)
+
+        for name, spoil in (("full, its reader idle", full), ("its reader gone", gone), ("raising", raising)):
+            self.fs.boot()
+            self.fs.write("/etc/rp_environment", b"")
+            control = FakeControl({"/v1/agent/abort": [(200, {})]})
+            r, w = self.log_pipe()
+            spoil(r, w)
+            self.assertEqual(self.start_bounded(control), 3, name)
+            self.assertEqual([c[0] for c in control.calls], ["/v1/agent/abort"], name)
+            self.assertTrue(os.get_blocking(w), name + ": the descriptor's mode is restored")
 
     def test_a_passing_start_prints_no_abort_line(self):
         self.fs.boot()
         control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
-        err = io.StringIO()
-        with mock.patch.object(sys, "stderr", err):
-            self.assertEqual(self.start(control, max_beats=1), 0)
-        self.assertNotIn("SBGPU-AGENT", err.getvalue())
+        r, _ = self.log_pipe()
+        os.set_blocking(r, False)
+        self.assertEqual(self.start(control, max_beats=1), 0)
+        try:
+            got = os.read(r, 4096)
+        except BlockingIOError:
+            got = b""
+        self.assertNotIn(b"SBGPU-AGENT", got)
 
     def test_the_abort_line_holds_only_closed_list_words(self):
         report = {"checks": [{"name": "env", "ok": False}, {"name": "/root/.bashrc", "ok": False}, {"name": "processes", "ok": True},

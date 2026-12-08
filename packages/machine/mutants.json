@@ -7873,9 +7873,9 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
-  "old": "            print(eradication.abort_line(report, reason), file=sys.stderr, flush=True)\n",
-  "new": "            pass\n",
-  "note": "agent: an abort prints no line (the container log can't say which check failed)"
+  "old": "        log_line(eradication.abort_line(report, reason))\n",
+  "new": "",
+  "note": "agent: an abort prints no line (the container log can't say which check failed) [re-anchored: the print became log_line, after the abort (Codex on #771)]"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
@@ -7894,5 +7894,17 @@
   "old": "if isinstance(c, dict) and c.get(\"ok\") is not True",
   "new": "if isinstance(c, dict) and c.get(\"ok\") is False",
   "note": "agent: a check with a non-boolean result isn't named as failed"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        os.set_blocking(STDERR_FD, False)\n",
+  "new": "",
+  "note": "agent: the abort line blocks on a stalled log reader, before the agent exits (Codex on #771)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            os.set_blocking(STDERR_FD, blocking)\n    except Exception:\n",
+  "new": "            os.set_blocking(STDERR_FD, blocking)\n    except OSError:\n",
+  "note": "agent: an unexpected error writing the abort line escapes (Codex on #771's backlog)"
  }
 ]
