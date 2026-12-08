@@ -1060,9 +1060,17 @@ class EnvironmentProblemTest(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, rc, out, b"")
                 return self.ok_run(argv)
             return run
+        def venv(rc=1, exc=None):
+            def run(argv, **kw):
+                if argv[2:] == ["-c", hostinstall.VENV_CHECK]:
+                    if exc:
+                        raise exc
+                    return subprocess.CompletedProcess(argv, rc, b"", b"No module named venv")
+                return self.ok_run(argv)
+            return run
         def torch(rc=3, exc=None):
             def run(argv, **kw):
-                if "-c" in argv:
+                if argv[2:] == ["-c", hostinstall.TORCH_CHECK]:
                     self.assertEqual(argv[:3], ["/usr/bin/python3", "-I", "-c"])
                     if exc:
                         raise exc
@@ -1076,6 +1084,9 @@ class EnvironmentProblemTest(unittest.TestCase):
             ("no nvidia-smi", {"which": lambda x: None if x == "nvidia-smi" else "/usr/bin/" + x}, "driver"),
             ("nvidia-smi fails", {"run": smi(rc=9)}, "driver"),
             ("nvidia-smi lists no GPU", {"run": smi(out=b"No devices were found\n")}, "driver"),
+            ("nvidia-smi's error naming a GPU's bus", {"run": smi(out=b"Unable to determine the device handle for GPU 0000:01:00.0: Unknown Error\n")}, "driver"),
+            ("no venv module", {"run": venv()}, "tools"),
+            ("the venv check can't run", {"run": venv(exc=OSError("no"))}, "tools"),
             ("nvidia-smi hangs", {"run": smi(exc=subprocess.TimeoutExpired("nvidia-smi", 30))}, "driver"),
             ("no CUDA in torch", {"run": torch(rc=3)}, "torch"),
             ("torch hangs", {"run": torch(exc=subprocess.TimeoutExpired("python3", 120))}, "torch"),
@@ -1083,6 +1094,21 @@ class EnvironmentProblemTest(unittest.TestCase):
         ]:
             self.assertEqual(self.check(**over), word, name)
             self.assertIn(word, hostinstall.PREFLIGHT_DETAILS)
+
+    def test_each_child_is_bounded_and_torch_must_see_cuda(self):
+        seen = []
+        def run(argv, **kw):
+            seen.append((argv[1:], kw.get("timeout"), kw.get("stdin")))
+            return self.ok_run(argv)
+        import subprocess
+        self.assertIsNone(self.check(run=run))
+        self.assertEqual(seen, [(["-I", "-c", "import venv"], 30, subprocess.DEVNULL), (["-L"], 30, subprocess.DEVNULL),
+                                (["-I", "-c", "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 3)"], 120, subprocess.DEVNULL)])
+
+    def test_children_run_through_the_agents_own_runner(self):
+        # (as PID 1 the agent's reaper collects any child it doesn't own: subprocess.run's status could be lost)
+        import inspect
+        self.assertIs(inspect.signature(hostinstall.environment_problem).parameters["run"].default, hostinstall.owned.run)
 
     def test_a_preflight_detail_is_kept_only_from_the_closed_list(self):
         self.assertEqual(hostinstall.InstallError("preflight", "preflight", "torch").setup()["detail"], "torch")

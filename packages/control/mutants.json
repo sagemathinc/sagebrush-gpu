@@ -4566,8 +4566,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image)) throw new Error(\"SBGPU_CONTAINER_IMAGE must be an image name\");\n",
-  "new": "",
+  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image) || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": "  if (typeof image !== \"string\") {",
   "note": "any container image"
  },
  {
@@ -14683,7 +14683,7 @@
  },
  {
   "file": "migrations/0055_setup_preflight_detail.sql",
-  "old": "    OR (error = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "old": "    OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
   "new": "    OR (detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
   "note": "preflight: 0055's CHECK takes a preflight word with another error"
  },
@@ -14692,5 +14692,17 @@
   "old": "WHEN OLD.state IN ('done', 'failed') OR",
   "new": "WHEN",
   "note": "preflight: 0055 makes the trigger again without its final-row guard"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'install_failed' AND detail IN",
+  "new": "    OR (error = 'install_failed' AND detail IN",
+  "note": "preflight: 0055's CHECK passes a word with error NULL"
+ },
+ {
+  "file": "src/app.ts",
+  "old": " || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": ") {",
+  "note": "image: the Worker takes a floating tag"
  }
 ]

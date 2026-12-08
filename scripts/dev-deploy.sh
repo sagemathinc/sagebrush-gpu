@@ -100,7 +100,7 @@ MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed y
 PAIR_AUD=https://dev.sagebrush.space      # PAIR_ATTESTATION_AUD: the DEV fleet service's origin, the pair attestations' verifier
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=cbeddf3728386526519d48369fa01d3c5a0694b46a70f45863098459c0e71ecd   # SEC-carried (DEV only; r10: no fixed pin)
+GPU_D1_SUMS_SHA=237040f882b1e5f8a41b1a1109b3d9ea3abb347bd5709d6917208062b55c463a   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"

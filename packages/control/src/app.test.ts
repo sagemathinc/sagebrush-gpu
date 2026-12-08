@@ -642,6 +642,9 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
   // (the release saves the team folder, 0050: off unless exactly "on")
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on", SBGPU_TEAM_SAVE: "on" }).containerLaunch?.teamSave, true);
   assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_LAUNCH: "on" }).containerLaunch?.teamSave, false);
+  // (an image by digest is taken too, as DEV pinned it before the tag)
+  const digest = "runpod/pytorch@sha256:" + "0a".repeat(32);
+  assert.equal(configFromEnv({ ...base, ...release, SBGPU_CONTAINER_IMAGE: digest, SBGPU_CONTAINER_LAUNCH: "on" }).containerLaunch?.image, digest);
   // anything else refused at startup
   const bad: Array<[Record<string, unknown>, RegExp]> = [
     [{ SBGPU_CONTAINER_LAUNCH: "yes" }, /SBGPU_CONTAINER_LAUNCH/],
@@ -654,6 +657,11 @@ test("configFromEnv: container launch is off unless SBGPU_CONTAINER_LAUNCH=on, a
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: undefined }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "Upper/Case" }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "img with space" }, /SBGPU_CONTAINER_IMAGE/],
+    // (a floating or foreign tag: only a digest or RunPod's exact PyTorch tag (Codex on #756))
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch:latest" }, /SBGPU_CONTAINER_IMAGE/],
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404-dev" }, /SBGPU_CONTAINER_IMAGE/],
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "evil/pytorch:1.0.2-cu1281-torch280-ubuntu2404" }, /SBGPU_CONTAINER_IMAGE/],
+    [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_CONTAINER_IMAGE: "runpod/pytorch@sha256:" + "0".repeat(63) }, /SBGPU_CONTAINER_IMAGE/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_URL: undefined }, /SBGPU_AGENT_URL/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_SHA256: undefined }, /SBGPU_AGENT_SHA256/],
     [{ SBGPU_CONTAINER_LAUNCH: "on", SBGPU_AGENT_URL: "http://cdn.example.com/a.tgz" }, /SBGPU_AGENT_URL/],

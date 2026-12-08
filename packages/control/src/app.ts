@@ -106,6 +106,10 @@ export interface ContainerLaunchConfig {
 
 /** A container image name (registry, path, tag or digest), nothing a provider's API would read otherwise. */
 const IMAGE_NAME = /^[a-z0-9][a-z0-9._\/:@-]{0,255}$/;
+// (as scripts/dev-launch.py takes them: a digest, or RunPod's default PyTorch image by its exact versioned tag, never a
+// floating one such as latest (SEC's I1 on #756))
+const IMAGE_DIGEST = /@sha256:[0-9a-f]{64}$/;
+const RUNPOD_TAG = /^runpod\/pytorch:[0-9]+\.[0-9]+\.[0-9]+-cu[0-9]+-torch[0-9]+-ubuntu[0-9]+$/;
 
 /**
  * The container-launch config: null when SBGPU_CONTAINER_LAUNCH is unset or "off"; with "on", the
@@ -122,7 +126,9 @@ function containerLaunchFromEnv(env: Record<string, unknown>, appOrigin: string)
   if (flag === undefined || flag === "off") return null;
   if (flag !== "on") throw new Error("SBGPU_CONTAINER_LAUNCH must be on or off");
   const { SBGPU_CONTAINER_IMAGE: image, SBGPU_AGENT_URL: agentUrl, SBGPU_AGENT_SHA256: agentSha256 } = env;
-  if (typeof image !== "string" || !IMAGE_NAME.test(image)) throw new Error("SBGPU_CONTAINER_IMAGE must be an image name");
+  if (typeof image !== "string" || !IMAGE_NAME.test(image) || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {
+    throw new Error("SBGPU_CONTAINER_IMAGE must be an image by digest, or RunPod's PyTorch image by its exact tag");
+  }
   if (typeof agentUrl !== "string" || typeof agentSha256 !== "string") throw new Error("SBGPU_AGENT_URL and SBGPU_AGENT_SHA256 must be set");
   try {
     renderBootCommand({ agentUrl, agentSha256, controlUrl: appOrigin, mode: "container" });

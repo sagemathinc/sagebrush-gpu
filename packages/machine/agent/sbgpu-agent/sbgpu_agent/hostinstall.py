@@ -15,6 +15,7 @@ import http.client
 import json
 import os
 import glob
+import re
 import shutil
 import signal
 import ssl
@@ -42,6 +43,8 @@ DETAILS = ("usage", "not_regular", "untrusted_path", "hash_mismatch", "unsafe_me
 PREFLIGHT_DETAILS = ("no_gpu", "driver", "python", "torch", "tools")
 MIN_PYTHON = (3, 10)
 TORCH_CHECK = "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 3)"
+VENV_CHECK = "import venv"  # (the install makes its venv with the image's own Python: one without venv can't)
+GPU_LINE = re.compile(rb"^GPU [0-9]+: ", re.M)  # (nvidia-smi -L's listing; its errors also say "GPU 0000:..." but never so)
 SMI_TIMEOUT_S = 30
 TORCH_TIMEOUT_S = 120
 PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bundle.tgz"),
@@ -74,15 +77,22 @@ class InstallError(Exception):
         return {"state": "failed", "step": self.step, "error": self.error, "detail": self.detail if keep else None}
 
 
-def environment_problem(run=subprocess.run, which=shutil.which, devices=lambda: glob.glob("/dev/nvidia[0-9]*"),
+def environment_problem(run=owned.run, which=shutil.which, devices=lambda: glob.glob("/dev/nvidia[0-9]*"),
                         version=sys.version_info, python=sys.executable):
     """What the provider's stock image lacks for a GPU pod, as one PREFLIGHT_DETAILS word, or None when it has it all:
     Python at least MIN_PYTHON, the install's tools, an NVIDIA device, a driver that lists a GPU (nvidia-smi -L), and
     torch with CUDA available, imported by the image's own Python in a child under a bound.  Nothing is installed here:
-    a missing piece fails the start with its word, never a hang (SEC's I4: no unpinned install)."""
+    a missing piece fails the start with its word, never a hang (SEC's I4: no unpinned install).  Children run through
+    owned.run, as every child of the agent does: as PID 1 its reaper must not take their exit status (Codex on #756)."""
     if tuple(version[:2]) < MIN_PYTHON:
         return "python"
     if any(which(x) is None for x in TOOLS):
+        return "tools"
+    try:
+        r = run([python, "-I", "-c", VENV_CHECK], stdin=subprocess.DEVNULL, capture_output=True, timeout=SMI_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return "tools"
+    if r.returncode != 0:
         return "tools"
     if not devices():
         return "no_gpu"
@@ -93,7 +103,7 @@ def environment_problem(run=subprocess.run, which=shutil.which, devices=lambda: 
         r = run([smi, "-L"], stdin=subprocess.DEVNULL, capture_output=True, timeout=SMI_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return "driver"
-    if r.returncode != 0 or b"GPU " not in (r.stdout or b""):
+    if r.returncode != 0 or not GPU_LINE.search(r.stdout or b""):
         return "driver"
     try:
         r = run([python, "-I", "-c", TORCH_CHECK], stdin=subprocess.DEVNULL, capture_output=True, timeout=TORCH_TIMEOUT_S)

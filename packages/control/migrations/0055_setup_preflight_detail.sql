@@ -2,7 +2,8 @@
 -- image, and what our own image used to guarantee is checked in code at boot). machine_setup.detail, which 0049 kept
 -- for install_failed only, also takes one word from the preflight's closed list with error = 'preflight': no_gpu (no
 -- NVIDIA device), driver (no driver listing a GPU), python (older than the agent needs), torch (torch without CUDA)
--- and tools (a tool the install needs is missing). Words only, never free text, as before.
+-- and tools (a tool the install needs is missing). Words only, never free text, as before; and never a word with no
+-- error at all (0049's pair check let error NULL through).
 -- SQLite can't change a CHECK in place, so the table is rebuilt with its rows, and its trigger made again as 0049 had
 -- it. Nothing else refers to machine_setup. No row changes value; nothing is charged or launched from it.
 CREATE TABLE machine_setup_new (
@@ -19,9 +20,10 @@ CREATE TABLE machine_setup_new (
   PRIMARY KEY (machine_id, incarnation),
   CHECK (step IS NOT NULL OR error = 'deadline'),
   CHECK ((state = 'failed') = (error IS NOT NULL)),
+  -- (COALESCE: with error NULL a bare comparison is NULL, and a CHECK passes NULL; 0049's own pair check had that gap)
   CHECK (detail IS NULL
-    OR (error = 'install_failed' AND detail IN ('usage', 'not_regular', 'untrusted_path', 'hash_mismatch', 'unsafe_member', 'extract_failed', 'not_a_bundle', 'engine_pin', 'node_broken', 'io'))
-    OR (error = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))
+    OR (COALESCE(error, '') = 'install_failed' AND detail IN ('usage', 'not_regular', 'untrusted_path', 'hash_mismatch', 'unsafe_member', 'extract_failed', 'not_a_bundle', 'engine_pin', 'node_broken', 'io'))
+    OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))
 );
 INSERT INTO machine_setup_new (machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms)
   SELECT machine_id, incarnation, state, step, error, detail, uptime_s, since_ms, updated_ms FROM machine_setup;

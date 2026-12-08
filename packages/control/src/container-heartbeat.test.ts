@@ -556,6 +556,8 @@ test("0055 over a populated 0054: machine_setup's rows kept with their values; s
   for (const [error, detail] of [["install_failed", "torch"], ["preflight", "io"], ["no_space", "no_gpu"], ["preflight", "cuda"]] as const) {
     await assert.rejects(set(3, "state = 'failed', step = 'preflight', error = ?, detail = ?", error, detail), /CHECK/, `${error} ${detail}`);
   }
+  // (a word with no error at all: a CHECK passes a NULL comparison, so 0055 coalesces (Codex on #756))
+  for (const detail of ["torch", "io"]) await assert.rejects(set(3, "state = 'done', step = 'install', error = NULL, detail = ?", detail), /CHECK/, detail);
   await set(3, "state = 'failed', step = 'preflight', error = 'preflight', detail = 'torch'");
   assert.deepEqual((await rows())[2], { machine_id: mch, incarnation: 3, state: "failed", step: "preflight", error: "preflight", detail: "torch", uptime_s: 10, since_ms: 9, updated_ms: 10 });
   await assert.rejects(set(3, "detail = 'driver'"), /only moves forward/);
