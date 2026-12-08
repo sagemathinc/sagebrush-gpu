@@ -14785,8 +14785,8 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "() => void (firstCreateMs ??= deps.now())",
-  "new": "() => void (firstCreateMs = deps.now())",
+  "old": "onCreate: () => void (firstCreateMs ??= deps.now())",
+  "new": "onCreate: () => void (firstCreateMs = deps.now())",
   "note": "fall-through: the window restarts at each create"
  },
  {
@@ -14808,9 +14808,27 @@
   "note": "fall-through: no fall-through at all"
  },
  {
-  "file": "src/start-route.ts",
-  "old": "  creating?.();\n",
+  "file": "src/container.ts",
+  "old": "  l.onCreate?.();\n",
   "new": "",
   "note": "fall-through: the window never starts"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) {",
+  "new": "  if (false) {",
+  "note": "fall-through: a create sent after the window"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "        ...(firstCreateMs !== null ? { notAfterMs: firstCreateMs + START_FALL_THROUGH_MS } : {}),\n",
+  "new": "",
+  "note": "fall-through: no create-time bound passed to the launch"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (answer === \"too-late\") {\n        tooLate = true;\n        break;\n      }\n",
+  "new": "",
+  "note": "fall-through: a too-late attempt answered as the machine"
  }
 ]

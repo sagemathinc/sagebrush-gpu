@@ -637,6 +637,10 @@ export interface ContainerLaunch {
   teamSave?: boolean;
   /** Everything the create needs but the boot token, the name and the incarnation, which are made here. */
   spec: Omit<LaunchSpec, "bootToken" | "name" | "incarnation">;
+  /** No create is sent at or after this time (control's clock): the launch is ended uncreated instead ("too-late"). */
+  notAfterMs?: number;
+  /** Called just before the create is sent to the provider. */
+  onCreate?: () => void;
 }
 
 /**
@@ -667,7 +671,7 @@ const DEFINITIVE_REFUSALS: ReadonlySet<ProviderErrorKind> = new Set([...NEXT_OFF
  * that isn't the adapter's) is "unknown". Throws HeldPodsUnknown (from abandonContainer) when a
  * pod it holds could be neither recorded nor confirmed gone.
  */
-export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "next-offer" | "abandoned"> {
+export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Promise<"not-started" | "created" | "unknown" | "next-offer" | "abandoned" | "too-late"> {
   // the pod's name first: one that can't be built (no installation, or an incarnation past the
   // name's bound) is a launch not started, with nothing written
   let name: string;
@@ -703,6 +707,14 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     await endUncreated(env, l.machineId, l.incarnation);
     return "abandoned";
   }
+  // (past the caller's time for a create: none is sent, and the launch is ended as one with no adapter is (a start's
+  // fall-through bounds when a further create may begin (Codex final round on #766))
+  if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) {
+    await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
+    await endUncreated(env, l.machineId, l.incarnation);
+    return "too-late";
+  }
+  l.onCreate?.();
   type Created = { id: string } | { error: unknown } | "late";
   const created = await withDeadline<Created>(
     () => p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e })),

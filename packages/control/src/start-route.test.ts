@@ -273,6 +273,50 @@ test("start falls through within its bounds as stated: 3 creates, 20 s from the 
   assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
 });
 
+test("start falls through, no create begins once the window has passed: a slow second admission ends that start uncreated (Codex final round on #766, 1)", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1), at("US-TX-3", COST + 2)];
+  rp.full = new Set(["EU-RO-1"]);
+  // (the first create refuses at 19,999 ms; the second admission then takes 2 ms)
+  rp.onLaunch = () => {
+    if (rp.specs.length === 1) w.clock.t += START_FALL_THROUGH_MS - 1;
+  };
+  const batch = w.db.batch.bind(w.db);
+  let admissions = 0;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((x) => /INSERT INTO machines/.test(x.sql)) && ++admissions === 2) w.clock.t += 2;
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  w.db.batch = batch;
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"], JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"], "one create");
+  assert.deepEqual(await states(), ["failed", "failed"], "the second admitted, then ended uncreated");
+  assert.deepEqual((await w.db.all<{ outcome: string }>(`SELECT outcome FROM launches ORDER BY created_ms, rowid`)).map((x) => x.outcome), ["terminated", "terminated"], "both launches ended");
+  assert.equal((await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machine_accruals WHERE end_ms IS NULL`))[0]!.n, 0);
+  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), ["start: L4 x1 refused by the provider at 1 offer(s): runpod/EU-RO-1/L4 (then out of time)"]);
+});
+
+test("start falls through with the window from the first create itself: a slow first launch-intent write doesn't consume it (Codex final round on #766, 2)", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
+  rp.full = new Set(["EU-RO-1"]);
+  const batch = w.db.batch.bind(w.db);
+  let slowed = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (!slowed && stmts.some((x) => /INSERT INTO launches/.test(x.sql))) {
+      slowed = true;
+      w.clock.t += START_FALL_THROUGH_MS + 1;
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  w.db.batch = batch;
+  assert.ok(slowed);
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
+});
+
 test("start falls through and drops the listings at each refusal: after it starts elsewhere, the next quote lists afresh and never ranks the sold-out place", async () => {
   rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
   rp.full = new Set(["EU-RO-1"]);

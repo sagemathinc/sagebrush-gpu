@@ -82,6 +82,7 @@ export const START_HANDLERS: Handlers = {
     // money and caps check; an admission refusal or any other outcome is the answer)
     const refused: ListedOffer[] = [];
     let firstCreateMs: number | null = null;
+    let tooLate = false;
     // (placement lists each place once: a place just refused is never offered again in this start)
     for (const listed of offers) {
       if (refused.length >= START_MAX_CREATES) break;
@@ -97,7 +98,15 @@ export const START_HANDLERS: Handlers = {
         // (a DEV harness session spends at most its $1.00, even if an owner raises its allocation while this start lists)
         ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
       });
-      const answer = await launchAdmitted(ctx, a, listed, fallback, () => void (firstCreateMs ??= deps.now()));
+      const answer = await launchAdmitted(ctx, a, listed, fallback, {
+        onCreate: () => void (firstCreateMs ??= deps.now()),
+        ...(firstCreateMs !== null ? { notAfterMs: firstCreateMs + START_FALL_THROUGH_MS } : {}),
+      });
+      // (admitted, but its create would have begun past the window: ended uncreated, and the start ends here)
+      if (answer === "too-late") {
+        tooLate = true;
+        break;
+      }
       if (answer !== "next-offer") return answer;
       refused.push(listed);
       // (that place is sold out: the shared listings that offered it are dropped at once, so the next quote or start,
@@ -106,7 +115,7 @@ export const START_HANDLERS: Handlers = {
     }
     deps.alert(
       `start: ${body.gpuType} x${body.gpuCount} refused by the provider at ${refused.length} offer(s): ` +
-        refused.map((x) => `${x.offer.provider}/${x.offer.dataCenter}/${x.offer.gpuType}`).join(", "),
+        refused.map((x) => `${x.offer.provider}/${x.offer.dataCenter}/${x.offer.gpuType}`).join(", ") + (tooLate ? " (then out of time)" : ""),
     );
     throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
   },
@@ -141,7 +150,7 @@ export const START_HANDLERS: Handlers = {
       ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
     });
     const answer = await launchAdmitted(ctx, a, listed, fallback);
-    if (answer === "next-offer") {
+    if (answer === "next-offer" || answer === "too-late") {
       clearListings();
       throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
     }
@@ -206,7 +215,9 @@ async function rankedOffers(ctx: Ctx, projectId: string, gpuType: string, gpuCou
  * An admission's answer: its refusal, or its container launch and the machine as it is then; "next-offer" when the
  * provider refused that offer and its launch reads terminated (the caller may try another).
  */
-async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean, creating?: () => void): Promise<Response | "next-offer"> {
+async function launchAdmitted(
+  ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean, window: { notAfterMs?: number; onCreate?: () => void } = {},
+): Promise<Response | "next-offer" | "too-late"> {
   const { deps } = ctx;
   const container = deps.container!;
   const launch = deps.config.containerLaunch!;
@@ -242,8 +253,8 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, 
     credentialSecrets: credentialSecretsOf(deps.config),
     alert: (line) => deps.alert(line),
   };
-  creating?.();
   const outcome = await launchContainer(env, {
+    ...window,
     machineId: a.machineId,
     incarnation: a.incarnation,
     agentSha256: launch.agentSha256,
@@ -263,7 +274,7 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, 
       maxProviderCostPerHour: a.launch.maxProviderCostPerHour,
     },
   });
-  if (outcome === "next-offer") return "next-offer";
+  if (outcome === "next-offer" || outcome === "too-late") return outcome;
   const row = await rowOf(deps.db, a.machineId);
   if (!row) throw new HttpError("internal", "the admitted machine can't be read");
   return json(200, machineView(row, true, deps.now()));
