@@ -26,7 +26,8 @@ import {
   RECOVERY_SLICE_MS,
   RECOVERY_WAITS_MS,
 } from "./adapter.ts";
-import { gpuFromVast, gpuToVast, VAST_GPUS, vastCountry, vastDataCenter, vastFilterName, vastMachineId } from "./catalog.ts";
+import { gpuFromVast, gpuToVast, VAST_GPUS, VAST_GPUS_UNVERIFIED, vastCountry, vastDataCenter, vastFilterName, vastMachineId } from "./catalog.ts";
+import { GPU_TYPES } from "../gpus.ts";
 
 const KEY = "test-key-not-a-real-key";
 const MID = "mch_7f3k9q2m4x8z1c5v6b0n";
@@ -155,6 +156,19 @@ function inst(over: Record<string, unknown> = {}): Record<string, unknown> {
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
 // ---------------------------------------------------------------- catalog
+
+test("catalog: unverified Vast names (16 GB consumer cards) are never offered or launched until moved into VAST_GPUS", () => {
+  assert.ok(Object.keys(VAST_GPUS_UNVERIFIED).length > 0);
+  for (const [name, ours] of Object.entries(VAST_GPUS_UNVERIFIED)) {
+    // each names one of our GPU types, 16 GB
+    assert.equal(GPU_TYPES.find((g) => g.id === ours)?.vramGb, 16, ours);
+    // and is in neither direction of the live catalog: fail closed
+    assert.equal(Object.hasOwn(VAST_GPUS, name), false, name);
+    assert.equal(Object.values(VAST_GPUS).includes(ours), false, ours);
+    assert.equal(gpuFromVast(name, 16380), null, name);
+    assert.equal(gpuToVast(ours), null, ours);
+  }
+});
 
 test("catalog: GPU names with their memory, filter names, countries, machine ids", () => {
   assert.equal(gpuFromVast("RTX 4090", 24564), "RTX-4090");

@@ -28,6 +28,21 @@ export const VAST_GPUS: Readonly<Record<string, GpuTypeId>> = {
   "H100 SXM": "H100-80GB-SXM",
 };
 
+/**
+ * Vast names for 16 GB consumer cards, NOT yet checked against a real offer list (the M0 offer dump).
+ * They are deliberately not in VAST_GPUS: gpuFromVast and gpuToVast never see them, so no such card is
+ * offered or launched (it fails closed) until a reviewed PR moves a checked name into VAST_GPUS. A
+ * card sold in more than one memory size (the 4060 Ti is 8 or 16 GB) is told apart by gpuFromVast's
+ * memory check once moved.
+ */
+export const VAST_GPUS_UNVERIFIED: Readonly<Record<string, GpuTypeId>> = {
+  "RTX 4060 Ti": "RTX-4060-TI-16GB",
+  "RTX 5060 Ti": "RTX-5060-TI-16GB",
+  "RTX 4070S Ti": "RTX-4070-TI-SUPER",
+  "RTX 4080": "RTX-4080",
+  "RTX 4080S": "RTX-4080-SUPER",
+};
+
 /** A GPU with less than this share of our type's memory is a smaller variant: never that type. */
 const MIN_RAM_SHARE = 0.95;
 

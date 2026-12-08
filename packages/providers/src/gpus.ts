@@ -19,6 +19,12 @@ export const GPU_TYPES: readonly GpuTypeInfo[] = [
   { id: "RTX-3090", label: "RTX 3090", vramGb: 24 },
   { id: "RTX-4090", label: "RTX 4090", vramGb: 24 },
   { id: "RTX-4000-ADA", label: "RTX 4000 Ada", vramGb: 20 },
+  // 16 GB consumer cards (Vast only so far, and unverified there until a real offer list: vast/catalog.ts)
+  { id: "RTX-4060-TI-16GB", label: "RTX 4060 Ti 16 GB", vramGb: 16 },
+  { id: "RTX-5060-TI-16GB", label: "RTX 5060 Ti 16 GB", vramGb: 16 },
+  { id: "RTX-4070-TI-SUPER", label: "RTX 4070 Ti SUPER", vramGb: 16 },
+  { id: "RTX-4080", label: "RTX 4080", vramGb: 16 },
+  { id: "RTX-4080-SUPER", label: "RTX 4080 SUPER", vramGb: 16 },
   { id: "RTX-6000-ADA", label: "RTX 6000 Ada", vramGb: 48 },
   { id: "A40", label: "A40", vramGb: 48 },
   { id: "L40", label: "L40", vramGb: 48 },
