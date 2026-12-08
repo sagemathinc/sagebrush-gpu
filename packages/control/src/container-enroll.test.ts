@@ -8,9 +8,9 @@ import { machineName, nameFields } from "@sbgpu/providers";
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
 
 import { stmt } from "./db.ts";
-import { CONNECT_WINDOW_MS, launchContainer, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
+import { CONNECT_WINDOW_MS, launchContainer, recordContainerId, recordContainerIntent, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { CREATE_DEADLINE_MS } from "./vm.ts";
-import { ERADICATION_CHECKS, HEARTBEAT_SECONDS } from "./enroll.ts";
+import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { ORIGIN, T0, addMember, world, type World, signIn, nextIncarnation } from "./testing/world.ts";
@@ -760,6 +760,21 @@ async function abort(b: unknown) {
   return { status: res.status, out };
 }
 const accrualsOpen = async (machineId: string) => (await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machine_accruals WHERE machine_id = ? AND end_ms IS NULL`, [machineId]))[0]!.n;
+/** How many times the abort read its token's row while `f` ran, and what `f` gave. */
+async function tokenReads<T>(f: () => Promise<T>): Promise<{ n: number; result: T }> {
+  const all = w.db.all.bind(w.db);
+  let n = 0;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    if (/FROM boot_tokens b\s+JOIN launches v/.test(sql)) n++;
+    return all(sql as never, params as never);
+  }) as typeof w.db.all;
+  try {
+    const result = await f();
+    return { n, result };
+  } finally {
+    w.db.all = all;
+  }
+}
 const aborts = () => w.alerts.filter((l) => l.startsWith("container-abort:"));
 
 test("abort: the launch's own unused token ends it at once: one claim burns the token, stops the machine, ends the pod by id and closes the accrual; the answer is {}", async () => {
@@ -844,7 +859,8 @@ test("abort: an expired token (past its connect window) is refused; with no cont
   // (its window opened at T0 (first running), and the agent asks after it closed)
   await w.db.batch([stmt(`UPDATE boot_tokens SET issued_ms = ?, expires_ms = ? WHERE machine_id = ?`, T0, T0 + CONNECT_WINDOW_MS, l.machineId)]);
   w.clock.t = T0 + CONNECT_WINDOW_MS;
-  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" })).status, 403);
+  const reads = await tokenReads(() => abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" }));
+  assert.deepEqual([reads.result.status, reads.n], [403, 1], "refused at the first read, never retried");
   assert.equal((await state(l.machineId)).token.used_ms, null);
   const m = await launched();
   wired = false;
@@ -855,7 +871,7 @@ test("abort: an expired token (past its connect window) is refused; with no cont
 
 test("abort: a body over its cap is refused before any lookup", async () => {
   const l = await launched();
-  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "x".repeat(300) });
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "x".repeat(1100) });
   assert.deepEqual([r.status, (r.out.error as { code: string }).code], [400, "badRequest"]);
   await untouched(l, "creating", "too large");
 });
@@ -864,7 +880,8 @@ test("abort: a token marked used, or a launch already marked to terminate, is re
   // (states no path writes today (a claim burns the token in its own batch): each check stands on its own)
   const u = await launched();
   await w.db.batch([stmt(`UPDATE boot_tokens SET used_ms = ? WHERE machine_id = ?`, T0, u.machineId)]);
-  assert.equal((await abort({ bootToken: tokens.get(u.tokenSha256)!, reason: "other" })).status, 403);
+  const reads = await tokenReads(() => abort({ bootToken: tokens.get(u.tokenSha256)!, reason: "other" }));
+  assert.deepEqual([reads.result.status, reads.n], [403, 1], "refused at the first read, never retried");
   assert.deepEqual([(await state(u.machineId)).launch.outcome, rp.terminated], ["creating", []]);
   const t = await launched();
   await w.db.batch([stmt(`UPDATE launches SET outcome = 'terminate', terminate_reason = 'member-stop', watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, t.machineId)]);
@@ -873,15 +890,19 @@ test("abort: a token marked used, or a launch already marked to terminate, is re
   assert.deepEqual(aborts(), []);
 });
 
-test("abort: a claim lost to an enroll or another claim between the read and the batch is refused, with no alert", async () => {
+test("abort: a claim lost to an enroll between the read and the batch is refused, with no alert", async () => {
   const l = await launched();
   const batch = w.db.batch.bind(w.db);
   let raced = false;
   w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
     if (!raced && stmts.some((x) => x.sql.includes("THEN 'terminate' ELSE outcome END"))) {
       raced = true;
-      // (another claim got there first: the launch's version moved)
-      await batch([stmt(`UPDATE launches SET watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, l.machineId)]);
+      // (the enroll got there first: its token used, the launch enrolled at a new version)
+      await batch([
+        stmt(`UPDATE boot_tokens SET used_ms = ?, issued_ms = ?, expires_ms = ? WHERE machine_id = ?`, w.clock.t, w.clock.t, w.clock.t + CONNECT_WINDOW_MS, l.machineId),
+        stmt(`UPDATE launches SET outcome = 'enrolled', next_ms = NULL, heartbeat_due_ms = ?, max_end_ms = ?, first_running_ms = ?, watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, w.clock.t + 1, w.clock.t + 2, w.clock.t, l.machineId),
+        stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, l.machineId),
+      ]);
     }
     return batch(stmts);
   }) as typeof w.db.batch;
@@ -889,6 +910,150 @@ test("abort: a claim lost to an enroll or another claim between the read and the
   w.db.batch = batch;
   assert.ok(raced);
   assert.equal(r.status, 403);
-  assert.deepEqual([(await state(l.machineId)).token.used_ms, (await state(l.machineId)).launch.outcome, rp.terminated], [null, "creating", []]);
+  assert.deepEqual([(await state(l.machineId)).launch.outcome, rp.terminated], ["enrolled", []]);
   assert.deepEqual(aborts(), []);
 });
+
+test("abort: a claim lost only to the pod id's own record (the version moved, the launch still creating) is read again and taken (Codex on #772, 1)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let raced = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (!raced && stmts.some((x) => x.sql.includes("THEN 'terminate' ELSE outcome END"))) {
+      raced = true;
+      await batch([stmt(`UPDATE launches SET watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, l.machineId)]);
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process" });
+  w.db.batch = batch;
+  assert.ok(raced);
+  assert.equal(r.status, 200);
+  assert.deepEqual([(await state(l.machineId)).launch.outcome, rp.terminated], ["terminated", [l.pid]]);
+  assert.equal(aborts().length, 1);
+});
+
+/** A launch whose intent is written but whose create hasn't answered: no pod id recorded yet. Its token, as the pod's env would hold it. */
+async function intentOnly() {
+  const machineId = newId("machine");
+  await w.db.batch([
+    stmt(
+      `INSERT INTO machines (member_area_key, id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+       VALUES ('m:prj_00000000000000000000:mbr_00000000000000000000', ?, ?, ?, ?, 'runpod', 'A40', 1, 'EU-SE-1', 'starting', 1, ?)`,
+      machineId, w.projectId, allocationId, memberId, T0,
+    ),
+  ]);
+  const token = `tok${machineId.slice(4)}`.padEnd(43, "x");
+  await recordContainerIntent(w.db, { machineId, incarnation: 1, agentSha256: AGENT, credentialKind: "ours", rate: RATE, createdMs: T0, tokenSha256: sha(token) });
+  return { machineId, token };
+}
+
+test("abort: no pod id recorded yet is read again, and refused with nothing changed if none appears; never ended by name alone (Codex on #772, 2)", async () => {
+  const l = await intentOnly();
+  const r = await abort({ bootToken: l.token, reason: "extra-process" });
+  assert.equal(r.status, 403);
+  const s = await state(l.machineId);
+  assert.deepEqual([s.token.used_ms, s.launch.outcome, s.machine.state, rp.terminated], [null, "creating", "starting", []]);
+  assert.deepEqual(aborts(), []);
+});
+
+test("abort: a pod id recorded while the abort waits is taken: the launch ended by that id", async () => {
+  const l = await intentOnly();
+  const pid = rp.pod(l.machineId);
+  setTimeout(() => void recordContainerId(w.db, l.machineId, 1, pid), 100);
+  const r = await abort({ bootToken: l.token, reason: "other" });
+  assert.equal(r.status, 200);
+  assert.deepEqual([(await state(l.machineId)).launch.outcome, rp.terminated], ["terminated", [pid]]);
+  assert.ok(ABORT_TRIES >= 2);
+});
+
+test("abort: eligibility, each condition on its own: an issued launch is taken; a machine not starting, or at another incarnation, is refused", async () => {
+  // (issued: first seen running, its window open)
+  const i = await launched();
+  await w.db.batch([
+    stmt(`UPDATE boot_tokens SET issued_ms = ?, expires_ms = ? WHERE machine_id = ?`, T0, T0 + CONNECT_WINDOW_MS, i.machineId),
+    stmt(`UPDATE launches SET outcome = 'issued', first_running_ms = ? WHERE machine_id = ?`, T0, i.machineId),
+  ]);
+  w.clock.t = T0 + 1000;
+  assert.equal((await abort({ bootToken: tokens.get(i.tokenSha256)!, reason: "other" })).status, 200);
+  // (a machine not starting)
+  const n = await launched();
+  await w.db.batch([stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, n.machineId)]);
+  assert.equal((await abort({ bootToken: tokens.get(n.tokenSha256)!, reason: "other" })).status, 403);
+  assert.deepEqual([(await state(n.machineId)).token.used_ms, (await state(n.machineId)).launch.outcome], [null, "creating"]);
+  // (the machine at another incarnation)
+  const g = await launched();
+  // (stopped, then restarted as incarnation 2: the token is incarnation 1's)
+  await w.db.batch([stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, g.machineId)]);
+  await w.db.batch([stmt(`UPDATE machines SET state = 'starting', incarnation = 2 WHERE id = ?`, g.machineId)]);
+  assert.equal((await abort({ bootToken: tokens.get(g.tokenSha256)!, reason: "other" })).status, 403);
+  assert.deepEqual([(await state(g.machineId)).token.used_ms, (await state(g.machineId)).launch.outcome], [null, "creating"]);
+  assert.equal(aborts().length, 1);
+});
+
+test("abort: a token that expires between the read and the claim is refused: the claim checks it at its own time (the coordinator's review of #772)", async () => {
+  const l = await launched();
+  await w.db.batch([
+    stmt(`UPDATE boot_tokens SET issued_ms = ?, expires_ms = ? WHERE machine_id = ?`, T0, T0 + CONNECT_WINDOW_MS, l.machineId),
+    stmt(`UPDATE launches SET outcome = 'issued', first_running_ms = ? WHERE machine_id = ?`, T0, l.machineId),
+  ]);
+  // (the handler's eligibility check reads the clock just before its expiry; every later reading, the claim's
+  // included, is at it)
+  const all = w.db.all.bind(w.db);
+  const now = w.deps.now;
+  let read = false;
+  let after = 0;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    const out = await all(sql as never, params as never);
+    if (/FROM boot_tokens b\s+JOIN launches v/.test(sql)) read = true;
+    return out;
+  }) as typeof w.db.all;
+  w.deps.now = () => (!read || after++ === 0 ? T0 + CONNECT_WINDOW_MS - 1 : T0 + CONNECT_WINDOW_MS);
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.all = all;
+  w.deps.now = now;
+  assert.ok(after >= 2, "the claim read the clock after the check");
+  assert.equal(r.status, 403);
+  assert.deepEqual([(await state(l.machineId)).token.used_ms, (await state(l.machineId)).launch.outcome, rp.terminated], [null, "issued", []]);
+});
+
+
+test("abort: a failure after the claim committed (its account unreadable) still answers {} and alerts once; the claim is durable (Codex backlog on #772)", async () => {
+  const l = await launched();
+  const all = w.db.all.bind(w.db);
+  let failed = false;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    if (!failed && /SELECT provider, account_kind/.test(sql)) {
+      failed = true;
+      throw new Error("D1 unavailable");
+    }
+    return all(sql as never, params as never);
+  }) as typeof w.db.all;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.all = all;
+  assert.ok(failed);
+  assert.deepEqual([r.status, r.out], [200, {}]);
+  const s = await state(l.machineId);
+  assert.notEqual(s.token.used_ms, null);
+  assert.equal(s.launch.outcome, "terminate", "claimed; the watchdog ends the pod");
+  assert.equal(aborts().length, 1);
+});
+
+test("abort: a diagnostic in its closed form is alerted; anything off it is dropped whole, and the abort still taken", async () => {
+  const good = { pid1: false, pid1_exe: "/sbin/docker-init", others: 2, exes: ["/usr/bin/sleep", "unknown"] };
+  const l = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: good })).status, 200);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe /sbin/docker-init, others 2, exes /usr/bin/sleep,unknown)`]);
+  const bad: unknown[] = [
+    null, [], "x", { ...good, extra: 1 }, { pid1: false, pid1_exe: "/sbin/docker-init", others: 2 }, { ...good, pid1: "false" },
+    { ...good, pid1_exe: "/tmp/evil\nRUNPOD_API_KEY" }, { ...good, others: 65 }, { ...good, others: -1 }, { ...good, others: 1.5 },
+    { ...good, exes: ["/usr/bin/sleep", "/usr/bin/sleep"] }, { ...good, exes: Array(9).fill(0).map((_, i) => ["/bin/bash", "/usr/bin/env", "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/sudo", "/usr/sbin/cron"][i]) },
+    { ...good, exes: ["/home/x"] }, { ...good, exes: "unknown" },
+  ];
+  for (const d of bad) assert.equal(parseAbortDiagnostic(d), null, JSON.stringify(d));
+  const m = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(m.tokenSha256)!, reason: "extra-process", diagnostic: { ...good, pid1_exe: "/tmp/x" } })).status, 200);
+  assert.equal(aborts()[1], `container-abort: launch ${m.machineId}/1 (pod ${m.pid}) was aborted by its agent: extra-process`);
+  assert.deepEqual(parseAbortDiagnostic({ pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] }), { pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] });
+});
+

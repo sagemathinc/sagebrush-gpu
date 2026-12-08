@@ -14761,39 +14761,9 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "  if (!r || r.used_ms !== null) throw REFUSED();",
-  "new": "  if (!r) throw REFUSED();",
-  "note": "abort: a used token taken"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if ((r.outcome !== \"creating\" && r.outcome !== \"issued\") || r.machine_state !== \"starting\" || r.machine_incarnation !== r.incarnation) throw REFUSED();\n",
-  "new": "",
-  "note": "abort: a launch past creating or issued taken"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();",
-  "new": "",
-  "note": "abort: an expired token taken"
- },
- {
-  "file": "src/enroll.ts",
   "old": "  const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? \"other\";",
   "new": "  const reason = o.reason as \"other\";",
   "note": "abort: the machine's free text alerted"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (Object.keys(o).length !== 2 || !Object.hasOwn(o, \"bootToken\")",
-  "new": "  if (!Object.hasOwn(o, \"bootToken\")",
-  "note": "abort: extra fields taken"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  if (!(await terminateContainerAttempt(env, row, \"abort\"))) throw REFUSED();",
-  "new": "  await terminateContainerAttempt(env, row, \"abort\");",
-  "note": "abort: a lost claim answered as ok"
  },
  {
   "file": "src/enroll.ts",
@@ -14896,5 +14866,95 @@
   "old": "      if (answer === \"too-late\") {\n        tooLate = true;\n        break;\n      }\n",
   "new": "",
   "note": "fall-through: a too-late attempt answered as the machine"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (!r || r.used_ms !== null) throw REFUSED();",
+  "new": "    if (!r) throw REFUSED();",
+  "note": "abort: a used token taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if ((r.outcome !== \"creating\" && r.outcome !== \"issued\") || r.machine_state !== \"starting\" || r.machine_incarnation !== r.incarnation) throw REFUSED();\n",
+  "new": "",
+  "note": "abort: a launch past creating or issued taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (r.expires_ms !== null && now >= r.expires_ms) throw REFUSED();",
+  "new": "",
+  "note": "abort: an expired token taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || !keys.every((k) => k === \"bootToken\" || k === \"reason\" || k === \"diagnostic\")) return null;",
+  "new": ") return null;",
+  "note": "abort: extra fields taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "        won = await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);",
+  "new": "        await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);\n        won = true;",
+  "note": "abort: a lost claim answered as ok"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (r.provider_machine_id !== null) {",
+  "new": "    if (true) {",
+  "note": "abort: a launch with no pod id ended by its name alone"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (attempt >= ABORT_TRIES) throw REFUSED();",
+  "new": "    throw REFUSED();",
+  "note": "abort: never read again (a pod id just recorded defeats it)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "\"abort\", [], undefined, [live]);",
+  "new": "\"abort\", [], undefined, []);",
+  "note": "abort: the claim doesn't check the token at its own time"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "        won = await abortClaimed(deps.db, hash, r.machine_id, r.incarnation);",
+  "new": "        won = false;",
+  "note": "abort: a failure after the claim answered as refused"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  return { bootToken: o.bootToken, reason, diagnostic: Object.hasOwn(o, \"diagnostic\") ? parseAbortDiagnostic(o.diagnostic) : null };",
+  "new": "  return { bootToken: o.bootToken, reason, diagnostic: null };",
+  "note": "abort: the diagnostic never alerted"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || new Set(x.exes).size !== x.exes.length) return null;",
+  "new": ") return null;",
+  "note": "abort: a diagnostic with repeated exes taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || (x.others as number) > AGENT_DIAGNOSTIC_MAX_OTHERS) return null;",
+  "new": ") return null;",
+  "note": "abort: a diagnostic's others uncapped"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (typeof x.pid1 !== \"boolean\" || !isExe(x.pid1_exe)) return null;",
+  "new": "  if (typeof x.pid1 !== \"boolean\") return null;",
+  "note": "abort: a diagnostic's pid1_exe free text"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " || x.exes.length > AGENT_DIAGNOSTIC_MAX_EXES ||",
+  "new": " ||",
+  "note": "abort: a diagnostic's exes unbounded"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (keys.length !== 4 || ",
+  "new": "  if (",
+  "note": "abort: a diagnostic with extra fields taken"
  }
 ]
