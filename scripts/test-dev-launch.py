@@ -133,12 +133,12 @@ r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), o
 check("the committed scripts/dev-launch.json is valid", r.returncode == 0, r.stderr)
 
 # (the rehearsal's exact configuration, pinned here so a change to any pin is a deliberate test change too, never a
-# silent revert: launches on, the stock image's digest, agent-v0.3.0 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728) and its sha256, the install report required;
+# silent revert: launches on, the stock image's digest, agent-v0.4.0 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728; the abort's log line: #771) and its sha256, the install report required;
 # Codex on #446)
 REHEARSAL = {
     "image": "runpod/pytorch@sha256:0a360022e8de4375af99430f84e8b38951acc397252163a37ceac7204d01be35",
-    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.3.0/sbgpu-agent.tar.gz",
-    "agentSha256": "8e92f2f5e7928ae526de19c28fa10d43f51f30969ee8c4c302664fdb56171bf3",
+    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.4.0/sbgpu-agent.tar.gz",
+    "agentSha256": "5e203f2f79e95c756a37402dca2accc6e0293016f98980753d2fae9d6f0cf327",
     "setupRequired": True,
 }
 committed = json.load(open(os.path.join(HERE, "dev-launch.json")))

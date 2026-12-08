@@ -33,6 +33,22 @@ from sbgpu_agent.terminal import Terminals, drain_sessions
 
 EXIT_STOPPED = 0
 EXIT_REFUSED = 3
+STDERR_FD = 2  # (where log_line writes; a test sets its own)
+
+
+def log_line(line):
+    """One line to the container's log, best effort: written straight to the descriptor, non-blocking, so a stalled
+    or gone reader never holds the agent, and nothing is left in sys.stderr's buffer for the exit to flush (a failed
+    flush there would turn the exit status into 120).  Any error loses the line, nothing more."""
+    try:
+        blocking = os.get_blocking(STDERR_FD)
+        os.set_blocking(STDERR_FD, False)
+        try:
+            os.write(STDERR_FD, (line + "\n").encode())
+        finally:
+            os.set_blocking(STDERR_FD, blocking)
+    except Exception:
+        pass
 BOOT_JSON_MAX = 4096
 HEARTBEAT_MIN_S = 5
 HEARTBEAT_MAX_S = 300
@@ -786,6 +802,9 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
             control.abort(boot["bootToken"], reason)
         except ControlError:
             pass  # control terminates an unenrolled machine within its TTL anyway
+        # (then the container's log names the failing check: closed-list words only, after the abort is sent and
+        #  without ever waiting on the log or changing the exit status)
+        log_line(eradication.abort_line(report, reason))
         return EXIT_REFUSED
     try:
         enrolled = enroll_retrying(control, enroll_request(boot, report, gpu_info(run_gpu), socket.gethostname()),
