@@ -14959,8 +14959,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "      if (claim.outcome === \"unknown\") {\n        pending = claim;",
-  "new": "      if (false) {\n        pending = claim;",
+  "old": "      if (claim.outcome === \"unknown\") {\n        pending = { claim, id };",
+  "new": "      if (false) {\n        pending = { claim, id };",
   "note": "abort: a committed claim whose answer was lost answered as refused"
  },
  {
@@ -15007,13 +15007,13 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "AND b.used_ms = ?\n",
-  "new": "AND b.used_ms >= ?\n",
+  "old": "b.used_ms IS NOT NULL AND v.abort_claim = ?\n",
+  "new": "b.used_ms IS NOT NULL AND (v.abort_claim = ? OR 1)\n",
   "note": "abort: a pending claim taken on another abort's claim"
  },
  {
   "file": "src/enroll.ts",
-  "old": "        limit = Math.max(limit, attempt + ABORT_TRIES);\n",
+  "old": "          limit = attempt + ABORT_TRIES;\n",
   "new": "",
   "note": "abort: a pending claim on the last read never read again"
  },
@@ -15022,5 +15022,23 @@
   "old": "  if (claim) claim.outcome = \"committed\";",
   "new": "",
   "note": "abort: a committed claim not recorded as committed"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "        { sql: `UPDATE launches SET abort_claim = ? WHERE",
+  "new": "        { sql: `UPDATE launches SET abort_claim = NULL WHERE abort_claim = ? AND",
+  "note": "abort: the claim's id never written"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "        if (!extended) {\n          extended = true;",
+  "new": "        if (true) {\n          extended = true;",
+  "note": "abort: the read cap extended on every lost answer"
+ },
+ {
+  "file": "migrations/0056_abort_claim.sql",
+  "old": "(length(abort_claim) = 32 AND abort_claim NOT GLOB '*[^0-9a-f]*')",
+  "new": "(length(abort_claim) = 32)",
+  "note": "abort: 0056 takes a non-hex claim id"
  }
 ]
