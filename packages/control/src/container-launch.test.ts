@@ -28,7 +28,7 @@ import {
   type ContainerLaunch,
   type ContainerProvider,
 } from "./container.ts";
-import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, runVmWatchdog } from "./vm.ts";
+import { CREATE_DEADLINE_MS, WATCHDOG_BATCH, WATCHDOG_BUDGET_MS, runVmWatchdog } from "./vm.ts";
 import { T0, addMember, signIn, world, type World } from "./testing/world.ts";
 import { admitStart } from "./start.ts";
 import { stopOne, stopRowOf } from "./machines.ts";
@@ -1106,6 +1106,166 @@ test("create deadline: a pod never seen running is ended at 10 minutes", async (
   assert.equal(await runContainerWatchdog(env()), 1);
   const l = await launch(m);
   assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"]);
+});
+
+test("create deadline: the alert names the pod and the provider's last word on it (state and status word only)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  const e = () => ({ ...env(), alert: (l: string) => lines.push(l) });
+  // (the provider's status string as it reports it, with characters a log line mustn't carry)
+  rp.override = { state: "provisioning", rawStatus: "PENDING image pull\n\u001b[0m; key=SECRET-ish/../" };
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog(e()), 1);
+  assert.deepEqual(lines, [`control: alert: launch ${m}/1 (pod pod1) reached its create deadline with no enroll from its agent; the provider says provisioning (PENDINGimagepull0mkeySECRET-ish.)`], "cleaned to [A-Za-z0-9_.-] and cut at 32");
+  assert.equal((await launch(m)).terminate_reason, "create-deadline");
+});
+
+/** A launch run to its create deadline with the provider's status overridden: the watchdog's alert lines. */
+async function deadlineAlert(override: Partial<ProviderMachineStatus>): Promise<{ m: string; lines: string[] }> {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  rp.override = override;
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  rp.override = {};
+  return { m, lines };
+}
+const deadlineLine = (m: string, said: string) => `control: alert: launch ${m}/1 (pod pod1) reached its create deadline with no enroll from its agent; the provider says ${said}`;
+
+test("create deadline: a pod running at the provider whose agent never enrolled says running", async () => {
+  const { m, lines } = await deadlineAlert({ state: "running", rawStatus: "RUNNING" });
+  assert.deepEqual(lines, [deadlineLine(m, "running (RUNNING)")]);
+});
+
+test("create deadline: a status naming another pod reads unavailable", async () => {
+  const other = await deadlineAlert({ providerMachineId: "pod999" });
+  assert.deepEqual(other.lines, [deadlineLine(other.m, "unavailable")]);
+});
+
+test("create deadline: the diagnostic is best effort: a status read that throws reads unavailable, and the launch is still claimed and ended (SEC on #726)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  let reads = 0;
+  rp.duringStatus = () => {
+    if (reads++ === 0) throw new Error("injected status failure");
+  };
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) }), 1);
+  rp.duringStatus = null;
+  assert.deepEqual(lines, [deadlineLine(m, "unavailable")]);
+  const l = await launch(m);
+  assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"]);
+});
+
+test("create deadline: the provider is read only after the claim is written, so no enroll can overtake it (Codex final round on #726, 1)", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const e = env();
+  const batch = e.db.batch.bind(e.db);
+  let claimed = false;
+  e.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    const r = await batch(stmts);
+    if (stmts.some((x) => x.sql.includes("THEN 'terminate' ELSE outcome END"))) claimed = true;
+    return r;
+  }) as typeof e.db.batch;
+  const seenAtRead: boolean[] = [];
+  rp.duringStatus = () => void seenAtRead.push(claimed);
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  const lines: string[] = [];
+  assert.equal(await runContainerWatchdog({ ...e, alert: (l: string) => lines.push(l) }), 1);
+  rp.duringStatus = null;
+  assert.ok(seenAtRead.length > 0 && seenAtRead.every(Boolean), `every status read after the claim: ${seenAtRead}`);
+  assert.equal((await token(m)).used_ms, T0 + CREATE_DEADLINE_MS, "the token was revoked by the claim");
+  assert.equal(lines.length, 1);
+});
+
+test("create deadline: with no room left in the tick, the alert reads no status and every due launch is still claimed (Codex final round on #726, 2)", async () => {
+  const a = await machine();
+  const b = await machine();
+  await launchContainer(env(), req(a));
+  await launchContainer(env(), req(b));
+  const lines: string[] = [];
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  let reads = 0;
+  rp.duringStatus = () => void reads++;
+  assert.equal(await runContainerWatchdog({ ...env(rp, WATCHDOG_BUDGET_MS - 1000), alert: (l: string) => lines.push(l) }), 2);
+  rp.duringStatus = null;
+  const pods = [(await launch(a)).provider_machine_id!, (await launch(b)).provider_machine_id!];
+  assert.deepEqual([...lines].sort(), [deadlineLine(a, "unavailable").replace("pod pod1", `pod ${pods[0]}`), deadlineLine(b, "unavailable").replace("pod pod1", `pod ${pods[1]}`)].sort());
+  // (the only status reads are the terminations' own confirmations, one per pod: none for the alerts)
+  assert.equal(reads, 2);
+  for (const m of [a, b]) assert.equal((await launch(m)).terminate_reason, "create-deadline");
+});
+
+test("create deadline: the alert's status read never holds up the ends: a slow read and the next due launch are still ended in the same tick (Codex at f9732d1)", async () => {
+  const a = await machine();
+  const b = await machine();
+  await launchContainer(env(), req(a));
+  await launchContainer(env(), req(b));
+  // (6 s left in the tick; each end takes 2.5 s; the first alert's read takes 4 s, answering well after both ends: a
+  // watchdog that waited for it would spend 6.5 s and leave the second launch to the next tick)
+  let spent = 0;
+  let reads = 0;
+  const gate = new Promise<void>((res) => setTimeout(res, 200));
+  const status = rp.status.bind(rp);
+  const terminate = rp.terminate.bind(rp);
+  rp.status = async (id: string) => {
+    if (reads++ === 0) { await gate; spent += 4000; }
+    return status(id);
+  };
+  rp.terminate = async (id: string) => {
+    spent += 2500;
+    await terminate(id);
+  };
+  const lines: string[] = [];
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  const e = { ...env(), elapsedMs: () => WATCHDOG_BUDGET_MS - 6000 + spent, alert: (l: string) => lines.push(l) };
+  assert.equal(await runContainerWatchdog(e), 2);
+  // (the run returns only once the slow read is done and its alert written)
+  const atReturn = [...lines];
+  for (const m of [a, b]) {
+    const l = await launch(m);
+    assert.deepEqual([l.outcome, l.terminate_reason], ["terminated", "create-deadline"], m);
+  }
+  // (the first launch taken, whichever it is, got its slow read's word; the second had no room left for a read)
+  assert.equal(atReturn.length, 2, "both alerted, the first read awaited before the run returned");
+  assert.deepEqual(atReturn.map((l) => l.endsWith("says unavailable")).sort(), [false, true], atReturn.join("\n"));
+});
+
+test("create deadline: a state the adapter doesn't know reads unknown, never a JavaScript value (Codex backlog on #726)", async () => {
+  const { m, lines } = await deadlineAlert({ state: Object.prototype.toString as never, rawStatus: "toString" });
+  assert.deepEqual(lines, [deadlineLine(m, "unknown (toString)")]);
+});
+
+test("create deadline: a failing alert sink still leaves the launch claimed and ended", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  assert.equal(await runContainerWatchdog({ ...env(), alert: () => { throw new Error("log down"); } }), 1);
+  assert.deepEqual([(await launch(m)).outcome, (await launch(m)).terminate_reason], ["terminated", "create-deadline"]);
+});
+
+test("create deadline: alerted once: a claimed launch revisited on a later tick isn't alerted again", async () => {
+  const m = await machine();
+  await launchContainer(env(), req(m));
+  const lines: string[] = [];
+  // (the provider's status can't be read: the claim is written, but the pod can't be confirmed gone)
+  rp.statusFails = true;
+  w.clock.t = T0 + CREATE_DEADLINE_MS;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  assert.equal((await launch(m)).outcome, "terminate", "claimed, not yet confirmed gone");
+  w.clock.t += 60_000;
+  await runContainerWatchdog({ ...env(), alert: (l: string) => lines.push(l) });
+  assert.deepEqual(lines.filter((l) => l.includes("reached its create deadline")), [deadlineLine(m, "unavailable")]);
+  rp.statusFails = false;
+});
+
+test("create deadline: an empty provider status word reads none", async () => {
+  const { m, lines } = await deadlineAlert({ state: "provisioning", rawStatus: "" });
+  assert.deepEqual(lines, [deadlineLine(m, "provisioning (none)")]);
 });
 
 test("a claim is won once: two attempts from the same version call the provider once", async () => {
