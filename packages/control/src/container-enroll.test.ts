@@ -950,8 +950,10 @@ async function intentOnly() {
 
 test("abort: no pod id recorded yet is read again, and refused with nothing changed if none appears; never ended by name alone (Codex on #772, 2)", async () => {
   const l = await intentOnly();
-  const r = await abort({ bootToken: l.token, reason: "extra-process" });
+  const reads = await tokenReads(() => abort({ bootToken: l.token, reason: "extra-process" }));
+  const r = reads.result;
   assert.equal(r.status, 403);
+  assert.equal(reads.n, 3, "exactly ABORT_TRIES reads (Codex backlog on #795)");
   const s = await state(l.machineId);
   assert.deepEqual([s.token.used_ms, s.launch.outcome, s.machine.state, rp.terminated], [null, "creating", "starting", []]);
   assert.deepEqual(aborts(), []);
@@ -1039,6 +1041,44 @@ test("abort: a failure after the claim committed (its account unreadable) still 
   assert.equal(aborts().length, 1);
 });
 
+test("abort: a claim that committed though its answer was lost is taken: {} and one alert (Codex on #795, 2)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let lost = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    const out = await batch(stmts);
+    if (!lost && stmts.some((x) => x.sql.includes("THEN 'terminate' ELSE outcome END"))) {
+      lost = true;
+      throw new Error("the commit's acknowledgement was lost");
+    }
+    return out;
+  }) as typeof w.db.batch;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.batch = batch;
+  assert.ok(lost);
+  assert.deepEqual([r.status, r.out], [200, {}]);
+  assert.notEqual((await state(l.machineId)).token.used_ms, null);
+  assert.equal(aborts().length, 1);
+});
+
+test("abort: the body cap is exactly 1024 bytes: a valid 1024-byte abort is taken, 1025 bytes is refused before any lookup (Codex backlog on #795)", async () => {
+  const sized = (token: string, n: number) => {
+    const base = JSON.stringify({ bootToken: token, reason: "" });
+    return JSON.stringify({ bootToken: token, reason: "x".repeat(n - base.length) });
+  };
+  const l = await launched();
+  const ok = sized(tokens.get(l.tokenSha256)!, 1024);
+  assert.equal(new TextEncoder().encode(ok).length, 1024);
+  const send = (body: string) => w.app.fetch(new Request(`${ORIGIN}/v1/agent/abort`, { method: "POST", headers: { "content-type": "application/json" }, body }));
+  const m = await launched();
+  const over = sized(tokens.get(m.tokenSha256)!, 1025);
+  const reads = await tokenReads(async () => (await send(over)).status);
+  assert.deepEqual([reads.result, reads.n], [400, 0]);
+  const res = await send(ok);
+  await Promise.all(w.pending.splice(0));
+  assert.equal(res.status, 200);
+});
+
 test("abort: a diagnostic in its closed form is alerted; anything off it is dropped whole, and the abort still taken", async () => {
   const good = { pid1: false, pid1_exe: "/sbin/docker-init", others: 2, exes: ["/usr/bin/sleep", "unknown"] };
   const l = await launched();
@@ -1055,5 +1095,8 @@ test("abort: a diagnostic in its closed form is alerted; anything off it is drop
   assert.equal((await abort({ bootToken: tokens.get(m.tokenSha256)!, reason: "extra-process", diagnostic: { ...good, pid1_exe: "/tmp/x" } })).status, 200);
   assert.equal(aborts()[1], `container-abort: launch ${m.machineId}/1 (pod ${m.pid}) was aborted by its agent: extra-process`);
   assert.deepEqual(parseAbortDiagnostic({ pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] }), { pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] });
+  // (the maxima are inclusive: 64 others, 8 distinct exes (Codex backlog on #795))
+  const eight = ["/bin/bash", "/usr/bin/env", "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/sudo"];
+  assert.deepEqual(parseAbortDiagnostic({ ...good, others: 64, exes: eight }), { ...good, others: 64, exes: eight });
 });
 

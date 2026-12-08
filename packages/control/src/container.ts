@@ -410,14 +410,15 @@ export function stopMachineStmt(machineId: string, incarnation: number): Stmt {
  * by its own status) marks it terminated and closes the accrual. Returns whether the claim was won.
  */
 export async function terminateContainerAttempt(
-  env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[], guards: readonly Stmt[] = [],
+  env: ContainerEnv, r: ContainerRow, reason: ContainerReason | string, heldIds: readonly string[] = [], later?: Promise<void>[], guards: readonly Stmt[] | ((now: number) => readonly Stmt[]) = [],
 ): Promise<boolean> {
   const now = env.clock();
   const held = [...new Set(heldIds.filter((x) => PROVIDER_ID.test(x) && x !== r.provider_machine_id))];
   try {
     await env.db.batch([
-      // (a caller's own conditions, checked in the claim's transaction first: any that fails loses the claim)
-      ...guards,
+      // (a caller's own conditions, checked in the claim's transaction first, at the claim's own time: any that fails
+      // loses the claim)
+      ...(typeof guards === "function" ? guards(now) : guards),
       {
         sql: `UPDATE launches SET watchdog_version = watchdog_version + 1, next_ms = ?,
                 outcome = CASE WHEN outcome IN ('creating', 'issued') THEN 'terminate' ELSE outcome END,

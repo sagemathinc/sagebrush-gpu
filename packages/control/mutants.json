@@ -14848,5 +14848,47 @@
   "old": "  if (keys.length !== 4 || ",
   "new": "  if (",
   "note": "abort: a diagnostic with extra fields taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (r && r.used_ms !== null && tried && (await abortClaimed(deps.db, hash, r.machine_id, r.incarnation))) {",
+  "new": "    if (false) {",
+  "note": "abort: a committed claim whose answer was lost answered as refused"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "...(typeof guards === \"function\" ? guards(now) : guards),",
+  "new": "...(typeof guards === \"function\" ? guards(now - 1) : guards),",
+  "note": "abort: the token checked a moment before the claim's own time"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "export const ABORT_MAX_BODY_BYTES = 1024;",
+  "new": "export const ABORT_MAX_BODY_BYTES = 1025;",
+  "note": "abort: a body cap past 1024"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "export const ABORT_MAX_BODY_BYTES = 1024;",
+  "new": "export const ABORT_MAX_BODY_BYTES = 256;",
+  "note": "abort: a body cap below 1024"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "export const ABORT_TRIES = 3;",
+  "new": "export const ABORT_TRIES = 4;",
+  "note": "abort: a fourth read"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "(x.others as number) > AGENT_DIAGNOSTIC_MAX_OTHERS",
+  "new": "(x.others as number) >= AGENT_DIAGNOSTIC_MAX_OTHERS",
+  "note": "abort: a diagnostic with 64 others dropped"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "x.exes.length > AGENT_DIAGNOSTIC_MAX_EXES",
+  "new": "x.exes.length >= AGENT_DIAGNOSTIC_MAX_EXES",
+  "note": "abort: a diagnostic with 8 exes dropped"
  }
 ]

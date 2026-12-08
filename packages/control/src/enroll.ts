@@ -466,8 +466,23 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
   const req = parseAbort(ctx.body);
   if (!req) throw REFUSED();
   const hash = await sha256Hex(req.bootToken);
+  let tried = false;
   for (let attempt = 1; ; attempt++) {
-    const r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [hash]))[0];
+    let r: ContainerTokenRow | undefined;
+    try {
+      r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [hash]))[0];
+    } catch {
+      // (a read that failed is read again, within the tries)
+      if (attempt >= ABORT_TRIES) throw REFUSED();
+      await new Promise((res) => setTimeout(res, ABORT_RETRY_MS));
+      continue;
+    }
+    // (a claim this abort sent that committed though its answer was lost: the token used, the launch claimed for abort.
+    // It is taken, as it was (Codex on #795, 2))
+    if (r && r.used_ms !== null && tried && (await abortClaimed(deps.db, hash, r.machine_id, r.incarnation))) {
+      deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id}) was aborted by its agent: ${req.reason}${diagnosticText(req.diagnostic)}`);
+      return json(200, {});
+    }
     if (!r || r.used_ms !== null) throw REFUSED();
     const now = deps.now();
     if ((r.outcome !== "creating" && r.outcome !== "issued") || r.machine_state !== "starting" || r.machine_incarnation !== r.incarnation) throw REFUSED();
@@ -480,13 +495,15 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
       // (the claim at the version this read saw, while the token is still unused and unexpired at the claim's own time
       // (the coordinator's review of #772): an enroll or another claim since then moves the version and this one loses)
       const row = { machine_id: r.machine_id, incarnation: r.incarnation, provider_machine_id: r.provider_machine_id, watchdog_version: r.watchdog_version, outcome: r.outcome, created_ms: r.created_ms };
-      const live: Stmt = {
+      // (at the claim's own time, the one it writes as the token's use (Codex on #795, 1))
+      const live = (at: number): Stmt[] => [{
         sql: `INSERT INTO enroll_guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM boot_tokens WHERE token_sha256 = ? AND machine_id = ? AND incarnation = ?
                 AND mode = 'container' AND used_ms IS NULL AND (expires_ms IS NULL OR ? < expires_ms))`,
-        params: [hash, r.machine_id, r.incarnation, env.clock()],
-      };
+        params: [hash, r.machine_id, r.incarnation, at],
+      }];
+      tried = true;
       try {
-        won = await terminateContainerAttempt(env, row, "abort", [], undefined, [live]);
+        won = await terminateContainerAttempt(env, row, "abort", [], undefined, live);
       } catch {
         // (a failure after the claim committed (its provider's account unreadable, say): the claim is durable and the
         // watchdog ends the pod, so the abort is answered as taken (Codex backlog on #772))
