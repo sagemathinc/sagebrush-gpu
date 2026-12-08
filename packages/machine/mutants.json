@@ -7810,5 +7810,11 @@
   "old": "            if word not in exes and len(exes) < DIAGNOSTIC_MAX_EXES:\n",
   "new": "            if word not in exes:\n",
   "note": "agent diagnostic: exes unbounded"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "DIAGNOSTIC_MAX_EXES = 8\n",
+  "new": "DIAGNOSTIC_MAX_EXES = 9\n",
+  "note": "agent diagnostic: its bound drifts from @sbgpu/api AGENT_DIAGNOSTIC_MAX_EXES (control would drop the diagnostic)"
  }
 ]
