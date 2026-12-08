@@ -1,6 +1,6 @@
 """The agent host's pins: ONE source (sec2's B1, B8) for what a pod installs at boot (Node, the SDK-free pod bundle, its
-backup engine: hostinstall's pieces) and for the image fixture's literals (Node, the agent's npm tarball, the engine:
-image.test.ts checks those against this file).  The file ships inside the
+backup engine: hostinstall's pieces); pods run the provider's own default image, never one of ours (William, Dec 7).
+The file ships inside the
 pod-agent tarball, whose own sha256 control pins per launch, so every pin here is covered by that one: a reviewed
 literal, never fetched beside its artifact, never taken from the launch's environment."""
 import json

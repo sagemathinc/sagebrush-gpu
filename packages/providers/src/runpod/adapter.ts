@@ -168,11 +168,11 @@ export const RUNPOD_CONTAINER_PORTS: readonly string[] = Object.freeze(["7780/ht
 export const KEY_CHECK_POD_ID = "sbgpu-keycheck-0";
 
 /**
- * The host CUDA floor every pod is placed under: the image (PyTorch cu126) needs data center driver
- * 535 or later, which is CUDA 12.2 (#188). The create body asks RunPod for it (`gpu.minCudaVersion`),
- * and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
+ * The host CUDA floor every pod is placed under: RunPod's default PyTorch image (cu1281, CUDA 12.8.1; William, Dec 7)
+ * needs a host driver for CUDA 12.8 or later (was 12.2 for the cu126 image, #188). The create body asks RunPod for it
+ * (`gpu.minCudaVersion`), and a pod reporting a lower `cudaVersion` drifts, so it's ended rather than handed to a student.
  */
-export const RUNPOD_MIN_CUDA = "12.2";
+export const RUNPOD_MIN_CUDA = "12.8";
 
 /**
  * The host RAM floor, in GB per GPU (ruling, Dec 3): the save engine buffers up to about 768 MiB of packs in flight,

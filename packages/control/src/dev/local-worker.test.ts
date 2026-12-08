@@ -15,7 +15,7 @@ import { startBridge, type StartedBridge } from "./bridge-server.ts";
 const RELEASE = {
   SBGPU_CONTAINER_LAUNCH: "on",
   SBGPU_INSTALLATION: "local",
-  SBGPU_CONTAINER_IMAGE: "runpod/pytorch:2.8",
+  SBGPU_CONTAINER_IMAGE: "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
   SBGPU_AGENT_URL: "https://cdn.example.com/agent/sbgpu-agent.tar.gz",
   SBGPU_AGENT_SHA256: "0123456789abcdef".repeat(4),
 };

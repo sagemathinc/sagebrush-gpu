@@ -30,7 +30,7 @@ const spec = (machineId = newId("machine")): LaunchSpec => ({
   gpuType: "A40",
   gpuCount: 1,
   dataCenter: "EU-SE-1",
-  image: "runpod/pytorch:2.8",
+  image: "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
   diskGb: 20,
   bootToken: "t".repeat(43),
   launcher: ["sbgpu-local-agent"],
