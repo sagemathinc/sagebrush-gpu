@@ -950,8 +950,10 @@ async function intentOnly() {
 
 test("abort: no pod id recorded yet is read again, and refused with nothing changed if none appears; never ended by name alone (Codex on #772, 2)", async () => {
   const l = await intentOnly();
-  const r = await abort({ bootToken: l.token, reason: "extra-process" });
+  const reads = await tokenReads(() => abort({ bootToken: l.token, reason: "extra-process" }));
+  const r = reads.result;
   assert.equal(r.status, 403);
+  assert.equal(reads.n, 3, "exactly ABORT_TRIES reads (Codex backlog on #795)");
   const s = await state(l.machineId);
   assert.deepEqual([s.token.used_ms, s.launch.outcome, s.machine.state, rp.terminated], [null, "creating", "starting", []]);
   assert.deepEqual(aborts(), []);
@@ -1039,6 +1041,245 @@ test("abort: a failure after the claim committed (its account unreadable) still 
   assert.equal(aborts().length, 1);
 });
 
+test("abort: a claim that committed though its answer was lost is taken: {} and one alert (Codex on #795, 2)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let lost = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    const out = await batch(stmts);
+    if (!lost && stmts.some((x) => x.sql.includes("THEN 'terminate' ELSE outcome END"))) {
+      lost = true;
+      throw new Error("the commit's acknowledgement was lost");
+    }
+    return out;
+  }) as typeof w.db.batch;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.batch = batch;
+  assert.ok(lost);
+  assert.deepEqual([r.status, r.out], [200, {}]);
+  assert.notEqual((await state(l.machineId)).token.used_ms, null);
+  assert.equal(aborts().length, 1);
+});
+
+const CLAIM_SQL = "THEN 'terminate' ELSE outcome END";
+const TOKEN_READ = /FROM boot_tokens b\s+JOIN launches v/;
+
+test("abort: two overlapping aborts: only the one whose claim committed answers {} and alerts; the other is refused (Codex final round on #809, 1)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let release = () => {};
+  const gate = new Promise<void>((res) => (release = res));
+  let paused = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (!paused && stmts.some((x) => x.sql.includes(CLAIM_SQL))) {
+      paused = true;
+      await gate; // (the first abort's claim waits here, after its read)
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const first = abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "key-file" });
+  while (!paused) await new Promise((res) => setTimeout(res, 5));
+  const second = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process" });
+  release();
+  const r1 = await first;
+  w.db.batch = batch;
+  assert.deepEqual([second.status, r1.status], [200, 403]);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process`]);
+});
+
+test("abort: a committed claim whose answer was lost is taken even when it was made on the last read (the pod id on the 3rd read, or the first two reads failing) (Codex final round on #809, 2)", async () => {
+  for (const variant of ["late id", "failed reads"] as const) {
+    const l = await intentOnly();
+    const pid = rp.pod(l.machineId);
+    const all = w.db.all.bind(w.db);
+    const batch = w.db.batch.bind(w.db);
+    let reads = 0;
+    let lost = false;
+    w.db.all = (async (sql: string, params?: unknown[]) => {
+      if (TOKEN_READ.test(sql)) {
+        reads++;
+        if (variant === "failed reads" && reads <= 2) throw new Error("D1 unavailable");
+        if (variant === "late id" && reads === 3) await recordContainerId(w.db, l.machineId, 1, pid);
+      }
+      return all(sql as never, params as never);
+    }) as typeof w.db.all;
+    if (variant === "failed reads") await recordContainerId(w.db, l.machineId, 1, pid);
+    w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+      const out = await batch(stmts);
+      if (!lost && stmts.some((x) => x.sql.includes(CLAIM_SQL))) {
+        lost = true;
+        throw new Error("the commit's acknowledgement was lost");
+      }
+      return out;
+    }) as typeof w.db.batch;
+    const before = aborts().length;
+    const r = await abort({ bootToken: l.token, reason: "other" });
+    w.db.all = all;
+    w.db.batch = batch;
+    assert.ok(lost, variant);
+    assert.equal(r.status, 200, variant);
+    assert.equal(aborts().length, before + 1, variant);
+  }
+});
+
+test("abort: a committed claim is taken though every read after it fails (its account and its confirmation) (Codex final round on #809, 3)", async () => {
+  const l = await launched();
+  const all = w.db.all.bind(w.db);
+  let committed = false;
+  const batch = w.db.batch.bind(w.db);
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    const out = await batch(stmts);
+    if (stmts.some((x) => x.sql.includes(CLAIM_SQL))) committed = true;
+    return out;
+  }) as typeof w.db.batch;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    if (committed) throw new Error("D1 unavailable");
+    return all(sql as never, params as never);
+  }) as typeof w.db.all;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.all = all;
+  w.db.batch = batch;
+  assert.deepEqual([r.status, r.out], [200, {}]);
+  assert.equal(aborts().length, 1);
+});
+
+test("abort: a claim whose answer was lost but which never committed is not taken on another abort's later claim (Codex final round on #809, 1)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let release = () => {};
+  const gate = new Promise<void>((res) => (release = res));
+  let paused = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (!paused && stmts.some((x) => x.sql.includes(CLAIM_SQL))) {
+      paused = true;
+      await gate;
+      throw new Error("connection reset"); // (its answer lost; it never ran)
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const first = abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "key-file" });
+  while (!paused) await new Promise((res) => setTimeout(res, 5));
+  w.clock.t += 1000;
+  const second = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process" });
+  release();
+  const r1 = await first;
+  w.db.batch = batch;
+  assert.deepEqual([second.status, r1.status], [200, 403]);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process`]);
+});
+
+test("abort: three aborts in the same millisecond, the first reset before it ran: only the committed claim answers {} and alerts; ownership by the claim's own id, never its time (narrow check on #809, 1)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let release = () => {};
+  const gate = new Promise<void>((res) => (release = res));
+  let claims = 0;
+  let firstPaused = false;
+  let secondPaused = false;
+  let releaseSecond = () => {};
+  const gate2 = new Promise<void>((res) => (releaseSecond = res));
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((x) => x.sql.includes(CLAIM_SQL))) {
+      const n = ++claims;
+      if (n === 1) {
+        firstPaused = true;
+        await gate;
+        throw new Error("connection reset"); // (never ran: its answer is lost)
+      }
+      if (n === 2) {
+        secondPaused = true;
+        await gate2; // (held until the third has committed: then refused)
+      }
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const t = tokens.get(l.tokenSha256)!;
+  const a = abort({ bootToken: t, reason: "key-file" });
+  while (!firstPaused) await new Promise((res) => setTimeout(res, 5));
+  const b = abort({ bootToken: t, reason: "env-not-clean" });
+  while (!secondPaused) await new Promise((res) => setTimeout(res, 5));
+  const c = await abort({ bootToken: t, reason: "extra-process" }); // (same millisecond: the clock hasn't moved)
+  releaseSecond();
+  const rb = await b;
+  release();
+  const ra = await a;
+  w.db.batch = batch;
+  assert.deepEqual([ra.status, rb.status, c.status], [403, 403, 200]);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process`]);
+});
+
+test("abort: the read cap is absolute: ABORT_TRIES, extended once by ABORT_TRIES; claims lost again and again never extend it further (narrow check on #809, 2)", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  let claims = 0;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((x) => x.sql.includes(CLAIM_SQL)) && ++claims <= 7) throw new Error("connection reset"); // (never ran)
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const reads = await tokenReads(() => abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" }));
+  w.db.batch = batch;
+  assert.equal(reads.result.status, 403);
+  // (a claim on each read; the first lost answer extends the limit from that read by ABORT_TRIES, once: 1 + 3 reads)
+  assert.equal(reads.n, 1 + ABORT_TRIES);
+  assert.ok(reads.n <= 2 * ABORT_TRIES && claims === reads.n, `claims ${claims}, reads ${reads.n}`);
+  assert.deepEqual([(await state(l.machineId)).token.used_ms, aborts()], [null, []]);
+});
+
+test("abort: 0056's claim id is 32 lowercase hex or NULL; anything else is refused by the schema", async () => {
+  const l = await launched();
+  const set = (v: string | null) => w.db.batch([stmt(`UPDATE launches SET abort_claim = ? WHERE machine_id = ?`, v, l.machineId)]);
+  await set("0123456789abcdef0123456789abcdef");
+  await set(null);
+  for (const bad of ["0123456789ABCDEF0123456789abcdef", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdeg", "zz".repeat(16)]) {
+    await assert.rejects(set(bad), /CHECK/, bad);
+  }
+});
+
+test("abort: a claim refused (another moved the launch's version each time) never extends the read cap: exactly ABORT_TRIES reads", async () => {
+  const l = await launched();
+  const batch = w.db.batch.bind(w.db);
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (stmts.some((x) => x.sql.includes(CLAIM_SQL))) await batch([stmt(`UPDATE launches SET watchdog_version = watchdog_version + 1 WHERE machine_id = ?`, l.machineId)]);
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const reads = await tokenReads(() => abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" }));
+  w.db.batch = batch;
+  assert.deepEqual([reads.result.status, reads.n], [403, ABORT_TRIES]);
+  assert.deepEqual([(await state(l.machineId)).token.used_ms, aborts()], [null, []]);
+});
+
+test("abort: a token read that fails is read again within the tries (Codex backlog on #809)", async () => {
+  const l = await launched();
+  const all = w.db.all.bind(w.db);
+  let failed = 0;
+  w.db.all = (async (sql: string, params?: unknown[]) => {
+    if (TOKEN_READ.test(sql) && failed++ === 0) throw new Error("D1 unavailable");
+    return all(sql as never, params as never);
+  }) as typeof w.db.all;
+  const r = await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "other" });
+  w.db.all = all;
+  assert.equal(r.status, 200);
+  assert.equal(aborts().length, 1);
+});
+
+test("abort: the body cap is exactly 1024 bytes: a valid 1024-byte abort is taken, 1025 bytes is refused before any lookup (Codex backlog on #795)", async () => {
+  const sized = (token: string, n: number) => {
+    const base = JSON.stringify({ bootToken: token, reason: "" });
+    return JSON.stringify({ bootToken: token, reason: "x".repeat(n - base.length) });
+  };
+  const l = await launched();
+  const ok = sized(tokens.get(l.tokenSha256)!, 1024);
+  assert.equal(new TextEncoder().encode(ok).length, 1024);
+  const send = (body: string) => w.app.fetch(new Request(`${ORIGIN}/v1/agent/abort`, { method: "POST", headers: { "content-type": "application/json" }, body }));
+  const m = await launched();
+  const over = sized(tokens.get(m.tokenSha256)!, 1025);
+  const reads = await tokenReads(async () => (await send(over)).status);
+  assert.deepEqual([reads.result, reads.n], [400, 0]);
+  const res = await send(ok);
+  await Promise.all(w.pending.splice(0));
+  assert.equal(res.status, 200);
+});
+
 test("abort: a diagnostic in its closed form is alerted; anything off it is dropped whole, and the abort still taken", async () => {
   const good = { pid1: false, pid1_exe: "/sbin/docker-init", others: 2, exes: ["/usr/bin/sleep", "unknown"] };
   const l = await launched();
@@ -1055,5 +1296,8 @@ test("abort: a diagnostic in its closed form is alerted; anything off it is drop
   assert.equal((await abort({ bootToken: tokens.get(m.tokenSha256)!, reason: "extra-process", diagnostic: { ...good, pid1_exe: "/tmp/x" } })).status, 200);
   assert.equal(aborts()[1], `container-abort: launch ${m.machineId}/1 (pod ${m.pid}) was aborted by its agent: extra-process`);
   assert.deepEqual(parseAbortDiagnostic({ pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] }), { pid1: true, pid1_exe: "/usr/bin/python3.12", others: 0, exes: [] });
+  // (the maxima are inclusive: 64 others, 8 distinct exes (Codex backlog on #795))
+  const eight = ["/bin/bash", "/usr/bin/env", "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/sudo"];
+  assert.deepEqual(parseAbortDiagnostic({ ...good, others: 64, exes: eight }), { ...good, others: 64, exes: eight });
 });
 
