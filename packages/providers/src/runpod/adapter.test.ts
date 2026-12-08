@@ -210,7 +210,7 @@ test("the create body is exactly our launch shape", () => {
   assert.deepEqual(a.createBody(spec), {
     name: NAME,
     cloud: "SECURE",
-    gpu: { id: "NVIDIA L4", count: 1, minCudaVersion: "12.2", minRamPerGpu: 16 },
+    gpu: { id: "NVIDIA L4", count: 1, minCudaVersion: "12.8", minRamPerGpu: 16 },
     dataCenterIds: ["EU-SE-1"],
     image: spec.image,
     disk: 40,
@@ -628,10 +628,10 @@ test("unexpected settings are named", () => {
 });
 
 test("the host CUDA floor (#188): asked for at create, and a pod reporting less drifts", async () => {
-  assert.equal(RUNPOD_MIN_CUDA, "12.2", "the image's driver floor, 535 = CUDA 12.2");
+  assert.equal(RUNPOD_MIN_CUDA, "12.8", "the default image's driver floor (cu1281: CUDA 12.8)");
   const at = (cudaVersion: unknown) => podStatus({ ...POD, cudaVersion }, "t").unexpectedSettings;
-  for (const ok of ["12.2", "12.8", "13.0", "12.10", undefined, null]) assert.deepEqual(at(ok), [], String(ok));
-  for (const low of ["12.1", "12.0", "11.8", "9.9"]) assert.deepEqual(at(low), ["cudaVersion:below"], low);
+  for (const ok of ["12.8", "12.9", "13.0", "12.10", undefined, null]) assert.deepEqual(at(ok), [], String(ok));
+  for (const low of ["12.7", "12.2", "12.0", "11.8", "9.9"]) assert.deepEqual(at(low), ["cudaVersion:below"], low);
   for (const bad of ["12", "12.2.1", "v12.2", "", " 12.2", 12.2, {}, ["12.2"]]) assert.deepEqual(at(bad), [`cudaVersion:${UNREADABLE}`], JSON.stringify(bad));
   // a create reply on a host below the floor is a spec mismatch with the pod's id, in fixed words
   const { a } = adapter([{ status: 201, body: { ...POD, cudaVersion: "11.8" } }]);

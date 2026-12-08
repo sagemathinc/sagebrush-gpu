@@ -10,6 +10,11 @@
 //   create, and finds any pod by its name). "next-offer" (the provider refused that offer and made
 //   nothing) answers noCapacity, retryable: launchContainer answers it only once the refused launch reads
 //   terminated (its machine failed, its place freed), so a retry is admitted afresh on the next offer.
+//   A start falls through: on "next-offer" the next-ranked offer of the same type in another data center is
+//   admitted afresh (a new machine, its own admission) and launched, at most START_MAX_CREATES creates, and none
+//   admitted START_FALL_THROUGH_MS or more after the first create began; each refusal drops the shared listings (that
+//   place is sold out); when all are refused, the answer is noCapacity and an alert names each refused offer.
+//   A restart doesn't fall through (its refused incarnation fails the machine).
 //   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
 //   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
 //
@@ -28,6 +33,14 @@ import { clearListings, listPlacement, sharedPlacement } from "./placement.ts";
 import { PROVIDER_CALL_DEADLINE_MS } from "./vm.ts";
 import { admitRestart, admitStart, type ListedOffer, type StartAdmission } from "./start.ts";
 import { HARNESS_MAX_ALLOCATION } from "./harness.ts";
+
+/** At most this many creates for one start: the best offer, then the next ones the provider may still have room in. */
+export const START_MAX_CREATES = 3;
+/**
+ * No further attempt of a start is admitted this long after its first create began (a refusal is quick; a create may take
+ * LAUNCH_CALL_DEADLINE_MS). The bound is on the admission: the create it leads to follows at once.
+ */
+export const START_FALL_THROUGH_MS = 20_000;
 
 /** The disk every container launch asks for, in GB. */
 export const LAUNCH_DISK_GB = 20;
@@ -63,19 +76,48 @@ export const START_HANDLERS: Handlers = {
     // (a DEV harness session spends only its own $1.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && body.payer === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
     const projectId = ctx.params.projectId as string;
-    const { listed, fallback } = await bestOffer(ctx, projectId, body.gpuType, body.gpuCount);
-    const a = await admitStart(deps.db, deps.now(), {
-      userId: ctx.userId as string,
-      projectId,
-      payer: body.payer,
-      gpuType: body.gpuType,
-      gpuCount: body.gpuCount,
-      listed,
-      ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
-      // (a DEV harness session spends at most its $1.00, even if an owner raises its allocation while this start lists)
-      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
-    });
-    return launchAdmitted(ctx, a, listed, fallback);
+    const { offers, fallback } = await rankedOffers(ctx, projectId, body.gpuType, body.gpuCount);
+    // (the ranked offers, one a place: each refused one ("next-offer": nothing made, its launch terminated, its
+    // machine failed and its accrual closed) falls through to the next, admitted afresh as a new machine with its own
+    // money and caps check; an admission refusal or any other outcome is the answer)
+    const refused: ListedOffer[] = [];
+    let firstCreateMs: number | null = null;
+    let tooLate = false;
+    // (placement lists each place once: a place just refused is never offered again in this start)
+    for (const listed of offers) {
+      if (refused.length >= START_MAX_CREATES) break;
+      if (firstCreateMs !== null && deps.now() - firstCreateMs >= START_FALL_THROUGH_MS) break;
+      const a = await admitStart(deps.db, deps.now(), {
+        userId: ctx.userId as string,
+        projectId,
+        payer: body.payer,
+        gpuType: body.gpuType,
+        gpuCount: body.gpuCount,
+        listed,
+        ...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),
+        // (a DEV harness session spends at most its $1.00, even if an owner raises its allocation while this start lists)
+        ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
+      });
+      const answer = await launchAdmitted(ctx, a, listed, fallback, {
+        onCreate: () => void (firstCreateMs ??= deps.now()),
+        ...(firstCreateMs !== null ? { notAfterMs: firstCreateMs + START_FALL_THROUGH_MS } : {}),
+      });
+      // (admitted, but its create would have begun past the window: ended uncreated, and the start ends here)
+      if (answer === "too-late") {
+        tooLate = true;
+        break;
+      }
+      if (answer !== "next-offer") return answer;
+      refused.push(listed);
+      // (that place is sold out: the shared listings that offered it are dropped at once, so the next quote or start,
+      // however this one ends, lists afresh (Codex on #766, 2))
+      clearListings();
+    }
+    deps.alert(
+      `start: ${body.gpuType} x${body.gpuCount} refused by the provider at ${refused.length} offer(s): ` +
+        refused.map((x) => `${x.offer.provider}/${x.offer.dataCenter}/${x.offer.gpuType}`).join(", ") + (tooLate ? " (then out of time)" : ""),
+    );
+    throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
   },
 
   async restartMachine(ctx: Ctx) {
@@ -98,7 +140,8 @@ export const START_HANDLERS: Handlers = {
     if (!m) throw new HttpError("notFound", "no such machine");
     // (a DEV harness session spends only its own $1.00 allocation, never a team's (Codex on #604))
     if (ctx.harness && m.holder_kind === "team") throw new HttpError("policy", "the rehearsal account charges only its own allocation");
-    const { listed, fallback } = await bestOffer(ctx, row.project_id, m.gpu_type, m.gpu_count);
+    const { offers, fallback } = await rankedOffers(ctx, row.project_id, m.gpu_type, m.gpu_count);
+    const listed = offers[0]!;
     const a = await admitRestart(deps.db, deps.now(), {
       userId: ctx.userId as string,
       machineId: row.id,
@@ -106,15 +149,22 @@ export const START_HANDLERS: Handlers = {
       // (a DEV harness session spends at most its own allocation's cap, as its starts do)
       ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
     });
-    return launchAdmitted(ctx, a, listed, fallback);
+    const answer = await launchAdmitted(ctx, a, listed, fallback);
+    if (answer === "next-offer" || answer === "too-late") {
+      clearListings();
+      throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
+    }
+    return answer;
   },
 };
 
+
 /**
- * The best offer for a start or restart, from a fresh listing (placement.ts), or noCapacity. `fallback`: it came from the
- * last listing that succeeded within LISTING_TTL_MS, used only when the fresh call itself failed (#673).
+ * The offers for a start or restart, best first (at least one), from a fresh listing (placement.ts), or noCapacity.
+ * `fallback`: they came from the last listing that succeeded within LISTING_TTL_MS, used only when the fresh call itself
+ * failed (#673).
  */
-async function bestOffer(ctx: Ctx, projectId: string, gpuType: string, gpuCount: number): Promise<{ listed: ListedOffer; fallback: boolean }> {
+async function rankedOffers(ctx: Ctx, projectId: string, gpuType: string, gpuCount: number): Promise<{ offers: ListedOffer[]; fallback: boolean }> {
   const { deps } = ctx;
   const container = deps.container;
   const launch = deps.config.containerLaunch;
@@ -158,11 +208,16 @@ async function bestOffer(ctx: Ctx, projectId: string, gpuType: string, gpuCount:
     const why = placement.unavailableProviders.length > 0 ? ` (couldn't reach ${placement.unavailableProviders.join(", ")})` : "";
     throw new HttpError("noCapacity", `no ${gpuType} is available for this project now${why}`);
   }
-  return { listed: best, fallback };
+  return { offers: placement.offers, fallback };
 }
 
-/** An admission's answer: its refusal, or its container launch and the machine as it is then. */
-async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean) {
+/**
+ * An admission's answer: its refusal, or its container launch and the machine as it is then; "next-offer" when the
+ * provider refused that offer and its launch reads terminated (the caller may try another).
+ */
+async function launchAdmitted(
+  ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean, window: { notAfterMs?: number; onCreate?: () => void } = {},
+): Promise<Response | "next-offer" | "too-late"> {
   const { deps } = ctx;
   const container = deps.container!;
   const launch = deps.config.containerLaunch!;
@@ -199,6 +254,7 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, 
     alert: (line) => deps.alert(line),
   };
   const outcome = await launchContainer(env, {
+    ...window,
     machineId: a.machineId,
     incarnation: a.incarnation,
     agentSha256: launch.agentSha256,
@@ -218,11 +274,7 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, 
       maxProviderCostPerHour: a.launch.maxProviderCostPerHour,
     },
   });
-  if (outcome === "next-offer") {
-    // (that place is sold out: the shared listings that offered it are dropped, so a retry lists afresh)
-    clearListings();
-    throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
-  }
+  if (outcome === "next-offer" || outcome === "too-late") return outcome;
   const row = await rowOf(deps.db, a.machineId);
   if (!row) throw new HttpError("internal", "the admitted machine can't be read");
   return json(200, machineView(row, true, deps.now()));

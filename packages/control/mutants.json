@@ -4566,8 +4566,8 @@
  },
  {
   "file": "src/app.ts",
-  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image)) throw new Error(\"SBGPU_CONTAINER_IMAGE must be an image name\");\n",
-  "new": "",
+  "old": "  if (typeof image !== \"string\" || !IMAGE_NAME.test(image) || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": "  if (typeof image !== \"string\") {",
   "note": "any container image"
  },
  {
@@ -12691,12 +12691,6 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "const best = placement.offers[0];",
-  "new": "const best = placement.offers.at(-1);",
-  "note": "the worst offer admitted"
- },
- {
-  "file": "src/start-route.ts",
   "old": "...(body.quoteMaxPerHour !== undefined ? { quoteMaxPerHour: body.quoteMaxPerHour } : {}),\n    });",
   "new": "\n    });",
   "note": "the price ceiling ignored"
@@ -14455,12 +14449,6 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "    clearListings();\n    throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "new": "    throw new HttpError(\"noCapacity\", \"the provider has no room",
-  "note": "prices: a sold-out refusal keeps the shared listings"
- },
- {
-  "file": "src/start-route.ts",
   "old": "  if (!placement.offers[0] && placement.unavailableProviders.length > 0) {",
   "new": "  if (false) {",
   "note": "prices: a start never falls back when its fresh call fails"
@@ -14580,12 +14568,6 @@
   "note": "harness: a start or restart counts the whole allocation, past its cap"
  },
  {
-  "file": "src/start-route.ts",
-  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
-  "new": "    });\n    return launchAdmitted(ctx, a, listed, fallback);\n  },\n};",
-  "note": "harness: a restart isn't capped"
- },
- {
   "file": "src/machines.ts",
   "old": "state IN ('stopped', 'failed')\n         AND NOT EXISTS (SELECT 1 FROM launches",
   "new": "state IN ('stopped', 'failed', 'running', 'starting')\n         AND NOT EXISTS (SELECT 1 FROM launches",
@@ -14676,6 +14658,36 @@
   "note": "harness: the DEV harness cap back at $3.00 (the pod check's USD 1.00 cap is control's hard stop)"
  },
  {
+  "file": "src/heartbeat.ts",
+  "old": "(x.error === \"preflight\" && among(PREFLIGHT_DETAILS, x.detail))",
+  "new": "among(PREFLIGHT_DETAILS, x.detail)",
+  "note": "preflight: a preflight word taken with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'preflight' AND detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "new": "    OR (detail IN ('no_gpu', 'driver', 'python', 'torch', 'tools')))",
+  "note": "preflight: 0055's CHECK takes a preflight word with another error"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "WHEN OLD.state IN ('done', 'failed') OR",
+  "new": "WHEN",
+  "note": "preflight: 0055 makes the trigger again without its final-row guard"
+ },
+ {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "    OR (COALESCE(error, '') = 'install_failed' AND detail IN",
+  "new": "    OR (error = 'install_failed' AND detail IN",
+  "note": "preflight: 0055's CHECK passes a word with error NULL"
+ },
+ {
+  "file": "src/app.ts",
+  "old": " || !(IMAGE_DIGEST.test(image) || RUNPOD_TAG.test(image))) {",
+  "new": ") {",
+  "note": "image: the Worker takes a floating tag"
+ },
+ {
   "file": "src/container.ts",
   "old": "    await deadlineAlert(env, p, r, r.provider_machine_id);\n",
   "new": "",
@@ -14736,6 +14748,126 @@
   "note": "create deadline: the watchdog's ends wait for each alert's read"
  },
  {
+  "file": "migrations/0055_setup_preflight_detail.sql",
+  "old": "CASE WHEN error IS NULL THEN NULL ELSE detail END",
+  "new": "detail",
+  "note": "preflight: 0055's copy aborts on a legacy word with no error"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:\\/[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*@sha256:",
+  "new": "[a-z0-9@/._-]+@sha256:",
+  "note": "image: the Worker takes a malformed digest reference"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? \"other\";",
+  "new": "  const reason = o.reason as \"other\";",
+  "note": "abort: the machine's free text alerted"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  deps.alert(`container-abort: launch",
+  "new": "  void (`container-abort: launch",
+  "note": "abort: no alert with the reason word"
+ },
+ {
+  "file": "src/app.ts",
+  "old": "{ agentAbort: ABORT_MAX_BODY_BYTES, agentAnnounce:",
+  "new": "{ agentAnnounce:",
+  "note": "abort: no body cap of its own"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "watchdog_version: r.watchdog_version, outcome: r.outcome",
+  "new": "watchdog_version: r.watchdog_version + 1, outcome: r.outcome",
+  "note": "abort: the claim at a version the read didn't see"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "  return { offers: placement.offers, fallback };",
+  "new": "  return { offers: [...placement.offers].reverse(), fallback };",
+  "note": "the worst offer admitted"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      clearListings();\n      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "new": "      throw new HttpError(\"noCapacity\", \"the provider has no room",
+  "note": "prices: a sold-out refusal keeps the shared listings"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),\n    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "new": "    });\n    const answer = await launchAdmitted(ctx, a, listed, fallback);\n    if (answer === \"next-offer\") {",
+  "note": "harness: a restart isn't capped"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "export const START_MAX_CREATES = 3;",
+  "new": "export const START_MAX_CREATES = 4;",
+  "note": "fall-through: a fourth create"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (refused.length >= START_MAX_CREATES) break;\n",
+  "new": "",
+  "note": "fall-through: no bound on the creates"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (firstCreateMs !== null && deps.now() - firstCreateMs >= START_FALL_THROUGH_MS) break;\n",
+  "new": "",
+  "note": "fall-through: no window"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "onCreate: () => void (firstCreateMs ??= deps.now())",
+  "new": "onCreate: () => void (firstCreateMs = deps.now())",
+  "note": "fall-through: the window restarts at each create"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      // however this one ends, lists afresh (Codex on #766, 2))\n      clearListings();\n",
+  "new": "      // however this one ends, lists afresh (Codex on #766, 2))\n",
+  "note": "fall-through: the listings kept after every place refused"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "    deps.alert(\n      `start: ${body.gpuType}",
+  "new": "    ((_: string) => {})(\n      `start: ${body.gpuType}",
+  "note": "fall-through: no alert naming the refused offers"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (answer !== \"next-offer\") return answer;",
+  "new": "      if (answer !== \"next-offer\") return answer;\n      break;",
+  "note": "fall-through: no fall-through at all"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  l.onCreate?.();\n",
+  "new": "",
+  "note": "fall-through: the window never starts"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) return Promise.resolve(\"too-late\" as const);",
+  "new": "if (false) return Promise.resolve(\"too-late\" as const);",
+  "note": "fall-through: a create sent after the window"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "        ...(firstCreateMs !== null ? { notAfterMs: firstCreateMs + START_FALL_THROUGH_MS } : {}),\n",
+  "new": "",
+  "note": "fall-through: no create-time bound passed to the launch"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "      if (answer === \"too-late\") {\n        tooLate = true;\n        break;\n      }\n",
+  "new": "",
+  "note": "fall-through: a too-late attempt answered as the machine"
+ },
+ {
   "file": "src/enroll.ts",
   "old": "    if (!r || r.used_ms !== null) throw REFUSED();",
   "new": "    if (!r) throw REFUSED();",
@@ -14755,12 +14887,6 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "  const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? \"other\";",
-  "new": "  const reason = o.reason as \"other\";",
-  "note": "abort: the machine's free text alerted"
- },
- {
-  "file": "src/enroll.ts",
   "old": " || !keys.every((k) => k === \"bootToken\" || k === \"reason\" || k === \"diagnostic\")) return null;",
   "new": ") return null;",
   "note": "abort: extra fields taken"
@@ -14770,24 +14896,6 @@
   "old": "        won = await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);",
   "new": "        await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);\n        won = true;",
   "note": "abort: a lost claim answered as ok"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "  deps.alert(`container-abort: launch",
-  "new": "  void (`container-abort: launch",
-  "note": "abort: no alert with the reason word"
- },
- {
-  "file": "src/app.ts",
-  "old": "{ agentAbort: ABORT_MAX_BODY_BYTES, agentAnnounce:",
-  "new": "{ agentAnnounce:",
-  "note": "abort: no body cap of its own"
- },
- {
-  "file": "src/enroll.ts",
-  "old": "watchdog_version: r.watchdog_version, outcome: r.outcome",
-  "new": "watchdog_version: r.watchdog_version + 1, outcome: r.outcome",
-  "note": "abort: the claim at a version the read didn't see"
  },
  {
   "file": "src/enroll.ts",
