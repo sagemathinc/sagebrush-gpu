@@ -9,6 +9,7 @@ It also checks that nobody can get in over ssh (SEC's ruling for the container p
 local port 22, and no authorized_keys or authorized_keys2 with anything in it under any passwd home, walked as the VM
 gate walks them (vmgate.check_keys: no link followed, no mount crossed)."""
 
+import json
 import os
 
 from sbgpu_agent import vmgate
@@ -136,6 +137,18 @@ CHECKS = (
     ("files", "key-file"),
     ("ssh", "ssh-access"),
 )
+
+
+def abort_line(report, reason):
+    """The one stderr line an abort prints, so the container's log names the failing check (the provider keeps it; the
+    abort's body is control's alone): SBGPU-AGENT {"v":1,"abort":<word>,"failed":[<names>]}.  Every token is taken from
+    this module's closed lists (REASONS, CHECKS' names): never a path, a value, an environment entry, a process's name
+    or argv, nor the boot token (SEC, Dec 8)."""
+    names = [n for n, _ in CHECKS]
+    failed = [c["name"] for c in (report or {}).get("checks", []) if isinstance(c, dict) and c.get("ok") is not True
+              and c.get("name") in names]
+    return "SBGPU-AGENT " + json.dumps({"v": 1, "abort": reason if reason in REASONS else "other", "failed": failed},
+                                       separators=(",", ":"))
 
 
 def run_checks(proc="/proc", root="", pid=None, container=True):
