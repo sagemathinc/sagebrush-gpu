@@ -1341,6 +1341,16 @@ class StartTest(unittest.TestCase):
         with mock.patch.object(os, "listdir", lambda p: (_ for _ in ()).throw(RuntimeError("odd"))):
             self.assertIsNone(eradication.processes_diagnostic(self.fs.proc, 1))
 
+    def test_a_listed_process_without_an_exe_link_is_counted_as_unreadable(self):
+        # (Codex on #798: a zombie stays in /proc with no exe link; it made the check fail, so it is counted)
+        self.fs.process(7, b"defunct")  # (no exe link)
+        d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertEqual((d["others"], d["exes"]), (1, ["unreadable"]))
+        # (one that has really gone, its directory with it, is skipped)
+        shutil.rmtree("%s/7" % self.fs.proc)
+        d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertEqual((d["others"], d["exes"]), (0, []))
+
     def test_log_line_ignores_sigttou_only_while_it_writes(self):
         import signal as sig
         self.addCleanup(sig.signal, sig.SIGTTOU, sig.signal(sig.SIGTTOU, sig.SIG_DFL))  # (a known handler before)

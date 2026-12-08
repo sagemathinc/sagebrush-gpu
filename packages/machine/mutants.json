@@ -7816,5 +7816,11 @@
   "old": "DIAGNOSTIC_MAX_EXES = 8\n",
   "new": "DIAGNOSTIC_MAX_EXES = 9\n",
   "note": "agent diagnostic: its bound drifts from @sbgpu/api AGENT_DIAGNOSTIC_MAX_EXES (control would drop the diagnostic)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if os.path.isdir(\"%s/%d\" % (proc, n)):\n            return \"unreadable\"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)\n",
+  "new": "",
+  "note": "agent diagnostic: a listed process without an exe link (a zombie) is dropped (Codex on #798)"
  }
 ]

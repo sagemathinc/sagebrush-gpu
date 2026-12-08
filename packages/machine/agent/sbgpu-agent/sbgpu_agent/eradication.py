@@ -160,6 +160,8 @@ def _exe_word(proc, n):
     try:
         path = os.readlink("%s/%d/exe" % (proc, n))
     except FileNotFoundError:
+        if os.path.isdir("%s/%d" % (proc, n)):
+            return "unreadable"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)
         raise
     except OSError:
         return "unreadable"
