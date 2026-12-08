@@ -11,8 +11,9 @@
 //   nothing) answers noCapacity, retryable: launchContainer answers it only once the refused launch reads
 //   terminated (its machine failed, its place freed), so a retry is admitted afresh on the next offer.
 //   A start falls through: on "next-offer" the next-ranked offer of the same type in another data center is
-//   admitted afresh (a new machine, its own admission) and launched, at most START_MAX_CREATES creates, none begun
-//   past START_FALL_THROUGH_MS; when all are refused, the answer is noCapacity and an alert names each refused offer.
+//   admitted afresh (a new machine, its own admission) and launched, at most START_MAX_CREATES creates, and none
+//   admitted START_FALL_THROUGH_MS or more after the first create began; each refusal drops the shared listings (that
+//   place is sold out); when all are refused, the answer is noCapacity and an alert names each refused offer.
 //   A restart doesn't fall through (its refused incarnation fails the machine).
 //   "abandoned" and "not-started" answer the machine as it is then: still starting while its launch
 //   ends (or, with no intent written, until stale-start cleanup), failed once that's done.
@@ -35,7 +36,10 @@ import { HARNESS_MAX_ALLOCATION } from "./harness.ts";
 
 /** At most this many creates for one start: the best offer, then the next ones the provider may still have room in. */
 export const START_MAX_CREATES = 3;
-/** No further create of a start begins this long after its first admission (a refusal is quick; a create may take LAUNCH_CALL_DEADLINE_MS). */
+/**
+ * No further attempt of a start is admitted this long after its first create began (a refusal is quick; a create may take
+ * LAUNCH_CALL_DEADLINE_MS). The bound is on the admission: the create it leads to follows at once.
+ */
 export const START_FALL_THROUGH_MS = 20_000;
 
 /** The disk every container launch asks for, in GB. */
@@ -77,12 +81,11 @@ export const START_HANDLERS: Handlers = {
     // machine failed and its accrual closed) falls through to the next, admitted afresh as a new machine with its own
     // money and caps check; an admission refusal or any other outcome is the answer)
     const refused: ListedOffer[] = [];
-    let firstMs: number | null = null;
+    let firstCreateMs: number | null = null;
     // (placement lists each place once: a place just refused is never offered again in this start)
     for (const listed of offers) {
       if (refused.length >= START_MAX_CREATES) break;
-      if (firstMs !== null && deps.now() - firstMs >= START_FALL_THROUGH_MS) break;
-      firstMs ??= deps.now();
+      if (firstCreateMs !== null && deps.now() - firstCreateMs >= START_FALL_THROUGH_MS) break;
       const a = await admitStart(deps.db, deps.now(), {
         userId: ctx.userId as string,
         projectId,
@@ -94,15 +97,16 @@ export const START_HANDLERS: Handlers = {
         // (a DEV harness session spends at most its $1.00, even if an owner raises its allocation while this start lists)
         ...(ctx.harness ? { capAllocation: HARNESS_MAX_ALLOCATION } : {}),
       });
-      const answer = await launchAdmitted(ctx, a, listed, fallback);
+      const answer = await launchAdmitted(ctx, a, listed, fallback, () => void (firstCreateMs ??= deps.now()));
       if (answer !== "next-offer") return answer;
       refused.push(listed);
+      // (that place is sold out: the shared listings that offered it are dropped at once, so the next quote or start,
+      // however this one ends, lists afresh (Codex on #766, 2))
+      clearListings();
     }
-    // (every place tried is sold out: the shared listings that offered them are dropped, so a retry lists afresh)
-    clearListings();
     deps.alert(
       `start: ${body.gpuType} x${body.gpuCount} refused by the provider at ${refused.length} offer(s): ` +
-        refused.map((x) => `${x.offer.provider}/${x.offer.dataCenter}/${x.offer.gpuType} (no room)`).join(", "),
+        refused.map((x) => `${x.offer.provider}/${x.offer.dataCenter}/${x.offer.gpuType}`).join(", "),
     );
     throw new HttpError("noCapacity", "the provider has no room for that offer just now; try again in a minute");
   },
@@ -202,7 +206,7 @@ async function rankedOffers(ctx: Ctx, projectId: string, gpuType: string, gpuCou
  * An admission's answer: its refusal, or its container launch and the machine as it is then; "next-offer" when the
  * provider refused that offer and its launch reads terminated (the caller may try another).
  */
-async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean): Promise<Response | "next-offer"> {
+async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, fallback: boolean, creating?: () => void): Promise<Response | "next-offer"> {
   const { deps } = ctx;
   const container = deps.container!;
   const launch = deps.config.containerLaunch!;
@@ -238,6 +242,7 @@ async function launchAdmitted(ctx: Ctx, a: StartAdmission, listed: ListedOffer, 
     credentialSecrets: credentialSecretsOf(deps.config),
     alert: (line) => deps.alert(line),
   };
+  creating?.();
   const outcome = await launchContainer(env, {
     machineId: a.machineId,
     incarnation: a.incarnation,

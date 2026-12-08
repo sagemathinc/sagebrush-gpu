@@ -11,7 +11,7 @@ import { stmt } from "./db.ts";
 import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { failStaleStarts } from "./start.ts";
 import { clearListings } from "./placement.ts";
-import { START_FALL_THROUGH_MS } from "./start-route.ts";
+import { START_FALL_THROUGH_MS, START_MAX_CREATES } from "./start-route.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
@@ -218,7 +218,7 @@ test("start falls through at most 3 creates; all refused is noCapacity, the list
   assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1", "US-TX-3"]);
   assert.deepEqual(await states(), ["failed", "failed", "failed"]);
   assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), [
-    "start: L4 x1 refused by the provider at 3 offer(s): runpod/EU-RO-1/L4 (no room), runpod/EU-SE-1/L4 (no room), runpod/US-TX-3/L4 (no room)",
+    "start: L4 x1 refused by the provider at 3 offer(s): runpod/EU-RO-1/L4, runpod/EU-SE-1/L4, runpod/US-TX-3/L4",
   ]);
   // (the listings were dropped: the retry lists afresh)
   const before = rp.queries.length;
@@ -239,7 +239,7 @@ test("start falls through only within its window: no create begins START_FALL_TH
   const r = await start(s.cookie, { gpuType: "L4" });
   assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"]);
   assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"]);
-  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), ["start: L4 x1 refused by the provider at 1 offer(s): runpod/EU-RO-1/L4 (no room)"]);
+  assert.deepEqual(w.alerts.filter((l) => l.startsWith("start:")), ["start: L4 x1 refused by the provider at 1 offer(s): runpod/EU-RO-1/L4"]);
   // (just inside it, the next one is tried; then the window has passed)
   rp.specs = [];
   clearListings();
@@ -249,6 +249,42 @@ test("start falls through only within its window: no create begins START_FALL_TH
   const t = await student();
   await start(t.cookie, { gpuType: "L4" });
   assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
+});
+
+test("start falls through within its bounds as stated: 3 creates, 20 s from the first create; time before that create doesn't count", async () => {
+  assert.deepEqual([START_MAX_CREATES, START_FALL_THROUGH_MS], [3, 20_000]);
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1), at("US-TX-3", COST + 2)];
+  rp.full = new Set(["EU-RO-1"]);
+  // (the first admission takes 25 s: the window starts at the first create, so the next place is tried)
+  const batch = w.db.batch.bind(w.db);
+  let slowed = false;
+  w.db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+    if (!slowed && stmts.some((x) => /INSERT INTO machines/.test(x.sql))) {
+      slowed = true;
+      w.clock.t += 25_000;
+    }
+    return batch(stmts);
+  }) as typeof w.db.batch;
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  w.db.batch = batch;
+  assert.ok(slowed);
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
+});
+
+test("start falls through and drops the listings at each refusal: after it starts elsewhere, the next quote lists afresh and never ranks the sold-out place", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
+  rp.full = new Set(["EU-RO-1"]);
+  const s = await student();
+  assert.equal((await start(s.cookie, { gpuType: "L4" })).res.status, 200);
+  const before = rp.queries.length;
+  rp.offers = [at("EU-SE-1", COST + 1)];
+  const t = await student();
+  const q = await call(w, "POST", `/v1/projects/${w.projectId}/quote`, { cookie: t.cookie, body: { gpuType: "L4" } });
+  assert.equal(q.res.status, 200, JSON.stringify(q.json));
+  assert.equal(rp.queries.length, before + 1, "listed afresh");
+  assert.deepEqual((q.json as { offers: Array<{ dataCenter: string }> }).offers.map((o) => o.dataCenter), ["EU-SE-1"]);
 });
 
 test("start falls through with each offer admitted on its own: a next offer past the member's price is refused as priceCap, and nothing more is created", async () => {

@@ -14707,22 +14707,20 @@
  },
  {
   "file": "src/start-route.ts",
-  "old": "      if (firstMs !== null && deps.now() - firstMs >= START_FALL_THROUGH_MS) break;\n",
+  "old": "      if (firstCreateMs !== null && deps.now() - firstCreateMs >= START_FALL_THROUGH_MS) break;\n",
   "new": "",
   "note": "fall-through: no window"
  },
  {
   "file": "src/start-route.ts",
-  "old": "      firstMs ??= deps.now();",
-  "new": "      firstMs = deps.now();",
+  "old": "() => void (firstCreateMs ??= deps.now())",
+  "new": "() => void (firstCreateMs = deps.now())",
   "note": "fall-through: the window restarts at each create"
  },
  {
   "file": "src/start-route.ts",
-
-  "file": "src/start-route.ts",
-  "old": "    // (every place tried is sold out: the shared listings that offered them are dropped, so a retry lists afresh)\n    clearListings();\n",
-  "new": "",
+  "old": "      // however this one ends, lists afresh (Codex on #766, 2))\n      clearListings();\n",
+  "new": "      // however this one ends, lists afresh (Codex on #766, 2))\n",
   "note": "fall-through: the listings kept after every place refused"
  },
  {
@@ -14736,5 +14734,11 @@
   "old": "      if (answer !== \"next-offer\") return answer;",
   "new": "      if (answer !== \"next-offer\") return answer;\n      break;",
   "note": "fall-through: no fall-through at all"
+ },
+ {
+  "file": "src/start-route.ts",
+  "old": "  creating?.();\n",
+  "new": "",
+  "note": "fall-through: the window never starts"
  }
 ]
