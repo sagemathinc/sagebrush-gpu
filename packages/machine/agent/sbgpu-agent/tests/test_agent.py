@@ -1258,6 +1258,111 @@ class StartTest(unittest.TestCase):
             got = b""
         self.assertNotIn(b"SBGPU-AGENT", got)
 
+    def test_the_log_line_is_written_before_the_abort_is_sent(self):
+        # (Codex on #794: control ends the pod before it answers the abort, so a line written after it is lost)
+        self.fs.boot()
+        self.fs.write("/etc/rp_environment", b"")
+        r, _ = self.log_pipe()
+        os.set_blocking(r, False)
+        seen = []
+        fake = FakeControl({"/v1/agent/abort": [(200, {})]})
+
+        def transport(method, url, headers, body, timeout):
+            try:
+                seen.append(os.read(r, 4096))
+            except BlockingIOError:
+                seen.append(b"")
+            return fake(method, url, headers, body, timeout)
+        self.assertEqual(self.start(transport), 3)
+        self.assertEqual(seen, [b'SBGPU-AGENT {"v":1,"abort":"key-file","failed":["files"]}\n'])
+
+    def test_a_refused_abort_still_logs_and_exits_3(self):
+        # (Codex on #771: an abort control answers 404 still leaves the line, and the exit is 3)
+        self.fs.boot()
+        self.fs.write("/etc/rp_environment", b"")
+        r, _ = self.log_pipe()
+        os.set_blocking(r, False)
+        self.assertEqual(self.start(FakeControl({"/v1/agent/abort": [(404, {"error": {"code": "notFound"}})]})), 3)
+        self.assertEqual(os.read(r, 4096), b'SBGPU-AGENT {"v":1,"abort":"key-file","failed":["files"]}\n')
+
+    def test_a_malformed_report_still_aborts_and_exits_3(self):
+        # (Codex on #771: building the line or the diagnostic from an odd report never costs the abort or the exit)
+        self.fs.boot()
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        self.log_pipe()
+        with mock.patch.object(eradication, "run_checks", lambda **k: ({"checks": None}, "key-file")):
+            self.assertEqual(self.start(control), 3)
+        self.assertEqual([(c[0], c[2]) for c in control.calls], [("/v1/agent/abort", {"bootToken": TOKEN, "reason": "key-file"})])
+
+    def test_an_extra_process_sends_its_closed_form_diagnostic(self):
+        # (SEC D1-D5, Dec 8: report only; executables by readlink alone, named from the closed list, else "unknown")
+        self.fs.boot()
+        self.fs.process(7, b"tini", exe="/usr/bin/tini")
+        self.fs.process(9, b"x", exe="/tmp/not-on-the-list")
+        self.fs.process(11, b"tini", exe="/usr/bin/tini")
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        r, _ = self.log_pipe()
+        os.set_blocking(r, False)
+        self.assertEqual(self.start(control), 3)
+        diag = {"pid1": True, "pid1_exe": "unreadable", "others": 3, "exes": ["/usr/bin/tini", "unknown"]}
+        self.assertEqual(control.calls[0][2], {"bootToken": TOKEN, "reason": "extra-process", "diagnostic": diag})
+        line = os.read(r, 4096).decode()
+        self.assertEqual(json.loads(line.split(" ", 1)[1]), {"v": 1, "abort": "extra-process", "failed": ["processes"], "diagnostic": diag})
+        self.assertNotIn("not-on-the-list", line)
+
+    def test_no_diagnostic_unless_the_processes_check_failed(self):
+        self.fs.boot()
+        self.fs.write("/etc/rp_environment", b"")
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        self.log_pipe()
+        self.assertEqual(self.start(control), 3)
+        self.assertNotIn("diagnostic", control.calls[0][2])
+
+    def test_the_diagnostic_is_bounded_and_never_reports_an_error_text(self):
+        for n in range(2, 2 + 70):
+            self.fs.process(n, b"p", exe=("/usr/bin/sleep", "/usr/bin/tail", "/a", "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz",
+                                         "/usr/bin/flock", "/usr/sbin/cron", "/usr/bin/sudo", "/usr/bin/env")[n % 10])
+        d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertEqual(d["others"], eradication.DIAGNOSTIC_MAX_OTHERS)
+        self.assertEqual(len(d["exes"]), eradication.DIAGNOSTIC_MAX_EXES)
+        self.assertEqual(len(set(d["exes"])), len(d["exes"]))
+        self.assertTrue(set(d["exes"]) <= set(eradication.DIAGNOSTIC_EXES))
+        real = os.readlink
+
+        def denied(path, *a, **k):
+            if path.endswith("/5/exe"):
+                raise PermissionError(13, "Permission denied: secret-ish detail")
+            return real(path, *a, **k)
+        with mock.patch.object(os, "readlink", denied):
+            d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertIn("unreadable", d["exes"])
+        self.assertNotIn("Permission", json.dumps(d))
+        # (anything unexpected: no diagnostic at all, never a crash)
+        with mock.patch.object(os, "listdir", lambda p: (_ for _ in ()).throw(RuntimeError("odd"))):
+            self.assertIsNone(eradication.processes_diagnostic(self.fs.proc, 1))
+
+    def test_a_listed_process_without_an_exe_link_is_counted_as_unreadable(self):
+        # (Codex on #798: a zombie stays in /proc with no exe link; it made the check fail, so it is counted)
+        self.fs.process(7, b"defunct")  # (no exe link)
+        d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertEqual((d["others"], d["exes"]), (1, ["unreadable"]))
+        # (one that has really gone, its directory with it, is skipped)
+        shutil.rmtree("%s/7" % self.fs.proc)
+        d = eradication.processes_diagnostic(self.fs.proc, 1)
+        self.assertEqual((d["others"], d["exes"]), (0, []))
+
+    def test_log_line_ignores_sigttou_only_while_it_writes(self):
+        import signal as sig
+        self.addCleanup(sig.signal, sig.SIGTTOU, sig.signal(sig.SIGTTOU, sig.SIG_DFL))  # (a known handler before)
+        before = sig.SIG_DFL
+        self.log_pipe()
+        during, real = [], os.write
+        with mock.patch.object(os, "write", lambda fd, data: during.append(sig.getsignal(sig.SIGTTOU)) or real(fd, data)):
+            main.log_line("x")
+        self.assertEqual(during, [sig.SIG_IGN])
+        self.assertEqual(sig.getsignal(sig.SIGTTOU), before)
+        main.log_line(lambda: 1 / 0)  # (a builder that raises loses the line, nothing more)
+
     def test_the_abort_line_holds_only_closed_list_words(self):
         report = {"checks": [{"name": "env", "ok": False}, {"name": "/root/.bashrc", "ok": False}, {"name": "processes", "ok": True},
                              {"name": "ssh", "ok": "no"}, "junk"]}
@@ -1267,6 +1372,7 @@ class StartTest(unittest.TestCase):
 
     def test_abort_failure_still_stops(self):
         self.fs.boot()
+        self.log_pipe()
         self.fs.write("/etc/rp_environment", b"")
         self.assertEqual(self.start(FakeControl({})), 3)
 

@@ -7756,5 +7756,71 @@
   "old": "            os.set_blocking(STDERR_FD, blocking)\n    except Exception:\n",
   "new": "            os.set_blocking(STDERR_FD, blocking)\n    except OSError:\n",
   "note": "agent: an unexpected error writing the abort line escapes (Codex on #771's backlog)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        log_line(lambda: eradication.abort_line(report, reason, diagnostic))\n        try:\n            control.abort(boot[\"bootToken\"], reason, diagnostic)\n        except ControlError:\n            pass  # control terminates an unenrolled machine within its TTL anyway\n",
+  "new": "        try:\n            control.abort(boot[\"bootToken\"], reason, diagnostic)\n        except ControlError:\n            pass  # control terminates an unenrolled machine within its TTL anyway\n        log_line(lambda: eradication.abort_line(report, reason, diagnostic))\n",
+  "note": "agent: the abort line is written after the abort (a prompt kill erases it: Codex on #794)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            control.abort(boot[\"bootToken\"], reason, diagnostic)\n",
+  "new": "            control.abort(boot[\"bootToken\"], reason)\n",
+  "note": "agent: the processes diagnostic isn't sent in the abort"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        except Exception:\n            diagnostic = None  # (a report it can't read: the abort goes without one)\n",
+  "new": "        except ZeroDivisionError:\n            diagnostic = None  # (a report it can't read: the abort goes without one)\n",
+  "note": "agent: an odd report crashes the abort path (Codex on #771's backlog)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "        ttou = signal.signal(signal.SIGTTOU, signal.SIG_IGN) if main_thread else None\n",
+  "new": "        ttou = signal.getsignal(signal.SIGTTOU) if main_thread else None\n",
+  "note": "agent: SIGTTOU isn't ignored while the line is written (Codex on #771)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            if main_thread:\n                signal.signal(signal.SIGTTOU, ttou)\n",
+  "new": "            pass\n",
+  "note": "agent: SIGTTOU's handler isn't restored after the line"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return path if path in DIAGNOSTIC_EXES[:-2] else \"unknown\"\n",
+  "new": "    return path\n",
+  "note": "agent diagnostic: an executable path off the closed list is reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    except OSError:\n        return \"unreadable\"\n",
+  "new": "    except OSError as e:\n        return str(e)\n",
+  "note": "agent diagnostic: a readlink error's text is reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"others\": min(count, DIAGNOSTIC_MAX_OTHERS)",
+  "new": "\"others\": count",
+  "note": "agent diagnostic: others uncapped"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if word not in exes and len(exes) < DIAGNOSTIC_MAX_EXES:\n",
+  "new": "            if word not in exes:\n",
+  "note": "agent diagnostic: exes unbounded"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "DIAGNOSTIC_MAX_EXES = 8\n",
+  "new": "DIAGNOSTIC_MAX_EXES = 9\n",
+  "note": "agent diagnostic: its bound drifts from @sbgpu/api AGENT_DIAGNOSTIC_MAX_EXES (control would drop the diagnostic)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if os.path.isdir(\"%s/%d\" % (proc, n)):\n            return \"unreadable\"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)\n",
+  "new": "",
+  "note": "agent diagnostic: a listed process without an exe link (a zombie) is dropped (Codex on #798)"
  }
 ]
