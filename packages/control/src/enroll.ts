@@ -25,7 +25,7 @@ import { hostOf } from "./host.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { HttpError, base64url, json, sha256Hex } from "./http.ts";
 import { CREATE_DEADLINE_MS, terminateAttempt, withDeadline, type InstanceFacts, type JobEnv } from "./vm.ts";
-import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, terminateContainerAttempt, type ContainerEnv } from "./container.ts";
+import { containerRow, credentialSecretsOf, observeContainer, stopMachineStmt, terminateContainerAttempt, type ClaimInfo, type ContainerEnv } from "./container.ts";
 
 export const ENROLL_MAX_BODY_BYTES = 4096;
 /** An abort's body: its boot token and one reason word. */
@@ -466,23 +466,38 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
   const req = parseAbort(ctx.body);
   if (!req) throw REFUSED();
   const hash = await sha256Hex(req.bootToken);
-  let tried = false;
+  const taken = (r: { machine_id: string; incarnation: number; provider_machine_id: string | null }) => {
+    deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id}) was aborted by its agent: ${req.reason}${diagnosticText(req.diagnostic)}`);
+    return json(200, {});
+  };
+  // (the answer and the alert come only from the one claim that committed (Codex final round on #809). A claim whose
+  // answer was lost is pending: the token read again, and taken only if the claim on it is this one's (the token used at
+  // this claim's own time, for abort); a claim refused (a constraint: an enroll or another claim got there first) never
+  // is. Reads are bounded: ABORT_TRIES, and as many again once a claim is pending)
+  let pending: ClaimInfo | null = null;
+  let limit = ABORT_TRIES;
   for (let attempt = 1; ; attempt++) {
+    const again = async () => {
+      if (attempt >= limit) throw REFUSED();
+      await new Promise((res) => setTimeout(res, ABORT_RETRY_MS));
+    };
     let r: ContainerTokenRow | undefined;
     try {
       r = (await deps.db.all<ContainerTokenRow>(CONTAINER_TOKEN_SELECT, [hash]))[0];
     } catch {
-      // (a read that failed is read again, within the tries)
-      if (attempt >= ABORT_TRIES) throw REFUSED();
-      await new Promise((res) => setTimeout(res, ABORT_RETRY_MS));
+      await again();
       continue;
     }
-    // (a claim this abort sent that committed though its answer was lost: the token used, the launch claimed for abort.
-    // It is taken, as it was (Codex on #795, 2))
-    if (r && r.used_ms !== null && tried && (await abortClaimed(deps.db, hash, r.machine_id, r.incarnation))) {
-      deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id}) was aborted by its agent: ${req.reason}${diagnosticText(req.diagnostic)}`);
-      return json(200, {});
+    if (pending && r && r.used_ms !== null) {
+      const mine = await abortClaimedAt(deps.db, hash, r.machine_id, r.incarnation, pending.now!);
+      if (mine === true) return taken(r);
+      if (mine === "unreadable") {
+        await again();
+        continue;
+      }
+      throw REFUSED();
     }
+    pending = null;
     if (!r || r.used_ms !== null) throw REFUSED();
     const now = deps.now();
     if ((r.outcome !== "creating" && r.outcome !== "issued") || r.machine_state !== "starting" || r.machine_incarnation !== r.incarnation) throw REFUSED();
@@ -490,7 +505,6 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
     // (only once the pod's id is recorded: its create's reply may still be on its way, and a launch ended with no id
     // is found by its name alone, which a lagging list can miss, ending it while its pod runs unbilled (Codex on #772, 2).
     // Until then it is read again; past the tries, refused, and the watchdog ends it by name at its create deadline)
-    let won = false;
     if (r.provider_machine_id !== null) {
       // (the claim at the version this read saw, while the token is still unused and unexpired at the claim's own time
       // (the coordinator's review of #772): an enroll or another claim since then moves the version and this one loses)
@@ -501,38 +515,41 @@ async function containerAbort(ctx: Ctx): Promise<Response> {
                 AND mode = 'container' AND used_ms IS NULL AND (expires_ms IS NULL OR ? < expires_ms))`,
         params: [hash, r.machine_id, r.incarnation, at],
       }];
-      tried = true;
+      const claim: ClaimInfo = {};
+      let won = false;
       try {
-        won = await terminateContainerAttempt(env, row, "abort", [], undefined, live);
+        won = await terminateContainerAttempt(env, row, "abort", [], undefined, live, claim);
       } catch {
         // (a failure after the claim committed (its provider's account unreadable, say): the claim is durable and the
-        // watchdog ends the pod, so the abort is answered as taken (Codex backlog on #772))
-        won = await abortClaimed(deps.db, hash, r.machine_id, r.incarnation);
+        // watchdog ends the pod (Codex backlog on #772); before that, its outcome is as the claim recorded)
+      }
+      if (won || claim.outcome === "committed") return taken(r);
+      if (claim.outcome === "unknown") {
+        pending = claim;
+        limit = Math.max(limit, attempt + ABORT_TRIES);
       }
     }
-    if (won) {
-      deps.alert(`container-abort: launch ${r.machine_id}/${r.incarnation} (pod ${r.provider_machine_id}) was aborted by its agent: ${req.reason}${diagnosticText(req.diagnostic)}`);
-      return json(200, {});
-    }
-    // (a lost claim or no id yet: read again, as the next read finds it: used or moved on is refused there; a pod id
+    // (a refused claim or no id yet: read again, as the next read finds it: used or moved on is refused there; a pod id
     // just recorded, or a version moved by that record, is claimed again (Codex on #772, 1))
-    if (attempt >= ABORT_TRIES) throw REFUSED();
-    await new Promise((res) => setTimeout(res, ABORT_RETRY_MS));
+    await again();
   }
 }
 
-/** Whether this token's launch was claimed by an abort: the token used, the launch marked to terminate (or ended) for abort. */
-async function abortClaimed(db: Db, hash: string, machineId: string, incarnation: number): Promise<boolean> {
+/**
+ * Whether this token's launch was claimed by this abort's own claim: the token used at that claim's time, the launch
+ * marked to terminate (or ended) for abort; "unreadable" when it can't be read now.
+ */
+async function abortClaimedAt(db: Db, hash: string, machineId: string, incarnation: number, at: number): Promise<boolean | "unreadable"> {
   try {
     const x = (await db.all<{ n: number }>(
       `SELECT COUNT(*) AS n FROM boot_tokens b JOIN launches v ON v.machine_id = b.machine_id AND v.incarnation = b.incarnation
-        WHERE b.token_sha256 = ? AND b.machine_id = ? AND b.incarnation = ? AND b.used_ms IS NOT NULL
+        WHERE b.token_sha256 = ? AND b.machine_id = ? AND b.incarnation = ? AND b.used_ms = ?
           AND v.outcome IN ('terminate', 'terminated') AND v.terminate_reason = 'abort'`,
-      [hash, machineId, incarnation],
+      [hash, machineId, incarnation, at],
     ))[0];
     return (x?.n ?? 0) === 1;
   } catch {
-    return false;
+    return "unreadable";
   }
 }
 

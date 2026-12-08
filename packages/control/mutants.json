@@ -14893,8 +14893,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "        won = await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);",
-  "new": "        await terminateContainerAttempt(env, row, \"abort\", [], undefined, [live]);\n        won = true;",
+  "old": "      if (won || claim.outcome === \"committed\") return taken(r);",
+  "new": "      return taken(r);",
   "note": "abort: a lost claim answered as ok"
  },
  {
@@ -14905,20 +14905,20 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (attempt >= ABORT_TRIES) throw REFUSED();",
-  "new": "    throw REFUSED();",
+  "old": "      if (attempt >= limit) throw REFUSED();",
+  "new": "      throw REFUSED();",
   "note": "abort: never read again (a pod id just recorded defeats it)"
  },
  {
   "file": "src/enroll.ts",
-  "old": "\"abort\", [], undefined, [live]);",
-  "new": "\"abort\", [], undefined, []);",
+  "old": "\"abort\", [], undefined, live, claim);",
+  "new": "\"abort\", [], undefined, [], claim);",
   "note": "abort: the claim doesn't check the token at its own time"
  },
  {
   "file": "src/enroll.ts",
-  "old": "        won = await abortClaimed(deps.db, hash, r.machine_id, r.incarnation);",
-  "new": "        won = false;",
+  "old": "      if (won || claim.outcome === \"committed\") return taken(r);",
+  "new": "      if (won) return taken(r);",
   "note": "abort: a failure after the claim answered as refused"
  },
  {
@@ -14959,8 +14959,8 @@
  },
  {
   "file": "src/enroll.ts",
-  "old": "    if (r && r.used_ms !== null && tried && (await abortClaimed(deps.db, hash, r.machine_id, r.incarnation))) {",
-  "new": "    if (false) {",
+  "old": "      if (claim.outcome === \"unknown\") {\n        pending = claim;",
+  "new": "      if (false) {\n        pending = claim;",
   "note": "abort: a committed claim whose answer was lost answered as refused"
  },
  {
@@ -14998,5 +14998,29 @@
   "old": "x.exes.length > AGENT_DIAGNOSTIC_MAX_EXES",
   "new": "x.exes.length >= AGENT_DIAGNOSTIC_MAX_EXES",
   "note": "abort: a diagnostic with 8 exes dropped"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "/constraint failed/i.test(String((e as Error)?.message ?? e)) ? \"refused\" : \"unknown\"",
+  "new": "\"unknown\"",
+  "note": "abort: a refused claim read as unknown (and then taken by another's claim)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "AND b.used_ms = ?\n",
+  "new": "AND b.used_ms >= ?\n",
+  "note": "abort: a pending claim taken on another abort's claim"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "        limit = Math.max(limit, attempt + ABORT_TRIES);\n",
+  "new": "",
+  "note": "abort: a pending claim on the last read never read again"
+ },
+ {
+  "file": "src/container.ts",
+  "old": "  if (claim) claim.outcome = \"committed\";",
+  "new": "",
+  "note": "abort: a committed claim not recorded as committed"
  }
 ]
