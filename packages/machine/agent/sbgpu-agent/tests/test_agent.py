@@ -2,10 +2,12 @@
 src/agent.test.ts runs them inside the package's node tests)."""
 
 import asyncio
+import io
 import json
 import os
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import time
@@ -1178,8 +1180,28 @@ class StartTest(unittest.TestCase):
         self.fs.boot()
         self.fs.write("/etc/rp_environment", b"")
         control = FakeControl({"/v1/agent/abort": [(200, {})]})
-        self.assertEqual(self.start(control), 3)
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(self.start(control), 3)
         self.assertEqual(control.calls, [("/v1/agent/abort", control.calls[0][1], {"bootToken": TOKEN, "reason": "key-file"})])
+        # (the container's log names the failing check, from closed lists only: SEC, Dec 8)
+        self.assertEqual(err.getvalue(), 'SBGPU-AGENT {"v":1,"abort":"key-file","failed":["files"]}\n')
+        self.assertNotIn(TOKEN, err.getvalue())
+
+    def test_a_passing_start_prints_no_abort_line(self):
+        self.fs.boot()
+        control = FakeControl({"/v1/agent/enroll": [(200, ENROLLED)], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(self.start(control, max_beats=1), 0)
+        self.assertNotIn("SBGPU-AGENT", err.getvalue())
+
+    def test_the_abort_line_holds_only_closed_list_words(self):
+        report = {"checks": [{"name": "env", "ok": False}, {"name": "/root/.bashrc", "ok": False}, {"name": "processes", "ok": True},
+                             {"name": "ssh", "ok": "no"}, "junk"]}
+        self.assertEqual(eradication.abort_line(report, "env-not-clean"), 'SBGPU-AGENT {"v":1,"abort":"env-not-clean","failed":["env","ssh"]}')
+        self.assertEqual(eradication.abort_line(report, "RUNPOD_API_KEY=x"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":["env","ssh"]}')
+        self.assertEqual(eradication.abort_line(None, "other"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":[]}')
 
     def test_abort_failure_still_stops(self):
         self.fs.boot()

@@ -7870,5 +7870,29 @@
   "old": "USER_AGENT = \"sbgpu-agent/\" + AGENT_VERSION\n",
   "new": "USER_AGENT = \"Python-urllib/3.12\"\n",
   "note": "agent: the User-Agent is urllib's default signature"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            print(eradication.abort_line(report, reason), file=sys.stderr, flush=True)\n",
+  "new": "            pass\n",
+  "note": "agent: an abort prints no line (the container log can't say which check failed)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "              and c.get(\"name\") in names]",
+  "new": "              ]",
+  "note": "agent: the abort line's failed names aren't limited to CHECKS' names"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"abort\": reason if reason in REASONS else \"other\"",
+  "new": "\"abort\": reason",
+  "note": "agent: the abort line's reason isn't limited to REASONS"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "if isinstance(c, dict) and c.get(\"ok\") is not True",
+  "new": "if isinstance(c, dict) and c.get(\"ok\") is False",
+  "note": "agent: a check with a non-boolean result isn't named as failed"
  }
 ]

@@ -782,6 +782,10 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     control = Control(boot["controlUrl"], transport) if transport else Control(boot["controlUrl"])
     report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot["mode"] == "container")
     if reason is not None:
+        try:  # (the container's log names the failing check: closed-list words only; best effort, never a reason to stay)
+            print(eradication.abort_line(report, reason), file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
         try:
             control.abort(boot["bootToken"], reason)
         except ControlError:
