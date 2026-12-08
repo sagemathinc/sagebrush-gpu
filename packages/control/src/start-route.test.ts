@@ -12,6 +12,7 @@ import { runContainerWatchdog, type ContainerEnv, type ContainerProvider } from 
 import { failStaleStarts } from "./start.ts";
 import { clearListings } from "./placement.ts";
 import { START_FALL_THROUGH_MS, START_MAX_CREATES } from "./start-route.ts";
+import { LAUNCH_CALL_DEADLINE_MS } from "./container.ts";
 import { credentialFingerprint, credentialKeys, sealCredential } from "./credential-seal.ts";
 import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
 
@@ -313,6 +314,53 @@ test("start falls through with the window from the first create itself: a slow f
   const r = await start(s.cookie, { gpuType: "L4" });
   w.db.batch = batch;
   assert.ok(slowed);
+  assert.equal(r.res.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
+});
+
+/**
+ * Runs `f` once, at the moment the next create's provider call is queued (withDeadline arms its LAUNCH_CALL_DEADLINE_MS
+ * timer in the same step, after queueing the callback): any clock read before that moment sees the clock as it was,
+ * any read inside the provider's callback sees it after `f`.
+ */
+function atCreateQueued(f: () => void, which = 1) {
+  const real = globalThis.setTimeout;
+  let seen = 0;
+  globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    if (ms === LAUNCH_CALL_DEADLINE_MS && ++seen === which) f();
+    return real(fn, ms, ...rest);
+  }) as typeof setTimeout;
+  return () => void (globalThis.setTimeout = real);
+}
+
+test("start falls through and never sends a create the window has closed on by the time it is sent: the cutoff is read in the provider call's own callback (Codex on #766, narrow check 1)", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
+  rp.full = new Set(["EU-RO-1"]);
+  // (the first create refuses at 19,999 ms; the clock reaches 20,000 ms as the second create is queued)
+  rp.onLaunch = () => {
+    if (rp.specs.length === 1) w.clock.t += START_FALL_THROUGH_MS - 1;
+  };
+  let first = 0;
+  const restore = atCreateQueued(() => {
+    if (first === 0) first = w.clock.t;
+  }, 1);
+  const restore2 = atCreateQueued(() => void (w.clock.t = first + START_FALL_THROUGH_MS), 2);
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  restore2();
+  restore();
+  assert.deepEqual([r.res.status, r.json.error?.code], [503, "noCapacity"], JSON.stringify(r.json));
+  assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1"], "one create");
+  assert.equal((await w.db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM machine_accruals WHERE end_ms IS NULL`))[0]!.n, 0);
+});
+
+test("start falls through with the window from the first create's own moment: time passing as that create is queued doesn't consume it (Codex on #766, narrow check 2)", async () => {
+  rp.offers = [at("EU-RO-1"), at("EU-SE-1", COST + 1)];
+  rp.full = new Set(["EU-RO-1"]);
+  const restore = atCreateQueued(() => void (w.clock.t += START_FALL_THROUGH_MS + 1), 1);
+  const s = await student();
+  const r = await start(s.cookie, { gpuType: "L4" });
+  restore();
   assert.equal(r.res.status, 200, JSON.stringify(r.json));
   assert.deepEqual(rp.specs.map((x) => x.dataCenter), ["EU-RO-1", "EU-SE-1"]);
 });

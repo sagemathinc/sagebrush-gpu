@@ -707,20 +707,24 @@ export async function launchContainer(env: ContainerEnv, l: ContainerLaunch): Pr
     await endUncreated(env, l.machineId, l.incarnation);
     return "abandoned";
   }
-  // (past the caller's time for a create: none is sent, and the launch is ended as one with no adapter is (a start's
-  // fall-through bounds when a further create may begin (Codex final round on #766))
-  if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) {
+  type Created = { id: string } | { error: unknown } | "late" | "too-late";
+  const created = await withDeadline<Created>(
+    () => {
+      // (the caller's time for a create, read in the same callback that sends it, so no time passes between the two:
+      // past it, none is sent, and the launch is ended as one with no adapter is (a start's fall-through bounds when a
+      // further create may begin; Codex on #766). onCreate likewise marks the create's own moment)
+      if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) return Promise.resolve("too-late" as const);
+      l.onCreate?.();
+      return p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e }));
+    },
+    "late",
+    LAUNCH_CALL_DEADLINE_MS,
+  );
+  if (created === "too-late") {
     await abandonContainer(env, l.machineId, l.incarnation, "create-failed");
     await endUncreated(env, l.machineId, l.incarnation);
     return "too-late";
   }
-  l.onCreate?.();
-  type Created = { id: string } | { error: unknown } | "late";
-  const created = await withDeadline<Created>(
-    () => p.launch({ ...l.spec, incarnation: l.incarnation, name, bootToken: token }).then((x) => ({ id: x.providerMachineId }), (e: unknown) => ({ error: e })),
-    "late",
-    LAUNCH_CALL_DEADLINE_MS,
-  );
   if (created === "late") return "unknown";
   if ("error" in created) {
     const e = created.error;

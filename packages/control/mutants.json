@@ -14881,8 +14881,8 @@
  },
  {
   "file": "src/container.ts",
-  "old": "  if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) {",
-  "new": "  if (false) {",
+  "old": "if (l.notAfterMs !== undefined && env.clock() >= l.notAfterMs) return Promise.resolve(\"too-late\" as const);",
+  "new": "if (false) return Promise.resolve(\"too-late\" as const);",
   "note": "fall-through: a create sent after the window"
  },
  {
