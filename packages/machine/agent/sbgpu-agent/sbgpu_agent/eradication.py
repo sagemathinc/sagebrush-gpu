@@ -235,14 +235,14 @@ def _named(proc, pid):
     return out
 
 
-def check_ssh(proc, root, pid):
+def check_ssh(proc, root, pid, container=True):
     """No way in over ssh: no sshd (sshd, sshd-session or sshd-auth, by name or executable), no socket of any kind on
     local port 22, and every passwd home's authorized_keys and authorized_keys2 absent or an empty regular file."""
     if vmgate.sshd_running(_named(proc, pid)):
         return False
     if any(port == 22 for _, _, port, _ in vmgate.sockets(proc)):
         return False
-    return not vmgate.check_keys(root or "/", proc)
+    return not vmgate.check_keys(root or "/", proc, container=container)  # (the usrmerge rule: container mode only)
 
 
 CHECKS = (
@@ -331,6 +331,39 @@ def processes_diagnostic(proc, pid):
         return None
 
 
+SSH_DIAGNOSTIC_MAX = 64  # (a count's cap; @sbgpu/api AGENT_SSH_DIAGNOSTIC_MAX)
+
+
+def ssh_diagnostic(proc, root, pid, container=True):
+    """Why the ssh check failed, in closed form (SEC, Dec 9: which sub-check, the home's class, a count; no path,
+    name or contents), or None when it can't be told (report only: the check aborts as before).
+    {"ssh": {"sshd": an sshd process, "port22": a socket on local port 22, "keys_root"/"keys_other": how many homes
+    (root's /root, or any other passwd home) hold a non-empty or non-regular authorized_keys or authorized_keys2,
+    "mount_root"/"mount_other": how many homes' .ssh walk crosses into another mount, "unreadable": a home that
+    couldn't be read}}.  The same reads as check_ssh."""
+    try:
+        r = root or "/"
+        counts = {"keys": [0, 0], "mount": [0, 0]}
+        unreadable = False
+        mounts, seen = vmgate.mount_points(proc), {}
+        for home in vmgate._homes(r):
+            try:
+                state = vmgate._keys_state(r, home, mounts, set(), seen, container=container)
+            except vmgate.Unreadable:
+                unreadable = True
+                continue
+            if state in counts:
+                counts[state][0 if home == "/root" else 1] += 1
+        cap = lambda n: min(n, SSH_DIAGNOSTIC_MAX)
+        return {"ssh": {"sshd": bool(vmgate.sshd_running(_named(proc, pid))),
+                        "port22": any(port == 22 for _, _, port, _ in vmgate.sockets(proc)),
+                        "keys_root": cap(counts["keys"][0]), "keys_other": cap(counts["keys"][1]),
+                        "mount_root": cap(counts["mount"][0]), "mount_other": cap(counts["mount"][1]),
+                        "unreadable": unreadable}}
+    except Exception:
+        return None
+
+
 def abort_line(report, reason, diagnostic=None):
     """The one stderr line an abort prints, so the container's log names the failing check (the provider keeps it; the
     abort's body is control's alone): SBGPU-AGENT {"v":1,"abort":<word>,"failed":[<names>]}.  Every token is taken from
@@ -356,7 +389,7 @@ def run_checks(proc="/proc", root="", pid=None, container=True):
         "env": lambda: check_env(proc, pid),
         "processes": lambda: check_processes(proc, pid, container),
         "files": lambda: check_files(root),
-        "ssh": lambda: check_ssh(proc, root, pid),
+        "ssh": lambda: check_ssh(proc, root, pid, container),
     }
     results = []
     reason = None

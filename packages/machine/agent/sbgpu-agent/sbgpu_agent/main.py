@@ -807,10 +807,17 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     control = Control(boot["controlUrl"], transport) if transport else Control(boot["controlUrl"])
     report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot["mode"] == "container")
     if reason is not None:
-        # (the processes check's closed-form diagnostic, report only: SEC D1-D5)
+        # (the processes check's closed-form diagnostic, report only: SEC D1-D5; or, when the abort is the ssh check's,
+        #  that check's (SEC, Dec 9: sub-check, home class, counts))
         try:
             failed = [c.get("name") for c in report.get("checks", []) if isinstance(c, dict) and c.get("ok") is not True]
-            diagnostic = eradication.processes_diagnostic(proc, os.getpid() if pid is None else pid) if "processes" in failed else None
+            me = os.getpid() if pid is None else pid
+            if "processes" in failed:
+                diagnostic = eradication.processes_diagnostic(proc, me)
+            elif reason == "ssh-access":
+                diagnostic = eradication.ssh_diagnostic(proc, prefix, me, container=boot["mode"] == "container")
+            else:
+                diagnostic = None
         except Exception:
             diagnostic = None  # (a report it can't read: the abort goes without one)
         # (the container's log names the failing check FIRST: control ends the pod before it answers the abort (Codex on

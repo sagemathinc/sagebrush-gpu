@@ -24,5 +24,10 @@
     "version": "0.10.6",
     "url": "https://github.com/sagemathinc/sagebrush/releases/download/wheel-dev-e49ff72f86a6/sagebrush-0.10.6-cp310-abi3-manylinux_2_28_x86_64.whl",
     "sha256": "fe29410fa1b75bddfd8561384dfb724b31637252fbea38ce85349b26377d4ea7"
+  },
+  "bun": {
+    "version": "1.4.5",
+    "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+    "sha256": "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
   }
 }
