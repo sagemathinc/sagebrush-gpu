@@ -9,7 +9,7 @@ import { stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
 import { loadAgentPublicKeys, loadAgentSigner } from "./signer.ts";
 import { CONFIG } from "./testing/fake-workos.ts";
-import { ORIGIN, T0, call, person, world, type World } from "./testing/world.ts";
+import { ORIGIN, T0, call, nextIncarnationStmts, person, world, type World } from "./testing/world.ts";
 
 async function keyPair() {
   const k = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as { privateKey: Key; publicKey: Key };
@@ -397,5 +397,39 @@ test("0057: a paired host id is stored only in 0041's fingerprint shape (printab
   await put("SHA256:abc");
   for (const bad of ["", "a b", "a\tb", "x".repeat(129), "é", "a\u0000b"]) await assert.rejects(put(bad), /CHECK constraint failed/, JSON.stringify(bad));
   await put("x".repeat(128));
+});
+
+test("hostId is the current incarnation's paired host only (a restart that pairs again links the new host, never the old), and shows while starting and saving too", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const view = async () => ((await call(w, "GET", `/v1/machines/${m.id}`, { cookie: a.cookie })).json as unknown as Machine).hostId;
+  await pair(m.token, codeBody({ hostFingerprint: "host:A" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "host:A");
+  // (while starting and while saving, as while running)
+  for (const st of ["starting", "saving"]) {
+    await w.db.batch([stmt(`UPDATE machines SET state = ? WHERE id = ?`, st, m.id)]);
+    assert.equal(await view(), "host:A", st);
+  }
+  await w.db.batch([stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, m.id)]);
+  // a restart: incarnation 2, enrolled; inc 1's pairing row stays in the table
+  await w.db.batch([
+    ...nextIncarnationStmts(m.id, "starting"),
+    stmt(`INSERT INTO launches (machine_id, incarnation, mode, provider, agent_sha256, credential_kind, account_kind, outcome, next_ms, created_ms)
+          VALUES (?, 2, 'container', 'runpod', ?, 'ours', 'platform', 'creating', ?, ?)`, m.id, H, T0, T0),
+    stmt(`INSERT INTO launch_rates (machine_id, incarnation, provider_cost_per_hour, margin_bps) VALUES (?, 2, 1000000, 3000)`, m.id),
+    stmt(`UPDATE launches SET provider_machine_id = ?, first_running_ms = ?, max_end_ms = ?, heartbeat_due_ms = ?, outcome = 'enrolled', next_ms = NULL WHERE machine_id = ? AND incarnation = 2`,
+      `pod2-${m.id.slice(4, 12)}`, T0 + 1000, T0 + 3_600_000, T0 + 200_000, m.id),
+    stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, m.id),
+  ]);
+  assert.equal((await w.db.all(`SELECT 1 FROM machine_pairings WHERE machine_id = ? AND incarnation = 1 AND paired_host_fingerprint = 'host:A'`, [m.id])).length, 1, "inc 1's row is still there");
+  // (inc 2 not paired yet: no host id, never the old one)
+  assert.equal(await view(), null);
+  const now = Math.floor(w.clock.t / 1000);
+  const t2 = await signToken({ v: 1, kind: "agent", jti: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url"), iat: now, exp: now + 3600, mch: m.id, inc: 2 } as AgentClaims, SIGNER.privateKey, SIGNER.kid);
+  assert.equal((await pair(t2, codeBody({ incarnation: 2, hostFingerprint: "host:B" }))).status, 200);
+  assert.equal(await view(), null, "a code, not yet paired");
+  assert.equal((await pair(t2, { incarnation: 2, paired: true })).status, 200);
+  assert.equal(await view(), "host:B");
 });
 

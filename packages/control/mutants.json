@@ -15088,5 +15088,23 @@
   "old": "AND paired_host_fingerprint NOT GLOB '*[^!-~]*'",
   "new": "AND 1",
   "note": "0057: a fingerprint with a non-printable or space taken"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(SELECT p.paired_host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation)",
+  "new": "(SELECT p.paired_host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id ORDER BY p.incarnation LIMIT 1)",
+  "note": "hostId: an old incarnation's paired host (TESTS on #862)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_fingerprint !== null && (r.state === \"running\" || r.state === \"saving\")",
+  "note": "hostId: hidden while starting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\")",
+  "note": "hostId: hidden while saving"
  }
 ]
