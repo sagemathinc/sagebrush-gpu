@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import { HOST_LISTENER_PORT, type WayInCandidate, AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Db, Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
@@ -272,10 +272,22 @@ export function relayUrlFor(appOrigin: string, machineId: string): string {
   return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
 }
 
+/** A RunPod pod id control will put into a URL: lowercase letters and digits only (RunPod's ids, e.g. "sz3g008q5nehiw"). */
+const RUNPOD_POD_ID = /^[a-z0-9]{1,32}$/;
+
+/**
+ * The machine's ways in that control vouches for, from the launch record only: on RunPod, the pod's HTTP proxy URL for
+ * the host's listener (wss://<pod>-7780.proxy.runpod.net); nothing for any other provider or a pod id of another shape.
+ */
+export function wayInCandidates(provider: string, providerMachineId: string | null): WayInCandidate[] {
+  if (provider !== "runpod" || providerMachineId === null || !RUNPOD_POD_ID.test(providerMachineId)) return [];
+  return [{ kind: "url", addr: `wss://${providerMachineId}-${HOST_LISTENER_PORT}.proxy.runpod.net` }];
+}
+
 /** The enroll response, both modes; `host` is the machine's own member's fleet and SSH keys (host.ts), read before the commit. */
 function enrolledBody(
   ctx: Ctx,
-  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number },
+  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number; provider: string; provider_machine_id: string | null },
   agentToken: string,
   claims: AgentClaims,
   at: number,
@@ -297,6 +309,7 @@ function enrolledBody(
     hostMachineId: null,
     fleet: host.fleet,
     sshPublicKeys: host.sshPublicKeys,
+    candidates: wayInCandidates(r.provider, r.provider_machine_id),
   };
 }
 
