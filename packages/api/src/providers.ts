@@ -25,6 +25,17 @@ export function isGpuTypeId(x: unknown): x is GpuTypeId {
 /** ISO 3166-1 alpha-2, e.g. "SE". Locality presets are sets of countries. */
 export type CountryCode = string;
 
+/**
+ * Who hosts a machine (Vast's hosting_type): a provider-verified datacenter, or a verified individual host
+ * ("community"), whose operator can read the container. Datacenter is the default everywhere; community is
+ * opt-in (William, Dec 8 2026).
+ */
+export const HOST_TIERS = ["datacenter", "community"] as const;
+export type HostTier = (typeof HOST_TIERS)[number];
+export function isHostTier(x: unknown): x is HostTier {
+  return typeof x === "string" && (HOST_TIERS as readonly string[]).includes(x);
+}
+
 export const STOCK_LEVELS = ["high", "medium", "low", "none", "unknown"] as const;
 /** A hint from the provider; placement never trusts it. */
 export type StockLevel = (typeof STOCK_LEVELS)[number];
@@ -39,6 +50,10 @@ export interface Offer {
   providerCostPerHour: Micros;
   stock: StockLevel;
   observedAt: IsoTime;
+  /** Where the provider reports it (Vast): who hosts the offer. Absent: the provider's only kind (RunPod Secure Cloud). */
+  hostTier?: HostTier;
+  /** Where the provider bills container traffic (Vast), per GB, in micros: download and upload. */
+  bandwidthCostPerGb?: { down: Micros; up: Micros };
 }
 
 export const PROVIDER_MACHINE_STATES = [
