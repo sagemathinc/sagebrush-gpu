@@ -1292,7 +1292,7 @@ test("pairing (demo on): once ready the host shows a code until it's approved; a
   m = await c.call("getMachine", { params: { machineId: m.id } });
   assert.deepEqual([m.pairing, m.paired, m.hostId], [null, true, fp], "approved: the host's id is the fingerprint it showed");
   m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
-  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, null], "still this incarnation while it saves; the host id only while it runs");
+  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, fp], "still this incarnation while it saves, the host id too (as control serves it)");
   d.backend.advance(60_000);
   m = await c.call("getMachine", { params: { machineId: m.id } });
   assert.notEqual(m.state, "running");

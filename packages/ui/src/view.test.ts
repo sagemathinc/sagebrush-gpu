@@ -375,6 +375,9 @@ test("the Sagebrush links: the hosts page once paired and running; none without 
   for (const id of ["qo3o-oxd5#x", "qo3o-oxd5-6oho-e3ak-ocu", "qo3o-oxd5-6oho-e3ak", "qo3o-oxd5-6oho-e3ak-ocue-abcd", "qo3o-oxd1-6oho-e3ak-ocue", "a&b=c", "qo3o-oxd5/../x", "SHA256:abc", "", "qo3o-oxd5-6oho-e3ak-ocue-", " qo3o-oxd5-6oho-e3ak-ocue"])
     assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: id }), o), hosts, JSON.stringify(id));
   assert.equal(sagebrushLinks(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue", state: "saving" }), o), null, "not while it saves");
+  // (Codex r1 on #885: the direct actions only once the home is ready; until then, the hosts list)
+  for (const startStage of ["restoring", "installing", "awaiting_key"] as const)
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue", startStage }), o), hosts, startStage);
   assert.equal(sagebrushLinks(machine({ paired: false }), o), null, "not paired yet");
   for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushLinks(machine({ paired: true, state }), o), null, state);
   assert.equal(sagebrushLinks(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
@@ -391,7 +394,9 @@ test("the simulation's words (Dec 12): a host waiting for approval is the start'
   assert.equal(machineStateLabel(machine()), "Running", "no code served (the default, or not the member's)");
   const saving = machine({ save: { ...machine().save, state: "saving", progress: { bytesDone: 1_500_000, bytesTotal: 3_000_000 } } });
   assert.equal(saveBytesText(saving), `${formatBytes(1_500_000)} of ${formatBytes(3_000_000)} uploaded (only what changed)`);
-  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: { bytesDone: 9, bytesTotal: null } } }), null, "no total yet");
+  // (the pinned agent reports bytes before it knows the total: Codex r1 on #885)
+  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: { bytesDone: 5_242_880, bytesTotal: null } } }), `${formatBytes(5_242_880)} uploaded (only what changed)`, "no total yet: the bytes so far");
+  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: null } }), null, "no progress yet");
   assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: { bytesDone: 9_000_000, bytesTotal: 3_000_000 } } }), `${formatBytes(3_000_000)} of ${formatBytes(3_000_000)} uploaded (only what changed)`, "never past the total");
   assert.equal(saveBytesText(machine()), null, "not saving");
 });

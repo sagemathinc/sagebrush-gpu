@@ -218,6 +218,11 @@ export interface MachineActions {
 }
 
 /** Which buttons a machine shows. The server still decides; these avoid offering what it would refuse. */
+/** A running machine whose home is ready: not installing, restoring, awaiting the device, or after a failed restore. */
+export function machineReady(m: Machine): boolean {
+  return m.state === "running" && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
+}
+
 export function machineActions(m: Machine): MachineActions {
   const running = m.state === "running";
   // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
@@ -225,7 +230,7 @@ export function machineActions(m: Machine): MachineActions {
   const held = m.state === "saving" && m.saveHeldUntil != null;
   // (not ready while the host installs, the home is restoring, awaits the device, or its restore failed: no Save now, which would
   // save a partial home over the member's last good snapshot)
-  const ready = running && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
+  const ready = machineReady(m);
   return {
     save: (ready && m.save.state !== "saving") || held,
     // (a start that never came up has already been ended: nothing to stop)
@@ -239,7 +244,9 @@ export function machineActions(m: Machine): MachineActions {
 /** A save's bytes as the simulation says them: "1.2 GB of 3.4 GB uploaded (only what changed)"; null without totals. */
 export function saveBytesText(m: Machine): string | null {
   const p = m.save.progress;
-  if (m.save.state !== "saving" || p == null || p.bytesTotal == null) return null;
+  if (m.save.state !== "saving" || p == null) return null;
+  // (the agent reports the bytes uploaded before it knows the total: Codex r1 on #885)
+  if (p.bytesTotal == null) return `${formatBytes(p.bytesDone)} uploaded (only what changed)`;
   return `${formatBytes(Math.min(p.bytesDone, p.bytesTotal))} of ${formatBytes(p.bytesTotal)} uploaded (only what changed)`;
 }
 
@@ -370,7 +377,8 @@ export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4}$/;
  */
 export function sagebrushLinks(m: Machine, origin: string = SAGEBRUSH_ORIGIN): { notebook: string; terminal: string } | { hosts: string } | null {
   if (origin === "" || !m.paired || m.state !== "running") return null;
-  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) {
+  // (the direct actions only once the home is ready: not while it installs or restores, Codex r1 on #885)
+  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {
     const fp = encodeURIComponent(m.hostId);
     return { notebook: `${origin}/?host=${fp}`, terminal: `${origin}/agents/fleet/#terminal/${fp}` };
   }

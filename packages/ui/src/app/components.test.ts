@@ -10,6 +10,7 @@ import { App, GpuRow, html, MachineCard, MeterCard, ProjectPage, type Nav } from
 import { GENERIC_LABELS } from "../labels.ts";
 import { Store } from "./store.ts";
 import { signInAs } from "./testkit.ts";
+import { formatBytes } from "../view.ts";
 
 const MIN = 60_000;
 
@@ -206,7 +207,7 @@ test("a stop without a save and a provider failure are both shown", async () => 
   demo.backend.failMachine(id, "GPU host lost");
   await store.refresh();
   t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Failed .* GPU host lost Save & stop Delete/);
+  assert.match(t, /Failed .* GPU host lost Stop Delete/);
   assert.doesNotMatch(t, /didn't finish/);
 });
 
@@ -218,6 +219,24 @@ test("save now hides Save now and keeps Stop", async () => {
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
   assert.match(t, /Running, saving .* Saving your files: 0% .* Save & stop/);
   assert.doesNotMatch(t, /Save now/);
+});
+
+test("Codex r1 on #885: a save the agent reports without a total yet shows its bytes and an indeterminate bar; with a total, its bytes line too", async () => {
+  const { demo, store } = await memberStore();
+  await store.start("L4");
+  demo.backend.advance(90_000);
+  const id = store.machines.value[0]?.id as string;
+  await store.save(id);
+  const rec = demo.backend.machines.get(id)!;
+  rec.m.save = { ...rec.m.save, state: "saving", progress: { bytesDone: 5_242_880, bytesTotal: null } };
+  await store.refresh();
+  let html1 = renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`);
+  assert.match(text(html1), new RegExp(`Saving your files ${formatBytes(5_242_880).replace(".", "\\.")} uploaded \\(only what changed\\)`));
+  assert.match(html1, /<progress max="100"><\/progress>/, "an indeterminate bar (no value)");
+  rec.m.save = { ...rec.m.save, progress: { bytesDone: 1_000_000, bytesTotal: 4_000_000 } };
+  await store.refresh();
+  html1 = renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`);
+  assert.match(text(html1), new RegExp(`Saving your files: 25% .*${formatBytes(1_000_000).replace(".", "\\.")} of ${formatBytes(4_000_000).replace(".", "\\.")} uploaded`));
 });
 
 test("an assistant's page names their role", async () => {

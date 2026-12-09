@@ -57,6 +57,12 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   copyButton.click();
   await settle();
   assert.deepEqual(copied, [m.pairing.code, m.pairing.code]);
+  // (Codex r1 on #885: a browser that refuses the copy says so, and how to go on)
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async () => { throw Object.assign(new Error("denied"), { name: "NotAllowedError" }); } } });
+  approve.click();
+  await settle();
+  assert.match(page.text(), /This browser didn't copy it: select the code above and copy it, or type it in Sagebrush Keys\./);
+  assert.ok(page.button("Copy code"), "not Copied");
   Reflect.deleteProperty(globalThis.navigator, "clipboard");
   // (compared as a boolean: a failing assert would print the whole happy-dom element graph)
   assert.equal(page.q(".actions a.button") == null, true, "no Open notebook before it's paired");

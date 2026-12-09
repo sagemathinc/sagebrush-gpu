@@ -987,8 +987,8 @@ export class MockBackend {
   #setState(rec: MachineRec, to: MachineState): void {
     if (!canTransition(rec.m.state, to)) throw new ApiFail("invalidState", `machine is ${rec.m.state}, cannot become ${to}`);
     rec.m.state = to;
-    // (the host's id only while it runs, as control serves it)
-    if (to !== "running") rec.m.hostId = null;
+    // (the host's id while starting, running or saving, as control serves it: Codex r1 on #885)
+    if (to !== "running" && to !== "saving" && to !== "starting") rec.m.hostId = null;
     // (a pairing is per incarnation: it ends with the machine's run, and a code is never served once it stops)
     if (to !== "running" && to !== "saving") {
       rec.m.pairing = null;

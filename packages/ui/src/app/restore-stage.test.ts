@@ -31,7 +31,7 @@ test("restoring: the card shows the percent and offers Stop only; once the home 
   assert.equal(bar.getAttribute("value"), "25");
   assert.equal(bar.getAttribute("max"), "100");
   assert.equal(page.button("Save now"), null);
-  assert.notEqual(page.button("Save & stop"), null);
+  assert.notEqual(page.button("Stop"), null);
   page.unmount();
 
   t.demo.backend.advance(RESTORE_SECONDS * 1000);
@@ -54,7 +54,7 @@ test("a failed restore: the card says the files couldn't be restored and the mac
   await settle();
   assert.match(page.text(), /Not ready .*Your files couldn't be restored, so this machine isn't ready\./);
   assert.equal(page.button("Save now"), null);
-  assert.notEqual(page.button("Save & stop"), null);
+  assert.notEqual(page.button("Stop"), null);
   page.unmount();
 });
 

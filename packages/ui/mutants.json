@@ -701,8 +701,8 @@
  },
  {
   "file": "src/app/components.ts",
-  "old": "? \"Saving your files before stopping\" : \"Saving your files\"}: ${pct}%",
-  "new": "? \"Saving your files before stopping\" : \"Saving your files\"}: %"
+  "old": "\"Saving your files\"}${pct != null ? html`: ${pct}% <progress",
+  "new": "\"Saving your files\"}${pct != null ? html`: % <progress"
  },
  {
   "file": "src/app/components.ts",
@@ -4317,9 +4317,9 @@
  },
  {
   "file": "src/mock/backend.ts",
-  "old": "    if (to !== \"running\") rec.m.hostId = null;",
-  "new": "",
-  "note": "the host id served while the machine saves"
+  "old": "    if (to !== \"running\" && to !== \"saving\" && to !== \"starting\") rec.m.hostId = null;\n",
+  "new": "    rec.m.hostId = null;\n",
+  "note": "the host id dropped while the machine saves"
  },
  {
   "file": "src/mock/backend.ts",
@@ -4329,8 +4329,8 @@
  },
  {
   "file": "src/view.ts",
-  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) {",
-  "new": "  if (m.hostId != null) {",
+  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {",
+  "new": "  if (m.hostId != null && machineReady(m)) {",
   "note": "a host id in any form goes into the links"
  },
  {
@@ -4353,8 +4353,38 @@
  },
  {
   "file": "src/app/components.ts",
-  "old": "      void navigator.clipboard?.writeText(code).then(() => setCopied(code), () => {});",
-  "new": "      void navigator.clipboard?.writeText(code);",
+  "old": "      void navigator.clipboard.writeText(code).then(() => setCopied({ code, ok: true }), failed);",
+  "new": "      void navigator.clipboard.writeText(code).then(() => {}, failed);",
   "note": "no Copied once copied"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (p.bytesTotal == null) return `${formatBytes(p.bytesDone)} uploaded (only what changed)`;\n",
+  "new": "  if (p.bytesTotal == null) return null;\n",
+  "note": "a save without a total says nothing"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {",
+  "new": "HOST_ID_PATTERN.test(m.hostId)) {",
+  "note": "direct actions while the home restores"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": ">${machineReady(m) ? \"Save & stop\" : \"Stop\"}</button>",
+  "new": ">Save & stop</button>",
+  "note": "Save & stop promised while restoring"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": ": html` <progress max=\"100\"></progress>`}",
+  "new": ": null}",
+  "note": "no bar before the total is known"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "    const failed = () => setCopied({ code, ok: false });",
+  "new": "    const failed = () => {};",
+  "note": "a refused copy said nothing"
  }
 ]
