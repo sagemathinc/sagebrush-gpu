@@ -156,6 +156,31 @@ test("invite: a live preview, a budget check, and the people list grows", async 
   page.unmount();
 });
 
+test("Codex r2 on #885: the staff table promises a save only when one will happen", async () => {
+  const t = await controllable(EMAILS.manager, {}, { restoreSeconds: 600 });
+  const memberId = [...t.demo.backend.members.values()].find((m) => m.email === EMAILS.manager)!.id;
+  await t.store.client.call("setMemberAllocation", { params: { projectId: t.demo.projectId, memberId }, body: { amount: 10_000_000 } });
+  const started = await t.store.client.call("startMachine", { params: { projectId: t.demo.projectId }, body: { gpuType: "L4" } });
+  // (a home to restore: running, restoring)
+  const rec = t.demo.backend.machines.get(started.id)!;
+  t.demo.backend.advance(90_000);
+  let page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
+  await settle();
+  const restoring = rec.m.state === "running" && rec.m.startStage != null;
+  if (restoring) {
+    assert.ok(page.button("Stop"), "restoring: Stop");
+    assert.equal(page.button("Save & stop") == null, true);
+  }
+  page.unmount();
+  t.demo.backend.advance(700_000);
+  page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
+  await settle();
+  assert.equal(rec.m.startStage, null);
+  assert.ok(page.button("Save & stop"), "ready: Save & stop");
+  assert.ok(restoring, "(the run did restore first)");
+  page.unmount();
+});
+
 test("Stop all asks first, then stops every running machine", async () => {
   const t = await controllable(EMAILS.manager);
   const memberId = [...t.demo.backend.members.values()].find((m) => m.email === EMAILS.manager)!.id;

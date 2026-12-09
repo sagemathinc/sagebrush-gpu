@@ -1372,6 +1372,20 @@ test("pairing (Codex r2 on #856): an expired code isn't served while the machine
   assert.equal(listed?.pairing, null);
 });
 
+test("pairing (Codex r2 on #885): a code approved during the final save gives the host's id, as control does", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS - 60);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const fp = m.pairing!.hostFingerprint;
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.equal(m.state, "saving");
+  d.backend.approvePairing(m.id);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, fp]);
+});
+
 test("pairing: approvePairing ends the wait at once; the default mock pairs at once with no code", async () => {
   const d = setup(0, PAIR_SECONDS);
   const c = await d.as(d.emails.member);

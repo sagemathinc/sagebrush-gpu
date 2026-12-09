@@ -1021,7 +1021,8 @@ export class MockBackend {
   #paired(rec: MachineRec): void {
     rec.m.pairing = null;
     rec.m.paired = true;
-    rec.m.hostId = rec.m.state === "running" ? (rec.hostFp ?? null) : null;
+    // (approved while running, or during the final save of this run, as control serves it: Codex r2 on #885)
+    rec.m.hostId = rec.m.state === "running" || rec.m.state === "saving" ? (rec.hostFp ?? null) : null;
     rec.pairEnd = null;
   }
 

@@ -4386,5 +4386,17 @@
   "old": "    const failed = () => setCopied({ code, ok: false });",
   "new": "    const failed = () => {};",
   "note": "a refused copy said nothing"
+ },
+ {
+  "file": "src/app/manage-page.ts",
+  "old": ">${machineReady(m) ? \"Save & stop\" : \"Stop\"}</button>",
+  "new": ">Save & stop</button>",
+  "note": "the staff table promises a save while restoring"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    rec.m.hostId = rec.m.state === \"running\" || rec.m.state === \"saving\" ? (rec.hostFp ?? null) : null;",
+  "new": "    rec.m.hostId = rec.m.state === \"running\" ? (rec.hostFp ?? null) : null;",
+  "note": "no host id when approved during the final save"
  }
 ]
