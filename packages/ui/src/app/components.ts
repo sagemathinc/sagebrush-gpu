@@ -9,7 +9,7 @@ import type { BillingMode, Machine, MachinePairing, PriceListItem, ProjectLabels
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushHostsUrl, saveBytesText, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushLinks, saveBytesText, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -257,7 +257,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     return () => clearTimeout(t);
   });
   const approveUrl = keysPairUrl();
-  const openUrl = sagebrushHostsUrl(m);
+  const links = sagebrushLinks(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
   const remove = () => {
     if (window.confirm("Delete this machine? Your saved workspace is kept.")) void store.remove(m.id);
@@ -300,7 +300,10 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
     ${m.error ? html`<p class="warn small">${m.error}</p>` : null}
     <div class="actions">
-      ${openUrl ? html`<a class="button" href=${openUrl} target="_blank" rel="noopener noreferrer">Open in Sagebrush</a>` : null}
+      ${links && "notebook" in links
+        ? html`<a class="button" href=${links.notebook} target="_blank" rel="noopener noreferrer">Open notebook</a>
+            <a class="button secondary" href=${links.terminal} target="_blank" rel="noopener noreferrer">Terminal</a>`
+        : links ? html`<a class="button" href=${links.hosts} target="_blank" rel="noopener noreferrer">Open in Sagebrush</a>` : null}
       ${actions.save ? html`<button class="secondary" onClick=${() => store.save(m.id)} disabled=${busy("save")}>Save now</button>` : null}
       ${actions.save ? html`<${SaveWithName} store=${store} machineId=${m.id} />` : null}
       ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Save & stop</button>` : null}

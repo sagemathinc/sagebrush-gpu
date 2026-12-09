@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, keysPairUrl, pairingView, PAIRING_EXPIRED_TEXT, saveBytesText, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, keysPairUrl, pairingView, PAIRING_EXPIRED_TEXT, saveBytesText, sagebrushLinks, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -366,17 +366,18 @@ test("pairingView: the host's code while it waits for the member's approval; not
 
 test("the Sagebrush links: the hosts page once paired and running; none without a configured origin", () => {
   const o = "https://dev.sagebrush.space";
-  assert.equal(sagebrushHostsUrl(machine({ paired: true }), o), "https://dev.sagebrush.space/agents/fleet/#hosts", "no host id: the list");
-  assert.equal(sagebrushHostsUrl(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue" }), o), "https://dev.sagebrush.space/agents/fleet/#fp/qo3o-oxd5-6oho-e3ak-ocue", "its own host");
-  // (the host's own text, passed through by control: only the fleet page's form is linked to, anything else is the list)
-  for (const id of ["QO3O-OXD5-6OHO-E3AK-OCUE", "qo3o-oxd5#x", "qo3o-oxd5-6oho-e3ak-ocu", "qo3o", "qo3o-oxd1", "a&b=c", "qo3o-oxd5/../x", "SHA256:abc", "", "qo3o-oxd5-"])
-    assert.equal(sagebrushHostsUrl(machine({ paired: true, hostId: id }), o), "https://dev.sagebrush.space/agents/fleet/#hosts", JSON.stringify(id));
-  assert.equal(sagebrushHostsUrl(machine({ paired: true, hostId: Array(33).fill("abcd").join("-") }), o), "https://dev.sagebrush.space/agents/fleet/#hosts", "too long");
-  assert.equal(sagebrushHostsUrl(machine({ paired: true, hostId: Array(32).fill("abcd").join("-") }), o), `https://dev.sagebrush.space/agents/fleet/#fp/${Array(32).fill("abcd").join("-")}`, "the longest");
-  assert.equal(sagebrushHostsUrl(machine({ paired: true, hostId: "qo3o-oxd5", state: "saving" }), o), null, "not while it saves");
-  assert.equal(sagebrushHostsUrl(machine({ paired: false }), o), null, "not paired yet");
-  for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushHostsUrl(machine({ paired: true, state }), o), null, state);
-  assert.equal(sagebrushHostsUrl(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
+  const hosts = { hosts: "https://dev.sagebrush.space/agents/fleet/#hosts" };
+  assert.deepEqual(sagebrushLinks(machine({ paired: true }), o), hosts, "no host id: the list of hosts");
+  // (the simulation's card: Open notebook and Terminal, straight to this host by its fingerprint, as the card shows it)
+  for (const id of ["qo3o-oxd5-6oho-e3ak-ocue", "QO3O-OXD5-6OHO-E3AK-OCUE"])
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: id }), o), { notebook: `https://dev.sagebrush.space/?host=${id}`, terminal: `https://dev.sagebrush.space/agents/fleet/#terminal/${id}` }, id);
+  // (the host's own text, passed through by control: only the 5x4 form is linked to, anything else is the list)
+  for (const id of ["qo3o-oxd5#x", "qo3o-oxd5-6oho-e3ak-ocu", "qo3o-oxd5-6oho-e3ak", "qo3o-oxd5-6oho-e3ak-ocue-abcd", "qo3o-oxd1-6oho-e3ak-ocue", "a&b=c", "qo3o-oxd5/../x", "SHA256:abc", "", "qo3o-oxd5-6oho-e3ak-ocue-", " qo3o-oxd5-6oho-e3ak-ocue"])
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: id }), o), hosts, JSON.stringify(id));
+  assert.equal(sagebrushLinks(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue", state: "saving" }), o), null, "not while it saves");
+  assert.equal(sagebrushLinks(machine({ paired: false }), o), null, "not paired yet");
+  for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushLinks(machine({ paired: true, state }), o), null, state);
+  assert.equal(sagebrushLinks(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
   assert.equal(keysPairUrl("https://keys-dev.sagebrush.space"), "https://keys-dev.sagebrush.space/fleet/", "the code is typed on the keys page");
   assert.equal(keysPairUrl(""), null);
   // (the build's default in tests and the mock: a reserved name that never resolves)

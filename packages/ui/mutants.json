@@ -4316,18 +4316,6 @@
   "note": "a stop's save not said as one"
  },
  {
-  "file": "src/view.ts",
-  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) return",
-  "new": "  if (m.hostId != null) return",
-  "note": "a host id in any form goes into the link"
- },
- {
-  "file": "src/view.ts",
-  "old": "export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,31}$/;",
-  "new": "export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,}$/;",
-  "note": "no bound on a host id's length"
- },
- {
   "file": "src/mock/backend.ts",
   "old": "    if (to !== \"running\") rec.m.hostId = null;",
   "new": "",
@@ -4338,5 +4326,23 @@
   "old": "? { ...m, pairing: null, hostId: null } : m;",
   "new": "? { ...m, pairing: null } : m;",
   "note": "staff see the host's id"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) {",
+  "new": "  if (m.hostId != null) {",
+  "note": "a host id in any form goes into the links"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4}$/;",
+  "new": "export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4,}$/;",
+  "note": "more than five groups linked"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "${links && \"notebook\" in links",
+  "new": "${links && false",
+  "note": "the card's Open notebook and Terminal gone"
  }
 ]

@@ -357,19 +357,24 @@ export function pairingView(m: Machine, nowMs: number, last: MachinePairing | nu
 
 export const PAIRING_EXPIRED_TEXT = "This code has expired. If no new code appears here, stop the machine and start it again.";
 
-/** A host id as Sagebrush's fleet page names a host in its URL: a key fingerprint in lowercase base32, in dash groups
- *  of four. Control passes the host's own text through, so anything else isn't linked to. */
-export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,31}$/;
+/** A host id as Sagebrush's fleet pages name a host in a link: its key fingerprint, five groups of four base32
+ *  characters joined by dashes. Control passes the host's own text through, so anything else isn't linked to. */
+export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4}$/;
 
 /**
- * Where the member opens this machine in Sagebrush: its own host on Sagebrush's fleet page (the machine is an ordinary
- * agent host there), or the list of the member's hosts while control doesn't name it (or names it in a form the page
- * doesn't take). Offered only once it's paired and running; null without a configured Sagebrush origin.
+ * Where the member opens this machine in Sagebrush, as the simulation's card does: once it's paired and running,
+ * "Open notebook" (Sagebrush's notebook running on this host) and "Terminal" (a shell on it), each straight to this host
+ * by its fingerprint. While control doesn't name the host (or names it in another form), the list of the member's hosts
+ * instead. Null before that, or without a configured Sagebrush origin. The fingerprint is only a lookup hint there:
+ * the site opens only a host whose verified certificate has it.
  */
-export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN): string | null {
+export function sagebrushLinks(m: Machine, origin: string = SAGEBRUSH_ORIGIN): { notebook: string; terminal: string } | { hosts: string } | null {
   if (origin === "" || !m.paired || m.state !== "running") return null;
-  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) return `${origin}/agents/fleet/#fp/${encodeURIComponent(m.hostId)}`;
-  return `${origin}/agents/fleet/#hosts`;
+  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) {
+    const fp = encodeURIComponent(m.hostId);
+    return { notebook: `${origin}/?host=${fp}`, terminal: `${origin}/agents/fleet/#terminal/${fp}` };
+  }
+  return { hosts: `${origin}/agents/fleet/#hosts` };
 }
 
 /** The Sagebrush keys page, where the member types the pairing code and approves the machine (never with the code in

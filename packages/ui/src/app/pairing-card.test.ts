@@ -50,11 +50,13 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   assert.doesNotMatch(page.text(), /type this code/);
-  const open = page.q<HTMLAnchorElement>("li.machine a.button");
-  assert.ok(open);
-  assert.equal(open.textContent, "Open in Sagebrush");
-  assert.equal(open.getAttribute("href"), `https://sagebrush.invalid/agents/fleet/#fp/${fp}`, "this machine's own host on the fleet page");
-  assert.equal(open.getAttribute("rel"), "noopener noreferrer");
+  // (the simulation's card: Open notebook and Terminal, each straight to this machine's host in Sagebrush)
+  const links = page.qa<HTMLAnchorElement>("li.machine .actions a.button");
+  assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]), [
+    ["Open notebook", `https://sagebrush.invalid/?host=${fp}`, "_blank", "noopener noreferrer"],
+    ["Terminal", `https://sagebrush.invalid/agents/fleet/#terminal/${fp}`, "_blank", "noopener noreferrer"],
+  ]);
+  assert.doesNotMatch(page.text(), /Open in Sagebrush/);
   assert.equal(isChanging(t.store.machines.value[0]!), false);
   page.unmount();
 });
