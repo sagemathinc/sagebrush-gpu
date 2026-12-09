@@ -473,3 +473,43 @@ test("hostId after an older Worker wrote both a new code and its paired (deploy 
   assert.equal(await view(), "key-C");
 });
 
+test("0058 over a populated 0057: a paired row keeps its host fingerprint but gets no host id time, so it shows no host id until the machine pairs again (Codex on #897)", async () => {
+  const org = newId("org"), P = newId("project"), M = newId("member"), mch = newId("machine");
+  const u = await world({
+    upgrade: {
+      at: "0058",
+      seed(raw) {
+        raw.prepare(`INSERT INTO orgs (id, name, margin_bps, created_ms, billing_mode) VALUES (?, 'old', 0, 0, 'resold')`).run(org);
+        raw.prepare(`INSERT INTO projects (id, org_id, name, starts_ms, ends_ms, budget, created_ms) VALUES (?, ?, 'old', 0, 1, 0, 0)`).run(P, org);
+        raw.prepare(`INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated_ms) VALUES ('alc_x', ?, 'member', ?, 0, 0)`).run(P, M);
+        raw.prepare(
+          `INSERT INTO machines (id, project_id, allocation_id, member_id, provider, gpu_type, gpu_count, data_center, state, incarnation, created_ms)
+           VALUES (?, ?, 'alc_x', ?, 'runpod', 'L4', 1, 'X', 'stopped', 1, 0)`,
+        ).run(mch, P, M);
+        // (paired on 0057: the code cleared, the paired host's fingerprint kept)
+        raw.prepare(`INSERT INTO machine_pairings (machine_id, incarnation, paired_ms, updated_ms, paired_host_fingerprint) VALUES (?, 1, 5, 5, 'key-A')`).run(mch);
+      },
+    },
+  });
+  const rows = await u.db.all<Record<string, unknown>>(`SELECT paired_ms, paired_host_fingerprint, paired_host_ms FROM machine_pairings WHERE machine_id = ?`, [mch]);
+  // (no backfill: the id's time stays NULL, which the view never equals to paired_ms)
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ paired_ms: 5, paired_host_fingerprint: "key-A", paired_host_ms: null }]);
+});
+
+test("a row paired before 0058 (its id time NULL) shows no host id, even on a paired resend; the next pairing shows its host", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const view = async () => ((await call(w, "GET", `/v1/machines/${m.id}`, { cookie: a.cookie })).json as unknown as Machine).hostId;
+  await pair(m.token, codeBody({ hostFingerprint: "key-A" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  // (the state 0058's ADD COLUMN leaves a row paired on 0057 in)
+  await w.db.batch([stmt(`UPDATE machine_pairings SET paired_host_ms = NULL WHERE machine_id = ?`, m.id)]);
+  assert.equal(await view(), null);
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), null, "a resend doesn't revive it");
+  w.clock.t += 1000;
+  await pair(m.token, codeBody({ hostFingerprint: "key-B" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-B");
+});
+

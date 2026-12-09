@@ -15178,5 +15178,11 @@
   "old": "             ELSE machine_pairings.paired_host_ms END,",
   "new": "             ELSE excluded.paired_ms END,",
   "note": "0058: a resend refreshes a stale id's time"
+ },
+ {
+  "file": "migrations/0058_paired_host_ms.sql",
+  "old": "BETWEEN 0 AND 9007199254740991);",
+  "new": "BETWEEN 0 AND 9007199254740991);\nUPDATE machine_pairings SET paired_host_ms = paired_ms WHERE paired_host_fingerprint IS NOT NULL;",
+  "note": "0058: a pre-0058 id backfilled as current"
  }
 ]
