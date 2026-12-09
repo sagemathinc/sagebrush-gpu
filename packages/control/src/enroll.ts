@@ -425,7 +425,8 @@ const isExe = (x: unknown) => AGENT_DIAGNOSTIC_EXES.some((e) => e === x);
 export function parseAbortDiagnostic(x: unknown): AgentAbortDiagnostic | null {
   if (!plain(x)) return null;
   const keys = Object.keys(x);
-  // (the four fields always; PID 1's naming only with pid1_exe "unknown", and then both: SEC P1-P3, Dec 8)
+  // (the four fields always; PID 1's naming only with pid1_exe "unknown" or AGENT_PID1_INIT_EXE (the allowance's path
+  //  with other bytes), and then both: SEC P1 as widened, P2-P3, Dec 8)
   const named = Object.hasOwn(x, "pid1_exe_sha256") || Object.hasOwn(x, "pid1_exe_base");
   if (keys.length !== (named ? 6 : 4) || !["pid1", "pid1_exe", "others", "exes", ...(named ? ["pid1_exe_sha256", "pid1_exe_base"] : [])].every((k) => Object.hasOwn(x, k))) return null;
   if (typeof x.pid1 !== "boolean" || !isExe(x.pid1_exe)) return null;
