@@ -26,6 +26,7 @@ COOKIE_VALUE = "ck_" + "v" * 40
 MID = "mch_" + "a" * 20
 MID2 = "mch_" + "b" * 20  # (a second machine of the harness's, only in the lost-start list rows)
 PRJ = "prj_dev00000000000000001"
+WALL0 = 1_800_000_000  # (the fake wall clock's start: sign-in's expiresAt is reckoned from it)
 
 fails = 0
 
@@ -111,12 +112,15 @@ class FakeDev:
 
     def __init__(self, allocation=1_000_000, price=400_000, stages=("provisioning", "booting", "installing", "awaiting_key"),
                  fail_start=None, stop_states=("stopping", "stopped"), delete_answers=((409, "invalidState"), (200, None)),
-                 after_delete=404, signin_status=200, start_mode="ok", list_status=200, list_next=None, second=False, quote=None):
+                 after_delete=404, signin_status=200, start_mode="ok", list_status=200, list_next=None, second=False, quote=None,
+                 remaining=None, session_s=3600):
         self.allocation, self.price, self.stages = allocation, price, list(stages)
         self.fail_start, self.stop_states, self.delete_answers = fail_start, list(stop_states), list(delete_answers)
         self.after_delete, self.signin_status = after_delete, signin_status
         self.start_mode, self.list_status, self.list_next, self.second = start_mode, list_status, list_next, second
         self.quote = quote
+        self.remaining = allocation if remaining is None else remaining
+        self.session_s = session_s
         self.second_stopped = self.second_deleted = False
         self.calls, self.started, self.stopped, self.deleted = [], 0, False, False
 
@@ -126,13 +130,14 @@ class FakeDev:
             if auth != SECRET:
                 return 403, {}, {"error": {"code": "forbidden"}}
             hdr = {"set-cookie": f"__Host-sbgpu_session={COOKIE_VALUE}; Path=/; Secure; HttpOnly"} if self.signin_status == 200 else {}
-            return self.signin_status, hdr, {"ok": True} if self.signin_status == 200 else {"error": {"code": "forbidden"}}
+            exp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(WALL0 + self.session_s))
+            return self.signin_status, hdr, {"ok": True, "expiresAt": exp} if self.signin_status == 200 else {"error": {"code": "forbidden"}}
         if cookie != COOKIE_VALUE:
             return 401, {}, {"error": {"code": "unauthorized"}}
         if (method, path) == ("GET", "/v1/me"):
             return 200, {}, {"projects": [{"projectId": PRJ, "role": "member", "memberId": "mbr_h"}]}
         if (method, path) == ("GET", f"/v1/projects/{PRJ}/spend"):
-            return 200, {}, {"meters": [{"holder": {"kind": "member", "memberId": "mbr_h"}, "amount": self.allocation, "remaining": self.allocation}]}
+            return 200, {}, {"meters": [{"holder": {"kind": "member", "memberId": "mbr_h"}, "amount": self.allocation, "remaining": self.remaining}]}
         if (method, path) == ("POST", f"/v1/projects/{PRJ}/quote"):
             if self.quote is not None:
                 return 200, {}, self.quote
@@ -195,7 +200,7 @@ def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_i
     out = []
     t = [0.0]
     mk = lambda: mod.Driver(transport=fake, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],  # noqa: E731
-                            out=out.append, state_dir=os.path.join(d, "podcheck"), hold=hold)
+                            out=out.append, state_dir=os.path.join(d, "podcheck"), hold=hold, wall=lambda: WALL0 + t[0])
     res = {}
     for s in steps:
         drv = mk()
@@ -213,6 +218,24 @@ def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_i
         except Exception as e:  # (a crash is a failure of the driver, recorded as such)
             res[s] = f"crash: {type(e).__name__}: {e}"
     return res, "\n".join(out), os.path.join(d, "podcheck")
+
+
+def cli_problems(src):
+    """main()'s argv reaches the driver: `run --hold-minutes 30` gives hold=30, plain `run` hold=0."""
+    m = load(src)
+    seen = []
+
+    class Rec(m.Driver):
+        def __init__(self, *a, **k):
+            seen.append(k.get("hold"))
+            super().__init__(*a, **k)
+
+        def run(self):
+            return None
+
+    m.Driver = Rec
+    rcs = (m.main(["run", "--hold-minutes", "30"], transport=FakeDev()), m.main(["run"], transport=FakeDev()))
+    return [] if (rcs, seen) == ((0, 0), [30, 0]) else [f"main(): {rcs} {seen}"]
 
 
 def stamp_problems(src):
@@ -386,17 +409,77 @@ def driver_problems(src):
         p.append("an install with no result doesn't fail")
     # (the hold: the same USD 1.60/h offer fits with no hold (50 min); held 30 min the machine is polled for those 30
     # minutes and still running at their end, then the cleanup stops and deletes it)
-    fk = FakeDev(price=1_600_000)
+    fk = FakeDev(price=1_600_000, allocation=2_000_000)
     res, _, _ = scenario(mod, fk)
     if res.get("run") != "ok" or fk.started != 1:
         p.append(f"a USD 1.60/h offer with no hold: {res}")
-    fk = FakeDev(price=1_000_000)
+    # (the hold fits the session: asked 30, a 60-min session leaves 60 - 40 = 20 at most (less the install's minutes);
+    # chosen and printed, polled for those minutes, still running at their end, then stopped and deleted)
+    fk = FakeDev(price=1_000_000, allocation=2_000_000)
     res, out, _ = scenario(mod, fk, hold=30)
     polls = sum(1 for c in fk.calls if c[:2] == ("GET", f"/v1/machines/{MID}"))
-    if res.get("run") != "ok" or "hold: 30 min passed" not in out or res.get("cleanup") != "ok" or not fk.deleted or polls < 30 * 60 // 15:
-        p.append(f"a 30-minute hold: {res}, {polls} polls, deleted {fk.deleted}")
+    if res.get("run") != "ok" or "kept up 19 min (asked 30)" not in out or "hold: 19 min passed" not in out or res.get("cleanup") != "ok" or not fk.deleted or polls < 19 * 60 // 15:
+        p.append(f"a 30-minute hold in a 60-min session: {res}, {polls} polls, deleted {fk.deleted}, {out[-300:]!r}")
+    # (a 2-hour session: the asked 30 fits whole)
+    fk = FakeDev(price=1_000_000, allocation=2_000_000, session_s=7200)
+    res, out, _ = scenario(mod, fk, hold=30)
+    if res.get("run") != "ok" or "kept up 30 min (asked 30)" not in out:
+        p.append(f"a 30-minute hold in a 2-hour session: {res}")
+    # (a session too short for a 15-min hold (54 min left: 14 after the reserve): refused before any start)
+    fk = FakeDev(price=1_000_000, allocation=2_000_000, session_s=54 * 60)
+    res, out, _ = scenario(mod, fk, hold=30)
+    if not res.get("run", "").startswith("fail: hold: 14 min fits") or fk.started != 0:
+        p.append(f"a session with room for a 14-min hold: {res}, {fk.started} started")
+    # (the session's end unknown: a held run is refused before any start; an unheld one runs)
+    class NoExp(FakeDev):
+        def __call__(self, method, path, **k):
+            st, h, b = FakeDev.__call__(self, method, path, **k)
+            return (st, h, {"ok": True}) if path.startswith("/v1/auth/harness") else (st, h, b)
+    for hold, want in ((30, "fail: hold: the session's expiresAt is unknown"), (0, "ok")):
+        fk = NoExp(price=1_000_000, allocation=2_000_000)
+        res, _, _ = scenario(mod, fk, hold=hold)
+        if not res.get("run", "").startswith(want) or fk.started != (0 if hold else 1):
+            p.append(f"no expiresAt, hold {hold}: {res}")
+    # (the balance: $0.25 spent of $2.00 leaves $1.75; a USD 1.00/h offer for 80 min + the 15-min margin needs $1.58: runs;
+    # USD 1.20/h needs exactly $1.90: runs at the boundary; USD 1.20/h + 1 micro is refused, as is anything on $0.75 left)
+    for name, price, alloc, remaining, ok in [("USD 1.00/h on USD 1.75 left", 1_000_000, 2_000_000, 1_750_000, True),
+                                              ("USD 1.20/h on exactly USD 1.90 left", 1_200_000, 2_000_000, 1_900_000, True),
+                                              ("USD 1.200001/h on USD 1.90 left", 1_200_001, 2_000_000, 1_900_000, False),
+                                              ("USD 1.50/h on USD 1.75 left", 1_500_000, 2_000_000, 1_750_000, False),
+                                              ("USD 0.60/h on USD 0.75 left of USD 1.00", 600_000, 1_000_000, 750_000, False)]:
+        fk = FakeDev(price=price, allocation=alloc, remaining=remaining, session_s=7200)
+        res, _, _ = scenario(mod, fk, hold=30)
+        if (res.get("run") == "ok") != ok or (not ok and fk.started != 0):
+            p.append(f"{name}: {res}, {fk.started} started")
+    # (a pass read after the install's budget is a timeout, never the start of a hold)
+    class Late(FakeDev):
+        def __call__(self, method, path, **k):
+            if method == "GET" and path == f"/v1/machines/{MID}" and not self.stopped and not self.deleted:
+                self.polls = getattr(self, "polls", 0) + 1
+                stage = "installing" if self.polls <= 100 else "awaiting_key"  # (the pass at poll 101: second 1500, the budget's end)
+                return 200, {}, {"id": MID, "state": "running", "startStage": stage, "startFailure": None}
+            return FakeDev.__call__(self, method, path, **k)
+    fk = Late(price=1_000_000, allocation=2_000_000, session_s=7200)
+    res, out, _ = scenario(mod, fk, hold=30)
+    if not res.get("run", "").startswith("fail: install: FAIL, no result") or "hold:" in out.replace("hold: up to", "") or not fk.deleted:
+        p.append(f"a late install: {res}")
+    # (expiresAt is UTC: read under TZ=EST5 the chosen hold is the same 19 min, not 5 hours off)
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "EST5"
+    time.tzset()
+    try:
+        fk = FakeDev(price=1_000_000, allocation=2_000_000)
+        res, out, _ = scenario(mod, fk, hold=30)
+        if res.get("run") != "ok" or "kept up 19 min (asked 30)" not in out:
+            p.append(f"a held run under TZ=EST5: {res}")
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
     # (a machine that leaves running during the hold: run fails, the cleanup still stops and deletes it)
-    fk = FakeDev(price=1_000_000, stages=("provisioning", "awaiting_key", "awaiting_key", "FAILED"))
+    fk = FakeDev(price=1_000_000, allocation=2_000_000, stages=("provisioning", "awaiting_key", "awaiting_key", "FAILED"))
     res, out, _ = scenario(mod, fk, hold=30)
     if not res.get("run", "").startswith("fail: hold:") or res.get("cleanup") != "ok" or not fk.deleted:
         p.append(f"a machine lost during the hold: {res}")
@@ -506,10 +589,11 @@ wtext = open(WORKFLOW).read()
 check("the workflow keeps every rule (P1, P2)", workflow_problems(wtext) == [], workflow_problems(wtext))
 htext = open(HOLD_WORKFLOW).read()
 check("the hold workflow keeps every rule (P1, P2)", workflow_problems(htext, "rehearsal-podhold") == [], workflow_problems(htext, "rehearsal-podhold"))
-check("the hold workflow differs from the check only in its name, comment, hold and timeouts",
-      [l for l in code(htext) if l not in code(wtext)] == [(0, "name: rehearsal-podhold"), (4, "timeout-minutes: 120"),
-       (6, "- name: Start one machine, watch its install, keep it up 30 minutes"), (8, "timeout-minutes: 70"), (8, RUN_LINE["rehearsal-podhold"])],
-      [l for l in code(htext) if l not in code(wtext)])
+HOLD_SWAP = {(0, "name: rehearsal-podcheck"): (0, "name: rehearsal-podhold"), (4, "timeout-minutes: 75"): (4, "timeout-minutes: 120"),
+             (6, "- name: Start one machine and watch its install"): (6, "- name: Start one machine, watch its install, keep it up 30 minutes"),
+             (8, "timeout-minutes: 30"): (8, "timeout-minutes: 70"), (8, RUN_LINE["rehearsal-podcheck"]): (8, RUN_LINE["rehearsal-podhold"])}
+check("the hold workflow is the check's, line for line and in order, but for its name, hold and timeouts",
+      code(htext) == [HOLD_SWAP.get(l, l) for l in code(wtext)], [l for l in code(htext) if l not in code(wtext)])
 dsrc = open(DRIVER).read()
 check("the driver keeps every rule (P2-P5)", driver_problems(dsrc) == [], driver_problems(dsrc))
 
@@ -559,6 +643,23 @@ with tempfile.TemporaryDirectory() as d:
     rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
     check("main(): a refused run exits 1, its cleanup 0", rcs == [0, 1, 0], str(rcs))
     check("main(): an unknown command exits 2", mod.main(["delete-everything"]) == 2)
+    # (the supported invocation reaches the driver with its hold; plain run with none)
+    real_driver, seen_holds = mod.Driver, []
+
+    class Rec(real_driver):
+        def __init__(self, *a, **k):
+            seen_holds.append(k.get("hold"))
+            super().__init__(*a, **k)
+
+        def run(self):
+            return None
+
+    mod.Driver = Rec
+    try:
+        rc_hold, rc_plain = mod.main(["run", "--hold-minutes", "30"], transport=FakeDev()), mod.main(["run"], transport=FakeDev())
+    finally:
+        mod.Driver = real_driver
+    check("main(): run --hold-minutes 30 gives the driver hold=30; plain run hold=0", (rc_hold, rc_plain, seen_holds) == (0, 0, [30, 0]), f"{rc_hold} {rc_plain} {seen_holds}")
     check("main(): --hold-minutes takes 1 to 40 on run only; anything else exits 2 before any request",
           all(mod.main(a, transport=lambda *x, **k: (_ for _ in ()).throw(AssertionError("called"))) == 2 for a in (
               ["run", "--hold-minutes", "0"], ["run", "--hold-minutes", "41"], ["run", "--hold-minutes", "030"], ["run", "--hold-minutes", "-5"],
@@ -588,12 +689,14 @@ for name, m in WMUT:
     check(f"hold workflow mutant refused: {name}", mh != htext and workflow_problems(mh, "rehearsal-podhold") != [], "unchanged" if mh == htext else "accepted")
 for name, old, new in [("another concurrency group (it could overlap a podcheck)", "group: rehearsal-podcheck", "group: rehearsal-podhold"),
                        ("a hold chosen at dispatch", "--hold-minutes 30", "--hold-minutes ${{ github.run_attempt }}"),
-                       ("a longer hold", "--hold-minutes 30", "--hold-minutes 40")]:
+                       ("a longer hold", "--hold-minutes 30", "--hold-minutes 40"),
+                       ("checkout after sign-in", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - name: Sign in (the secret on stdin; the session cookie to a 0600 file)\n        env:\n          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}\n          RUN_ID: ${{ github.run_id }}\n        run: printf '%s' \"$HARNESS_SECRET\" | python3 -I scripts/podcheck.py signin\n",
+                        "      - name: Sign in (the secret on stdin; the session cookie to a 0600 file)\n        env:\n          HARNESS_SECRET: ${{ secrets.HARNESS_SECRET }}\n          RUN_ID: ${{ github.run_id }}\n        run: printf '%s' \"$HARNESS_SECRET\" | python3 -I scripts/podcheck.py signin\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n")]:
     mh = htext.replace(old, new)
-    check(f"hold workflow mutant refused: {name}", mh != htext and workflow_problems(mh, "rehearsal-podhold") != [], "unchanged" if mh == htext else "accepted")
+    check(f"hold workflow mutant refused: {name}", mh != htext and (workflow_problems(mh, "rehearsal-podhold") != [] or code(mh) != [HOLD_SWAP.get(l, l) for l in code(wtext)]),
+          "unchanged" if mh == htext else "accepted")
 DMUT = [
     ("no allocation check", "        if not isinstance(amount, int) or amount > CAP:", "        if not isinstance(amount, int):"),
-    ("no price fit check", "price * billed > CAP * 60", "price * billed > CAP * 6000"),
     ("the hold left out of the price fit", "    return PLAN_MINUTES + hold + STOP_MINUTES", "    return PLAN_MINUTES + STOP_MINUTES"),
     ("no hold", "                self._hold(mid)\n", ""),
     ("a hold that ends early", "        while self.clock() < deadline:", "        while self.clock() < deadline - 600:"),
@@ -605,7 +708,18 @@ DMUT = [
     ("no wait through control's settle (a 409 taken as final)", "            if status != 409 or self.code(j) != \"invalidState\" or self.clock() >= deadline:", "            if True:"),
     ("the cookie file world-readable", "os.O_NOFOLLOW, 0o600)", "os.O_NOFOLLOW, 0o644)"),
     ("the cookie printed", '        self._write("cookie", m.group(1))', '        self.out(m.group(1))\n        self._write("cookie", m.group(1))'),
-    ("files left behind", '            for name in ("cookie", "machine", "started"):', '            for name in ():'),
+    ("files left behind", '            for name in ("cookie", "machine", "started", "expires"):', '            for name in ():'),
+    ("the hold not fitted to the session", "        hold = min(self.hold, left - CLEANUP_RESERVE_MINUTES)", "        hold = self.hold"),
+    ("no cleanup reserve", "CLEANUP_RESERVE_MINUTES = STOP_MINUTES + DELETE_MINUTES + 5", "CLEANUP_RESERVE_MINUTES = 0"),
+    ("a short hold accepted", "        if hold < HOLD_MIN:", "        if hold < 1:"),
+    ("no pre-start hold check (a machine made, then refused)", '            self.out(f"hold: up to {self._hold_minutes()} min fits the session (asked {self.hold})")', '            pass'),
+    ("an unknown session end held anyway", '            return None\n        return int(', '            return 10**6\n        return int('),
+    ("the CLI's hold dropped", 'argv, hold = ["run"], int(argv[2])', 'argv, hold = ["run"], 0'),
+    ("no balance check", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) > remaining * 60:", "        if False:"),
+    ("no hard-stop margin", "HARD_STOP_MARGIN_MINUTES = 15", "HARD_STOP_MARGIN_MINUTES = 0"),
+    ("the balance checked with >= (an exact fit refused)", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) > remaining * 60:", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) >= remaining * 60:"),
+    ("a late pass starts the hold", "never the start of a hold: Codex on #920)\n            if self.clock() >= deadline:", "never the start of a hold: Codex on #920)\n            if False:"),
+    ("a local-time expiry (off by the zone)", 'calendar.timegm(time.strptime(exp[:19], "%Y-%m-%dT%H:%M:%S"))', 'int(time.mktime(time.strptime(exp[:19], "%Y-%m-%dT%H:%M:%S")))'),
     ("no sign-out", '                status, _, _ = self.call("POST", "/v1/auth/sign-out", {})', '                status = 0'),
     ("a failed start passes", '                raise Fail(f"install: FAIL, the start failed', '                return\n                raise Fail(f"install: FAIL, the start failed'),
     ("no started marker (a lost start forgotten)", '        self._write("started", "1")\n', ''),
@@ -630,7 +744,7 @@ for name, old, new in DMUT:
         check(f"driver mutant applies: {name}", False, f"anchor found {dsrc.count(old)} times")
         continue
     mt = dsrc.replace(old, new)
-    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) + output_problems(mt) != [], "accepted")
+    check(f"driver mutant refused: {name}", driver_problems(mt) + transport_problems(mt) + stamp_problems(mt) + refusal_problems(mt) + output_problems(mt) + cli_problems(mt) != [], "accepted")
 
 print(f"test-rehearsal-podcheck: {'ok' if fails == 0 else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
