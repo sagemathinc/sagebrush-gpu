@@ -1859,6 +1859,7 @@ export class MockBackend {
           error: null,
           pairing: null,
           paired: false,
+          hostId: null,
           sshEndpoint: null,
         },
         timerEnd: null,
