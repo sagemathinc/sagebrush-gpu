@@ -32,6 +32,7 @@ import {
   type ProjectRole,
   type StartFailure,
   type StopReason,
+  hostNameFor,
 } from "@sbgpu/api";
 import type { Ctx, Handlers } from "./app.ts";
 import { endSavingStmts, notRestoredSql, queueSave } from "./commands.ts";
@@ -320,6 +321,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
         ? { code: r.pairing_code, expiresAt: toIso(r.pairing_expires_ms), hostFingerprint: r.pairing_host_fingerprint, attestation: null }
         : null,
     paired: r.paired_ms !== null,
+    hostName: hostNameFor(r.id),
     // (recorded at first running from the provider's report; shown only while the machine runs with its agent
     // enrolled, as the terminal is: a stopped pod's published port may be another pod's by then)
     sshEndpoint: showSsh && r.state === "running" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,

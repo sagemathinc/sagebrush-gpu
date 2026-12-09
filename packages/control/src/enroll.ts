@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_DIAGNOSTIC_PID1_BASE, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport, HOST_LISTENER_PORT, type WayInCandidate } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_DIAGNOSTIC_PID1_BASE, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport, HOST_LISTENER_PORT, hostNameFor, type WayInCandidate } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Db, Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
@@ -309,6 +309,7 @@ function enrolledBody(
     hostMachineId: null,
     fleet: host.fleet,
     sshPublicKeys: host.sshPublicKeys,
+    hostName: hostNameFor(r.machine_id),
     candidates: wayInCandidates(r.provider, r.provider_machine_id),
   };
 }

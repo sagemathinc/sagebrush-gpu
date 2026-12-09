@@ -15106,5 +15106,17 @@
   "old": "    candidates: wayInCandidates(r.provider, r.provider_machine_id),",
   "new": "    candidates: [],",
   "note": "way-in: the enroll answer never carries the pod's proxy URL"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    hostName: hostNameFor(r.machine_id),",
+  "new": "    hostName: null,",
+  "note": "enroll: no host name"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    hostName: hostNameFor(r.id),",
+  "new": "    hostName: null,",
+  "note": "view: no host name"
  }
 ]
