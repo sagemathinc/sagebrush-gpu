@@ -2,6 +2,7 @@
 src/agent.test.ts runs them inside the package's node tests)."""
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -1428,45 +1429,93 @@ class StartTest(unittest.TestCase):
             d = eradication.processes_diagnostic(self.fs.proc, 7)
         self.assertEqual((d["pid1_exe"], d["pid1_exe_sha256"], d["pid1_exe_base"]), (init, sha, "docker-init"))
 
-    def test_pid1s_path_and_bytes_come_from_one_executable(self):
-        # (Codex, #828 round 1, A1: PID 1 changes executables between reads.  "before the open": the path read is the
-        #  pinned one (other bytes there), the file opened is the pinned bytes at another path.  "during the hash": the
-        #  allowed init is opened, then PID 1 runs another executable before the hash ends.  Neither passes)
-        #  "away and back": as "before the open", then back to the pinned path before the hash ends, so the path read
-        #  at both ends is the pinned one and only the file's identity (device, inode) shows the change.
-        for case in ("before the open", "away and back", "during the hash"):
-            self.fs = Fs()
-            self.addCleanup(shutil.rmtree, self.fs.dir, True)
-            self.stat(self.fs, 57, 1)
-            init, _ = self.allowed_init()
-            other, _ = self.pid1_binary(self.fs, "tini", b"else" if case == "during the hash" else b"docker-init bytes")
-            link = self.fs.proc + "/1/exe"
+    def _swap(self, to):
+        link = self.fs.proc + "/1/exe"
+        os.remove(link)
+        os.symlink(to, link)
 
-            def swap(to):
-                os.remove(link)
-                os.symlink(to, link)
-            swap(init)
-            if case != "during the hash":
-                with open(init, "wb") as f:
-                    f.write(b"not the pinned bytes")
-                real, real_read, back = os.open, os.read, []
-                patch = mock.patch.object(os, "open", lambda p, *a, **k: (p == link and swap(other)) or real(p, *a, **k))
-                if case == "away and back":
-                    self.enterContext(mock.patch.object(
-                        os, "read", lambda fd, n: (not back and back.append(swap(init))) or real_read(fd, n)))
-            else:
-                real, done = os.read, []
-                patch = mock.patch.object(os, "read", lambda fd, n: (not done and done.append(swap(other))) or real(fd, n))
-            with self.subTest(case), patch:
-                eradication._pid1_samples.clear()
-                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), case)
-                self.assertEqual(eradication._pid1_samples[self.fs.proc][2], "unknown", case)
-        # (and unswapped, the same fixture passes: the failures above are the swaps')
+    def _fresh(self, other_bytes=b"docker-init bytes"):
+        """The agent 57 under the allowed init, its child 80, and `other`: a file at another path (default: the
+        pinned bytes there).  Returns (init, other)."""
         self.fs = Fs()
         self.addCleanup(shutil.rmtree, self.fs.dir, True)
         self.stat(self.fs, 57, 1)
-        self.allowed_init()
+        self.stat(self.fs, 80, 57)
+        init, _ = self.allowed_init()
+        other, _ = self.pid1_binary(self.fs, "tini", other_bytes)
+        self._swap(init)
+        eradication._pid1_samples.clear()
+        return init, other
+
+    def test_pid1s_path_and_bytes_come_from_one_executable(self):
+        # (Codex, #828 rounds 1 and final, A1: PID 1 changes executables while read.  The pinned path's file has other
+        #  bytes; the pinned bytes sit at another path.  The path is the opened file's own (/proc/self/fd) and must be
+        #  the one /proc/1/exe named before the open.  "before the open": the open meets the other file; "away and
+        #  back": as that, then back to the pinned path before the hash ends; "a lying second read": /proc/1/exe's
+        #  readlink always answers the pinned path (PID 1 back at it at every read), while the file opened is the
+        #  other.  Each is refused from the one read)
+        link = None
+        for case in ("before the open", "away and back", "a lying second read"):
+            init, other = self._fresh()
+            link = self.fs.proc + "/1/exe"
+            with open(init, "wb") as f:
+                f.write(b"not the pinned bytes")
+            real_open, real_read, real_readlink, back = os.open, os.read, os.readlink, []
+            patches = [mock.patch.object(os, "open", lambda p, *a, _l=link, _o=other, **k:
+                                         (p == _l and self._swap(_o)) or real_open(p, *a, **k))]
+            if case == "away and back":
+                patches.append(mock.patch.object(os, "read", lambda fd, n, _i=init:
+                                                 (not back and back.append(self._swap(_i))) or real_read(fd, n)))
+            if case == "a lying second read":
+                patches.append(mock.patch.object(os, "readlink", lambda p, *a, _l=link, _i=init, **k:
+                                                 _i if p == _l else real_readlink(p, *a, **k)))
+            with self.subTest(case), contextlib.ExitStack() as stack:
+                for pt in patches:
+                    stack.enter_context(pt)
+                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), case)
+                self.assertEqual(eradication._pid1_samples[self.fs.proc][2], "unknown", case)
+        # (and unswapped, the same fixture passes: the failures above are the swaps')
+        self._fresh()
         self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def _during_the_walk(self, change):
+        """check_processes with `change()` run once, right after the walk's first process (a race mid-scan)."""
+        real, done = eradication._descends, []
+
+        def descends(proc, n, ancestor):
+            r = real(proc, n, ancestor)
+            if not done:
+                done.append(change())
+            return r
+        with mock.patch.object(eradication, "_descends", descends):
+            return eradication.check_processes(self.fs.proc, 57, True)
+
+    def test_pid1_running_another_file_by_the_scans_end_fails(self):
+        # (Codex, #828 final round: the allowed init hashed, then PID 1 runs another executable during the scan)
+        _, other = self._fresh(b"else")
+        self.assertFalse(self._during_the_walk(lambda: self._swap(other)))
+
+    def test_a_second_child_of_pid1_made_during_the_walk_fails(self):
+        # (Codex, #828 final round, A2: a process made after the listing, a child of PID 1, alive at the end)
+        self._fresh()
+        self.assertFalse(self._during_the_walk(lambda: self.stat(self.fs, 90, 1)))
+
+    def test_pid1_unreadable_by_the_scans_end_fails(self):
+        # (PID 1's executable can't be told at the end: fail closed, never taken as unchanged)
+        self._fresh()
+        self.assertFalse(self._during_the_walk(lambda: os.remove(self.fs.proc + "/1/exe")))
+
+    def test_a_process_reparented_after_its_walk_fails(self):
+        # (80's parent 70 exits after 80 was walked, so 80 is now PID 1's child: the second scan misses 70)
+        self._fresh()
+        self.stat(self.fs, 70, 57)
+        self.stat(self.fs, 80, 70)
+
+        def reparent():
+            shutil.rmtree(self.fs.proc + "/70")
+            self.stat(self.fs, 80, 1)
+        with mock.patch.object(os, "listdir", lambda p, real=os.listdir: sorted(real(p), key=lambda d: d != "80")):
+            self.assertFalse(self._during_the_walk(reparent))
 
     def test_a_process_reparented_to_pid1_during_the_walk_fails(self):
         # (Codex, #828 round 1, A2: 80's parent 70 exits while 80 is walked; 80 lives on under PID 1.  One scan only)

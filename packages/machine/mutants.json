@@ -7867,18 +7867,6 @@
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
-  "old": "                    if n > PID1_HASH_MAX:\n                        raise ValueError(\"too large\")\n",
-  "new": "",
-  "note": "allowance: no size cap on PID 1's bytes (SEC D2 bound)"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
-  "old": "    if _ppid(proc, pid) != 1 or not _pid1_allowed(proc):\n",
-  "new": "    if not _pid1_allowed(proc):\n",
-  "note": "allowance: the agent's parent need not be PID 1 (SEC A2)"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
   "old": "            if not _descends(proc, n, pid):\n                return False  # (a second child of PID 1, or anything outside the agent's tree)\n",
   "new": "            pass\n",
   "note": "allowance: processes outside the agent's tree allowed (SEC A2)"
@@ -7917,25 +7905,13 @@
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
   "old": "            if n > PID1_HASH_MAX:\n                raise ValueError(\"too large\")\n",
   "new": "",
-  "note": "allowance: no size cap on PID 1's bytes (SEC D2 bound) [re-anchored on #828 round 1: entry 1311's text moved]"
+  "note": "allowance: no size cap on PID 1's bytes (SEC D2 bound)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
   "old": "        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:\n",
   "new": "        if not _pid1_allowed(proc):\n",
-  "note": "allowance: the agent's parent need not be PID 1 (SEC A2) [re-anchored on #828 round 1: entry 1312's text moved]"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
-  "old": "(now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or ",
-  "new": "",
-  "note": "allowance: PID 1 may run another file by the hash's end, back at the same path (Codex A1, #828)"
- },
- {
-  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
-  "old": " or os.readlink(\"%s/1/exe\" % proc) != path:",
-  "new": ":",
-  "note": "allowance: the path read and the file hashed may differ (Codex A1, #828)"
+  "note": "allowance: the agent's parent need not be PID 1 (SEC A2)"
  },
  {
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
@@ -7960,5 +7936,35 @@
   "old": " if k not in (\"pid1_exe_base\", \"pid1_exe_sha256\")}",
   "new": "}",
   "note": "abort line: PID 1's naming reaches the provider's log (Codex, #828)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if os.readlink(\"/proc/self/fd/%d\" % fd) != path:\n",
+  "new": "        if False:\n",
+  "note": "allowance: PID 1's path not bound to the file hashed (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    if sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid) != sorted(others):\n        return False\n",
+  "new": "",
+  "note": "allowance: no second scan, so a process made or reparented during the walk is missed (Codex A2, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return _pid1_unchanged(proc)\n",
+  "new": "    return True\n",
+  "note": "allowance: PID 1 may run another file by the scan's end (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return ident is not None and (now.st_dev, now.st_ino) == ident\n",
+  "new": "    return True\n",
+  "note": "allowance: PID 1's file identity at the end not compared (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    except OSError:\n        return False\n    return ident",
+  "new": "    except OSError:\n        return True\n    return ident",
+  "note": "allowance: PID 1 unreadable at the scan's end taken as unchanged (#828 final round)"
  }
 ]

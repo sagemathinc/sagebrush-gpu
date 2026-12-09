@@ -71,36 +71,38 @@ PID1_INIT_SHA256 = (
     "ce40746f0d66b0e7dc97042cc9a597a251d460672d70ddac5c67da27b05e0c9d",  # (EU-RO-1, L4: gpu1's probe, Dec 8)
 )
 PID1_HASH_MAX = 8 << 20  # (bytes; a bigger PID 1 binary gets no allowance)
-_pid1_samples = {}  # (proc -> PID 1's (word, path, sha): one read serves the allowance and the diagnostic; run_checks clears it)
+_pid1_samples = {}  # (proc -> PID 1's (word, path, sha, ident): one read serves the allowance and the diagnostic; run_checks clears it)
 
 
 def _pid1_sample(proc):
-    """PID 1 as (word, path, sha): its DIAGNOSTIC_EXES word, its resolved path (None when unreadable), and the sha256
-    of its bytes through /proc/1/exe ("unknown" on any error or above PID1_HASH_MAX).  Read once per run."""
+    """PID 1 as (word, path, sha, ident): its DIAGNOSTIC_EXES word, its resolved path (None when unreadable), the
+    sha256 of its bytes ("unknown" on any error, above PID1_HASH_MAX, or when PID 1 changed executables while read),
+    and the hashed file's (device, inode) (None unless hashed).  The path and the bytes come from ONE open file
+    (Codex, #828 final round): the path is that file's own (/proc/self/fd), and it must be the path /proc/1/exe named
+    before the open.  Read once per run."""
     if proc in _pid1_samples:
         return _pid1_samples[proc]
     try:
         word, path = _exe_read(proc, 1)
     except FileNotFoundError:
         word, path = "unreadable", None
-    sha = "unknown"
+    sha, ident = "unknown", None
     if path is not None:
         try:
-            sha = _pid1_hash(proc, path)
+            sha, ident = _pid1_hash(proc, path)
         except Exception:
-            sha = "unknown"
-    _pid1_samples[proc] = (word, path, sha)
+            sha, ident = "unknown", None
+    _pid1_samples[proc] = (word, path, sha, ident)
     return _pid1_samples[proc]
 
 
 def _pid1_hash(proc, path):
-    """The sha256 of the bytes PID 1 runs, bound to `path` (Codex, #828 round 1: the path and the bytes from one
-    executable, never from two exec states).  One open file is hashed, and after the hash /proc/1/exe must still be
-    that same file (device and inode) at that same path: whatever PID 1 ran between the path's read, the open and the
-    hash's end, a change shows there.  At most PID1_HASH_MAX + 1 bytes are read.  Raises on any mismatch or error (the
-    caller's "unknown")."""
+    """(sha256, (device, inode)) of the one file opened through /proc/1/exe, whose own path must be `path`.  At most
+    PID1_HASH_MAX + 1 bytes are read.  Raises on any mismatch or error (the caller's "unknown")."""
     fd = os.open("%s/1/exe" % proc, os.O_RDONLY | os.O_CLOEXEC)
     try:
+        if os.readlink("/proc/self/fd/%d" % fd) != path:
+            raise ValueError("PID 1 changed executables between the path's read and the open")
         h, n = hashlib.sha256(), 0
         while True:
             chunk = os.read(fd, min(1 << 16, PID1_HASH_MAX + 1 - n))
@@ -111,17 +113,25 @@ def _pid1_hash(proc, path):
                 raise ValueError("too large")
             h.update(chunk)
         st = os.fstat(fd)
-        now = os.stat("%s/1/exe" % proc)
-        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or os.readlink("%s/1/exe" % proc) != path:
-            raise ValueError("PID 1 changed while hashed")
-        return h.hexdigest()
+        return h.hexdigest(), (st.st_dev, st.st_ino)
     finally:
         os.close(fd)
 
 
+def _pid1_unchanged(proc):
+    """Whether PID 1 still runs the very file that was hashed: /proc/1/exe's (device, inode) now, against the
+    sample's.  Checked after the whole scan (Codex, #828 final round)."""
+    ident = _pid1_sample(proc)[3]
+    try:
+        now = os.stat("%s/1/exe" % proc)
+    except OSError:
+        return False
+    return ident is not None and (now.st_dev, now.st_ino) == ident
+
+
 def _pid1_allowed(proc):
-    """A1: PID 1 is exactly PID1_INIT_EXE, by path and by the sha of its bytes."""
-    _, path, sha = _pid1_sample(proc)
+    """A1: PID 1 is exactly PID1_INIT_EXE, by path and by the sha of its bytes, both from the one file read."""
+    _, path, sha, _ = _pid1_sample(proc)
     return path == PID1_INIT_EXE and sha in PID1_INIT_SHA256
 
 
@@ -164,7 +174,12 @@ def check_processes(proc, pid, container):
             if os.path.lexists("%s/%d" % (proc, n)):
                 return False  # (an ancestor exited during the walk and n lives on, reparented: fail closed; Codex, #828)
             continue  # (n itself exited while read)
-    return True
+    # (Codex, #828 final round: the scan is taken again after the walk and must be exactly the first, or it fails.  A
+    #  process made during the walk (a second child of PID 1) is new; a process walked whose parent then exited, now
+    #  PID 1's child, shows as that parent's absence.  And PID 1 must still run the very file that was hashed)
+    if sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid) != sorted(others):
+        return False
+    return _pid1_unchanged(proc)
 
 
 def _scan(path):
