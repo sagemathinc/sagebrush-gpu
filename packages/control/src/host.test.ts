@@ -433,3 +433,19 @@ test("hostId is the current incarnation's paired host only (a restart that pairs
   assert.equal(await view(), "host:B");
 });
 
+test("hostId after a code written by an older Worker (deploy skew, which leaves paired_host_fingerprint alone) is the latest code's host, not the first (Codex on #862)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const view = async () => ((await call(w, "GET", `/v1/machines/${m.id}`, { cookie: a.cookie })).json as unknown as Machine).hostId;
+  await pair(m.token, codeBody({ hostFingerprint: "key-A" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-A");
+  // (the previous Worker's own upsert for a new code: code, fingerprint, expiry and paired_ms only)
+  await w.db.batch([stmt(`UPDATE machine_pairings SET code = 'WX12-YZ34', host_fingerprint = 'key-B', expires_ms = ?, paired_ms = NULL, updated_ms = ? WHERE machine_id = ? AND incarnation = 1`, w.clock.t + 600_000, w.clock.t, m.id)]);
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-B");
+  // (and a resend after it keeps key-B)
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-B");
+});
+
