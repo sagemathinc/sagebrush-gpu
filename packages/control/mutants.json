@@ -15160,5 +15160,23 @@
   "old": "COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint)",
   "new": "COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint)",
   "note": "hostId: the first paired host kept over the latest code's (Codex on #862)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hostId: own && r.paired_ms !== null && r.paired_host_fingerprint !== null",
+  "new": "hostId: own && r.paired_host_fingerprint !== null",
+  "note": "hostId: shown while a new code is pending after deploy skew (TESTS on #862)"
+ },
+ {
+  "file": "migrations/0057_paired_host.sql",
+  "old": "length(paired_host_fingerprint) BETWEEN 1 AND 128",
+  "new": "length(paired_host_fingerprint) BETWEEN 2 AND 128",
+  "note": "0057: a one-byte fingerprint refused (#882)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\") ? r.paired_host_fingerprint : null,",
+  "new": "(r.state !== \"stopped\") ? r.paired_host_fingerprint : null,",
+  "note": "hostId: shown while stopping (#882)"
  }
 ]
