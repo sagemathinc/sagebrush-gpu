@@ -15106,5 +15106,59 @@
   "old": "    candidates: wayInCandidates(r.provider, r.provider_machine_id),",
   "new": "    candidates: [],",
   "note": "way-in: the enroll answer never carries the pod's proxy URL"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint) ELSE NULL END",
+  "new": "machine_pairings.host_fingerprint ELSE NULL END",
+  "note": "hostId: a resend of paired loses the host id"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "THEN COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint) ELSE NULL END",
+  "new": "THEN COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint) ELSE machine_pairings.paired_host_fingerprint END",
+  "note": "hostId: a new code keeps the old host id"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hostId: own && r.paired_ms !== null",
+  "new": "hostId: r.paired_ms !== null",
+  "note": "hostId: shown to staff"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\") ? r.paired_host_fingerprint : null,",
+  "new": "r.paired_host_fingerprint !== null ? r.paired_host_fingerprint : null,",
+  "note": "hostId: shown for a stopped machine"
+ },
+ {
+  "file": "migrations/0057_paired_host.sql",
+  "old": "AND paired_host_fingerprint NOT GLOB '*[^!-~]*'",
+  "new": "AND 1",
+  "note": "0057: a fingerprint with a non-printable or space taken"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "(SELECT p.paired_host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation)",
+  "new": "(SELECT p.paired_host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id ORDER BY p.incarnation LIMIT 1)",
+  "note": "hostId: an old incarnation's paired host (TESTS on #862)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_fingerprint !== null && (r.state === \"running\" || r.state === \"saving\")",
+  "note": "hostId: hidden while starting"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\")",
+  "note": "hostId: hidden while saving"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint)",
+  "new": "COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint)",
+  "note": "hostId: the first paired host kept over the latest code's (Codex on #862)"
  }
 ]
