@@ -106,8 +106,8 @@ export const HOST_HANDLERS: Handlers = {
     // launch: as the agent token itself admits it, read again at the write)
     const out = await db.batch([
       stmt(
-        `INSERT INTO machine_pairings (machine_id, incarnation, code, host_fingerprint, expires_ms, paired_ms, updated_ms, paired_host_fingerprint)
-         SELECT ?, ?, ?, ?, ?, ?, ?, NULL WHERE EXISTS (
+        `INSERT INTO machine_pairings (machine_id, incarnation, code, host_fingerprint, expires_ms, paired_ms, updated_ms, paired_host_fingerprint, paired_host_ms)
+         SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL WHERE EXISTS (
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))
          ON CONFLICT (machine_id, incarnation) DO UPDATE SET code = excluded.code, host_fingerprint = excluded.host_fingerprint,
@@ -116,6 +116,12 @@ export const HOST_HANDLERS: Handlers = {
            -- row left, keeps the id already taken; a new code clears it. The latest code wins even when an older Worker wrote
            -- that code without clearing this column, during deploy skew: Codex on #862. The right side reads the row as it was)
            paired_host_fingerprint = CASE WHEN excluded.code IS NULL THEN COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint) ELSE NULL END,
+           -- (the id's own time: the paired time it was taken at, when it is taken from a code row now; else the time it had.
+           -- The view shows the id only while this equals paired_ms, so an older Worker's code and paired, which move
+           -- paired_ms but not this, hide a stale id instead of showing it: Codex on #885)
+           paired_host_ms = CASE WHEN excluded.code IS NOT NULL THEN NULL
+             WHEN machine_pairings.host_fingerprint IS NOT NULL THEN COALESCE(machine_pairings.paired_ms, excluded.paired_ms)
+             ELSE machine_pairings.paired_host_ms END,
            -- (paired again keeps the first time: a resend after a lost answer changes nothing)
            paired_ms = CASE WHEN excluded.paired_ms IS NULL THEN NULL ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END`,
         c.mch, c.inc, code, fingerprint, expires, code === null ? t : null, t, c.mch, c.inc,
