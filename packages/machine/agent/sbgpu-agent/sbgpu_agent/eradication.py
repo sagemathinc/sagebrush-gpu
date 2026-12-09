@@ -86,21 +86,37 @@ def _pid1_sample(proc):
     sha = "unknown"
     if path is not None:
         try:
-            h, n = hashlib.sha256(), 0
-            with open("%s/1/exe" % proc, "rb") as f:
-                while True:
-                    chunk = f.read(1 << 16)
-                    if not chunk:
-                        break
-                    n += len(chunk)
-                    if n > PID1_HASH_MAX:
-                        raise ValueError("too large")
-                    h.update(chunk)
-            sha = h.hexdigest()
+            sha = _pid1_hash(proc, path)
         except Exception:
             sha = "unknown"
     _pid1_samples[proc] = (word, path, sha)
     return _pid1_samples[proc]
+
+
+def _pid1_hash(proc, path):
+    """The sha256 of the bytes PID 1 runs, bound to `path` (Codex, #828 round 1: the path and the bytes from one
+    executable, never from two exec states).  One open file is hashed, and after the hash /proc/1/exe must still be
+    that same file (device and inode) at that same path: whatever PID 1 ran between the path's read, the open and the
+    hash's end, a change shows there.  At most PID1_HASH_MAX + 1 bytes are read.  Raises on any mismatch or error (the
+    caller's "unknown")."""
+    fd = os.open("%s/1/exe" % proc, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        h, n = hashlib.sha256(), 0
+        while True:
+            chunk = os.read(fd, min(1 << 16, PID1_HASH_MAX + 1 - n))
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > PID1_HASH_MAX:
+                raise ValueError("too large")
+            h.update(chunk)
+        st = os.fstat(fd)
+        now = os.stat("%s/1/exe" % proc)
+        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or os.readlink("%s/1/exe" % proc) != path:
+            raise ValueError("PID 1 changed while hashed")
+        return h.hexdigest()
+    finally:
+        os.close(fd)
 
 
 def _pid1_allowed(proc):
@@ -131,11 +147,13 @@ def check_processes(proc, pid, container):
     """In container mode the agent is PID 1 and the only process (the launcher left nothing behind); or (SEC A1-A3)
     PID 1 is the pinned docker-init, the agent is its child and its only one, and every other process descends from the
     agent.  Anything else fails."""
+    if container and pid != 1:
+        # (PID 1 is hashed BEFORE the listing, so a process made while it was hashed is listed and walked; Codex, #828)
+        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:
+            return False
     others = [int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid]
     if not container or pid == 1:
         return not others  # (as before: VM mode, or the agent is PID 1)
-    if _ppid(proc, pid) != 1 or not _pid1_allowed(proc):
-        return False
     for n in others:
         if n == 1:
             continue
@@ -143,7 +161,9 @@ def check_processes(proc, pid, container):
             if not _descends(proc, n, pid):
                 return False  # (a second child of PID 1, or anything outside the agent's tree)
         except FileNotFoundError:
-            continue  # (it exited while read)
+            if os.path.lexists("%s/%d" % (proc, n)):
+                return False  # (an ancestor exited during the walk and n lives on, reparented: fail closed; Codex, #828)
+            continue  # (n itself exited while read)
     return True
 
 
@@ -306,7 +326,9 @@ def abort_line(report, reason, diagnostic=None):
               and c.get("name") in names]
     out = {"v": 1, "abort": reason if reason in REASONS else "other", "failed": failed}
     if diagnostic is not None:
-        out["diagnostic"] = diagnostic
+        # (PID 1's naming (basename, sha) goes to control in the abort's body only, never to the provider's log: Codex,
+        #  #828.  The rest of the diagnostic is closed-list words and counts)
+        out["diagnostic"] = {k: v for k, v in diagnostic.items() if k not in ("pid1_exe_base", "pid1_exe_sha256")}
     return "SBGPU-AGENT " + json.dumps(out, separators=(",", ":"))
 
 

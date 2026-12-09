@@ -1319,6 +1319,7 @@ test("abort: an unexplained PID 1 is named by its binary contents' sha256 and a 
     { ...named, pid1_exe_base: "Init" }, { ...named, pid1_exe_base: "a".repeat(33) }, { ...named, pid1_exe_base: "/opt/rp-init" },
     { ...named, pid1_exe_base: "a b" }, { ...named, pid1_exe_base: "." }, { ...named, pid1_exe_base: ".." }, { ...named, pid1_exe_base: "" },
     { ...named, pid1_exe_base: "x\nRUNPOD_API_KEY" }, { ...named, extra: 1 },
+    { ...named, pid1: true }, // (the agent is PID 1: nothing to name; Codex on #828)
   ];
   for (const d of bad) assert.equal(parseAbortDiagnostic(d), null, JSON.stringify(d));
   const l = await launched();

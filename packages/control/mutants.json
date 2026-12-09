@@ -15076,5 +15076,17 @@
   "old": "${d.pid1_exe_base !== undefined ? ` [base ${d.pid1_exe_base}, sha256 ${d.pid1_exe_sha256}]` : \"\"}",
   "new": "",
   "note": "abort diagnostic: PID 1's naming never alerted"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (keys.length !== (named ? 6 : 4) || ",
+  "new": "  if (",
+  "note": "abort: a diagnostic with extra fields taken [re-anchored on #828 round 1: entry 2618's text moved]"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    if (x.pid1 !== false) return null; // (the agent as PID 1 has nothing to name: Codex on #828)\n",
+  "new": "",
+  "note": "abort: naming taken with pid1 true (Codex, #828)"
  }
 ]

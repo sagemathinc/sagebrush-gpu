@@ -436,6 +436,7 @@ export function parseAbortDiagnostic(x: unknown): AgentAbortDiagnostic | null {
   if (named) {
     // (PID 1 unexplained only: off the list, or the allowance's own path whose bytes didn't match; SEC P1 as widened)
     if (x.pid1_exe !== "unknown" && x.pid1_exe !== AGENT_PID1_INIT_EXE) return null;
+    if (x.pid1 !== false) return null; // (the agent as PID 1 has nothing to name: Codex on #828)
     if (typeof x.pid1_exe_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(x.pid1_exe_sha256)) return null;
     if (typeof x.pid1_exe_base !== "string" || !AGENT_DIAGNOSTIC_PID1_BASE.test(x.pid1_exe_base) || x.pid1_exe_base === "." || x.pid1_exe_base === "..") return null;
     out.pid1_exe_sha256 = x.pid1_exe_sha256;

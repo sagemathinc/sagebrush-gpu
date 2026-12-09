@@ -1420,11 +1420,85 @@ class StartTest(unittest.TestCase):
 
     def test_a_docker_init_with_other_contents_names_its_new_sha(self):
         # (A5's purpose: another host's docker-init fails closed and names its sha)
-        self.allowed_init()
+        # (at the listed path itself, as on a real host: named by the init-path branch, not as "unknown"; Codex, #828)
+        init, _ = self.allowed_init()
         path, sha = self.pid1_binary(self.fs, "docker-init", b"another host's build")
         eradication._pid1_samples.clear()
-        d = eradication.processes_diagnostic(self.fs.proc, 7)
-        self.assertEqual((d["pid1_exe_sha256"], d["pid1_exe_base"]), (sha, "docker-init"))
+        with mock.patch.object(eradication, "DIAGNOSTIC_EXES", (init, "unknown", "unreadable")):
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], d["pid1_exe_sha256"], d["pid1_exe_base"]), (init, sha, "docker-init"))
+
+    def test_pid1s_path_and_bytes_come_from_one_executable(self):
+        # (Codex, #828 round 1, A1: PID 1 changes executables between reads.  "before the open": the path read is the
+        #  pinned one (other bytes there), the file opened is the pinned bytes at another path.  "during the hash": the
+        #  allowed init is opened, then PID 1 runs another executable before the hash ends.  Neither passes)
+        #  "away and back": as "before the open", then back to the pinned path before the hash ends, so the path read
+        #  at both ends is the pinned one and only the file's identity (device, inode) shows the change.
+        for case in ("before the open", "away and back", "during the hash"):
+            self.fs = Fs()
+            self.addCleanup(shutil.rmtree, self.fs.dir, True)
+            self.stat(self.fs, 57, 1)
+            init, _ = self.allowed_init()
+            other, _ = self.pid1_binary(self.fs, "tini", b"else" if case == "during the hash" else b"docker-init bytes")
+            link = self.fs.proc + "/1/exe"
+
+            def swap(to):
+                os.remove(link)
+                os.symlink(to, link)
+            swap(init)
+            if case != "during the hash":
+                with open(init, "wb") as f:
+                    f.write(b"not the pinned bytes")
+                real, real_read, back = os.open, os.read, []
+                patch = mock.patch.object(os, "open", lambda p, *a, **k: (p == link and swap(other)) or real(p, *a, **k))
+                if case == "away and back":
+                    self.enterContext(mock.patch.object(
+                        os, "read", lambda fd, n: (not back and back.append(swap(init))) or real_read(fd, n)))
+            else:
+                real, done = os.read, []
+                patch = mock.patch.object(os, "read", lambda fd, n: (not done and done.append(swap(other))) or real(fd, n))
+            with self.subTest(case), patch:
+                eradication._pid1_samples.clear()
+                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), case)
+                self.assertEqual(eradication._pid1_samples[self.fs.proc][2], "unknown", case)
+        # (and unswapped, the same fixture passes: the failures above are the swaps')
+        self.fs = Fs()
+        self.addCleanup(shutil.rmtree, self.fs.dir, True)
+        self.stat(self.fs, 57, 1)
+        self.allowed_init()
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_a_process_reparented_to_pid1_during_the_walk_fails(self):
+        # (Codex, #828 round 1, A2: 80's parent 70 exits while 80 is walked; 80 lives on under PID 1.  One scan only)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        self.stat(self.fs, 80, 70)  # (70 is gone by the time the walk reads it)
+        self.assertFalse(eradication.check_processes(self.fs.proc, 57, True))
+        # (and a process that itself exits while read is still skipped)
+        shutil.rmtree(self.fs.proc + "/80")
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_a_child_of_pid1_made_while_pid1_is_hashed_is_seen(self):
+        # (Codex, #828 round 1: the listing comes after the hash, so a second child made during it is walked)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        real = eradication._pid1_hash
+
+        def hashing(proc, path):
+            self.stat(self.fs, 90, 1)
+            return real(proc, path)
+        with mock.patch.object(eradication, "_pid1_hash", hashing):
+            self.assertFalse(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_the_hash_reads_at_most_one_byte_past_the_cap(self):
+        # (Codex backlog on #828: an over-cap binary is refused after at most PID1_HASH_MAX + 1 bytes)
+        self.pid1_binary(self.fs, "big", b"x" * (4096 + 1024))
+        read, real = [], os.read
+        with mock.patch.object(eradication, "PID1_HASH_MAX", 4096), \
+                mock.patch.object(os, "read", lambda fd, n: read.append(len(real(fd, n))) or b"x" * read[-1]):
+            eradication._pid1_samples.clear()
+            self.assertEqual(eradication._pid1_sample(self.fs.proc)[2], "unknown")
+        self.assertLessEqual(sum(read), 4097)
 
     def test_an_odd_pid1_basename_is_unknown(self):
         for name, base in (("Init", "unknown"), ("a" * 33, "unknown"), ("a b", "unknown"), ("ok.1_2-3", "ok.1_2-3")):
@@ -1491,6 +1565,13 @@ class StartTest(unittest.TestCase):
         self.assertEqual(eradication.abort_line(report, "env-not-clean"), 'SBGPU-AGENT {"v":1,"abort":"env-not-clean","failed":["env","ssh"]}')
         self.assertEqual(eradication.abort_line(report, "RUNPOD_API_KEY=x"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":["env","ssh"]}')
         self.assertEqual(eradication.abort_line(None, "other"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":[]}')
+        # (PID 1's naming goes to control only, never to the provider's log: Codex, #828)
+        d = {"pid1": False, "pid1_exe": "unknown", "others": 1, "exes": ["unknown"], "pid1_exe_sha256": "a" * 64,
+             "pid1_exe_base": "rp-init"}
+        self.assertEqual(eradication.abort_line(None, "extra-process", d),
+                         'SBGPU-AGENT {"v":1,"abort":"extra-process","failed":[],"diagnostic":{"pid1":false,'
+                         '"pid1_exe":"unknown","others":1,"exes":["unknown"]}}')
+        self.assertIn("pid1_exe_base", d)  # (the body's copy is untouched)
 
     def test_abort_failure_still_stops(self):
         self.fs.boot()
