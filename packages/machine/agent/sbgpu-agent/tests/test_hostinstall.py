@@ -1208,16 +1208,19 @@ class BunTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.bun))
 
     def test_the_directories_made_are_0755_whatever_the_umask(self):
-        # (tests4 on #881: under umask 002 (Ubuntu's default user umask; a root shell can have it too) the made
-        #  directories were 0775 and the writable check then refused a good install)
-        old = os.umask(0o002)
-        try:
-            self.install(self.zip_bytes(self.good_entries()))
-        finally:
-            os.umask(old)
-        self.assertTrue(os.path.isfile(self.bun))
-        for d in (os.path.dirname(self.bun_dir), self.bun_dir):
-            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o755, d)
+        # (tests4 on #881: under umask 002 (Ubuntu's default user umask; a root shell can have it too) makedirs made
+        #  the parent 0775 and the writable check then refused a good install; under a restrictive umask (077) a
+        #  plain mkdir makes 0700, which nobody can enter: the version check as nobody, and the host, would fail)
+        for mask in (0o002, 0o077):
+            shutil.rmtree(os.path.dirname(self.bun_dir), True)
+            old = os.umask(mask)
+            try:
+                self.install(self.zip_bytes(self.good_entries()))
+            finally:
+                os.umask(old)
+            self.assertTrue(os.path.isfile(self.bun), oct(mask))
+            for d in (os.path.dirname(self.bun_dir), self.bun_dir):
+                self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o755, (oct(mask), d))
 
     def test_a_wrong_sha_is_refused_before_the_zip_is_read(self):
         e = self.refused(self.zip_bytes(self.good_entries()), sha="0" * 64)
