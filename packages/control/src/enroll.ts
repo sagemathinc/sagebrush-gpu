@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_DIAGNOSTIC_PID1_BASE, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport, HOST_LISTENER_PORT, type WayInCandidate } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Db, Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
@@ -272,10 +272,22 @@ export function relayUrlFor(appOrigin: string, machineId: string): string {
   return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/relay/v1/peer?machine=${machineId}`;
 }
 
+/** A RunPod pod id control will put into a URL: lowercase letters and digits only (RunPod's ids, e.g. "sz3g008q5nehiw"). */
+const RUNPOD_POD_ID = /^[a-z0-9]{1,32}$/;
+
+/**
+ * The machine's ways in that control vouches for, from the launch record only: on RunPod, the pod's HTTP proxy URL for
+ * the host's listener (wss://<pod>-7780.proxy.runpod.net); nothing for any other provider or a pod id of another shape.
+ */
+export function wayInCandidates(provider: string, providerMachineId: string | null): WayInCandidate[] {
+  if (provider !== "runpod" || providerMachineId === null || !RUNPOD_POD_ID.test(providerMachineId)) return [];
+  return [{ kind: "url", addr: `wss://${providerMachineId}-${HOST_LISTENER_PORT}.proxy.runpod.net` }];
+}
+
 /** The enroll response, both modes; `host` is the machine's own member's fleet and SSH keys (host.ts), read before the commit. */
 function enrolledBody(
   ctx: Ctx,
-  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number },
+  r: { machine_id: string; incarnation: number; policy_json: string; final_save_reserve_minutes: number; provider: string; provider_machine_id: string | null },
   agentToken: string,
   claims: AgentClaims,
   at: number,
@@ -297,6 +309,7 @@ function enrolledBody(
     hostMachineId: null,
     fleet: host.fleet,
     sshPublicKeys: host.sshPublicKeys,
+    candidates: wayInCandidates(r.provider, r.provider_machine_id),
   };
 }
 
@@ -425,11 +438,24 @@ const isExe = (x: unknown) => AGENT_DIAGNOSTIC_EXES.some((e) => e === x);
 export function parseAbortDiagnostic(x: unknown): AgentAbortDiagnostic | null {
   if (!plain(x)) return null;
   const keys = Object.keys(x);
-  if (keys.length !== 4 || !["pid1", "pid1_exe", "others", "exes"].every((k) => Object.hasOwn(x, k))) return null;
+  // (the four fields always; PID 1's naming only with pid1_exe "unknown" or AGENT_PID1_INIT_EXE (the allowance's path
+  //  with other bytes), and then both: SEC P1 as widened, P2-P3, Dec 8)
+  const named = Object.hasOwn(x, "pid1_exe_sha256") || Object.hasOwn(x, "pid1_exe_base");
+  if (keys.length !== (named ? 6 : 4) || !["pid1", "pid1_exe", "others", "exes", ...(named ? ["pid1_exe_sha256", "pid1_exe_base"] : [])].every((k) => Object.hasOwn(x, k))) return null;
   if (typeof x.pid1 !== "boolean" || !isExe(x.pid1_exe)) return null;
   if (!Number.isSafeInteger(x.others) || (x.others as number) < 0 || (x.others as number) > AGENT_DIAGNOSTIC_MAX_OTHERS) return null;
   if (!Array.isArray(x.exes) || x.exes.length > AGENT_DIAGNOSTIC_MAX_EXES || !x.exes.every(isExe) || new Set(x.exes).size !== x.exes.length) return null;
-  return { pid1: x.pid1, pid1_exe: x.pid1_exe as AgentAbortDiagnostic["pid1_exe"], others: x.others as number, exes: [...x.exes] as AgentAbortDiagnostic["exes"] };
+  const out: AgentAbortDiagnostic = { pid1: x.pid1, pid1_exe: x.pid1_exe as AgentAbortDiagnostic["pid1_exe"], others: x.others as number, exes: [...x.exes] as AgentAbortDiagnostic["exes"] };
+  if (named) {
+    // (PID 1 unexplained only: off the list, or the allowance's own path whose bytes didn't match; SEC P1 as widened)
+    if (x.pid1_exe !== "unknown" && x.pid1_exe !== AGENT_PID1_INIT_EXE) return null;
+    if (x.pid1 !== false) return null; // (the agent as PID 1 has nothing to name: Codex on #828)
+    if (typeof x.pid1_exe_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(x.pid1_exe_sha256)) return null;
+    if (typeof x.pid1_exe_base !== "string" || !AGENT_DIAGNOSTIC_PID1_BASE.test(x.pid1_exe_base) || x.pid1_exe_base === "." || x.pid1_exe_base === "..") return null;
+    out.pid1_exe_sha256 = x.pid1_exe_sha256;
+    out.pid1_exe_base = x.pid1_exe_base;
+  }
+  return out;
 }
 
 /**
@@ -448,7 +474,9 @@ function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABOR
 
 /** A diagnostic as alert text: only its parsed, closed-form values. */
 const diagnosticText = (d: AgentAbortDiagnostic | null) =>
-  d === null ? "" : ` (pid1 ${d.pid1}, pid1_exe ${d.pid1_exe}, others ${d.others}, exes ${d.exes.length > 0 ? d.exes.join(",") : "none"})`;
+  d === null
+    ? ""
+    : ` (pid1 ${d.pid1}, pid1_exe ${d.pid1_exe}${d.pid1_exe_base !== undefined ? ` [base ${d.pid1_exe_base}, sha256 ${d.pid1_exe_sha256}]` : ""}, others ${d.others}, exes ${d.exes.length > 0 ? d.exes.join(",") : "none"})`;
 
 /**
  * A container agent's abort (POST /v1/agent/abort, the contract's agentAbort): its checks before any access failed, so

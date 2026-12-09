@@ -1,8 +1,8 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isId, newId, verifyToken, type Key } from "@sbgpu/api";
-import { ProviderError, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
+import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, HOST_LISTENER_PORT, WAY_IN_MAX_CANDIDATES, isId, newId, verifyToken, type Key } from "@sbgpu/api";
+import { ProviderError, RUNPOD_CONTAINER_PORTS, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 /** A pod name as control builds it here (installation "test", incarnation 1); anything else is kept as given (a name that is not ours). */
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
@@ -10,7 +10,7 @@ const podName = (machineId: string) => (isId("machine", machineId) ? machineName
 import { stmt } from "./db.ts";
 import { CONNECT_WINDOW_MS, launchContainer, recordContainerId, recordContainerIntent, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { CREATE_DEADLINE_MS } from "./vm.ts";
-import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic } from "./enroll.ts";
+import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic, wayInCandidates } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { ORIGIN, T0, addMember, world, type World, signIn, nextIncarnation } from "./testing/world.ts";
@@ -236,6 +236,8 @@ test("enrolled: a pending token gets its window from enroll's own read; one batc
   );
   assert.deepEqual([r.out.machineId, r.out.incarnation, r.out.heartbeatSeconds, r.out.maxSessionEndsAt], [l.machineId, 1, HEARTBEAT_SECONDS, new Date(T0 + 5000 + life).toISOString()]);
   assert.deepEqual([r.out.hostMachineId, r.out.fleet, r.out.sshPublicKeys], [null, { fingerprint: "SHA256:me", serviceOrigin: "https://fleet.example.com" }, [key]]);
+  // (the pod's way in, from the launch record: RunPod's proxy URL for the host's listener)
+  assert.deepEqual(r.out.candidates, [{ kind: "url", addr: `wss://${l.pid}-7780.proxy.runpod.net` }]);
   const v = await verifyToken(r.out.agentToken as string, new Map([["k1", KP.publicKey]]), "agent", Math.floor((T0 + 6000) / 1000));
   assert.ok(v.ok && v.claims.mch === l.machineId && v.claims.inc === 1 && v.claims.kind === "agent", JSON.stringify(v));
   assert.deepEqual(rp.terminated, []);
@@ -1299,5 +1301,42 @@ test("abort: a diagnostic in its closed form is alerted; anything off it is drop
   // (the maxima are inclusive: 64 others, 8 distinct exes (Codex backlog on #795))
   const eight = ["/bin/bash", "/usr/bin/env", "/usr/bin/curl", "/usr/bin/tar", "/usr/bin/xz", "/usr/bin/sha256sum", "/usr/bin/flock", "/usr/bin/sudo"];
   assert.deepEqual(parseAbortDiagnostic({ ...good, others: 64, exes: eight }), { ...good, others: 64, exes: eight });
+});
+
+test("abort: an unexplained PID 1 is named by its binary contents' sha256 and a plain basename only, and alerted; anything off that is dropped whole (SEC P1-P3, A5)", async () => {
+  const sha = "a".repeat(64);
+  const named = { pid1: false, pid1_exe: "unknown", others: 1, exes: ["unknown"], pid1_exe_sha256: sha, pid1_exe_base: "rp-init" };
+  assert.deepEqual(parseAbortDiagnostic(named), named);
+  assert.deepEqual(parseAbortDiagnostic({ ...named, pid1_exe_base: "unknown" }), { ...named, pid1_exe_base: "unknown" });
+  // (the allowance's own path with other bytes: another host's docker-init, named so it can be reviewed)
+  const drift = { pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"], pid1_exe_sha256: sha, pid1_exe_base: "docker-init" };
+  assert.deepEqual(parseAbortDiagnostic(drift), drift);
+  assert.deepEqual(parseAbortDiagnostic({ pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"] }),
+    { pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"] });
+  const bad: unknown[] = [
+    { ...drift, pid1_exe: "/sbin/docker-init" }, { ...drift, pid1_exe: "/usr/bin/docker-init" }, { ...named, pid1_exe: "/usr/bin/tini" }, // (P1)
+    { ...named, pid1_exe_sha256: undefined }, (({ pid1_exe_base, ...r }) => r)(named), (({ pid1_exe_sha256, ...r }) => r)(named),
+    { ...named, pid1_exe_sha256: "A".repeat(64) }, { ...named, pid1_exe_sha256: "a".repeat(63) }, { ...named, pid1_exe_sha256: 1 },
+    { ...named, pid1_exe_sha256: "unknown" }, // (option a: the agent omits; never "unknown")
+    { ...named, pid1_exe_base: "Init" }, { ...named, pid1_exe_base: "a".repeat(33) }, { ...named, pid1_exe_base: "/opt/rp-init" },
+    { ...named, pid1_exe_base: "a b" }, { ...named, pid1_exe_base: "." }, { ...named, pid1_exe_base: ".." }, { ...named, pid1_exe_base: "" },
+    { ...named, pid1_exe_base: "x\nRUNPOD_API_KEY" }, { ...named, extra: 1 },
+    { ...named, pid1: true }, // (the agent is PID 1: nothing to name; Codex on #828)
+  ];
+  for (const d of bad) assert.equal(parseAbortDiagnostic(d), null, JSON.stringify(d));
+  const l = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: drift })).status, 200);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe /usr/sbin/docker-init [base docker-init, sha256 ${sha}], others 1, exes /usr/sbin/docker-init)`]);
+});
+
+test("enroll: way-in candidates come from the launch record only, RunPod's proxy URL for a plain pod id, nothing else", () => {
+  assert.deepEqual(wayInCandidates("runpod", "sz3g008q5nehiw"), [{ kind: "url", addr: "wss://sz3g008q5nehiw-7780.proxy.runpod.net" }]);
+  // (a pod id control can't vouch for as a DNS label part gives none, never a URL built from it)
+  for (const id of [null, "", "Sz3g", "a.b", "a-b", "a/b", "a@b", "a b", "x".repeat(33), "pod1?x=1", "pod1#f"]) assert.deepEqual(wayInCandidates("runpod", id), [], String(id));
+  assert.deepEqual(wayInCandidates("vast", "123"), []);
+  assert.deepEqual(wayInCandidates("shadeform", "abc"), []);
+  // (the port is the host's listener, which RunPod's create body exposes as http)
+  assert.ok(RUNPOD_CONTAINER_PORTS.includes(`${HOST_LISTENER_PORT}/http`));
+  assert.ok(wayInCandidates("runpod", "p").length <= WAY_IN_MAX_CANDIDATES);
 });
 

@@ -675,7 +675,7 @@ export type AgentAbortReason = (typeof AGENT_ABORT_REASONS)[number];
  * machine never sends a path of its own choosing. The agent's copy is pinned to this one by its test.
  */
 export const AGENT_DIAGNOSTIC_EXES = [
-  "/sbin/docker-init", "/usr/bin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
+  "/sbin/docker-init", "/usr/bin/docker-init", "/usr/sbin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
   "/usr/bin/dumb-init", "/usr/local/bin/dumb-init", "/usr/bin/dash", "/bin/dash", "/usr/bin/bash", "/bin/bash", "/usr/bin/bash.real",
   "/usr/bin/env", "/usr/bin/python3.10", "/usr/bin/python3.11", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/local/bin/python3",
   "/usr/local/bin/python3.12", "/usr/bin/sleep", "/usr/bin/tail", "/usr/bin/nvidia-smi", "/usr/sbin/sshd", "/usr/sbin/nginx",
@@ -697,7 +697,19 @@ export interface AgentAbortDiagnostic {
   others: number;
   /** Their executables, distinct, at most AGENT_DIAGNOSTIC_MAX_EXES. */
   exes: AgentDiagnosticExe[];
+  /**
+   * Only when PID 1 is unexplained (SEC P1-P2 and A5, Dec 8): pid1_exe "unknown", or AGENT_PID1_INIT_EXE whose bytes
+   * didn't match the agent's pinned list. Then both: the sha256 of PID 1's binary CONTENTS (64 lowercase hex), and its
+   * basename when it matches AGENT_DIAGNOSTIC_PID1_BASE (and isn't "." or ".."), else "unknown". Never a directory,
+   * the bytes, argv or environment. The agent omits both when the bytes couldn't be hashed.
+   */
+  pid1_exe_sha256?: string;
+  pid1_exe_base?: string;
 }
+/** The one PID 1 the agent may allow above it, by path and pinned content sha (SEC A1; RunPod's --init). */
+export const AGENT_PID1_INIT_EXE = "/usr/sbin/docker-init";
+/** The shape of a diagnostic's pid1_exe_base (SEC P2). */
+export const AGENT_DIAGNOSTIC_PID1_BASE = /^[a-z0-9._-]{1,32}$/;
 
 /** Uses up the boot token; control terminates the machine at once. */
 export interface AgentAbortRequest {
@@ -727,7 +739,23 @@ export interface AgentEnrollResponse {
   fleet: Fleet | null;
   /** The member's SSH public keys for ~/.ssh/authorized_keys (host.ts), as of this enroll. */
   sshPublicKeys: string[];
+  /**
+   * The host's ways in that only control can know (the provider's URL for this pod), for host.json's "candidates":
+   * built by control from the launch record, never from the request; empty where the provider gives none (VM mode, or a
+   * pod id control can't vouch for). The agent copies them only when every entry has exactly this shape.
+   */
+  candidates: WayInCandidate[];
 }
+
+/** One way in to a host: a wss URL, host and port only (no path, query, userinfo or fragment). */
+export interface WayInCandidate {
+  kind: "url";
+  addr: string;
+}
+/** At most this many candidates in an enroll answer (the agent's bound too). */
+export const WAY_IN_MAX_CANDIDATES = 16;
+/** The host's one listener's port on a container machine (the agent's host.json LISTEN, RunPod's "7780/http"). */
+export const HOST_LISTENER_PORT = 7780;
 
 export const AGENT_COMMAND_OPS = ["save", "stop", "stop-after-save", "revoke"] as const;
 export type AgentCommandOp = (typeof AGENT_COMMAND_OPS)[number];

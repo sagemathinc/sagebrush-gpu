@@ -9,8 +9,10 @@ It also checks that nobody can get in over ssh (SEC's ruling for the container p
 local port 22, and no authorized_keys or authorized_keys2 with anything in it under any passwd home, walked as the VM
 gate walks them (vmgate.check_keys: no link followed, no mount crossed)."""
 
+import hashlib
 import json
 import os
+import re
 
 from sbgpu_agent import vmgate
 
@@ -60,12 +62,124 @@ def check_env(proc, pid):
     return set(ENV_FIXED) <= set(names) and set(names) <= allowed
 
 
-def check_processes(proc, pid, container):
-    """In container mode the agent is PID 1 and the only process (the launcher left nothing behind)."""
-    if container and pid != 1:
+# (the one PID 1 a container may have above the agent (SEC A1-A6, Dec 8): RunPod runs every container with Docker's
+#  --init, so PID 1 is docker-init and the launcher's sh (exec'd into the agent) its only child.  Allowed only by its
+#  exact path AND the sha256 of its bytes (read through /proc/1/exe), from this constant list: never env or config; an
+#  addition is a reviewed change.  The bytes are hashed streamed, capped, never stored or sent)
+PID1_INIT_EXE = "/usr/sbin/docker-init"
+PID1_INIT_SHA256 = (
+    "ce40746f0d66b0e7dc97042cc9a597a251d460672d70ddac5c67da27b05e0c9d",  # (EU-RO-1, L4: gpu1's probe, Dec 8)
+)
+PID1_HASH_MAX = 8 << 20  # (bytes; a bigger PID 1 binary gets no allowance)
+_pid1_samples = {}  # (proc -> PID 1's (word, path, sha, ident): one read serves the allowance and the diagnostic; run_checks clears it)
+
+
+def _pid1_sample(proc):
+    """PID 1 as (word, path, sha, ident): its DIAGNOSTIC_EXES word, its resolved path (None when unreadable), the
+    sha256 of its bytes ("unknown" on any error, above PID1_HASH_MAX, or when PID 1 changed executables while read),
+    and the hashed file's (device, inode) (None unless hashed).  The path and the bytes come from ONE open file
+    (Codex, #828 final round): the path is that file's own (/proc/self/fd), and it must be the path /proc/1/exe named
+    before the open.  Read once per run."""
+    if proc in _pid1_samples:
+        return _pid1_samples[proc]
+    try:
+        word, path = _exe_read(proc, 1)
+    except FileNotFoundError:
+        word, path = "unreadable", None
+    sha, ident = "unknown", None
+    if path is not None:
+        try:
+            sha, ident = _pid1_hash(proc, path)
+        except Exception:
+            sha, ident = "unknown", None
+    _pid1_samples[proc] = (word, path, sha, ident)
+    return _pid1_samples[proc]
+
+
+def _pid1_hash(proc, path):
+    """(sha256, (device, inode)) of the one file opened through /proc/1/exe, whose own path must be `path`.  At most
+    PID1_HASH_MAX + 1 bytes are read.  Raises on any mismatch or error (the caller's "unknown")."""
+    fd = os.open("%s/1/exe" % proc, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        if os.readlink("/proc/self/fd/%d" % fd) != path:
+            raise ValueError("PID 1 changed executables between the path's read and the open")
+        h, n = hashlib.sha256(), 0
+        while True:
+            chunk = os.read(fd, min(1 << 16, PID1_HASH_MAX + 1 - n))
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > PID1_HASH_MAX:
+                raise ValueError("too large")
+            h.update(chunk)
+        st = os.fstat(fd)
+        return h.hexdigest(), (st.st_dev, st.st_ino)
+    finally:
+        os.close(fd)
+
+
+def _pid1_unchanged(proc):
+    """Whether PID 1 still runs the very file that was hashed: /proc/1/exe's (device, inode) now, against the
+    sample's.  Checked after the whole scan (Codex, #828 final round)."""
+    ident = _pid1_sample(proc)[3]
+    try:
+        now = os.stat("%s/1/exe" % proc)
+    except OSError:
         return False
-    others = [d for d in os.listdir(proc) if d.isdigit() and int(d) != pid]
-    return not others
+    return ident is not None and (now.st_dev, now.st_ino) == ident
+
+
+def _pid1_allowed(proc):
+    """A1: PID 1 is exactly PID1_INIT_EXE, by path and by the sha of its bytes, both from the one file read."""
+    _, path, sha, _ = _pid1_sample(proc)
+    return path == PID1_INIT_EXE and sha in PID1_INIT_SHA256
+
+
+def _ppid(proc, n):
+    """Process n's parent, from /proc/n/stat (the field after the comm's closing parenthesis and the state)."""
+    with open("%s/%d/stat" % (proc, n), "rb") as f:
+        rest = f.read(4096).rpartition(b")")[2].split()
+    return int(rest[1])
+
+
+def _descends(proc, n, ancestor):
+    """Whether process n descends from `ancestor` (walking parents, at most 64 steps)."""
+    for _ in range(64):
+        n = _ppid(proc, n)
+        if n == ancestor:
+            return True
+        if n <= 1:
+            return False
+    return False
+
+
+def check_processes(proc, pid, container):
+    """In container mode the agent is PID 1 and the only process (the launcher left nothing behind); or (SEC A1-A3)
+    PID 1 is the pinned docker-init, the agent is its child and its only one, and every other process descends from the
+    agent.  Anything else fails."""
+    if container and pid != 1:
+        # (PID 1 is hashed BEFORE the listing, so a process made while it was hashed is listed and walked; Codex, #828)
+        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:
+            return False
+    others = [int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid]
+    if not container or pid == 1:
+        return not others  # (as before: VM mode, or the agent is PID 1)
+    for n in others:
+        if n == 1:
+            continue
+        try:
+            if not _descends(proc, n, pid):
+                return False  # (a second child of PID 1, or anything outside the agent's tree)
+        except FileNotFoundError:
+            if os.path.lexists("%s/%d" % (proc, n)):
+                return False  # (an ancestor exited during the walk and n lives on, reparented: fail closed; Codex, #828)
+            continue  # (n itself exited while read)
+    # (Codex, #828 final round: the scan is taken again after the walk and must be exactly the first, or it fails.  A
+    #  process made during the walk (a second child of PID 1) is new; a process walked whose parent then exited, now
+    #  PID 1's child, shows as that parent's absence.  And PID 1 must still run the very file that was hashed)
+    if sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid) != sorted(others):
+        return False
+    return _pid1_unchanged(proc)
 
 
 def _scan(path):
@@ -143,7 +257,7 @@ CHECKS = (
 #  from this closed list (resolved paths, as readlink(/proc/N/exe) gives them), else "unknown"; "unreadable" when the
 #  link can't be read.  @sbgpu/api AGENT_DIAGNOSTIC_EXES is the same list: the agent's contract test pins this copy)
 DIAGNOSTIC_EXES = (
-    "/sbin/docker-init", "/usr/bin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
+    "/sbin/docker-init", "/usr/bin/docker-init", "/usr/sbin/docker-init", "/dev/init", "/sbin/tini", "/usr/bin/tini", "/usr/local/bin/tini",
     "/usr/bin/dumb-init", "/usr/local/bin/dumb-init", "/usr/bin/dash", "/bin/dash", "/usr/bin/bash", "/bin/bash", "/usr/bin/bash.real",
     "/usr/bin/env", "/usr/bin/python3.10", "/usr/bin/python3.11", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/local/bin/python3",
     "/usr/local/bin/python3.12", "/usr/bin/sleep", "/usr/bin/tail", "/usr/bin/nvidia-smi", "/usr/sbin/sshd", "/usr/sbin/nginx",
@@ -154,39 +268,65 @@ DIAGNOSTIC_MAX_OTHERS = 64
 DIAGNOSTIC_MAX_EXES = 8
 
 
-def _exe_word(proc, n):
-    """Process n's executable as a DIAGNOSTIC_EXES word: only readlink(/proc/n/exe) is read (never cmdline, environ,
-    cwd, fd or maps), and the error is never reported, only "unreadable".  FileNotFoundError: the process is gone."""
+PID1_BASE_RE = re.compile(r"\A[a-z0-9._-]{1,32}\Z")
+
+
+def _exe_read(proc, n):
+    """(word, path) for process n: the word as DIAGNOSTIC_EXES names it, and the resolved path when it was read (None
+    otherwise).  Only readlink(/proc/n/exe) is read (never cmdline, environ, cwd, fd or maps), and an error is never
+    reported, only "unreadable".  FileNotFoundError: the process is gone."""
     try:
         path = os.readlink("%s/%d/exe" % (proc, n))
     except FileNotFoundError:
         if os.path.isdir("%s/%d" % (proc, n)):
-            return "unreadable"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)
+            return "unreadable", None  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)
         raise
     except OSError:
-        return "unreadable"
-    return path if path in DIAGNOSTIC_EXES[:-2] else "unknown"
+        return "unreadable", None
+    return (path if path in DIAGNOSTIC_EXES[:-2] else "unknown"), path
+
+
+def _exe_word(proc, n):
+    return _exe_read(proc, n)[0]
+
+
+def _pid1_naming(path, sha):
+    """PID 1 named for SEC's P1-P2 and A5 (Dec 8), only when it is unexplained: the sha256 of its bytes (the same read
+    as the allowance), and its basename when that is a short plain word, else "unknown".  Never its directory, bytes,
+    argv or env."""
+    base = path.rsplit("/", 1)[-1]
+    return {"pid1_exe_sha256": sha,
+            "pid1_exe_base": base if PID1_BASE_RE.match(base) and base not in (".", "..") else "unknown"}
 
 
 def processes_diagnostic(proc, pid):
     """Why the processes check failed, in closed form, or None when it can't be told (report only: the check aborts
     as before).  {"pid1": the agent is PID 1, "pid1_exe": PID 1's executable, "others": how many other processes
-    (capped), "exes": their distinct executables in PID order (at most DIAGNOSTIC_MAX_EXES)}."""
+    (capped), "exes": their distinct executables in PID order (at most DIAGNOSTIC_MAX_EXES)}; when PID 1 is someone
+    else, off the list or the allowance's path with other bytes, also "pid1_exe_sha256" (of its bytes) and
+    "pid1_exe_base" (SEC P1-P2, A5); both omitted when its bytes couldn't be hashed.  PID 1 is read once: the same sample names it
+    in pid1_exe and in exes."""
     try:
-        try:
-            pid1_exe = _exe_word(proc, 1)
-        except FileNotFoundError:
-            pid1_exe = "unreadable"
+        pid1 = _pid1_sample(proc)
         count, exes = 0, []
         for n in sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid):
-            try:
-                word = _exe_word(proc, n)
-            except FileNotFoundError:
-                continue  # (it exited while read)
+            if n == 1:
+                word = pid1[0]
+            else:
+                try:
+                    word = _exe_word(proc, n)
+                except FileNotFoundError:
+                    continue  # (it exited while read)
             count += 1
             if word not in exes and len(exes) < DIAGNOSTIC_MAX_EXES:
                 exes.append(word)
-        return {"pid1": pid == 1, "pid1_exe": pid1_exe, "others": min(count, DIAGNOSTIC_MAX_OTHERS), "exes": exes}
+        out = {"pid1": pid == 1, "pid1_exe": pid1[0], "others": min(count, DIAGNOSTIC_MAX_OTHERS), "exes": exes}
+        # (PID 1 unexplained (SEC P1 as widened, Dec 8): off the list, or the allowance's own path with bytes that don't
+        #  match; never for another listed exe.  Omitted whole when its bytes couldn't be hashed (option a))
+        if (pid != 1 and pid1[2] != "unknown" and (pid1[0] == "unknown" or pid1[1] == PID1_INIT_EXE)
+                and not _pid1_allowed(proc)):
+            out.update(_pid1_naming(pid1[1], pid1[2]))
+        return out
     except Exception:
         return None
 
@@ -201,7 +341,9 @@ def abort_line(report, reason, diagnostic=None):
               and c.get("name") in names]
     out = {"v": 1, "abort": reason if reason in REASONS else "other", "failed": failed}
     if diagnostic is not None:
-        out["diagnostic"] = diagnostic
+        # (PID 1's naming (basename, sha) goes to control in the abort's body only, never to the provider's log: Codex,
+        #  #828.  The rest of the diagnostic is closed-list words and counts)
+        out["diagnostic"] = {k: v for k, v in diagnostic.items() if k not in ("pid1_exe_base", "pid1_exe_sha256")}
     return "SBGPU-AGENT " + json.dumps(out, separators=(",", ":"))
 
 
@@ -209,6 +351,7 @@ def run_checks(proc="/proc", root="", pid=None, container=True):
     """Every check, each one failing closed on any error.  Returns (report, reason): report is the enroll's
     `eradication` field, and reason is None when everything passed, else the first failed check's REASONS entry."""
     pid = os.getpid() if pid is None else pid
+    _pid1_samples.pop(proc, None)  # (PID 1 is read afresh for each run, then once for the allowance and the diagnostic)
     fns = {
         "env": lambda: check_env(proc, pid),
         "processes": lambda: check_processes(proc, pid, container),

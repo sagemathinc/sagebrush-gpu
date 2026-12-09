@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import type { AgentAbortRequest, AgentEnrollRequest, AgentHeartbeatRequest, AgentSaveStatusRequest, SaveStatus } from "@sbgpu/api";
 import {
-  AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS,
+  AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS,
   FINAL_SAVE_PROGRESS_BYTES, FINAL_SAVE_PROGRESS_WINDOW_SECONDS, finalSaveMayContinue, finalSaveReserveSeconds,
 } from "@sbgpu/api";
 import { ENV_COPY_ALLOWLIST, ENV_FIXED } from "./boot/boot.ts";
@@ -82,8 +82,11 @@ test("the agent's abort diagnostic uses the contract's closed lists and bounds (
 import json
 from sbgpu_agent import eradication
 print(json.dumps({"exes": list(eradication.DIAGNOSTIC_EXES), "maxOthers": eradication.DIAGNOSTIC_MAX_OTHERS,
-                  "maxExes": eradication.DIAGNOSTIC_MAX_EXES}))
-`) as { exes: string[]; maxOthers: number; maxExes: number };
+                  "maxExes": eradication.DIAGNOSTIC_MAX_EXES, "init": eradication.PID1_INIT_EXE}))
+`) as { exes: string[]; maxOthers: number; maxExes: number; init: string };
+  // (the allowance's path is control's P1 gate too: one value on both sides, on both exe lists)
+  assert.equal(got.init, AGENT_PID1_INIT_EXE);
+  assert.ok(got.exes.includes("/usr/sbin/docker-init") && AGENT_DIAGNOSTIC_EXES.some((e) => e === "/usr/sbin/docker-init"));
   assert.deepEqual(got.exes, [...AGENT_DIAGNOSTIC_EXES]);
   assert.equal(got.maxOthers, AGENT_DIAGNOSTIC_MAX_OTHERS);
   assert.equal(got.maxExes, AGENT_DIAGNOSTIC_MAX_EXES);
