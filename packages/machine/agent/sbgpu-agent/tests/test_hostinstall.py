@@ -130,6 +130,7 @@ class InstallTest(unittest.TestCase):
         for i in (1, 4, 7):  # (each input a file inside the private work directory)
             self.assertTrue(argv[i].startswith(self.work + "/sbgpu-install-"), argv[i])
         self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+        self.assertTrue(hostinstall.bundle_current(self.pins["bundle"], prefix=self.prefix))  # (the mark: Codex on #883)
         self.assertEqual(self.left(), [])  # (the work directory removed)
         st = os.lstat(self.work)
         self.assertEqual(stat.S_IMODE(st.st_mode) & 0o077, 0)
@@ -1032,6 +1033,22 @@ class InstallWheelWiringTest(InstallTest):
         self.assertEqual([r["step"] for r in reports], ["preflight", "install"])
         self.assertFalse(os.path.lexists(self.link))
 
+
+class BundleMarkTest(unittest.TestCase):
+    """The installed host's bundle mark (Codex final round on #883): written after the link, read by boot_install."""
+
+    def test_the_mark_names_the_bundle_and_only_that_one_is_current(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        pin = {"url": "https://x/b.tgz", "sha256": "ab" * 32}
+        self.assertFalse(hostinstall.bundle_current(pin, prefix=d))  # (no mark: an image's host, an older agent's)
+        hostinstall._write_bundle_mark(d, pin)
+        self.assertTrue(hostinstall.bundle_current(pin, prefix=d))
+        self.assertFalse(hostinstall.bundle_current(dict(pin, sha256="cd" * 32), prefix=d))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, hostinstall.BUNDLE_MARK)).st_mode), 0o644)
+        with open(os.path.join(d, hostinstall.BUNDLE_MARK), "w") as f:
+            f.write("not json")
+        self.assertFalse(hostinstall.bundle_current(pin, prefix=d))
 
 class InstallBunWiringTest(InstallTest):
     """install(): a pinned bun is installed within the install step, after the host (and with the host already there

@@ -1,6 +1,6 @@
 {
   "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
-  "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.4.3/sbgpu-agent.tar.gz",
-  "agentSha256": "22a31deef7a3528cb68a34bc8e02facfefdcdcb19703274c7f3f6bafb5eaf32c",
+  "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.4.4/sbgpu-agent.tar.gz",
+  "agentSha256": "272dc5d1bacad48e5ee844c372280492804d30958744007ff3a0d7b5f9d868fa",
   "setupRequired": true
 }
