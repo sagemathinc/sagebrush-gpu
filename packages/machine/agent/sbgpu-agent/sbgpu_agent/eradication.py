@@ -242,7 +242,7 @@ def check_ssh(proc, root, pid):
         return False
     if any(port == 22 for _, _, port, _ in vmgate.sockets(proc)):
         return False
-    return not vmgate.check_keys(root or "/", proc)
+    return not vmgate.check_keys(root or "/", proc, container=True)
 
 
 CHECKS = (
@@ -327,6 +327,39 @@ def processes_diagnostic(proc, pid):
                 and not _pid1_allowed(proc)):
             out.update(_pid1_naming(pid1[1], pid1[2]))
         return out
+    except Exception:
+        return None
+
+
+SSH_DIAGNOSTIC_MAX = 64  # (a count's cap; @sbgpu/api AGENT_SSH_DIAGNOSTIC_MAX)
+
+
+def ssh_diagnostic(proc, root, pid):
+    """Why the ssh check failed, in closed form (SEC, Dec 9: which sub-check, the home's class, a count; no path,
+    name or contents), or None when it can't be told (report only: the check aborts as before).
+    {"ssh": {"sshd": an sshd process, "port22": a socket on local port 22, "keys_root"/"keys_other": how many homes
+    (root's /root, or any other passwd home) hold a non-empty or non-regular authorized_keys or authorized_keys2,
+    "mount_root"/"mount_other": how many homes' .ssh walk crosses into another mount, "unreadable": a home that
+    couldn't be read}}.  The same reads as check_ssh."""
+    try:
+        r = root or "/"
+        counts = {"keys": [0, 0], "mount": [0, 0]}
+        unreadable = False
+        mounts, seen = vmgate.mount_points(proc), {}
+        for home in vmgate._homes(r):
+            try:
+                state = vmgate._keys_state(r, home, mounts, set(), seen, container=True)
+            except vmgate.Unreadable:
+                unreadable = True
+                continue
+            if state in counts:
+                counts[state][0 if home == "/root" else 1] += 1
+        cap = lambda n: min(n, SSH_DIAGNOSTIC_MAX)
+        return {"ssh": {"sshd": bool(vmgate.sshd_running(_named(proc, pid))),
+                        "port22": any(port == 22 for _, _, port, _ in vmgate.sockets(proc)),
+                        "keys_root": cap(counts["keys"][0]), "keys_other": cap(counts["keys"][1]),
+                        "mount_root": cap(counts["mount"][0]), "mount_other": cap(counts["mount"][1]),
+                        "unreadable": unreadable}}
     except Exception:
         return None
 

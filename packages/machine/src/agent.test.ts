@@ -9,6 +9,7 @@ import type { AgentAbortRequest, AgentEnrollRequest, AgentHeartbeatRequest, Agen
 import {
   AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, FINAL_SAVE_BYTES_PER_SECOND, FINAL_SAVE_FIXED_SECONDS, FINAL_SAVE_MAX_SECONDS,
   FINAL_SAVE_PROGRESS_BYTES, FINAL_SAVE_PROGRESS_WINDOW_SECONDS, finalSaveMayContinue, finalSaveReserveSeconds,
+  AGENT_SSH_DIAGNOSTIC_MAX,
 } from "@sbgpu/api";
 import { ENV_COPY_ALLOWLIST, ENV_FIXED } from "./boot/boot.ts";
 
@@ -132,4 +133,13 @@ print(json.dumps([[P.FINAL_SAVE_BYTES_PER_SECOND, P.FINAL_SAVE_FIXED_SECONDS, P.
   assert.deepEqual(got[1], sizes.map((n) => finalSaveReserveSeconds(n)));
   assert.deepEqual(got[2], measured.map((m) => finalSaveReserveSeconds(1e10, m ?? undefined)));
   assert.deepEqual(got[3], steps.map(([e, r, m]) => finalSaveMayContinue(e, r, m)));
+});
+
+test("the agent's ssh diagnostic bound is the contract's (SEC, Dec 9)", () => {
+  const got = py(`
+import json
+from sbgpu_agent import eradication
+print(json.dumps({"max": eradication.SSH_DIAGNOSTIC_MAX}))
+`) as { max: number };
+  assert.equal(got.max, AGENT_SSH_DIAGNOSTIC_MAX);
 });

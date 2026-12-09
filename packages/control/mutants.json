@@ -15106,5 +15106,35 @@
   "old": "    candidates: wayInCandidates(r.provider, r.provider_machine_id),",
   "new": "    candidates: [],",
   "note": "way-in: the enroll answer never carries the pod's proxy URL"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "reason === \"ssh-access\" ? parseSshDiagnostic(o.diagnostic) : parseAbortDiagnostic(o.diagnostic)",
+  "new": "parseSshDiagnostic(o.diagnostic) ?? parseAbortDiagnostic(o.diagnostic)",
+  "note": "abort: the ssh form taken with any reason (SEC, Dec 9)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "  if (Object.keys(s).length !== bools.length + counts.length) return null;\n",
+  "new": "",
+  "note": "abort: an ssh diagnostic with extra fields taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": " && (s[k] as number) <= AGENT_SSH_DIAGNOSTIC_MAX",
+  "new": "",
+  "note": "abort: an ssh count past the cap taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "!plain(x) || Object.keys(x).length !== 1 || ",
+  "new": "!plain(x) || ",
+  "note": "abort: an ssh diagnostic with fields beside ssh taken"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "keys root ${d.ssh.keys_root} other ${d.ssh.keys_other}",
+  "new": "",
+  "note": "abort: the ssh diagnostic's keys never alerted"
  }
 ]

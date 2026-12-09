@@ -247,13 +247,59 @@ def mount_points(proc="/proc"):
     return out
 
 
-def _keys_state(root, home, mounts, pinned, seen=None):
+USRMERGE = ("bin", "sbin", "lib", "lib32", "lib64", "libx32")  # (/X -> usr/X on a merged-/usr image: SEC, Dec 9)
+ROOT_UID = 0  # (the owner the merged-/usr link and its target must have; tests run unprivileged)
+
+
+def _usrmerge(root, home):
+    """A home under a merged-/usr link (SEC, Dec 9), walked at its target: only when its FIRST component is one of
+    USRMERGE, that component is a root-owned symlink whose text is exactly "usr/<it>" or "/usr/<it>", and the target
+    is a root-owned directory on the root's own device (each step opened without following a link).  Returns the home
+    to walk: unchanged when the first component isn't a link (or is absent), the /usr path when every rule holds, else
+    None (any other link: "keys")."""
+    parts = [p for p in home.split("/") if p]
+    if not parts or parts[0] not in USRMERGE:
+        return home
+    rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fds = [rfd]
+    try:
+        try:
+            st = os.stat(parts[0], dir_fd=rfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return home
+        if not stat.S_ISLNK(st.st_mode):
+            return home
+        if st.st_uid != ROOT_UID or os.readlink(parts[0], dir_fd=rfd) not in ("usr/" + parts[0], "/usr/" + parts[0]):
+            return None
+        fd = rfd
+        for part in ("usr", parts[0]):
+            try:
+                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            except OSError:
+                return None
+            fds.append(fd)
+        t = os.fstat(fd)
+        if t.st_uid != ROOT_UID or t.st_dev != os.fstat(rfd).st_dev:
+            return None
+        return "/usr/" + "/".join(parts)
+    finally:
+        for f in fds:
+            os.close(f)
+
+
+def _keys_state(root, home, mounts, pinned, seen=None, container=False):
     """"ok" (absent or empty regular files), "keys", or "mount": each component of home/.ssh is opened without
     following any link, and the walk refuses to cross into another mount (a mount point at a component or at a key
     file, or a device change from the directory before) unless the image allowlist pins that exact path.  `seen` maps
     each home directory already scanned, by (st_dev, st_ino), to its path: the same directory is scanned once, and a
     second path reaching it (a bind alias) is "mount" unless one of the two paths is pinned (whichever came first)."""
     seen = {} if seen is None else seen
+    if container:
+        # (the container check only (SEC, Dec 9): a merged-/usr link at the home's first component is walked at its
+        #  target.  Nothing else is loosened.  (/dev and /run homes are never walked: NO_HOMES_UNDER))
+        home = _usrmerge(root, home)
+        if home is None:
+            return "keys"
     fds = []
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -303,14 +349,14 @@ def sshd_running(procs):
     return any(p["comm"] in SSHD_NAMES or os.path.basename(p["exe"]) in SSHD_NAMES for p in procs.values())
 
 
-def check_keys(root, proc="/proc", pinned=(), sentinels=()):
+def check_keys(root, proc="/proc", pinned=(), sentinels=(), container=False):
     """Every passwd home's authorized_keys and authorized_keys2, through _keys_state's walk: the words found,
     "authorized-keys" and "mount-crossing".  (The container check in eradication.py uses this too.)"""
     out = set()
     mounts = mount_points(proc)
     seen = {}
     for home in _homes(root, sentinels):
-        state = _keys_state(root, home, mounts, set(pinned), seen)
+        state = _keys_state(root, home, mounts, set(pinned), seen, container=container)
         if state == "keys":
             out.add("authorized-keys")
         elif state == "mount":

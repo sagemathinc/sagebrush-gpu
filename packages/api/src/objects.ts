@@ -711,12 +711,35 @@ export const AGENT_PID1_INIT_EXE = "/usr/sbin/docker-init";
 /** The shape of a diagnostic's pid1_exe_base (SEC P2). */
 export const AGENT_DIAGNOSTIC_PID1_BASE = /^[a-z0-9._-]{1,32}$/;
 
+/**
+ * The ssh check's diagnostic (SEC, Dec 9), only with reason "ssh-access": which sub-check failed, by the home's class
+ * (root's /root, or any other passwd home) and counts. Never a path, a name, a key or a file's contents.
+ */
+export interface AgentSshDiagnostic {
+  ssh: {
+    /** An sshd process (by name or executable). */
+    sshd: boolean;
+    /** A socket of any kind on local port 22. */
+    port22: boolean;
+    /** Homes holding a non-empty or non-regular authorized_keys or authorized_keys2: root's, others'. */
+    keys_root: number;
+    keys_other: number;
+    /** Homes whose .ssh walk crosses into another mount: root's, others'. */
+    mount_root: number;
+    mount_other: number;
+    /** A home that couldn't be read. */
+    unreadable: boolean;
+  };
+}
+/** The cap on each of the ssh diagnostic's counts. */
+export const AGENT_SSH_DIAGNOSTIC_MAX = 64;
+
 /** Uses up the boot token; control terminates the machine at once. */
 export interface AgentAbortRequest {
   bootToken: string;
   reason: AgentAbortReason;
-  /** Optional, untrusted: control drops the whole of it if anything is off this shape. */
-  diagnostic?: AgentAbortDiagnostic;
+  /** Optional, untrusted: control drops the whole of it if anything is off its shape (the ssh form only with ssh-access). */
+  diagnostic?: AgentAbortDiagnostic | AgentSshDiagnostic;
 }
 
 export interface AgentEnrollResponse {

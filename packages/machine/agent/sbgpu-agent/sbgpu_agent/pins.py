@@ -25,6 +25,10 @@ URLS = {
 #  sec2's S1-S4 and D1-D3). Its URL can't be derived from its version (PyPI's file URLs carry a hash path), so it's held
 #  to these https prefixes, and its file name to the version and an abi3 manylinux x86_64 tag; the sha256 is the
 #  authority, never anything read at runtime)
+# (the pod host's terminal needs bun (sagebrush-agent terminal-helper.mjs; SEC, Dec 9): the official linux-x64 zip, its
+#  URL exactly the one its version names, its version a plain release number)
+BUN_URL = "https://github.com/oven-sh/bun/releases/download/bun-v{v}/bun-linux-x64.zip"
+BUN_VERSION = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
 WHEEL_URL_PREFIXES = ("https://files.pythonhosted.org/packages/", "https://github.com/sagemathinc/sagebrush/releases/download/")
 WHEEL_VERSION = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?\Z")
 
@@ -41,13 +45,14 @@ class PinError(ValueError):
 
 def check(o):
     """The pins, exactly: {"v": 2, "node"|"agent"|"bundle"|"engine": {"version", "url", "sha256"}}, or v3 with a
-    "wheel" besides (the pod's sagebrush wheel, its URL held to WHEEL_URL_PREFIXES), each other URL the one
+    "wheel" besides (the pod's sagebrush wheel, its URL held to WHEEL_URL_PREFIXES) and optionally "bun" (BUN_URL
+    exactly, a plain version), each other URL the one
     its version names, each sha256 64 lowercase hex; the agent, its pod bundle and its engine from one release.
     Anything else is PinError.  (The engine's pin must also be the bundle's own backup.sha256 (sec2's P3): checked
     when the pin is made, and again by user-install.sh at every install, which refuses another engine.)"""
     keys = {"v", "node", "agent", "bundle", "engine"}
     if not isinstance(o, dict) or type(o.get("v")) is not int or not (
-            (o["v"] == 2 and set(o) == keys) or (o["v"] == 3 and set(o) == keys | {"wheel"})):
+            (o["v"] == 2 and set(o) == keys) or (o["v"] == 3 and set(o) in (keys | {"wheel"}, keys | {"wheel", "bun"}))):
         raise PinError("not exactly the pins")
     out = {}
     for name, url in URLS.items():
@@ -77,6 +82,18 @@ def check(o):
         if not (isinstance(h, str) and SHA256.match(h)):
             raise PinError("wheel: a malformed sha256")
         out["wheel"] = {"version": v, "url": u, "sha256": h}
+    if "bun" in o:
+        b = o["bun"]
+        if not isinstance(b, dict) or set(b) != {"version", "url", "sha256"}:
+            raise PinError("bun: not exactly version, url, sha256")
+        v, u, h = b["version"], b["url"], b["sha256"]
+        if not (isinstance(v, str) and BUN_VERSION.match(v)):
+            raise PinError("bun: a malformed version")
+        if u != BUN_URL.format(v=v):
+            raise PinError("bun: not its version's URL")
+        if not (isinstance(h, str) and SHA256.match(h)):
+            raise PinError("bun: a malformed sha256")
+        out["bun"] = {"version": v, "url": u, "sha256": h}
     return out
 
 
