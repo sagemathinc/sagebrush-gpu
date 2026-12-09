@@ -141,12 +141,12 @@ r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "dev-launch.py"), o
 check("the committed scripts/dev-launch.json is valid", r.returncode == 0, r.stderr)
 
 # (the rehearsal's exact configuration, pinned here so a change to any pin is a deliberate test change too, never a
-# silent revert: launches on, RunPod's default PyTorch template image by its tag (William, Dec 7), agent-v0.4.3 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728; the abort's log line: #771; its diagnostic: #798; the pinned docker-init as PID 1: #828; the merged-/usr ssh walk, hostName and bun: #881) and its sha256, the install report required;
+# silent revert: launches on, RunPod's default PyTorch template image by its tag (William, Dec 7), agent-v0.4.4 (the pod wheel: #545, #667, #629; the agent's User-Agent: #728; the abort's log line: #771; its diagnostic: #798; the pinned docker-init as PID 1: #828; the merged-/usr ssh walk, hostName and bun: #881; host bundle fae1e97, candidates, wheel 0.10.8: #883) and its sha256, the install report required;
 # Codex on #446)
 REHEARSAL = {
     "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
-    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.4.3/sbgpu-agent.tar.gz",
-    "agentSha256": "22a31deef7a3528cb68a34bc8e02facfefdcdcb19703274c7f3f6bafb5eaf32c",
+    "agentUrl": "https://github.com/sagemathinc/sagebrush-gpu/releases/download/agent-v0.4.4/sbgpu-agent.tar.gz",
+    "agentSha256": "272dc5d1bacad48e5ee844c372280492804d30958744007ff3a0d7b5f9d868fa",
     "setupRequired": True,
 }
 committed = json.load(open(os.path.join(HERE, "dev-launch.json")))
