@@ -115,7 +115,7 @@ test("a running machine: actions, cost, and the reserve on the meter", async () 
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
   assert.match(t, /1× L4 Running runpod · EU-SE-1 · provider \$0\.48\/h \+ service \$0\.14\/h = \$0\.62\/h/);
   assert.match(t, /Cost so far: \$0\.31 · started 28 min ago/);
-  assert.match(t, /Save now Save with a name… Stop/);
+  assert.match(t, /Save now Save with a name… Save & stop/);
   assert.doesNotMatch(t, /Open Jupyter|Open terminal/); // the GPU UI opens neither (the machine is an ordinary Sagebrush host)
   assert.match(t, /Held for the final save \$0\.11/); // reserveCharge: 11 ledger minutes
   assert.match(t, /Now: provider \$0\.48\/h \+ service \$0\.14\/h = \$0\.62\/h\. About 1 d 15 h left at \$0\.62\/h\./);
@@ -131,8 +131,8 @@ test("saving and stopped machines say what is happening and why", async () => {
   demo.backend.advance(3000);
   await store.refresh();
   let t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Saving before stop/);
-  assert.match(t, /Saving workspace: 50%/);
+  assert.match(t, /Saving, then stopping/);
+  assert.match(t, /Saving your files before stopping: 50%/);
   assert.match(t, /You stopped it\./);
   assert.doesNotMatch(t, /Save now/);
   demo.backend.advance(MIN);
@@ -206,7 +206,7 @@ test("a stop without a save and a provider failure are both shown", async () => 
   demo.backend.failMachine(id, "GPU host lost");
   await store.refresh();
   t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Failed .* GPU host lost Stop Delete/);
+  assert.match(t, /Failed .* GPU host lost Save & stop Delete/);
   assert.doesNotMatch(t, /didn't finish/);
 });
 
@@ -216,7 +216,7 @@ test("save now hides Save now and keeps Stop", async () => {
   demo.backend.advance(90_000);
   await store.save(store.machines.value[0]?.id as string);
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Running, saving .* Saving workspace: 0% .* Stop/);
+  assert.match(t, /Running, saving .* Saving your files: 0% .* Save & stop/);
   assert.doesNotMatch(t, /Save now/);
 });
 

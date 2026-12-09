@@ -4296,5 +4296,23 @@
   "old": "    if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > this.#now)) return { ...m, pairing: null };\n",
   "new": "",
   "note": "an expired code served while the machine saves"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "      if (!m.paired && m.pairing != null) return \"Waiting for you\";",
+  "new": "",
+  "note": "a host waiting for approval shown as Running"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  return `${formatBytes(Math.min(p.bytesDone, p.bytesTotal))} of",
+  "new": "  return `${formatBytes(p.bytesDone)} of",
+  "note": "a save's bytes past its total"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "${m.state === \"saving\" ? \"Saving your files before stopping\" : \"Saving your files\"}",
+  "new": "${\"Saving your files\"}",
+  "note": "a stop's save not said as one"
  }
 ]

@@ -164,13 +164,13 @@ test("Stop all asks first, then stops every running machine", async () => {
   const page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
   await settle();
   assert.match(page.text(), /Running now 1/);
-  assert.match(page.text(), /Machines \(1\) Member GPU State Price Cost so far manager@example\.org 1× L4 runpod Starting/);
+  assert.match(page.text(), /Machines \(1\) Member GPU State Price Cost so far manager@example\.org 1× L4 runpod Finding a GPU…/);
   const asked: string[] = [];
   (win as unknown as { confirm: (m: string) => boolean }).confirm = (m: string) => (asked.push(m), false);
   page.button("Stop all machines")!.click();
   await settle();
   assert.deepEqual(asked, ["Stop all 1 running machine? Each saves its workspace first."]);
-  assert.match(page.text(), /Starting/);
+  assert.match(page.text(), /Finding a GPU…/);
   (win as unknown as { confirm: (m: string) => boolean }).confirm = () => true;
   page.button("Stop all machines")!.click();
   await settle();
@@ -268,7 +268,7 @@ test("an assistant with machines running can Stop them (saving first), and chang
   page.qa<HTMLButtonElement>("table.machines button")[0]!.click();
   await settle();
   assert.ok(t.log.some((x) => /^POST \/v1\/machines\/mch_\w+\/stop$/.test(x)));
-  assert.match(page.text(), /Saving before stop/);
+  assert.match(page.text(), /Saving, then stopping/);
   page.unmount();
 });
 

@@ -278,7 +278,7 @@ function AllMachines({ store }: { store: Store }): VNode {
               <td>${machineStateLabel(m)}</td>
               <td class="small">${formatPriceSplit(m.pricePerHour.providerCost, m.pricePerHour.margin, store.billingMode.value)}</td>
               <td>${formatUsd(m.spent.total)}</td>
-              <td>${stoppable(m) ? html`<button class="secondary" disabled=${store.isBusy(`stop:${m.id}`)} onClick=${() => store.stop(m.id)}>Stop</button>` : null}</td>
+              <td>${stoppable(m) ? html`<button class="secondary" disabled=${store.isBusy(`stop:${m.id}`)} onClick=${() => store.stop(m.id)}>Save & stop</button>` : null}</td>
             </tr>`,
           )}</tbody>
         </table>`}

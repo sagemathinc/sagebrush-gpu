@@ -9,7 +9,7 @@ import type { BillingMode, Machine, MachinePairing, PriceListItem, ProjectLabels
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushHostsUrl, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushHostsUrl, saveBytesText, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -286,7 +286,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
         </div>`
       : null}
     ${pct != null
-      ? html`<p><label>Saving workspace: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label></p>`
+      ? html`<p><label>${m.state === "saving" ? "Saving your files before stopping" : "Saving your files"}: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label>${saveBytesText(m) ? html`<br /><span class="small muted">${saveBytesText(m)}</span>` : null}</p>`
       : m.save.lastSavedAt
         ? html`<p class="small muted">Last saved ${ago(m.save.lastSavedAt, now)}.</p>`
         : null}
@@ -303,7 +303,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
       ${openUrl ? html`<a class="button" href=${openUrl} target="_blank" rel="noopener noreferrer">Open in Sagebrush</a>` : null}
       ${actions.save ? html`<button class="secondary" onClick=${() => store.save(m.id)} disabled=${busy("save")}>Save now</button>` : null}
       ${actions.save ? html`<${SaveWithName} store=${store} machineId=${m.id} />` : null}
-      ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Stop</button>` : null}
+      ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Save & stop</button>` : null}
       ${actions.restart ? html`<button onClick=${() => store.restart(m.id)} disabled=${busy("restart")}>Start again</button>` : null}
       ${actions.delete ? html`<button class="danger" onClick=${remove} disabled=${busy("delete")}>Delete</button>` : null}
     </div>

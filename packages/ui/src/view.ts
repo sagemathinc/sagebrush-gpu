@@ -19,9 +19,11 @@ export function machineStateLabel(m: Machine): string {
     case "starting":
       return "Starting";
     case "running":
+      // (its host waits for the member to approve it in Sagebrush Keys: the start's last stage, as the simulation shows it)
+      if (!m.paired && m.pairing != null) return "Waiting for you";
       return m.save.state === "saving" ? "Running, saving" : "Running";
     case "saving":
-      return "Saving before stop";
+      return "Saving, then stopping";
     case "stopping":
       return "Stopping";
     case "stopped":
@@ -34,12 +36,12 @@ export function machineStateLabel(m: Machine): string {
 }
 
 const START_STAGE_LABELS: { readonly [K in NonNullable<Machine["startStage"]> | "none"]: string | null } = {
-  provisioning: "Starting: finding a GPU",
-  booting: "Starting up",
+  provisioning: "Finding a GPU…",
+  booting: "Starting up…",
   // (the agent host installing at boot, alongside the restore: 0049, Codex 8 on #300)
-  installing: "Installing",
+  installing: "Installing…",
   awaiting_key: "Waiting for your device",
-  restoring: "Restoring your files",
+  restoring: "Restoring your files…",
   none: null,
 };
 
@@ -234,6 +236,13 @@ export function machineActions(m: Machine): MachineActions {
 }
 
 /** Whole percent of a save, 0..100; null when no save is in progress or its total isn't known yet. */
+/** A save's bytes as the simulation says them: "1.2 GB of 3.4 GB uploaded (only what changed)"; null without totals. */
+export function saveBytesText(m: Machine): string | null {
+  const p = m.save.progress;
+  if (m.save.state !== "saving" || p == null || p.bytesTotal == null) return null;
+  return `${formatBytes(Math.min(p.bytesDone, p.bytesTotal))} of ${formatBytes(p.bytesTotal)} uploaded (only what changed)`;
+}
+
 export function savePercent(m: Machine): number | null {
   const p = m.save.progress;
   // (a restore's progress isn't a save's: Codex 5 on #252)
