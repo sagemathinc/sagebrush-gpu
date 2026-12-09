@@ -6,18 +6,18 @@
     "sha256": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
   },
   "agent": {
-    "version": "0.8.19-dev.6a3fada",
-    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.6a3fada/sagebrush-agent-0.8.19-dev.6a3fada.tgz",
-    "sha256": "8de0f808d58e3661f553370f30438dfbfdab108c6fdaa1da415e3b1554e04f9a"
+    "version": "0.8.19-dev.fae1e97",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.fae1e97/sagebrush-agent-0.8.19-dev.fae1e97.tgz",
+    "sha256": "4447183021cb90367009f3fc54f5ed11c0ed7c7f4b9caf073b38ab27565ae1ca"
   },
   "bundle": {
-    "version": "0.8.19-dev.6a3fada",
-    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.6a3fada/sagebrush-agent-pod-bundle-linux-x64.tgz",
-    "sha256": "cfc9d67f0c8734cf72ad95a132c589d63c211343e0a2e8bcedcb6725872c3f0b"
+    "version": "0.8.19-dev.fae1e97",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.fae1e97/sagebrush-agent-pod-bundle-linux-x64.tgz",
+    "sha256": "f0ed727ecf07213043ee407c9cfd514906cf9ddeee4aa11a0509639f84c4d9c9"
   },
   "engine": {
-    "version": "0.8.19-dev.6a3fada",
-    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.6a3fada/sagebrush-agent-backup",
+    "version": "0.8.19-dev.fae1e97",
+    "url": "https://github.com/sagemathinc/sagebrush-agent/releases/download/v0.8.19-dev.fae1e97/sagebrush-agent-backup",
     "sha256": "01d32328aee0707367e782f5752662cad228d1af27f474c6c01065fc2189d5ae"
   },
   "wheel": {
