@@ -1339,6 +1339,25 @@ test("pairing: the code is served until it expires, never after; an expired code
   assert.throws(() => d.backend.approvePairing(m.id), /no live pairing code/);
 });
 
+test("pairing (Codex r2 on #856): an expired code isn't served while the machine saves either", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS + 60);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const expiresAt = Date.parse(m.pairing!.expiresAt);
+  // (a save the member starts a second before the expiry: the machine then reads "saving" past it)
+  d.backend.advance(expiresAt - d.backend.now() - 1000);
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.equal(m.state, "saving");
+  assert.ok(m.pairing, "a second before its expiry, still served");
+  d.backend.advance(2000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  if (m.state === "saving") assert.equal(m.pairing, null, "saving, past the expiry: no code");
+  const listed = (await c.call("listMachines", { params: { projectId: d.projectId }, query: {} })).items.find((x) => x.id === m.id);
+  assert.equal(listed?.pairing, null);
+});
+
 test("pairing: approvePairing ends the wait at once; the default mock pairs at once with no code", async () => {
   const d = setup(0, PAIR_SECONDS);
   const c = await d.as(d.emails.member);

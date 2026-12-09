@@ -4290,5 +4290,11 @@
   "old": "  const approveUrl = keysPairUrl();",
   "new": "  const approveUrl = sagebrushHostsUrl(m);",
   "note": "the code typed on the wrong page"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > this.#now)) return { ...m, pairing: null };\n",
+  "new": "",
+  "note": "an expired code served while the machine saves"
  }
 ]

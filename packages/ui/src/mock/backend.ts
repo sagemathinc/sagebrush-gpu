@@ -1015,6 +1015,8 @@ export class MockBackend {
 
   /** A machine as one caller sees it: the pairing code only to the machine's own member, as control serves it. */
   #asSeenBy(m: Machine, memberId: string | undefined): Machine {
+    // (an expired code is never served, whatever the state: control serves a code only unexpired, Codex r2 on #856)
+    if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > this.#now)) return { ...m, pairing: null };
     return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;
   }
 

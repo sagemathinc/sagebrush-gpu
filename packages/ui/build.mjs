@@ -2,9 +2,13 @@
 // whole API runs in the page with demo data, opened with ?mock=1).
 
 import { build } from "esbuild";
-import { copyFile, mkdir, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 
 const mock = process.argv.includes("--mock");
+// (--require-links: a deployed build, whose card must link to Sagebrush and to Sagebrush Keys: both origins are
+//  required, and the built bundle is checked to carry them, so an empty one fails the build instead of shipping a
+//  card that names the pages in words only)
+const requireLinks = process.argv.includes("--require-links");
 // The machine domain is deploy configuration (each machine's origin is https://m-<id>.<domain>/).
 // A production build must be given it; the mock build uses the test default.
 const machineDomain = mock ? "machines.invalid" : process.env.MACHINE_DOMAIN ?? "";
@@ -30,6 +34,10 @@ if (keysOrigin !== "" && !isOrigin(keysOrigin)) {
   console.error("build.mjs: SAGEBRUSH_KEYS_ORIGIN must be an https origin with no path, port or credentials (e.g. https://keys.sagebrush.space)");
   process.exit(1);
 }
+if (requireLinks && (mock || sagebrushOrigin === "" || keysOrigin === "")) {
+  console.error("build.mjs: --require-links needs SAGEBRUSH_ORIGIN and SAGEBRUSH_KEYS_ORIGIN (and no --mock)");
+  process.exit(1);
+}
 const here = new URL(".", import.meta.url).pathname;
 const outdir = `${here}dist/${mock ? "web-mock" : "web"}`;
 
@@ -51,5 +59,14 @@ await build({
   logLevel: "warning",
 });
 for (const file of ["index.html", "styles.css"]) await copyFile(`${here}web/${file}`, `${outdir}/${file}`);
+if (requireLinks) {
+  const js = (await Promise.all((await readdir(outdir)).filter((f) => f.endsWith(".js")).map((f) => readFile(`${outdir}/${f}`, "utf8")))).join("\n");
+  for (const [name, origin] of [["SAGEBRUSH_ORIGIN", sagebrushOrigin], ["SAGEBRUSH_KEYS_ORIGIN", keysOrigin]]) {
+    if (!js.includes(JSON.stringify(origin).slice(0, -1))) {
+      console.error(`build.mjs: --require-links: the built bundle doesn't carry ${name}`);
+      process.exit(1);
+    }
+  }
+}
 const { size } = await stat(`${outdir}/app.js`);
 console.log(`${outdir}: app.js ${size} bytes`);
