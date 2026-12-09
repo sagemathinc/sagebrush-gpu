@@ -8182,5 +8182,11 @@
   "old": "    cfg.update(bun())\n",
   "new": "",
   "note": "bun: host.json never names terminal_bun"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                os.mkdir(d, 0o755)\n                os.chmod(d, 0o755)\n",
+  "new": "                os.mkdir(d, 0o755)\n",
+  "note": "bun: the made directories left to the umask (tests4 on #881: 0775 under umask 002)"
  }
 ]

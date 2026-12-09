@@ -526,8 +526,14 @@ def install_bun(pin, work, get=fetch, run=run_group, sleep=time.sleep, stopping=
     root = euid() == 0
     tmp = None
     try:
-        os.makedirs(bun_dir, 0o755, exist_ok=True)
         for d in (os.path.dirname(bun_dir), bun_dir):
+            # (each level we make gets exactly 0755, whatever the umask (tests4 on #881: umask 002 made 0775); one that
+            #  is already there is left as it is, and checked)
+            try:
+                os.mkdir(d, 0o755)
+                os.chmod(d, 0o755)
+            except FileExistsError:
+                pass
             st = os.lstat(d)
             if not stat.S_ISDIR(st.st_mode) or (root and st.st_uid != 0) or st.st_mode & 0o022:
                 raise InstallError("install", "install_failed")
