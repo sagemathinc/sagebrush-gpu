@@ -442,10 +442,23 @@ test("hostId after a code written by an older Worker (deploy skew, which leaves 
   assert.equal(await view(), "key-A");
   // (the previous Worker's own upsert for a new code: code, fingerprint, expiry and paired_ms only)
   await w.db.batch([stmt(`UPDATE machine_pairings SET code = 'WX12-YZ34', host_fingerprint = 'key-B', expires_ms = ?, paired_ms = NULL, updated_ms = ? WHERE machine_id = ? AND incarnation = 1`, w.clock.t + 600_000, w.clock.t, m.id)]);
+  // (a new code pending, not yet paired: no host id, never the old host's, though the stale column still holds it: TESTS on #862)
+  assert.equal(await view(), null);
   await pair(m.token, { incarnation: 1, paired: true });
   assert.equal(await view(), "key-B");
   // (and a resend after it keeps key-B)
   await pair(m.token, { incarnation: 1, paired: true });
   assert.equal(await view(), "key-B");
+});
+
+test("hostId: a one-byte printable fingerprint is a host id, and none is shown while stopping (#882)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const view = async () => ((await call(w, "GET", `/v1/machines/${m.id}`, { cookie: a.cookie })).json as unknown as Machine).hostId;
+  await pair(m.token, codeBody({ hostFingerprint: "!" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "!");
+  await w.db.batch([stmt(`UPDATE machines SET state = 'stopping' WHERE id = ?`, m.id)]);
+  assert.equal(await view(), null);
 });
 
