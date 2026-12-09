@@ -1347,6 +1347,10 @@ test("pairing: the code is served until it expires, never after; an expired code
   m = await c.call("getMachine", { params: { machineId: m.id } });
   assert.deepEqual([m.state, m.pairing, m.paired], ["running", null, false], "at its expiry: no code, not paired");
   assert.throws(() => d.backend.approvePairing(m.id), /no live pairing code/);
+  // (the demo's approval was due a second after the expiry: an expired code is never approved later)
+  d.backend.advance(5000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.paired, m.hostId], [false, null], "past the demo's approval time: still not paired");
 });
 
 test("pairing (Codex r2 on #856): an expired code isn't served while the machine saves either", async () => {

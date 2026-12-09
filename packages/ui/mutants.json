@@ -701,8 +701,8 @@
  },
  {
   "file": "src/app/components.ts",
-  "old": "? html`<p><label>Saving workspace: ${pct}%",
-  "new": "? html`<p><label>Saving: ${pct}%"
+  "old": "? \"Saving your files before stopping\" : \"Saving your files\"}: ${pct}%",
+  "new": "? \"Saving your files before stopping\" : \"Saving your files\"}: %"
  },
  {
   "file": "src/app/components.ts",
@@ -4197,8 +4197,8 @@
  },
  {
   "file": "src/view.ts",
-  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
-  "new": "  if (p == null || p.bytesTotal == null) return null;",
+  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;\n  if (p.bytesTotal <= 0) return 100;",
+  "new": "  if (p == null || p.bytesTotal == null) return null;\n  if (p.bytesTotal <= 0) return 100;",
   "note": "a restore labelled as a save"
  },
  {
@@ -4263,7 +4263,7 @@
  },
  {
   "file": "src/mock/backend.ts",
-  "old": "    return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;",
+  "old": "    return (m.pairing != null || m.hostId != null) && memberId !== m.memberId ? { ...m, pairing: null, hostId: null } : m;",
   "new": "    return m;",
   "note": "staff see the member's code"
  },
