@@ -1303,6 +1303,32 @@ test("abort: a diagnostic in its closed form is alerted; anything off it is drop
   assert.deepEqual(parseAbortDiagnostic({ ...good, others: 64, exes: eight }), { ...good, others: 64, exes: eight });
 });
 
+test("abort: an unexplained PID 1 is named by its binary contents' sha256 and a plain basename only, and alerted; anything off that is dropped whole (SEC P1-P3, A5)", async () => {
+  const sha = "a".repeat(64);
+  const named = { pid1: false, pid1_exe: "unknown", others: 1, exes: ["unknown"], pid1_exe_sha256: sha, pid1_exe_base: "rp-init" };
+  assert.deepEqual(parseAbortDiagnostic(named), named);
+  assert.deepEqual(parseAbortDiagnostic({ ...named, pid1_exe_base: "unknown" }), { ...named, pid1_exe_base: "unknown" });
+  // (the allowance's own path with other bytes: another host's docker-init, named so it can be reviewed)
+  const drift = { pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"], pid1_exe_sha256: sha, pid1_exe_base: "docker-init" };
+  assert.deepEqual(parseAbortDiagnostic(drift), drift);
+  assert.deepEqual(parseAbortDiagnostic({ pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"] }),
+    { pid1: false, pid1_exe: "/usr/sbin/docker-init", others: 1, exes: ["/usr/sbin/docker-init"] });
+  const bad: unknown[] = [
+    { ...drift, pid1_exe: "/sbin/docker-init" }, { ...drift, pid1_exe: "/usr/bin/docker-init" }, { ...named, pid1_exe: "/usr/bin/tini" }, // (P1)
+    { ...named, pid1_exe_sha256: undefined }, (({ pid1_exe_base, ...r }) => r)(named), (({ pid1_exe_sha256, ...r }) => r)(named),
+    { ...named, pid1_exe_sha256: "A".repeat(64) }, { ...named, pid1_exe_sha256: "a".repeat(63) }, { ...named, pid1_exe_sha256: 1 },
+    { ...named, pid1_exe_sha256: "unknown" }, // (option a: the agent omits; never "unknown")
+    { ...named, pid1_exe_base: "Init" }, { ...named, pid1_exe_base: "a".repeat(33) }, { ...named, pid1_exe_base: "/opt/rp-init" },
+    { ...named, pid1_exe_base: "a b" }, { ...named, pid1_exe_base: "." }, { ...named, pid1_exe_base: ".." }, { ...named, pid1_exe_base: "" },
+    { ...named, pid1_exe_base: "x\nRUNPOD_API_KEY" }, { ...named, extra: 1 },
+    { ...named, pid1: true }, // (the agent is PID 1: nothing to name; Codex on #828)
+  ];
+  for (const d of bad) assert.equal(parseAbortDiagnostic(d), null, JSON.stringify(d));
+  const l = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: drift })).status, 200);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe /usr/sbin/docker-init [base docker-init, sha256 ${sha}], others 1, exes /usr/sbin/docker-init)`]);
+});
+
 test("enroll: way-in candidates come from the launch record only, RunPod's proxy URL for a plain pod id, nothing else", () => {
   assert.deepEqual(wayInCandidates("runpod", "sz3g008q5nehiw"), [{ kind: "url", addr: "wss://sz3g008q5nehiw-7780.proxy.runpod.net" }]);
   // (a pod id control can't vouch for as a DNS label part gives none, never a URL built from it)

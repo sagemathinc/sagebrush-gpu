@@ -2,6 +2,7 @@
 src/agent.test.ts runs them inside the package's node tests)."""
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -1351,6 +1352,250 @@ class StartTest(unittest.TestCase):
         d = eradication.processes_diagnostic(self.fs.proc, 1)
         self.assertEqual((d["others"], d["exes"]), (0, []))
 
+    def pid1_binary(self, fs, name, data, pid1_exe=None, stat_children=()):
+        """PID 1 as a real file `name` (under fs.dir) holding `data`; /proc/1/exe links to it.  Returns its sha256."""
+        import hashlib
+        os.makedirs(fs.dir + "/bin", exist_ok=True)
+        path = fs.dir + "/bin/" + name
+        with open(path, "wb") as f:
+            f.write(data)
+        if os.path.lexists(fs.proc + "/1/exe"):
+            os.remove(fs.proc + "/1/exe")
+        fs.process(1, b"init", exe=path)
+        return path, hashlib.sha256(data).hexdigest()
+
+    def stat(self, fs, pid, ppid):
+        os.makedirs("%s/%d" % (fs.proc, pid), exist_ok=True)
+        with open("%s/%d/stat" % (fs.proc, pid), "w") as f:
+            f.write("%d (a (b) c) S %d 0 0\n" % (pid, ppid))
+
+    def allowed_init(self, data=b"docker-init bytes"):
+        """The fake docker-init: the pinned path and sha patched to this fixture (the real ones are checked below)."""
+        path, sha = self.pid1_binary(self.fs, "docker-init", data)
+        self.enterContext(mock.patch.object(eradication, "PID1_INIT_EXE", path))
+        self.enterContext(mock.patch.object(eradication, "PID1_INIT_SHA256", (sha,)))
+        eradication._pid1_samples.clear()
+        return path, sha
+
+    def test_the_pinned_docker_init_is_exact(self):
+        # (SEC A1: one path, and the content sha from gpu1's probe, as source constants)
+        self.assertEqual(eradication.PID1_INIT_EXE, "/usr/sbin/docker-init")
+        self.assertEqual(eradication.PID1_INIT_SHA256, ("ce40746f0d66b0e7dc97042cc9a597a251d460672d70ddac5c67da27b05e0c9d",))
+        self.assertIn("/usr/sbin/docker-init", eradication.DIAGNOSTIC_EXES)
+
+    def test_docker_init_as_pid1_with_the_agent_its_only_child_passes(self):
+        # (SEC A1-A2: the allowed case; and a child of the agent is fine)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        self.stat(self.fs, 80, 57)
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_each_allowance_rule_on_its_own_fails(self):
+        # (SEC A4: each rule removed fails; the agent is pid 57)
+        cases = {
+            "wrong contents, right path": lambda: (self.allowed_init(), self.pid1_binary(self.fs, "docker-init", b"other bytes")),
+            "wrong path, right contents": lambda: (self.allowed_init(), self.pid1_binary(self.fs, "tini", b"docker-init bytes")),
+            "unreadable exe": lambda: (self.allowed_init(), os.remove(self.fs.proc + "/1/exe")),
+            "a second child of PID 1": lambda: (self.allowed_init(), self.stat(self.fs, 90, 1)),
+            # (its parent not listed at all, so only the parent rule can catch it)
+            "the agent's parent is not PID 1": lambda: (self.allowed_init(), self.stat(self.fs, 57, 40)),
+            "a process outside the agent's tree": lambda: (self.allowed_init(), self.stat(self.fs, 91, 92), self.stat(self.fs, 92, 0)),
+            "too large to hash": lambda: (self.allowed_init(), self.enterContext(mock.patch.object(eradication, "PID1_HASH_MAX", 4))),
+        }
+        for name, spoil in cases.items():
+            self.fs = Fs()
+            self.addCleanup(shutil.rmtree, self.fs.dir, True)
+            self.stat(self.fs, 57, 1)
+            with self.subTest(name):
+                spoil()
+                eradication._pid1_samples.clear()
+                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), name)
+
+    def test_an_unexplained_pid1_is_named_by_its_contents_sha256_and_a_plain_basename(self):
+        # (SEC P1-P2, A5: whenever PID 1 is someone else and not the allowed init; never its directory or bytes)
+        path, sha = self.pid1_binary(self.fs, "rp-init", b"some init")
+        d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d, {"pid1": False, "pid1_exe": "unknown", "others": 1, "exes": ["unknown"],
+                             "pid1_exe_sha256": sha, "pid1_exe_base": "rp-init"})
+        self.assertNotIn(self.fs.dir, json.dumps(d))
+
+    def test_a_docker_init_with_other_contents_names_its_new_sha(self):
+        # (A5's purpose: another host's docker-init fails closed and names its sha)
+        # (at the listed path itself, as on a real host: named by the init-path branch, not as "unknown"; Codex, #828)
+        init, _ = self.allowed_init()
+        path, sha = self.pid1_binary(self.fs, "docker-init", b"another host's build")
+        eradication._pid1_samples.clear()
+        with mock.patch.object(eradication, "DIAGNOSTIC_EXES", (init, "unknown", "unreadable")):
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], d["pid1_exe_sha256"], d["pid1_exe_base"]), (init, sha, "docker-init"))
+
+    def _swap(self, to):
+        link = self.fs.proc + "/1/exe"
+        os.remove(link)
+        os.symlink(to, link)
+
+    def _fresh(self, other_bytes=b"docker-init bytes"):
+        """The agent 57 under the allowed init, its child 80, and `other`: a file at another path (default: the
+        pinned bytes there).  Returns (init, other)."""
+        self.fs = Fs()
+        self.addCleanup(shutil.rmtree, self.fs.dir, True)
+        self.stat(self.fs, 57, 1)
+        self.stat(self.fs, 80, 57)
+        init, _ = self.allowed_init()
+        other, _ = self.pid1_binary(self.fs, "tini", other_bytes)
+        self._swap(init)
+        eradication._pid1_samples.clear()
+        return init, other
+
+    def test_pid1s_path_and_bytes_come_from_one_executable(self):
+        # (Codex, #828 rounds 1 and final, A1: PID 1 changes executables while read.  The pinned path's file has other
+        #  bytes; the pinned bytes sit at another path.  The path is the opened file's own (/proc/self/fd) and must be
+        #  the one /proc/1/exe named before the open.  "before the open": the open meets the other file; "away and
+        #  back": as that, then back to the pinned path before the hash ends; "a lying second read": /proc/1/exe's
+        #  readlink always answers the pinned path (PID 1 back at it at every read), while the file opened is the
+        #  other.  Each is refused from the one read)
+        link = None
+        for case in ("before the open", "away and back", "a lying second read"):
+            init, other = self._fresh()
+            link = self.fs.proc + "/1/exe"
+            with open(init, "wb") as f:
+                f.write(b"not the pinned bytes")
+            real_open, real_read, real_readlink, back = os.open, os.read, os.readlink, []
+            patches = [mock.patch.object(os, "open", lambda p, *a, _l=link, _o=other, **k:
+                                         (p == _l and self._swap(_o)) or real_open(p, *a, **k))]
+            if case == "away and back":
+                patches.append(mock.patch.object(os, "read", lambda fd, n, _i=init:
+                                                 (not back and back.append(self._swap(_i))) or real_read(fd, n)))
+            if case == "a lying second read":
+                patches.append(mock.patch.object(os, "readlink", lambda p, *a, _l=link, _i=init, **k:
+                                                 _i if p == _l else real_readlink(p, *a, **k)))
+            with self.subTest(case), contextlib.ExitStack() as stack:
+                for pt in patches:
+                    stack.enter_context(pt)
+                self.assertFalse(eradication.check_processes(self.fs.proc, 57, True), case)
+                self.assertEqual(eradication._pid1_samples[self.fs.proc][2], "unknown", case)
+        # (and unswapped, the same fixture passes: the failures above are the swaps')
+        self._fresh()
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def _during_the_walk(self, change):
+        """check_processes with `change()` run once, right after the walk's first process (a race mid-scan)."""
+        real, done = eradication._descends, []
+
+        def descends(proc, n, ancestor):
+            r = real(proc, n, ancestor)
+            if not done:
+                done.append(change())
+            return r
+        with mock.patch.object(eradication, "_descends", descends):
+            return eradication.check_processes(self.fs.proc, 57, True)
+
+    def test_pid1_running_another_file_by_the_scans_end_fails(self):
+        # (Codex, #828 final round: the allowed init hashed, then PID 1 runs another executable during the scan)
+        _, other = self._fresh(b"else")
+        self.assertFalse(self._during_the_walk(lambda: self._swap(other)))
+
+    def test_a_second_child_of_pid1_made_during_the_walk_fails(self):
+        # (Codex, #828 final round, A2: a process made after the listing, a child of PID 1, alive at the end)
+        self._fresh()
+        self.assertFalse(self._during_the_walk(lambda: self.stat(self.fs, 90, 1)))
+
+    def test_pid1_unreadable_by_the_scans_end_fails(self):
+        # (PID 1's executable can't be told at the end: fail closed, never taken as unchanged)
+        self._fresh()
+        self.assertFalse(self._during_the_walk(lambda: os.remove(self.fs.proc + "/1/exe")))
+
+    def test_a_process_reparented_after_its_walk_fails(self):
+        # (80's parent 70 exits after 80 was walked, so 80 is now PID 1's child: the second scan misses 70)
+        self._fresh()
+        self.stat(self.fs, 70, 57)
+        self.stat(self.fs, 80, 70)
+
+        def reparent():
+            shutil.rmtree(self.fs.proc + "/70")
+            self.stat(self.fs, 80, 1)
+        with mock.patch.object(os, "listdir", lambda p, real=os.listdir: sorted(real(p), key=lambda d: d != "80")):
+            self.assertFalse(self._during_the_walk(reparent))
+
+    def test_a_process_reparented_to_pid1_during_the_walk_fails(self):
+        # (Codex, #828 round 1, A2: 80's parent 70 exits while 80 is walked; 80 lives on under PID 1.  One scan only)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        self.stat(self.fs, 80, 70)  # (70 is gone by the time the walk reads it)
+        self.assertFalse(eradication.check_processes(self.fs.proc, 57, True))
+        # (and a process that itself exits while read is still skipped)
+        shutil.rmtree(self.fs.proc + "/80")
+        self.assertTrue(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_a_child_of_pid1_made_while_pid1_is_hashed_is_seen(self):
+        # (Codex, #828 round 1: the listing comes after the hash, so a second child made during it is walked)
+        self.allowed_init()
+        self.stat(self.fs, 57, 1)
+        real = eradication._pid1_hash
+
+        def hashing(proc, path):
+            self.stat(self.fs, 90, 1)
+            return real(proc, path)
+        with mock.patch.object(eradication, "_pid1_hash", hashing):
+            self.assertFalse(eradication.check_processes(self.fs.proc, 57, True))
+
+    def test_the_hash_reads_at_most_one_byte_past_the_cap(self):
+        # (Codex backlog on #828: an over-cap binary is refused after at most PID1_HASH_MAX + 1 bytes)
+        self.pid1_binary(self.fs, "big", b"x" * (4096 + 1024))
+        read, real = [], os.read
+        with mock.patch.object(eradication, "PID1_HASH_MAX", 4096), \
+                mock.patch.object(os, "read", lambda fd, n: read.append(len(real(fd, n))) or b"x" * read[-1]):
+            eradication._pid1_samples.clear()
+            self.assertEqual(eradication._pid1_sample(self.fs.proc)[2], "unknown")
+        self.assertLessEqual(sum(read), 4097)
+
+    def test_an_odd_pid1_basename_is_unknown(self):
+        for name, base in (("Init", "unknown"), ("a" * 33, "unknown"), ("a b", "unknown"), ("ok.1_2-3", "ok.1_2-3")):
+            fs = Fs()
+            self.addCleanup(shutil.rmtree, fs.dir)
+            self.pid1_binary(fs, name, b"x")
+            d = eradication.processes_diagnostic(fs.proc, 7)
+            self.assertEqual(d["pid1_exe_base"], base, name)
+            self.assertRegex(d["pid1_exe_sha256"], r"\A[0-9a-f]{64}\Z")
+
+    def test_no_naming_for_the_allowed_init_another_listed_exe_or_the_agent_as_pid1(self):
+        self.allowed_init()
+        self.assertNotIn("pid1_exe_sha256", eradication.processes_diagnostic(self.fs.proc, 7))
+        self.assertNotIn("pid1_exe_sha256", eradication.processes_diagnostic(self.fs.proc, 1))
+        fs = Fs()
+        self.addCleanup(shutil.rmtree, fs.dir, True)
+        self.pid1_binary(fs, "tini", b"x")
+        with mock.patch.object(eradication, "DIAGNOSTIC_EXES", (fs.dir + "/bin/tini", "unknown", "unreadable")):
+            eradication._pid1_samples.clear()
+            d = eradication.processes_diagnostic(fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d), (fs.dir + "/bin/tini", False))
+
+    def test_naming_is_omitted_whole_when_pid1s_bytes_cant_be_hashed(self):
+        # (SEC option a: over the cap, or an unreadable /proc/1/exe: both fields omitted)
+        self.pid1_binary(self.fs, "rp-init", b"xyz")
+        with mock.patch.object(eradication, "PID1_HASH_MAX", 2):
+            eradication._pid1_samples.clear()
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(("pid1_exe_sha256" in d, "pid1_exe_base" in d), (False, False))
+        fs = Fs()
+        self.addCleanup(shutil.rmtree, fs.dir, True)
+        fs.process(1, b"x")  # (no exe link: unreadable)
+        d = eradication.processes_diagnostic(fs.proc, 7)
+        self.assertEqual((d["pid1_exe"], "pid1_exe_sha256" in d), ("unreadable", False))
+
+    def test_pid1_is_read_once_for_both_fields(self):
+        # (Codex's #718 item: one sample names PID 1 in pid1_exe and in exes)
+        self.fs.process(1, b"init", exe="/usr/bin/tini")
+        reads, real = [], os.readlink
+
+        def counting(path, *a, **k):
+            reads.append(path)
+            return real(path, *a, **k)
+        with mock.patch.object(os, "readlink", counting):
+            d = eradication.processes_diagnostic(self.fs.proc, 7)
+        self.assertEqual(d["exes"], ["/usr/bin/tini"])
+        self.assertEqual(sum(1 for r in reads if r.endswith("/1/exe")), 1)
+
     def test_log_line_ignores_sigttou_only_while_it_writes(self):
         import signal as sig
         self.addCleanup(sig.signal, sig.SIGTTOU, sig.signal(sig.SIGTTOU, sig.SIG_DFL))  # (a known handler before)
@@ -1369,6 +1614,13 @@ class StartTest(unittest.TestCase):
         self.assertEqual(eradication.abort_line(report, "env-not-clean"), 'SBGPU-AGENT {"v":1,"abort":"env-not-clean","failed":["env","ssh"]}')
         self.assertEqual(eradication.abort_line(report, "RUNPOD_API_KEY=x"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":["env","ssh"]}')
         self.assertEqual(eradication.abort_line(None, "other"), 'SBGPU-AGENT {"v":1,"abort":"other","failed":[]}')
+        # (PID 1's naming goes to control only, never to the provider's log: Codex, #828)
+        d = {"pid1": False, "pid1_exe": "unknown", "others": 1, "exes": ["unknown"], "pid1_exe_sha256": "a" * 64,
+             "pid1_exe_base": "rp-init"}
+        self.assertEqual(eradication.abort_line(None, "extra-process", d),
+                         'SBGPU-AGENT {"v":1,"abort":"extra-process","failed":[],"diagnostic":{"pid1":false,'
+                         '"pid1_exe":"unknown","others":1,"exes":["unknown"]}}')
+        self.assertIn("pid1_exe_base", d)  # (the body's copy is untouched)
 
     def test_abort_failure_still_stops(self):
         self.fs.boot()

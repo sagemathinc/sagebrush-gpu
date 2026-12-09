@@ -7822,5 +7822,149 @@
   "old": "        if os.path.isdir(\"%s/%d\" % (proc, n)):\n            return \"unreadable\"  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)\n",
   "new": "",
   "note": "agent diagnostic: a listed process without an exe link (a zombie) is dropped (Codex on #798)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "(pid1[0] == \"unknown\" or pid1[1] == PID1_INIT_EXE)",
+  "new": "True",
+  "note": "agent diagnostic: PID 1 named even when another listed exe (SEC P1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"pid1_exe_base\": base if PID1_BASE_RE.match(base) and base not in (\".\", \"..\") else \"unknown\"}",
+  "new": "\"pid1_exe_base\": base}",
+  "note": "agent diagnostic: PID 1's basename unfiltered (SEC P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    base = path.rsplit(\"/\", 1)[-1]\n",
+  "new": "    base = path\n",
+  "note": "agent diagnostic: PID 1's directory leaks into its base (SEC P2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if n == 1:\n                word = pid1[0]\n            else:\n",
+  "new": "            if False:\n                pass\n            else:\n",
+  "note": "agent diagnostic: PID 1 read twice (pid1_exe and exes may disagree; Codex #718)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "pid1[2] != \"unknown\" and ",
+  "new": "",
+  "note": "agent diagnostic: naming sent with an unhashable PID 1 (SEC option a)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return path == PID1_INIT_EXE and sha in PID1_INIT_SHA256\n",
+  "new": "    return path == PID1_INIT_EXE\n",
+  "note": "allowance: path alone, contents unchecked (SEC A1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return path == PID1_INIT_EXE and sha in PID1_INIT_SHA256\n",
+  "new": "    return sha in PID1_INIT_SHA256\n",
+  "note": "allowance: contents alone, path unchecked (SEC A1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if not _descends(proc, n, pid):\n                return False  # (a second child of PID 1, or anything outside the agent's tree)\n",
+  "new": "            pass\n",
+  "note": "allowance: processes outside the agent's tree allowed (SEC A2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"/usr/bin/docker-init\", \"/usr/sbin/docker-init\", \"/dev/init\"",
+  "new": "\"/usr/bin/docker-init\", \"/dev/init\"",
+  "note": "agent list: /usr/sbin/docker-init dropped (SEC A6; the contract test)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    others = [int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid]\n    if not container",
+  "new": "    others = []\n    if not container",
+  "note": "agent: processes: others ignored [re-anchored on #828 round 1: entry 28's text moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return (path if path in DIAGNOSTIC_EXES[:-2] else \"unknown\"), path\n",
+  "new": "    return path, path\n",
+  "note": "agent diagnostic: an executable path off the closed list is reported [re-anchored on #828 round 1: entry 1298's text moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    except OSError:\n        return \"unreadable\", None\n",
+  "new": "    except OSError as e:\n        return str(e), None\n",
+  "note": "agent diagnostic: a readlink error's text is reported [re-anchored on #828 round 1: entry 1299's text moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if os.path.isdir(\"%s/%d\" % (proc, n)):\n            return \"unreadable\", None  # (still listed, no executable link: a zombie, or a kernel thread; Codex on #798)\n",
+  "new": "",
+  "note": "agent diagnostic: a listed process without an exe link (a zombie) is dropped (Codex on #798) [re-anchored on #828 round 1: entry 1303's text moved]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if n > PID1_HASH_MAX:\n                raise ValueError(\"too large\")\n",
+  "new": "",
+  "note": "allowance: no size cap on PID 1's bytes (SEC D2 bound)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:\n",
+  "new": "        if not _pid1_allowed(proc):\n",
+  "note": "allowance: the agent's parent need not be PID 1 (SEC A2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if os.path.lexists(\"%s/%d\" % (proc, n)):\n                return False",
+  "new": "            if False:\n                return False",
+  "note": "allowance: a process reparented to PID 1 during the walk is skipped (Codex A2, #828)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    if container and pid != 1:\n        # (PID 1 is hashed BEFORE the listing, so a process made while it was hashed is listed and walked; Codex, #828)\n        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:\n            return False\n    others = [int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid]\n",
+  "new": "    others = [int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid]\n    if container and pid != 1:\n        if not _pid1_allowed(proc) or _ppid(proc, pid) != 1:\n            return False\n",
+  "note": "allowance: processes listed before PID 1's hash, so a child made during it is missed (Codex, #828)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "min(1 << 16, PID1_HASH_MAX + 1 - n)",
+  "new": "1 << 16",
+  "note": "allowance: an over-cap binary read past PID1_HASH_MAX + 1 (Codex backlog, #828)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": " if k not in (\"pid1_exe_base\", \"pid1_exe_sha256\")}",
+  "new": "}",
+  "note": "abort line: PID 1's naming reaches the provider's log (Codex, #828)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        if os.readlink(\"/proc/self/fd/%d\" % fd) != path:\n",
+  "new": "        if False:\n",
+  "note": "allowance: PID 1's path not bound to the file hashed (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    if sorted(int(d) for d in os.listdir(proc) if d.isdigit() and int(d) != pid) != sorted(others):\n        return False\n",
+  "new": "",
+  "note": "allowance: no second scan, so a process made or reparented during the walk is missed (Codex A2, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return _pid1_unchanged(proc)\n",
+  "new": "    return True\n",
+  "note": "allowance: PID 1 may run another file by the scan's end (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return ident is not None and (now.st_dev, now.st_ino) == ident\n",
+  "new": "    return True\n",
+  "note": "allowance: PID 1's file identity at the end not compared (Codex A1, #828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    except OSError:\n        return False\n    return ident",
+  "new": "    except OSError:\n        return True\n    return ident",
+  "note": "allowance: PID 1 unreadable at the scan's end taken as unchanged (#828 final round)"
  }
 ]
