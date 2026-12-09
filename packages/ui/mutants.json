@@ -4278,5 +4278,17 @@
   "old": "    || (m.pairing != null && !m.paired);",
   "new": "    ;",
   "note": "no fast poll while the code waits"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  return origin === \"\" ? null : `${origin}/fleet/`;",
+  "new": "  return `${origin}/fleet/`;",
+  "note": "a keys link with no configured origin"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  const approveUrl = keysPairUrl();",
+  "new": "  const approveUrl = sagebrushHostsUrl(m);",
+  "note": "the code typed on the wrong page"
  }
 ]

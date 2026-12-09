@@ -15,6 +15,7 @@ if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(ma
 // Sagebrush's own origin (its hosts page, where a GPU machine is approved and opened): optional. Unset, the card says
 // where to go in words and links nowhere; the mock build uses the test default. Exactly an https origin when set.
 const sagebrushOrigin = mock ? "https://sagebrush.invalid" : process.env.SAGEBRUSH_ORIGIN ?? "";
+const keysOrigin = mock ? "https://keys.invalid" : process.env.SAGEBRUSH_KEYS_ORIGIN ?? "";
 // (exactly an https origin as URL serializes it, a host name with a letter in its last label (no IP), and the value
 //  itself is never echoed: a mistaken one could carry credentials)
 const isOrigin = (v) => {
@@ -23,6 +24,10 @@ const isOrigin = (v) => {
 };
 if (sagebrushOrigin !== "" && !isOrigin(sagebrushOrigin)) {
   console.error("build.mjs: SAGEBRUSH_ORIGIN must be an https origin with no path, port or credentials (e.g. https://sagebrush.space)");
+  process.exit(1);
+}
+if (keysOrigin !== "" && !isOrigin(keysOrigin)) {
+  console.error("build.mjs: SAGEBRUSH_KEYS_ORIGIN must be an https origin with no path, port or credentials (e.g. https://keys.sagebrush.space)");
   process.exit(1);
 }
 const here = new URL(".", import.meta.url).pathname;
@@ -42,7 +47,7 @@ await build({
   // The production map points at sources without embedding them (the mock's text stays out).
   sourcesContent: mock,
   target: "es2022",
-  define: { SBGPU_MOCK: String(mock), SBGPU_MACHINE_DOMAIN: JSON.stringify(machineDomain), SBGPU_SAGEBRUSH_ORIGIN: JSON.stringify(sagebrushOrigin) },
+  define: { SBGPU_MOCK: String(mock), SBGPU_MACHINE_DOMAIN: JSON.stringify(machineDomain), SBGPU_SAGEBRUSH_ORIGIN: JSON.stringify(sagebrushOrigin), SBGPU_KEYS_ORIGIN: JSON.stringify(keysOrigin) },
   logLevel: "warning",
 });
 for (const file of ["index.html", "styles.css"]) await copyFile(`${here}web/${file}`, `${outdir}/${file}`);

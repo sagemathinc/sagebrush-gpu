@@ -9,7 +9,7 @@ import type { BillingMode, Machine, MachinePairing, PriceListItem, ProjectLabels
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, sagebrushApproveUrl, sagebrushHostsUrl, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushHostsUrl, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -256,7 +256,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     const t = setTimeout(() => setTick((n) => n + 1), 1000);
     return () => clearTimeout(t);
   });
-  const approveUrl = sagebrushApproveUrl();
+  const approveUrl = keysPairUrl();
   const openUrl = sagebrushHostsUrl(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
   const remove = () => {
@@ -279,8 +279,8 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
           ${pairing.expired
             ? html`<p>Add this machine to Sagebrush: its pairing code has expired.</p>`
             : html`<p>Add this machine to Sagebrush: ${approveUrl
-                ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush's hosts page</a>`
-                : "open Sagebrush's hosts page"} and type this code.</p>
+                ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush Keys</a>`
+                : "open Sagebrush Keys"} and type this code under Pair a machine.</p>
               <p class="pairing-code"><code>${pairing.code}</code></p>`}
           <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires}${pairing.expired ? null : html` Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code>`}</p>
         </div>`

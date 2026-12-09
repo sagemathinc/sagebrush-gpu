@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, pairingView, PAIRING_EXPIRED_TEXT, sagebrushApproveUrl, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, keysPairUrl, pairingView, PAIRING_EXPIRED_TEXT, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -369,8 +369,8 @@ test("the Sagebrush links: the hosts page once paired and running; none without 
   assert.equal(sagebrushHostsUrl(machine({ paired: false }), o), null, "not paired yet");
   for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushHostsUrl(machine({ paired: true, state }), o), null, state);
   assert.equal(sagebrushHostsUrl(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
-  assert.equal(sagebrushApproveUrl(o), "https://dev.sagebrush.space/agents/fleet/#hosts");
-  assert.equal(sagebrushApproveUrl(""), null);
+  assert.equal(keysPairUrl("https://keys-dev.sagebrush.space"), "https://keys-dev.sagebrush.space/fleet/", "the code is typed on the keys page");
+  assert.equal(keysPairUrl(""), null);
   // (the build's default in tests and the mock: a reserved name that never resolves)
-  assert.equal(sagebrushApproveUrl(), "https://sagebrush.invalid/agents/fleet/#hosts");
+  assert.equal(keysPairUrl(), "https://keys.invalid/fleet/");
 });

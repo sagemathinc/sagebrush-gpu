@@ -6,7 +6,7 @@ import { withArticle } from "./labels.ts";
 import { computeMeter, formatDuration, type MeterBand } from "./meter.ts";
 import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
-import { SAGEBRUSH_ORIGIN } from "./config.ts";
+import { KEYS_ORIGIN, SAGEBRUSH_ORIGIN } from "./config.ts";
 
 export function machineStateLabel(m: Machine): string {
   // (a start that isn't ready yet says where it is, whatever the machine state: the restore runs while it's running)
@@ -358,7 +358,8 @@ export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN)
   return `${origin}/agents/fleet/#hosts`;
 }
 
-/** Sagebrush's hosts page, where a pairing code is typed; null without a configured origin. */
-export function sagebrushApproveUrl(origin: string = SAGEBRUSH_ORIGIN): string | null {
-  return origin === "" ? null : `${origin}/agents/fleet/#hosts`;
+/** The Sagebrush keys page, where the member types the pairing code and approves the machine (never with the code in
+ *  the URL: an unattested prefilled code is refused there by design); null without a configured origin. */
+export function keysPairUrl(origin: string = KEYS_ORIGIN): string | null {
+  return origin === "" ? null : `${origin}/fleet/`;
 }
