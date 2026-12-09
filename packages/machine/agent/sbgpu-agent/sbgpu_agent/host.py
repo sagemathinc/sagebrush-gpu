@@ -1012,7 +1012,7 @@ def bun_installed(bun=hostinstall.BUN):
 
 
 def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None,
-                 bun_ready=None):
+                 bun_ready=None, current=None):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
@@ -1030,6 +1030,13 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
         (hooks.get("setup_flush") or (lambda: None))()
         raise failed
     host = not exists(AGENT)
+    if not host:
+        # (a host that is there but not from the pinned bundle (no mark, or another) is installed over: Codex final
+        #  round on #883, an older host refuses the newer host.json keys)
+        try:
+            host = not (current or hostinstall.bundle_current)((load or pins.load)()["bundle"])
+        except (pins.PinError, OSError, KeyError):
+            pass  # (the pins themselves: the paths below report them)
     need = {"wheel": True, "bun": True}  # (with the host to install, every pinned piece goes)
     if not host:
         # (the host is there; a v3 pin's wheel is still installed unless the venv already holds it: an earlier start

@@ -65,6 +65,7 @@ BUN_CHECK_TIMEOUT_S = 30
 #  plan; sec2's S1-S4). Root-owned: it keeps our pin intact per start, not the pod from its member (William, Dec 2))
 VENV = "/opt/sb-venv"
 WHEEL_MODULE = "sagebrush.remote.fd"  # (the kernel child the host runs: host.kernel_config's kernel_cmd)
+BUNDLE_MARK = ".sbgpu-bundle.json"  # (under PREFIX: the sha256 of the bundle the installed host came from (Codex final round on #883))
 WHEEL_MARK = "sb-wheel.json"  # (in the venv: the pin it was installed from, so a start uses only its own pin's venv)
 CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them: the kernel's LD_LIBRARY_PATH too)
 NOBODY = 65534  # (the import check's user when the install runs as root: the wheel's own code, never as root)
@@ -370,6 +371,7 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         try:
             os.symlink(launcher, tmp)
             os.replace(tmp, link)
+            _write_bundle_mark(prefix, pins["bundle"])  # (after the link: a mark always names an installed host)
         except OSError:
             raise InstallError("install", "install_failed")
         if "wheel" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)
@@ -688,6 +690,31 @@ def _write_mark(new, pin):
     with open(os.path.join(new, WHEEL_MARK), "w") as f:
         json.dump({"version": pin["version"], "sha256": pin["sha256"]}, f)
     os.chmod(os.path.join(new, WHEEL_MARK), 0o644)
+
+
+def _write_bundle_mark(prefix, pin):
+    """The bundle pin the host under `prefix` was installed from, written atomically (0644)."""
+    path = os.path.join(prefix, BUNDLE_MARK)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump({"sha256": pin["sha256"]}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def bundle_current(pin, prefix=PREFIX):
+    """Whether the host under `prefix` came from this bundle pin (its BUNDLE_MARK names the same sha256).
+    A host with no mark (an image's own, an older agent's) or another one is not current: boot_install installs the
+    pinned host over it, so a host.json key the pinned host knows never reaches an older host (Codex final round on
+    #883: the old host refuses unknown keys)."""
+    try:
+        with open(os.path.join(prefix, BUNDLE_MARK)) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(m, dict) and m.get("sha256") == pin["sha256"]
 
 
 def wheel_ready(pin, venv=VENV):

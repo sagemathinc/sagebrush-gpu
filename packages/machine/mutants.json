@@ -8266,5 +8266,23 @@
   "old": "candidates=way_in_candidates(enrolled.get(\"candidates\"))",
   "new": "candidates=enrolled.get(\"candidates\") or []",
   "note": "way-in: enroll's candidates written to host.json unchecked (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            host = not (current or hostinstall.bundle_current)((load or pins.load)()[\"bundle\"])\n",
+  "new": "            pass\n",
+  "note": "boot: a host not from the pinned bundle kept (Codex final round on #883)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _write_bundle_mark(prefix, pins[\"bundle\"])  # (after the link: a mark always names an installed host)\n",
+  "new": "",
+  "note": "install: no bundle mark written, so every boot reinstalls"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    return isinstance(m, dict) and m.get(\"sha256\") == pin[\"sha256\"]\n\n\ndef wheel_ready",
+  "new": "    return isinstance(m, dict)\n\n\ndef wheel_ready",
+  "note": "install: any bundle mark taken as current"
  }
 ]

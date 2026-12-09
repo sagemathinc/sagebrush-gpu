@@ -1115,7 +1115,7 @@ class BootInstallTest(unittest.TestCase):
     def test_the_check_runs_even_when_the_image_holds_the_host(self):
         from sbgpu_agent import hostinstall
         with self.assertRaises(hostinstall.InstallError):
-            host.boot_install({}, exists=lambda p: True, envcheck=lambda: "no_gpu")
+            host.boot_install({}, exists=lambda p: True, envcheck=lambda: "no_gpu", current=lambda pin: True)
 
     def test_a_stop_during_the_install_ends_it_with_no_done_and_no_member(self):
         # (Codex at b82343e, 1: the install checks the stop at each step; after a stop it reports nothing more and
@@ -1168,13 +1168,13 @@ class BootInstallTest(unittest.TestCase):
             got.append((sorted(p), host))
             return {"install": 1.0}
         there = lambda p: p == host.AGENT  # noqa: E731
-        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+        self.assertIsNotNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: dict(self.PINS, wheel=wheel),
                                                ready=lambda pin: False))
         self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
         got.clear()
-        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: dict(self.PINS, wheel=wheel),
                                             ready=lambda pin: pin == wheel))
-        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: self.PINS,
                                             ready=lambda pin: self.fail("no wheel pinned")))
         self.assertEqual(got, [])
 
@@ -1196,18 +1196,37 @@ class BootInstallTest(unittest.TestCase):
         there = lambda p: p == host.AGENT  # noqa: E731
         # (the host there, the wheel ready, bun absent: bun alone is installed)
         got.clear()
-        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: pinned,
+        self.assertIsNotNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned,
                                                ready=lambda pin: True, bun_ready=lambda: False))
         self.assertEqual(got, [(["bun", "bundle", "engine", "node"], False)])
         # (the host there, the wheel not ready, bun there: the wheel alone)
         got.clear()
-        host.boot_install({}, exists=there, install=install, load=lambda: pinned, ready=lambda pin: False,
+        host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned, ready=lambda pin: False,
                           bun_ready=lambda: True)
         self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
         # (everything there: nothing installed)
         got.clear()
-        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: pinned,
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned,
                                             ready=lambda pin: True, bun_ready=lambda: True))
+        self.assertEqual(got, [])
+
+    def test_a_host_not_from_the_pinned_bundle_is_installed_over(self):
+        # (Codex final round on #883: an older host (no mark, or another bundle's) refuses the newer host.json keys;
+        #  boot_install installs the whole pinned set over it, as on a fresh image)
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        there = lambda p: p == host.AGENT  # noqa: E731
+        seen = []
+        host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                          current=lambda pin: seen.append(pin) or False)
+        self.assertEqual(got, [(["bundle", "engine", "node"], True)])
+        self.assertEqual(seen, [self.PINS["bundle"]])
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                                            current=lambda pin: True))
         self.assertEqual(got, [])
 
     def test_the_install_hands_its_stop_to_every_download(self):
@@ -1256,7 +1275,7 @@ class BootInstallTest(unittest.TestCase):
 
     def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
         seen = []
-        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
+        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT, current=lambda pin: True,
                                             install=lambda *a, **k: self.fail("installed"), load=lambda: self.PINS))
         self.assertEqual(seen, [])
 
