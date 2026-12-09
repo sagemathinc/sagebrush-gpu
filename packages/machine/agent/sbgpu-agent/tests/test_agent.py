@@ -236,6 +236,211 @@ class SshTest(unittest.TestCase):
         os.makedirs(self.fs.proc + "/9")  # (no comm: gone)
         self.assertIs(self.ssh(), True)
 
+    # (the ssh check's closed-form diagnostic (SEC, Dec 9): which sub-check, the home's class, counts; no path, name
+    #  or contents.  v0.4.3, after DEV launch #4 aborted on ssh-access with nothing to say which part)
+    CLEAN = {"sshd": False, "port22": False, "keys_root": 0, "keys_other": 0, "mount_root": 0, "mount_other": 0,
+             "unreadable": False}
+
+    def diag(self):
+        return eradication.ssh_diagnostic(self.fs.proc, self.fs.root, 1)
+
+    def users(self, *names):
+        with open(self.fs.root + "/etc/passwd", "a") as f:
+            for i, n in enumerate(names):
+                f.write("%s:x:%d:%d::/home/%s:/bin/sh\n" % (n, 3000 + i, 3000 + i, n))
+
+    def test_the_diagnostic_names_each_sub_check_alone(self):
+        self.assertEqual(self.diag(), {"ssh": self.CLEAN})
+
+        def mount_home():
+            with open(self.fs.proc + "/self/mountinfo", "a") as f:
+                f.write("40 22 8:2 / /home/u rw - ext4 /dev/sdb rw\n")
+            os.makedirs(self.fs.root + "/home/u", exist_ok=True)
+
+        def other_keys():
+            self.keys("/home/u", "authorized_keys2", b"k\n")
+            self.keys("/home/v", "authorized_keys", b"")
+            os.symlink("/x", self.fs.root + "/home/v/.ssh/authorized_keys2")  # (non-regular: counted)
+        cases = (
+            ("sshd", lambda: self.fs.process(7, b"sshd"), {"sshd": True}),
+            ("port22", lambda: self.fs.net("tcp", net_row(22, "0A")), {"port22": True}),
+            ("root's keys", lambda: self.keys("/root", "authorized_keys", b"ssh-ed25519 AAAA provider\n"), {"keys_root": 1}),
+            ("other homes' keys", other_keys, {"keys_other": 2}),
+            ("a mount", mount_home, {"mount_other": 1}),
+        )
+        for name, act, want in cases:
+            self.fs.close()
+            self.fs = Fs()
+            self.users("u", "v")
+            act()
+            with self.subTest(name):
+                self.assertIs(self.ssh(), False, name)
+                self.assertEqual(self.diag(), {"ssh": dict(self.CLEAN, **want)}, name)
+
+    def test_the_diagnostic_carries_no_path_name_or_contents(self):
+        self.fs.process(7, b"sshd", "/usr/sbin/sshd")
+        self.keys("/root", "authorized_keys", b"ssh-ed25519 AAAAC3Nz secret@example.com\n")
+        d = self.diag()
+        self.assertEqual(set(d), {"ssh"})
+        self.assertEqual(set(d["ssh"]), set(self.CLEAN))
+        self.assertTrue(all(isinstance(v, bool) or type(v) is int for v in d["ssh"].values()))
+
+    def test_the_diagnostic_counts_are_capped(self):
+        names = ["u%d" % i for i in range(eradication.SSH_DIAGNOSTIC_MAX + 3)]
+        self.users(*names)
+        for n in names:
+            self.keys("/home/" + n, "authorized_keys", b"k\n")
+        self.assertEqual(self.diag()["ssh"]["keys_other"], eradication.SSH_DIAGNOSTIC_MAX)
+
+    def test_an_unreadable_home_is_a_flag_and_no_table_is_none(self):
+        with mock.patch.object(eradication.vmgate, "_keys_state", side_effect=eradication.vmgate.Unreadable("/root")):
+            self.assertEqual(self.diag(), {"ssh": dict(self.CLEAN, unreadable=True)})
+        os.unlink(self.fs.proc + "/self/mountinfo")
+        self.assertIsNone(self.diag())  # (what the check couldn't read either: no diagnostic, the abort goes as before)
+
+    # (the walk fix (SEC, Dec 9), from DEV probe 2 on RunPod's image: /bin, a system account's home, is a merged-/usr
+    #  link.  Container check only; the VM gate is unchanged)
+    def home(self, path, name="sys"):
+        with open(self.fs.root + "/etc/passwd", "a") as f:
+            f.write("%s:x:4:65534:%s:%s:/usr/sbin/nologin\n" % (name, name, path))
+
+    def merged(self, name="bin", text="usr/bin"):
+        os.makedirs(self.fs.root + "/usr/" + name, exist_ok=True)
+        os.symlink(text, self.fs.root + "/" + name)
+
+    def owned(self):
+        return mock.patch.object(eradication.vmgate, "ROOT_UID", os.getuid())
+
+    def test_the_probe_layout_passes(self):
+        # (probe 2's passwd homes: / /bin /dev /home/ubuntu /root /run/... /usr/sbin /var/...; /bin -> usr/bin)
+        self.merged()
+        self.home("/bin", "sync")
+        self.home("/dev", "devacct")  # (never walked: NO_HOMES_UNDER, as before)
+        self.home("/run/sshd", "sshd")
+        with self.owned():
+            self.assertIs(self.ssh(), True)
+            self.assertEqual(self.diag(), {"ssh": self.CLEAN})
+        with self.owned():  # (and each usrmerge name)
+            for n in ("sbin", "lib", "lib32", "lib64", "libx32"):
+                self.merged(n, "/usr/" + n)
+                self.home("/" + n + "/x", n)
+            self.assertIs(self.ssh(), True)
+
+    def test_vm_mode_keeps_the_strict_walk(self):
+        # (Codex final round on #881, 2: run_checks in VM mode (container=False) applied the container-only usrmerge
+        #  rule; the ssh check and its diagnostic now take the mode)
+        self.merged()
+        self.home("/bin", "sync")
+        with self.owned():
+            report, reason = eradication.run_checks(proc=self.fs.proc, root=self.fs.root, pid=1, container=False)
+            self.assertEqual(report["checks"][3], {"name": "ssh", "ok": False})
+            self.assertEqual(eradication.ssh_diagnostic(self.fs.proc, self.fs.root, 1, container=False)["ssh"]["keys_other"], 1)
+            report, reason = eradication.run_checks(proc=self.fs.proc, root=self.fs.root, pid=1, container=True)
+            self.assertEqual(report["checks"][3], {"name": "ssh", "ok": True})
+
+    def test_without_the_container_flag_nothing_is_loosened(self):
+        self.merged()
+        self.home("/bin", "sync")
+        with self.owned():
+            self.assertTrue(eradication.vmgate.check_keys(self.fs.root, self.fs.proc))  # (the VM gate: still refused)
+
+    def test_any_other_link_stays_keys(self):
+        for name, text in (("bin", "/tmp/x"), ("bin", "usr/sbin"), ("bin", "./usr/bin"), ("sbin", "usr/bin")):
+            self.fs.close()
+            self.fs = Fs()
+            os.makedirs(self.fs.root + "/tmp/x")
+            self.merged(name, text) if text.startswith(("usr/", "/usr/")) and text.endswith(name) else (
+                os.makedirs(self.fs.root + "/usr/bin", exist_ok=True), os.makedirs(self.fs.root + "/usr/sbin", exist_ok=True),
+                os.symlink(text, self.fs.root + "/" + name))
+            self.home("/" + name)
+            with self.owned(), self.subTest((name, text)):
+                self.assertIs(self.ssh(), False)
+                self.assertEqual(self.diag()["ssh"]["keys_other"], 1)
+        self.fs.close()
+        self.fs = Fs()
+        os.makedirs(self.fs.root + "/var")
+        os.symlink("../run", self.fs.root + "/var/run")  # (a link anywhere but a usrmerge first component)
+        self.home("/var/run/x")
+        with self.owned():
+            self.assertIs(self.ssh(), False)
+
+    def test_a_link_or_target_not_roots_or_on_another_device_is_keys(self):
+        self.merged()
+        self.home("/bin", "sync")
+        self.assertIs(self.ssh(), False)  # (owned by the test's uid, not ROOT_UID)
+        real = os.fstat
+        calls = []
+
+        def other_device(fd):
+            st = real(fd)
+            calls.append(fd)
+            if len(calls) == 1:  # (the target's fstat, before the root's)
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
+            return st
+        with self.owned(), mock.patch.object(eradication.vmgate.os, "fstat", other_device):
+            self.assertEqual(eradication.vmgate._usrmerge(self.fs.root, "/bin"), None)
+
+    def test_only_the_usrmerge_names_and_only_their_exact_shape(self):
+        # (a link of the same shape at another first component is still refused)
+        os.makedirs(self.fs.root + "/usr/opt")
+        os.symlink("usr/opt", self.fs.root + "/opt")
+        self.home("/opt/x")
+        with self.owned():
+            self.assertIs(self.ssh(), False)
+        # (a real /bin directory is walked as any home)
+        self.fs.close()
+        self.fs = Fs()
+        os.makedirs(self.fs.root + "/bin")
+        self.home("/bin", "sync")
+        with self.owned():
+            self.assertIs(self.ssh(), True)
+        # (the target itself a link: refused, never followed)
+        self.fs.close()
+        self.fs = Fs()
+        os.makedirs(self.fs.root + "/usr/real")
+        os.symlink("real", self.fs.root + "/usr/bin")
+        os.symlink("usr/bin", self.fs.root + "/bin")
+        self.home("/bin", "sync")
+        with self.owned():
+            self.assertIs(self.ssh(), False)
+
+    def test_a_link_not_roots_with_a_roots_target_is_keys(self):
+        self.merged()
+        self.home("/bin", "sync")
+        real = os.stat
+
+        def lstat_as_other(path, *a, **k):
+            st = real(path, *a, **k)
+            if path == "bin" and k.get("follow_symlinks") is False:
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1) + tuple(st)[5:])
+            return st
+        with self.owned(), mock.patch.object(eradication.vmgate.os, "stat", lstat_as_other):
+            self.assertIs(self.ssh(), False)
+        with self.owned():
+            self.assertIs(self.ssh(), True)  # (the same layout, owned right: taken)
+
+    def test_a_home_mounted_from_another_device_is_still_mount(self):
+        os.makedirs(self.fs.root + "/home/x")
+        with open(self.fs.proc + "/self/mountinfo", "a") as f:
+            f.write("42 22 8:2 / /home/x rw - ext4 /dev/sdb rw\n")
+        self.home("/home/x", "x")
+        self.assertIs(self.ssh(), False)
+        self.assertEqual(self.diag()["ssh"]["mount_other"], 1)
+
+    def test_keys_under_a_merged_home_still_fail(self):
+        self.merged()
+        self.home("/bin", "sync")
+        self.keys("/usr/bin", "authorized_keys2", b"k\n")
+        with self.owned():
+            self.assertIs(self.ssh(), False)
+            self.assertEqual(self.diag()["ssh"]["keys_other"], 1)
+
+    def test_an_existing_nologin_home_with_keys_fails(self):
+        os.makedirs(self.fs.root + "/var/www")
+        self.home("/var/www", "www-data")
+        self.keys("/var/www", "authorized_keys", b"k\n")
+        self.assertIs(self.ssh(), False)
+
     def test_an_oversized_comm_fails_closed(self):
         self.fs.process(7, b"x" * eradication.COMM_MAX)  # (with its newline, one byte over)
         self.assertEqual(self.reason()[1], {"name": "ssh", "ok": False})  # (the processes check names the reason)
@@ -466,6 +671,38 @@ class StartTest(unittest.TestCase):
         life = host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
                                    dict(ENROLLED, fleet=None))
         self.assertEqual(life.hooks, {})
+
+    def test_host_lifecycle_writes_control_s_candidates_only_when_well_formed(self):
+        # (v0.4.3, SEC on #844: enroll's candidates reach host.json through way_in_candidates; a bad list, none)
+        from sbgpu_agent import host
+        ok = [{"kind": "url", "addr": "wss://abc123-7780.proxy.runpod.net"}]
+        for given, want in ((ok, ok), (ok + [{"kind": "url", "addr": "wss://x.example/p"}], []), (None, [])):
+            seen = {}
+            real_launcher = host.launcher
+
+            def launcher(*a, **k):
+                seen["host_json"] = k["host_json"]
+                return real_launcher(*a, **k)
+            with mock.patch.object(host, "launcher", launcher):
+                host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                    dict(ENROLLED, fleet=None, candidates=given))
+            self.assertIs(seen["host_json"].func, host.write_host_json)
+            self.assertEqual(seen["host_json"].keywords, {"candidates": want}, given)
+
+    def test_host_lifecycle_names_the_host_by_control_s_host_name_only_when_it_fits(self):
+        # (v0.4.3: enroll's hostName reaches pair's --name through host_name; anything off the rule, none)
+        from sbgpu_agent import host
+        for given, want in (("gpu-a100-7", "gpu-a100-7"), ("GPU 7", None), (None, None), ("--x", None)):
+            seen, real_launcher = {}, host.launcher
+
+            def launcher(*a, **k):
+                seen["do_pair"] = k["do_pair"]
+                return real_launcher(*a, **k)
+            with mock.patch.object(host, "launcher", launcher):
+                host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                    dict(ENROLLED, fleet=None, hostName=given))
+            self.assertIs(seen["do_pair"].func, host.pair)
+            self.assertEqual(seen["do_pair"].keywords, {"name": want}, given)
 
     def test_every_start_writes_restore_json_even_for_a_machine_never_saved(self):
         # (#295, sec2's ruling (6) on sagebrush-agent#331: the host proves "empty" (K4) only from restore.json, so the
@@ -1318,6 +1555,30 @@ class StartTest(unittest.TestCase):
         self.log_pipe()
         self.assertEqual(self.start(control), 3)
         self.assertNotIn("diagnostic", control.calls[0][2])
+
+    def test_an_ssh_access_abort_sends_the_ssh_diagnostic(self):
+        # (v0.4.3, SEC Dec 9: the ssh check's sub-check, home class and counts, in the body and the log line)
+        self.fs.boot()
+        self.fs.write("/root/.ssh/authorized_keys", b"ssh-ed25519 AAAA provider@example.com\n")
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        r, _ = self.log_pipe()
+        os.set_blocking(r, False)
+        self.assertEqual(self.start(control), 3)
+        diag = {"ssh": {"sshd": False, "port22": False, "keys_root": 1, "keys_other": 0, "mount_root": 0,
+                        "mount_other": 0, "unreadable": False}}
+        self.assertEqual(control.calls[0][2], {"bootToken": TOKEN, "reason": "ssh-access", "diagnostic": diag})
+        line = os.read(r, 4096).decode()
+        self.assertEqual(json.loads(line.split(" ", 1)[1]), {"v": 1, "abort": "ssh-access", "failed": ["ssh"], "diagnostic": diag})
+        self.assertNotIn("example.com", line)
+
+    def test_processes_keeps_its_diagnostic_when_ssh_fails_too(self):
+        self.fs.boot()
+        self.fs.process(7, b"sshd", exe="/usr/sbin/sshd")  # (fails both: processes is first)
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        self.log_pipe()
+        self.assertEqual(self.start(control), 3)
+        self.assertEqual(control.calls[0][2]["reason"], "extra-process")
+        self.assertIn("pid1", control.calls[0][2]["diagnostic"])
 
     def test_the_diagnostic_is_bounded_and_never_reports_an_error_text(self):
         for n in range(2, 2 + 70):

@@ -393,6 +393,25 @@ class PairTest(unittest.TestCase):
                                         ("paired",)])
         self.assertEqual(self.motds, ["aadq-4fi4-emvd-cob7-izgv"])
 
+    def test_the_host_is_named_by_controls_host_name_only_when_it_fits(self):
+        # (v0.4.3: "Runs on:" and the card show one name: control's hostName as pair's --name, exactly the service's
+        #  rule ^[a-z0-9-]{1,32}$; anything else leaves --name out, so the hostname default applies as before)
+        for given, want in (("gpu-a100-7", ["--name", "gpu-a100-7"]), ("a" * 32, ["--name", "a" * 32]), (None, []),
+                            ("", []), ("A100", []), ("a b", []), ("a" * 33, []), ("a\n", []), ("--x", []), ("-a", []), ("0-a", ["--name", "0-a"]),
+                            (7, []), ("gpu_1", [])):
+            seen, real = [], host.owned.Popen
+
+            def popen(argv, *a, **k):
+                seen.append(list(argv))
+                return real(argv, *a, **k)
+            self.reports = []
+            host.pair(member(self.tmp), {"fingerprint": "already", "serviceOrigin": "https://fleet.example.com"},
+                      lambda *a, **k: None, popen=popen, switch=False, now_ms=lambda: NOW_MS, motd=self.motds.append,
+                      agent=self.agent, name=given)
+            self.assertEqual(seen[0][9:], want, given)
+            self.assertEqual(seen[0][:9], [self.agent, "host", "--user", "pair", "--no-tty", "--fleet", "already",
+                                           "--service", "https://fleet.example.com"])
+
     def test_an_already_paired_host_reports_paired_with_no_code(self):
         # (pair --no-tty runs at every start; a host paired before answers paired at once)
         self.assertTrue(self.pair("already"))
@@ -469,6 +488,11 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(host.iso_ms(1_796_000_000_123), "2026-11-30T00:53:20.123Z")
 
 
+def hostinstall_BUN():
+    from sbgpu_agent import hostinstall
+    return hostinstall.BUN
+
+
 class FilesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -477,7 +501,7 @@ class FilesTest(unittest.TestCase):
         state = os.path.join(self.tmp, "state", "sagebrush")
         chowned = []
         with mock.patch.object(host.os, "chown", lambda p, u, g: chowned.append((p, u, g))):
-            host.write_host_json(member(self.tmp), state_dir=state)
+            host.write_host_json(member(self.tmp), state_dir=state, bun=lambda: {})
         self.assertEqual(chowned, [(state, os.getuid(), os.getgid())])  # (the member's: the host writes its state there)
         path = os.path.join(state, "host.json")
         with open(path) as f:
@@ -491,9 +515,44 @@ class FilesTest(unittest.TestCase):
         os.chmod(state, 0o755)
         with open(os.path.join(state, "identity"), "w") as f:
             f.write("kept")
-        host.write_host_json(member(self.tmp), state_dir=state)  # (written fresh at every start)
+        host.write_host_json(member(self.tmp), state_dir=state, bun=lambda: {})  # (written fresh at every start)
         self.assertEqual(sorted(os.listdir(state)), ["host.json", "identity"])  # (the host's state kept; no temporary)
         self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)  # (a loose mode tightened)
+
+    def test_terminal_bun_only_for_an_installed_regular_executable(self):
+        # (v0.4.3, SEC Dec 9: host.json names bun's exact path for the host's terminal; no bun, a link, a directory or
+        #  a non-executable file: no terminal_bun)
+        b = os.path.join(self.tmp, "bun")
+        self.assertEqual(host.bun_config(b), {})
+        with open(b, "wb") as f:
+            f.write(b"x")
+        os.chmod(b, 0o644)
+        self.assertEqual(host.bun_config(b), {})
+        os.chmod(b, 0o755)
+        self.assertEqual(host.bun_config(b), {"terminal_bun": b})
+        link = os.path.join(self.tmp, "bun-link")
+        os.symlink(b, link)
+        self.assertEqual(host.bun_config(link), {})
+        os.mkdir(os.path.join(self.tmp, "bundir"))
+        self.assertEqual(host.bun_config(os.path.join(self.tmp, "bundir")), {})
+        self.assertEqual(host.bun_config.__defaults__, (hostinstall_BUN(),))
+        state = os.path.join(self.tmp, "state", "sagebrush")
+        with mock.patch.object(host.os, "chown", lambda p, u, g: None):
+            host.write_host_json(member(self.tmp), state_dir=state, kernel=lambda: {}, bun=lambda: {"terminal_bun": b})
+        with open(os.path.join(state, "host.json")) as f:
+            self.assertEqual(json.load(f)["terminal_bun"], b)
+
+    def test_host_json_carries_the_candidates_given(self):
+        # (v0.4.3: control's way-in list, already checked by way_in_candidates, is written as host.json's "candidates")
+        state = os.path.join(self.tmp, "state", "sagebrush")
+        c = [{"kind": "url", "addr": "wss://abc123-7780.proxy.runpod.net"}]
+        with mock.patch.object(host.os, "chown", lambda p, u, g: None):
+            host.write_host_json(member(self.tmp), state_dir=state, candidates=c, bun=lambda: {})
+            with open(os.path.join(state, "host.json")) as f:
+                self.assertEqual(json.load(f)["candidates"], c)
+            host.write_host_json(member(self.tmp), state_dir=state, candidates=[], bun=lambda: {})
+            with open(os.path.join(state, "host.json")) as f:
+                self.assertNotIn("candidates", json.load(f))  # (none: the field left out, as before)
 
     def test_the_machine_id_is_the_machines_across_incarnations(self):
         # (fleet2 on the a0279a8 pin: the host's identity marker keeps the machine id; a different one is a clone)
@@ -1056,7 +1115,7 @@ class BootInstallTest(unittest.TestCase):
     def test_the_check_runs_even_when_the_image_holds_the_host(self):
         from sbgpu_agent import hostinstall
         with self.assertRaises(hostinstall.InstallError):
-            host.boot_install({}, exists=lambda p: True, envcheck=lambda: "no_gpu")
+            host.boot_install({}, exists=lambda p: True, envcheck=lambda: "no_gpu", current=lambda pin: True)
 
     def test_a_stop_during_the_install_ends_it_with_no_done_and_no_member(self):
         # (Codex at b82343e, 1: the install checks the stop at each step; after a stop it reports nothing more and
@@ -1109,14 +1168,65 @@ class BootInstallTest(unittest.TestCase):
             got.append((sorted(p), host))
             return {"install": 1.0}
         there = lambda p: p == host.AGENT  # noqa: E731
-        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+        self.assertIsNotNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: dict(self.PINS, wheel=wheel),
                                                ready=lambda pin: False))
         self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
         got.clear()
-        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: dict(self.PINS, wheel=wheel),
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: dict(self.PINS, wheel=wheel),
                                             ready=lambda pin: pin == wheel))
-        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: self.PINS,
                                             ready=lambda pin: self.fail("no wheel pinned")))
+        self.assertEqual(got, [])
+
+    def test_the_bun_pin_reaches_the_install_on_every_boot_path(self):
+        # (Codex final round on #881, 1: boot_install forwarded only node, bundle, engine and wheel, and with the host
+        #  there it skipped the install whenever the wheel was ready, so the pinned bun was never installed)
+        bun = {"version": "1.4.5", "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+               "sha256": "ab" * 32}
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        pinned = dict(self.PINS, wheel=wheel, bun=bun)
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        # (a fresh image: every pinned piece, bun included)
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: pinned)
+        self.assertEqual(got, [(["bun", "bundle", "engine", "node", "wheel"], True)])
+        there = lambda p: p == host.AGENT  # noqa: E731
+        # (the host there, the wheel ready, bun absent: bun alone is installed)
+        got.clear()
+        self.assertIsNotNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned,
+                                               ready=lambda pin: True, bun_ready=lambda: False))
+        self.assertEqual(got, [(["bun", "bundle", "engine", "node"], False)])
+        # (the host there, the wheel not ready, bun there: the wheel alone)
+        got.clear()
+        host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned, ready=lambda pin: False,
+                          bun_ready=lambda: True)
+        self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
+        # (everything there: nothing installed)
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, current=lambda pin: True, install=install, load=lambda: pinned,
+                                            ready=lambda pin: True, bun_ready=lambda: True))
+        self.assertEqual(got, [])
+
+    def test_a_host_not_from_the_pinned_bundle_is_installed_over(self):
+        # (Codex final round on #883: an older host (no mark, or another bundle's) refuses the newer host.json keys;
+        #  boot_install installs the whole pinned set over it, as on a fresh image)
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        there = lambda p: p == host.AGENT  # noqa: E731
+        seen = []
+        host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                          current=lambda pin: seen.append(pin) or False)
+        self.assertEqual(got, [(["bundle", "engine", "node"], True)])
+        self.assertEqual(seen, [self.PINS["bundle"]])
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: self.PINS,
+                                            current=lambda pin: True))
         self.assertEqual(got, [])
 
     def test_the_install_hands_its_stop_to_every_download(self):
@@ -1165,7 +1275,7 @@ class BootInstallTest(unittest.TestCase):
 
     def test_an_image_that_holds_the_host_installs_nothing_and_says_nothing(self):
         seen = []
-        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT,
+        self.assertIsNone(host.boot_install({"setup": seen.append}, exists=lambda p: p == host.AGENT, current=lambda pin: True,
                                             install=lambda *a, **k: self.fail("installed"), load=lambda: self.PINS))
         self.assertEqual(seen, [])
 
@@ -2134,11 +2244,60 @@ class KernelConfigTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         state = os.path.join(d, "state")
-        host.write_host_json(member, state_dir=state, kernel=lambda: {})
+        host.write_host_json(member, state_dir=state, kernel=lambda: {}, bun=lambda: {})
         with open(os.path.join(state, "host.json")) as f:
             self.assertEqual(set(json.load(f)), {"listen", "backup_exclude", "local_link"})
         k = {"kernel_cmd": ["/opt/sb-venv/bin/python", "-m", "sagebrush.remote.fd"], "kernel_env": {"PATH": "/x"}}
-        host.write_host_json(member, state_dir=state, kernel=lambda: k)
+        host.write_host_json(member, state_dir=state, kernel=lambda: k, bun=lambda: {})
         with open(os.path.join(state, "host.json")) as f:
             o = json.load(f)
         self.assertEqual((o["kernel_cmd"], o["kernel_env"]), (k["kernel_cmd"], k["kernel_env"]))
+
+
+class WayInCandidatesTest(unittest.TestCase):
+    # (SEC on #844: the agent takes enroll's candidates only when EVERY entry is {kind:"url", addr} with addr exactly
+    #  wss://<host>[:port] (no path, query, userinfo or fragment), at most WAY_IN_MAX_CANDIDATES; else the whole field
+    #  is ignored)
+    OK = {"kind": "url", "addr": "wss://abc123-7780.proxy.runpod.net"}
+
+    def test_well_formed_lists_are_taken_whole(self):
+        for v in ([], [self.OK], [self.OK, {"kind": "url", "addr": "wss://h.example:8443"}],
+                  [{"kind": "url", "addr": "wss://localhost"}], [{"kind": "url", "addr": "wss://a.b:65535"}],
+                  [{"kind": "url", "addr": "wss://a.b:1"}], [self.OK] * host.WAY_IN_MAX_CANDIDATES):
+            self.assertEqual(host.way_in_candidates(v), v, v)
+        self.assertEqual(host.WAY_IN_MAX_CANDIDATES, 16)
+
+    def test_any_one_bad_entry_drops_the_whole_field(self):
+        addrs = [
+            "ws://abc.proxy.runpod.net", "https://abc.proxy.runpod.net", "wss://", "wss://abc.proxy.runpod.net/",
+            "wss://abc.proxy.runpod.net/path", "wss://abc.proxy.runpod.net?x=1", "wss://abc.proxy.runpod.net#f",
+            "wss://user@abc.proxy.runpod.net", "wss://user:pw@abc.proxy.runpod.net", "wss://ABC.proxy.runpod.net",
+            "WSS://abc.proxy.runpod.net", "wss://abc.proxy.runpod.net:0", "wss://abc.proxy.runpod.net:65536",
+            "wss://abc.proxy.runpod.net:080", "wss://abc.proxy.runpod.net:", "wss://-abc.proxy.runpod.net",
+            "wss://abc-.proxy.runpod.net", "wss://abc..runpod.net", "wss://abc.runpod.net.", "wss://a b.runpod.net",
+            "wss://[::1]:7780", "wss://abc.proxy.runpod.net\n", " wss://abc.proxy.runpod.net",
+            "wss://" + "a" * 64 + ".net", "wss://" + ".".join(["a" * 63] * 4) + ".ab",
+            "wss://abc.proxy.runpod.net\\@evil.example", "wss://abc.proxy.runpod.net%2f",
+        ]
+        bad = [{"kind": "url", "addr": a} for a in addrs] + [
+            {"kind": "tunnel", "addr": self.OK["addr"]}, {"addr": self.OK["addr"]}, {"kind": "url"},
+            dict(self.OK, extra=1), {"kind": "url", "addr": 1}, {"kind": "url", "addr": None},
+            "wss://abc.proxy.runpod.net", None, [self.OK],
+        ]
+        for b in bad:
+            with self.subTest(b):
+                self.assertEqual(host.way_in_candidates([self.OK, b]), [])
+        for v in (None, {}, "x", self.OK, [self.OK] * (host.WAY_IN_MAX_CANDIDATES + 1)):
+            self.assertEqual(host.way_in_candidates(v), [], v)
+
+    def test_the_253_character_name_bound(self):
+        name = ".".join(["a" * 63] * 3) + "." + "a" * 61  # (253 characters)
+        self.assertEqual(len(name), 253)
+        self.assertEqual(len(host.way_in_candidates([{"kind": "url", "addr": "wss://" + name}])), 1)
+        self.assertEqual(host.way_in_candidates([{"kind": "url", "addr": "wss://" + name + "a"}]), [])
+
+    def test_entries_are_copied_not_shared(self):
+        v = [dict(self.OK)]
+        out = host.way_in_candidates(v)
+        v[0]["addr"] = "wss://changed.example"
+        self.assertEqual(out, [self.OK])

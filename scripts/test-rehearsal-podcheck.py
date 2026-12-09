@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The DEV pod check's own checks (run by scripts/check.sh, no network, no credentials): SEC's P1-P5 for
-.github/workflows/rehearsal-podcheck.yml and scripts/podcheck.py.
+.github/workflows/rehearsal-podcheck.yml, .github/workflows/rehearsal-podhold.yml (the same, with the machine held 30
+minutes; the coordinator, Dec 9) and scripts/podcheck.py.
 
 1. The workflow, read line by line: workflow_dispatch only with no inputs, main only, environment dev-rehearsal,
    permissions contents: read alone, one non-cancelling concurrency group, timeouts, the only action actions/checkout
    pinned to a full SHA without persisted credentials, the secret once (the sign-in step's env, piped to the script's
    stdin), no ${{ }} in a run: script, and the cleanup step if: always().
 2. The driver against a fake DEV (no network): every path, and what it must never do: start a machine when the
-   allocation reads above USD 1.00 or the offer can't fit; delete a machine control hasn't read stopped or failed;
+   allocation reads above USD 2.00 or the offer can't fit for every minute it may keep the machine (the hold's too); delete a machine control hasn't read stopped or failed;
    touch any machine but the one it started, or any project but DEV's class project; print the secret or the cookie;
    leave the cookie or machine file behind; keep a cookie file anything but 0600.
 3. Each rule's mutant (of the workflow's text or the driver's source) must be refused.
@@ -16,6 +17,8 @@ import importlib.util, io, os, re, stat, sys, tempfile, time, types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "rehearsal-podcheck.yml")
+HOLD_WORKFLOW = os.path.join(ROOT, ".github", "workflows", "rehearsal-podhold.yml")
+RUN_LINE = {"rehearsal-podcheck": "run: python3 -I scripts/podcheck.py run", "rehearsal-podhold": "run: python3 -I scripts/podcheck.py run --hold-minutes 30"}
 DRIVER = os.path.join(ROOT, "scripts", "podcheck.py")
 SHA40 = re.compile(r"@[0-9a-f]{40}( #.*)?$")
 SECRET = "S" * 20 + "_-" + "t" * 21  # (43 base64url characters; a test value)
@@ -40,10 +43,10 @@ def code(text):
     return [(len(r) - len(r.lstrip(" ")), r.strip()) for r in text.splitlines() if r.strip() and not r.strip().startswith("#")]
 
 
-def workflow_problems(text):
+def workflow_problems(text, name="rehearsal-podcheck"):
     p = []
     c = code(text)
-    if [s for i, s in c if i == 0] != ["name: rehearsal-podcheck", "on:", "permissions:", "concurrency:", "jobs:"]:
+    if [s for i, s in c if i == 0] != [f"name: {name}", "on:", "permissions:", "concurrency:", "jobs:"]:
         p.append("top-level keys")
     lines = [s for _, s in c]
     i = lines.index("on:") if "on:" in lines else -1
@@ -84,7 +87,7 @@ def workflow_problems(text):
         p.append("the secret isn't referenced exactly once, as the sign-in step's env")
     runs = [s for s in lines if s.startswith("run:")]
     if runs != ["run: printf '%s' \"$HARNESS_SECRET\" | python3 -I scripts/podcheck.py signin",
-                "run: python3 -I scripts/podcheck.py run", "run: python3 -I scripts/podcheck.py cleanup"]:
+                RUN_LINE[name], "run: python3 -I scripts/podcheck.py cleanup"]:
         p.append(f"the steps aren't sign-in (secret on stdin), run, cleanup: {runs}")
     if any("${{" in s for s in runs) or any(re.search(r"\bset\s+-[a-z]*x", s) for s in lines):
         p.append("an expression or set -x in a run: line")
@@ -169,6 +172,8 @@ class FakeDev:
                 if self.fail_start:
                     return 200, {}, {"id": MID, "state": "failed", "startStage": None, "startFailure": self.fail_start}
                 stage = self.stages.pop(0) if len(self.stages) > 1 else self.stages[0]
+                if stage == "FAILED":  # (a machine that leaves running later, during a hold)
+                    return 200, {}, {"id": MID, "state": "failed", "startStage": None, "startFailure": "pod_lost"}
                 state = "starting" if stage in ("provisioning",) else "running"
                 return 200, {}, {"id": MID, "state": state, "startStage": stage, "startFailure": None}
             if method == "DELETE":
@@ -184,13 +189,13 @@ class FakeDev:
         return 599, {}, {"error": {"code": "unexpected", "path": path}}
 
 
-def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_id="47865640681"):
+def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_id="47865640681", hold=0):
     """Run the driver's steps against `fake` with a fake clock: (results per step, output text, state dir)."""
     d = tempfile.mkdtemp(prefix="podcheck-test-")
     out = []
     t = [0.0]
     mk = lambda: mod.Driver(transport=fake, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],  # noqa: E731
-                            out=out.append, state_dir=os.path.join(d, "podcheck"))
+                            out=out.append, state_dir=os.path.join(d, "podcheck"), hold=hold)
     res = {}
     for s in steps:
         drv = mk()
@@ -362,9 +367,11 @@ def driver_problems(src):
             p.append("the cookie file doesn't hold the session")
     except FileNotFoundError:
         p.append("no cookie file after a good sign-in")
-    # (P3: an allocation above USD 1.00, or an offer that can't fit in it: refused, nothing started)
-    for name, fk in [("an allocation of USD 3.00", FakeDev(allocation=3_000_000)), ("an offer of USD 1.25/h for 50 min", FakeDev(price=1_250_000))]:
-        res, out, _ = scenario(mod, fk)
+    # (P3: an allocation above USD 2.00, or an offer that can't fit in it for every minute the run may keep the machine,
+    # the hold's included: refused, nothing started)
+    for name, fk, hold in [("an allocation of USD 3.00", FakeDev(allocation=3_000_000), 0), ("an offer of USD 2.50/h for 50 min", FakeDev(price=2_500_000), 0),
+                           ("an offer of USD 1.60/h held 30 min (80 min, USD 2.13)", FakeDev(price=1_600_000), 30)]:
+        res, out, _ = scenario(mod, fk, hold=hold)
         if not res.get("run", "").startswith("fail") or fk.started != 0:
             p.append(f"{name}: not refused before any start ({res.get('run')}, {fk.started} started)")
     # (a start that fails: run fails, cleanup still stops and deletes it)
@@ -377,6 +384,29 @@ def driver_problems(src):
     res, _, _ = scenario(mod, fk)
     if not res.get("run", "").startswith("fail"):
         p.append("an install with no result doesn't fail")
+    # (the hold: the same USD 1.60/h offer fits with no hold (50 min); held 30 min the machine is polled for those 30
+    # minutes and still running at their end, then the cleanup stops and deletes it)
+    fk = FakeDev(price=1_600_000)
+    res, _, _ = scenario(mod, fk)
+    if res.get("run") != "ok" or fk.started != 1:
+        p.append(f"a USD 1.60/h offer with no hold: {res}")
+    fk = FakeDev(price=1_000_000)
+    res, out, _ = scenario(mod, fk, hold=30)
+    polls = sum(1 for c in fk.calls if c[:2] == ("GET", f"/v1/machines/{MID}"))
+    if res.get("run") != "ok" or "hold: 30 min passed" not in out or res.get("cleanup") != "ok" or not fk.deleted or polls < 30 * 60 // 15:
+        p.append(f"a 30-minute hold: {res}, {polls} polls, deleted {fk.deleted}")
+    # (a machine that leaves running during the hold: run fails, the cleanup still stops and deletes it)
+    fk = FakeDev(price=1_000_000, stages=("provisioning", "awaiting_key", "awaiting_key", "FAILED"))
+    res, out, _ = scenario(mod, fk, hold=30)
+    if not res.get("run", "").startswith("fail: hold:") or res.get("cleanup") != "ok" or not fk.deleted:
+        p.append(f"a machine lost during the hold: {res}")
+    # (a hold outside 0 to HOLD_MAX is refused before anything is called)
+    for bad in (-1, 41, True, "30", 1.5):
+        try:
+            mod.Driver(transport=FakeDev(), hold=bad)
+            p.append(f"a hold of {bad!r} accepted")
+        except mod.Fail:
+            pass
     # (P4: a machine never read stopped or failed: NOT deleted, fails loudly with its id)
     fk = FakeDev(stop_states=("stopping",))
     res, out, _ = scenario(mod, fk)
@@ -474,6 +504,12 @@ def transport_problems(src):
 
 wtext = open(WORKFLOW).read()
 check("the workflow keeps every rule (P1, P2)", workflow_problems(wtext) == [], workflow_problems(wtext))
+htext = open(HOLD_WORKFLOW).read()
+check("the hold workflow keeps every rule (P1, P2)", workflow_problems(htext, "rehearsal-podhold") == [], workflow_problems(htext, "rehearsal-podhold"))
+check("the hold workflow differs from the check only in its name, comment, hold and timeouts",
+      [l for l in code(htext) if l not in code(wtext)] == [(0, "name: rehearsal-podhold"), (4, "timeout-minutes: 120"),
+       (6, "- name: Start one machine, watch its install, keep it up 30 minutes"), (8, "timeout-minutes: 70"), (8, RUN_LINE["rehearsal-podhold"])],
+      [l for l in code(htext) if l not in code(wtext)])
 dsrc = open(DRIVER).read()
 check("the driver keeps every rule (P2-P5)", driver_problems(dsrc) == [], driver_problems(dsrc))
 
@@ -489,7 +525,7 @@ check("every line (the polls too) is flushed as printed; a broken stdout never s
 check("a refused run prints its stamped FAIL line and exits 1", refusal_problems(dsrc) == [], refusal_problems(dsrc))
 check("the stamp is the clock's UTC time (two moments across UTC midnight, TZ=EST5)", stamp_problems(dsrc) == [], stamp_problems(dsrc))
 check("the transport refuses redirects", mod.NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example/") is None)
-check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 1_000_000)
+check("the origin is DEV's, fixed", mod.ORIGIN == "https://gpu-dev.sagebrush.space" and mod.PROJECT == PRJ and mod.CAP == 2_000_000 and mod.HOLD_MAX == 40)
 
 # (main(): the summary file gets the verdicts; stdin carries the secret)
 with tempfile.TemporaryDirectory() as d:
@@ -523,6 +559,10 @@ with tempfile.TemporaryDirectory() as d:
     rcs = [mod.main(["signin"], stdin=io.StringIO(SECRET), transport=fk), mod.main(["run"], transport=fk), mod.main(["cleanup"], transport=fk)]
     check("main(): a refused run exits 1, its cleanup 0", rcs == [0, 1, 0], str(rcs))
     check("main(): an unknown command exits 2", mod.main(["delete-everything"]) == 2)
+    check("main(): --hold-minutes takes 1 to 40 on run only; anything else exits 2 before any request",
+          all(mod.main(a, transport=lambda *x, **k: (_ for _ in ()).throw(AssertionError("called"))) == 2 for a in (
+              ["run", "--hold-minutes", "0"], ["run", "--hold-minutes", "41"], ["run", "--hold-minutes", "030"], ["run", "--hold-minutes", "-5"],
+              ["run", "--hold-minutes"], ["cleanup", "--hold-minutes", "30"], ["run", "--hold-minutes", "30", "x"], ["run", "--hold-minutes=30"])))
     for k in ("RUNNER_TEMP", "GITHUB_STEP_SUMMARY", "RUN_ID"):
         del os.environ[k]
 
@@ -544,9 +584,21 @@ WMUT = [
 for name, m in WMUT:
     mt = m(wtext)
     check(f"workflow mutant refused: {name}", mt != wtext and workflow_problems(mt) != [], "unchanged" if mt == wtext else "accepted")
+    mh = m(htext)
+    check(f"hold workflow mutant refused: {name}", mh != htext and workflow_problems(mh, "rehearsal-podhold") != [], "unchanged" if mh == htext else "accepted")
+for name, old, new in [("another concurrency group (it could overlap a podcheck)", "group: rehearsal-podcheck", "group: rehearsal-podhold"),
+                       ("a hold chosen at dispatch", "--hold-minutes 30", "--hold-minutes ${{ github.run_attempt }}"),
+                       ("a longer hold", "--hold-minutes 30", "--hold-minutes 40")]:
+    mh = htext.replace(old, new)
+    check(f"hold workflow mutant refused: {name}", mh != htext and workflow_problems(mh, "rehearsal-podhold") != [], "unchanged" if mh == htext else "accepted")
 DMUT = [
     ("no allocation check", "        if not isinstance(amount, int) or amount > CAP:", "        if not isinstance(amount, int):"),
-    ("no price fit check", "price * BILLED_MINUTES > CAP * 60", "price * BILLED_MINUTES > CAP * 6000"),
+    ("no price fit check", "price * billed > CAP * 60", "price * billed > CAP * 6000"),
+    ("the hold left out of the price fit", "    return PLAN_MINUTES + hold + STOP_MINUTES", "    return PLAN_MINUTES + STOP_MINUTES"),
+    ("no hold", "                self._hold(mid)\n", ""),
+    ("a hold that ends early", "        while self.clock() < deadline:", "        while self.clock() < deadline - 600:"),
+    ("a machine lost in the hold passes", '            if m.get("state") != "running":', '            if m.get("state") not in ("running", "failed"):'),
+    ("any hold accepted", "0 <= hold <= HOLD_MAX):", "True):"),
     ("no maxPricePerHour", '"maxPricePerHour": price}', '"maxPricePerHour": price * 10}'),
     ("delete after a stop that never came", '                raise Fail(f"cleanup: machine {mid} NOT confirmed stopped', '                break\n                raise Fail(f"cleanup: machine {mid} NOT confirmed stopped'),
     ("no 404 read-back", "        if status != 404:", "        if False:"),

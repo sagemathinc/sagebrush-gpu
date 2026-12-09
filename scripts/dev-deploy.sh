@@ -51,8 +51,8 @@ harness_secret_ok() {
 # its address, or linked to its user under another), in a team, or under another address (the bootstrap, keyed by the
 # address, would add a second)
 # other than a member of the class project with at most $3.00. 0 on a fresh or ordinary account; the argument is the
-# class project's fixed id. The ceiling is the earlier $3.00 cap, not today's $1.00: this runs before the bootstrap, and
-# rows up to $3.00 are this step's own, from before the cap was lowered; the bootstrap below lowers them to $1.00)
+# class project's fixed id. The ceiling is the earlier $3.00 cap, not today's $2.00: this runs before the bootstrap, and
+# rows up to $3.00 are this step's own, from before the cap was lowered; the bootstrap below lowers them to $2.00)
 harness_extra_sql() {
   echo "SELECT (SELECT COUNT(*) FROM org_members o JOIN users u ON u.id = o.user_id WHERE u.email = 'harness@dev.invalid')
     + (SELECT COUNT(*) FROM members m WHERE (m.email = 'harness@dev.invalid' OR m.user_id IN (SELECT id FROM users WHERE email = 'harness@dev.invalid')) AND m.status = 'active' AND (m.project_id <> '$1' OR m.role <> 'member' OR m.team_id IS NOT NULL OR m.email <> 'harness@dev.invalid'
@@ -98,9 +98,10 @@ DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never cre
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 PAIR_AUD=https://dev.sagebrush.space      # PAIR_ATTESTATION_AUD: the DEV fleet service's origin, the pair attestations' verifier
+KEYS_ORIGIN=https://keys-dev.sagebrush.space   # the DEV Sagebrush keys page's origin: the card links there to type a pairing code
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=63a4e349fc92b8738dc3a7d2226f4d6c106ccff971392cba446906d2e01d3884   # SEC-carried (DEV only; r10: no fixed pin)
+GPU_D1_SUMS_SHA=ca299e35feb6b475cf401743845436532d0d8b47f44a77077acd8e29b923c40e   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -428,8 +429,8 @@ if [ "$PREBUILT" = 1 ]; then
 else
   # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
   act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
-  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
+  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars; its Sagebrush links, the DEV Sagebrush origin)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" SAGEBRUSH_ORIGIN="$PAIR_AUD" SAGEBRUSH_KEYS_ORIGIN="$KEYS_ORIGIN" pnpm --dir packages/ui run build --require-links || die "UI build"
   [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 fi
 
@@ -743,13 +744,13 @@ fi
 # The harness's sign-in secret comes from the dev GitHub environment (main only), minted there once and never seen by
 # anyone. Its shape is checked, then it is put as the Worker secret on stdin: never an argument, never echoed (SEC's
 # E2). Then its one account, idempotently: the harness@dev.invalid user, an active member of the DEV class project, and
-# its $1.00 allocation, which control's admission enforces like any member's. Without the secret nothing here runs, and
+# its $2.00 allocation, which control's admission enforces like any member's. Without the secret nothing here runs, and
 # the route stays off (scripts/DEV-DEPLOY-RUNBOOK.md: the kill switch).
 if [ -n "${HARNESS_SECRET:-}" ]; then
   step "6d. the DEV rehearsal harness: its sign-in secret and its account"
   harness_secret_ok || die "HARNESS_SECRET is malformed (43 to 128 base64url characters; not shown)"
   if [ "$DRY" = 1 ]; then
-    echo "  would check harness@dev.invalid holds nothing beyond its class membership (else refuse, not put), put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$1.00 allocation (an earlier, larger one lowered to it)"
+    echo "  would check harness@dev.invalid holds nothing beyond its class membership (else refuse, not put), put HARNESS_SECRET (on stdin, not shown) and write, once: the harness@dev.invalid user, its membership in $DEV_PROJECT_ID, and its \$2.00 allocation (an earlier, larger one lowered, and an earlier smaller one raised when the budget has room, to it)"
   else
     # (before the route goes on: the address must hold nothing beyond what this step gives it. An account from before
     # --owner refused the address may own projects or an organization, with their allocations; the harness would reach
@@ -768,23 +769,29 @@ if [ -n "${HARNESS_SECRET:-}" ]; then
 import re, sys
 out, prj, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
 assert re.fullmatch(r"prj_[0-9a-z]{20}", prj)
-email = "harness@dev.invalid"; alloc = 1_000_000
+email = "harness@dev.invalid"; alloc = 2_000_000
 q = lambda v: "'" + str(v).replace("'", "''") + "'"
 open(out, "w").write(f"""
 INSERT INTO users (id, email, name, created_ms)
   SELECT 'usr_' || lower(hex(randomblob(10))), {q(email)}, 'DEV rehearsal harness', {now} WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = {q(email)});
 -- (an invitation for the address from before invites refused it: the harness never signs in through WorkOS, so
--- nothing else would link it. Its allocation is first capped at $1.00 (an invitation has spent nothing, so 0023's
+-- nothing else would link it. Its allocation is first capped at $2.00 (an invitation has spent nothing, so 0023's
 -- triggers allow it), then it's linked as an active member with no team, as the insert below would make it.)
 UPDATE allocations SET amount = {alloc}, updated_ms = {now} WHERE project_id = {q(prj)} AND holder_kind = 'member' AND amount > {alloc}
   AND holder_id IN (SELECT id FROM members WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited');
 UPDATE members SET user_id = (SELECT id FROM users WHERE email = {q(email)}), role = 'member', status = 'active', team_id = NULL
   WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'invited';
--- (an earlier deploy gave the active member $3.00; above $1.00, HARNESS_ACCOUNT_OK refuses every harness request, so
--- it's lowered, only lowered, and only the harness's active member in the class project. 0023's triggers may refuse it
--- (more encumbered or spent than $1.00): then this file fails and the deploy says so; never worked around.)
+-- (an earlier deploy gave the active member $3.00; above $2.00, HARNESS_ACCOUNT_OK refuses every harness request, so
+-- it's lowered, and only the harness's active member in the class project. 0023's triggers may refuse it (more
+-- encumbered or spent than $2.00): then this file fails and the deploy says so; never worked around.)
 UPDATE allocations SET amount = {alloc}, updated_ms = {now} WHERE project_id = {q(prj)} AND holder_kind = 'member' AND amount > {alloc}
   AND holder_id IN (SELECT id FROM members WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'active');
+-- (the cap was $1.00 until Dec 9: an active row below $2.00 is raised to it when the project's budget has room for the
+-- difference, else left as it is; never above $2.00, and only the harness's active member in the class project. The
+-- amount is the account's whole cap, not a refill: what it already spent still counts against it)
+UPDATE allocations SET amount = {alloc}, updated_ms = {now} WHERE project_id = {q(prj)} AND holder_kind = 'member' AND amount < {alloc}
+  AND holder_id IN (SELECT id FROM members WHERE project_id = {q(prj)} AND email = {q(email)} AND status = 'active')
+  AND (SELECT COALESCE(SUM(amount), 0) FROM allocations WHERE project_id = {q(prj)}) - amount + {alloc} <= (SELECT budget FROM projects WHERE id = {q(prj)});
 INSERT INTO members (id, project_id, user_id, email, name, role, status, team_id, created_ms)
   SELECT 'mbr_' || lower(hex(randomblob(10))), {q(prj)}, id, {q(email)}, 'DEV rehearsal harness', 'member', 'active', NULL, {now} FROM users
   WHERE email = {q(email)} AND EXISTS (SELECT 1 FROM projects WHERE id = {q(prj)})
@@ -798,13 +805,13 @@ INSERT INTO allocations (id, project_id, holder_kind, holder_id, amount, updated
     AND NOT EXISTS (SELECT 1 FROM allocations WHERE project_id = {q(prj)} AND holder_kind = 'member' AND holder_id = m.id);
 """)
 EOF
-    wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: rerun after a transient error; a \"committed:\" refusal means the harness allocation is encumbered or spent beyond \$1.00: stop its machines, then rerun)"
+    wrangler d1 execute "$DBNAME" --remote --config "$(basename "$GEN")" --file "$TMP/harness.sql" >/dev/null || die "the harness account bootstrap failed (idempotent: rerun after a transient error; a \"committed:\" refusal means the harness allocation is encumbered or spent beyond \$2.00: stop its machines, then rerun)"
     rm -f "$TMP/harness.sql"
     # (said as it is: an owner may have removed the harness member, and a removal is kept, so then it has no class access)
     HAVE_MBR=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM members WHERE project_id = '$DEV_PROJECT_ID' AND email = 'harness@dev.invalid' AND status = 'active'" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness account's class membership"
     if [ "$HAVE_MBR" = 1 ]; then
-      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$1.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, and an earlier allocation lowered, to \$1.00 at most (unchanged if already there)"
+      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$2.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, an earlier allocation lowered to \$2.00 at most, and an earlier smaller one raised to \$2.00 when the budget has room (unchanged if already there)"
     else
       echo "  harness: HARNESS_SECRET put (not shown); NO class access: harness@dev.invalid's membership in $DEV_PROJECT_ID was removed (kept removed; restore it by hand, scripts/DEV-DEPLOY-RUNBOOK.md)"
     fi

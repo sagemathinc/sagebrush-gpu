@@ -7966,5 +7966,359 @@
   "old": "    except OSError:\n        return False\n    return ident",
   "new": "    except OSError:\n        return True\n    return ident",
   "note": "allowance: PID 1 unreadable at the scan's end taken as unchanged (#828 final round)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "counts[state][0 if home == \"/root\" else 1] += 1",
+  "new": "counts[state][1] += 1",
+  "note": "ssh diagnostic: root's home not told apart (SEC, Dec 9)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "            if state in counts:\n",
+  "new": "            if state == \"keys\":\n",
+  "note": "ssh diagnostic: a mount crossing never counted"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "                unreadable = True\n",
+  "new": "                pass\n",
+  "note": "ssh diagnostic: an unreadable home not flagged"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        cap = lambda n: min(n, SSH_DIAGNOSTIC_MAX)\n",
+  "new": "        cap = lambda n: n\n",
+  "note": "ssh diagnostic: counts uncapped"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"port22\": any(port == 22 for _, _, port, _ in vmgate.sockets(proc)),",
+  "new": "\"port22\": False,",
+  "note": "ssh diagnostic: a :22 socket not reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "{\"ssh\": {\"sshd\": bool(vmgate.sshd_running(_named(proc, pid))),",
+  "new": "{\"ssh\": {\"sshd\": False,",
+  "note": "ssh diagnostic: an sshd not reported"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "            elif reason == \"ssh-access\":\n",
+  "new": "            elif False:\n",
+  "note": "abort: the ssh check's diagnostic never sent (v0.4.3)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "HOST_NAME = re.compile(r\"[a-z0-9][a-z0-9-]{0,31}\")",
+  "new": "HOST_NAME = re.compile(r\"[a-z0-9-]{1,32}\")",
+  "note": "host name: a leading dash taken (it can read as a flag)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return value if isinstance(value, str) and HOST_NAME.fullmatch(value) else None\n",
+  "new": "    return value if isinstance(value, str) and HOST_NAME.match(value) else None\n",
+  "note": "host name: a name off the rule after a good prefix taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if host_name(name) is not None:\n        argv += [\"--name\", name]\n",
+  "new": "",
+  "note": "host name: pair never names the host (card and cert differ)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "pair, name=host_name(enrolled.get(\"hostName\"))",
+  "new": "pair, name=enrolled.get(\"hostName\")",
+  "note": "host name: enroll's hostName passed unchecked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "    if not parts or parts[0] not in USRMERGE:\n",
+  "new": "    if not parts:\n",
+  "note": "walk: any first component taken as a merged-/usr link (SEC, Dec 9)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "        if not stat.S_ISLNK(st.st_mode):\n            return home\n",
+  "new": "",
+  "note": "walk: a real first directory sent through the link rules"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "        if st.st_uid != ROOT_UID or os.readlink(",
+  "new": "        if os.readlink(",
+  "note": "walk: a merged-/usr link not owned by root taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": " not in (\"usr/\" + parts[0], \"/usr/\" + parts[0]):",
+  "new": " not in (\"usr/\" + parts[0], \"/usr/\" + parts[0], \"./usr/\" + parts[0], \"/tmp/x\"):",
+  "note": "walk: a link off the exact usr/<it> text taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "        if t.st_uid != ROOT_UID or t.st_dev != os.fstat(rfd).st_dev:",
+  "new": "        if t.st_uid != ROOT_UID:",
+  "note": "walk: a target on another device taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "    if container:\n        # (the container check only",
+  "new": "    if True:\n        # (the container check only",
+  "note": "walk: the VM gate loosened too"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "        if home is None:\n            return \"keys\"\n",
+  "new": "        if home is None:\n            return \"ok\"\n",
+  "note": "walk: a refused link taken as ok"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "        if u != BUN_URL.format(v=v):\n            raise PinError(\"bun: not its version's URL\")\n",
+  "new": "",
+  "note": "bun pin: any URL taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "        if not (isinstance(v, str) and BUN_VERSION.match(v)):\n            raise PinError(\"bun: a malformed version\")\n",
+  "new": "",
+  "note": "bun pin: any version taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "        if not isinstance(b, dict) or set(b) != {\"version\", \"url\", \"sha256\"}:\n            raise PinError(\"bun: not exactly version, url, sha256\")\n",
+  "new": "        if not isinstance(b, dict):\n            raise PinError(\"bun: not exactly version, url, sha256\")\n",
+  "note": "bun pin: extra keys taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if set(entries) != {BUN_ZIP_DIR, BUN_ZIP_ENTRY}:\n",
+  "new": "        if not {BUN_ZIP_DIR, BUN_ZIP_ENTRY} <= set(entries):\n",
+  "note": "bun zip: an extra entry taken (SEC, Dec 9)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if stat.S_IFMT(e[6]) != stat.S_IFREG or e[4] > cap:",
+  "new": "        if e[4] > cap:",
+  "note": "bun zip: a symlink entry taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if not stat.S_ISDIR(d[6]) or d[3] or d[4]:\n            raise ZipRefused(\"directory entry\")\n",
+  "new": "",
+  "note": "bun zip: the directory entry not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": " or method not in (0, 8) or name in out:",
+  "new": " or method not in (0, 8):",
+  "note": "bun zip: a duplicate name taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    if sig != 0x04034B50 or f.read(nlen) != name.encode(\"ascii\") or lflags != flags or lmethod != method:",
+  "new": "    if sig != 0x04034B50 or lflags != flags or lmethod != method:",
+  "note": "bun zip: a local name off the central directory's taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            data = z.decompress(chunk, cap + 1 - n) if z else chunk\n            if z is not None and z.unconsumed_tail:\n                raise ZipRefused(\"over the cap\")\n            n += len(data)\n            if n > cap:\n                raise ZipRefused(\"over the cap\")\n",
+  "new": "            data = z.decompress(chunk) if z else chunk\n            n += len(data)\n",
+  "note": "bun zip: no cap while inflating (a lying size inflates without bound)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if n != e[4] or n > cap or crc != e[2]:",
+  "new": "        if n != e[4] or n > cap:",
+  "note": "bun zip: the crc not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    except (zlib.error, struct.error) as e:\n        raise ZipRefused",
+  "new": "    except (struct.error,) as e:\n        raise ZipRefused",
+  "note": "bun zip: a corrupt stream not a zip refusal"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        if r.returncode != 0 or r.stdout.strip() != pin[\"version\"].encode(\"ascii\"):",
+  "new": "        if r.returncode != 0:",
+  "note": "bun: the version not checked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    finally:\n        if tmp is not None:\n            _unlink(tmp)\n",
+  "new": "    finally:\n        pass\n",
+  "note": "bun: the temporary file left behind on a failure"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if not stat.S_ISDIR(st.st_mode) or (root and st.st_uid != 0) or st.st_mode & 0o022:",
+  "new": "            if not stat.S_ISDIR(st.st_mode) or (root and st.st_uid != 0):",
+  "note": "bun: a writable directory taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "        r = run([tmp, \"--version\"], env={}, timeout=BUN_CHECK_TIMEOUT_S, stopping=stopping,",
+  "new": "        r = run([tmp, \"--version\"], env=dict(os.environ), timeout=BUN_CHECK_TIMEOUT_S, stopping=stopping,",
+  "note": "bun: its check run with the agent's environment"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            if \"bun\" in pins:\n                install_bun(pins[\"bun\"], work, get=get, run=run, sleep=sleep, stopping=stopping, euid=euid)\n            timings[\"install\"]",
+  "new": "            timings[\"install\"]",
+  "note": "bun: not installed when the host is already there"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    return {\"terminal_bun\": bun} if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 else {}",
+  "new": "    return {\"terminal_bun\": bun}",
+  "note": "bun: terminal_bun named for a link or a non-executable"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    cfg.update(bun())\n",
+  "new": "",
+  "note": "bun: host.json never names terminal_bun"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "                os.mkdir(d, 0o755)\n                os.chmod(d, 0o755)\n",
+  "new": "                os.mkdir(d, 0o755)\n",
+  "note": "bun: the made directories left to the umask (tests4 on #881: 0775 under umask 002)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(\"node\", \"bundle\", \"engine\", \"wheel\", \"bun\")",
+  "new": "(\"node\", \"bundle\", \"engine\", \"wheel\")",
+  "note": "boot: the bun pin never reaches the install (Codex final round on #881, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "\"bun\": \"bun\" in p and not (bun_ready or bun_installed)()}",
+  "new": "\"bun\": False}",
+  "note": "boot: with the host there, a missing bun not installed (Codex final round on #881, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        \"ssh\": lambda: check_ssh(proc, root, pid, container),",
+  "new": "        \"ssh\": lambda: check_ssh(proc, root, pid),",
+  "note": "ssh: VM mode takes the container-only usrmerge rule (Codex final round on #881, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "lusize != usize:",
+  "new": "lusize not in (usize,) + loose:",
+  "note": "bun zip: a local uncompressed size of 0 taken with bit 3 (Codex on #881)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if not isinstance(value, list) or len(value) > WAY_IN_MAX_CANDIDATES:\n",
+  "new": "    if not isinstance(value, list):\n",
+  "note": "way-in: more than WAY_IN_MAX_CANDIDATES taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or set(c) != {\"kind\", \"addr\"} or",
+  "new": " or",
+  "note": "way-in: an entry with other keys taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or c[\"kind\"] != \"url\" or",
+  "new": " or",
+  "note": "way-in: an entry of another kind taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        m = WAY_IN_ADDR.fullmatch(c[\"addr\"])\n",
+  "new": "        m = WAY_IN_ADDR.match(c[\"addr\"])\n",
+  "note": "way-in: an address with a path, query or fragment after the host taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or len(m.group(1)) > 253 or",
+  "new": " or",
+  "note": "way-in: a host name past 253 characters taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or (m.group(2) is not None and int(m.group(2)) > 65535)",
+  "new": " or False",
+  "note": "way-in: a port past 65535 taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            return []\n        out.append(",
+  "new": "            continue\n        out.append(",
+  "note": "way-in: a bad entry dropped alone, the rest kept (SEC: the whole field is ignored)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if candidates:\n        cfg[\"candidates\"] = [dict(c) for c in candidates]\n",
+  "new": "",
+  "note": "way-in: host.json never carries the candidates"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "candidates=way_in_candidates(enrolled.get(\"candidates\"))",
+  "new": "candidates=enrolled.get(\"candidates\") or []",
+  "note": "way-in: enroll's candidates written to host.json unchecked (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            host = not (current or hostinstall.bundle_current)((load or pins.load)()[\"bundle\"])\n",
+  "new": "            pass\n",
+  "note": "boot: a host not from the pinned bundle kept (Codex final round on #883)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "            _write_bundle_mark(prefix, pins[\"bundle\"])  # (after the link: a mark always names an installed host)\n",
+  "new": "",
+  "note": "install: no bundle mark written, so every boot reinstalls"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "    return isinstance(m, dict) and m.get(\"sha256\") == pin[\"sha256\"]\n\n\ndef wheel_ready",
+  "new": "    return isinstance(m, dict)\n\n\ndef wheel_ready",
+  "note": "install: any bundle mark taken as current"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/vmgate.py",
+  "old": "        for part in [p for p in home.split(\"/\") if p] + [\".ssh\"]:\n            path += \"/\" + part\n            try:\n                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)",
+  "new": "        for part in [p for p in home.split(\"/\") if p] + [\".ssh\"]:\n            path += \"/\" + part\n            try:\n                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)",
+  "note": "vm gate: keys: a linked directory followed [re-anchored: #881's edits moved entry 246's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    return not vmgate.check_keys(root or \"/\", proc, container=container)",
+  "new": "    return True",
+  "note": "container ssh gate: no authorized_keys check [re-anchored: #881's edits moved entry 552's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        with lock:\n            reaped.append(True)\n\n\nHOST_NAME = re.compile(",
+  "new": "        with lock:\n            pass\n\n\nHOST_NAME = re.compile(",
+  "note": "host: quiesce_pairings marks nothing [re-anchored: #881's edits moved entry 925's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/pins.py",
+  "old": "(o[\"v\"] == 3 and set(o) in (keys | {\"wheel\"}, keys | {\"wheel\", \"bun\"}))",
+  "new": "(o[\"v\"] == 3 and set(o) >= keys)",
+  "note": "pins: v3 without its wheel accepted [re-anchored: #881's edits moved entry 1241's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(\"node\", \"bundle\", \"engine\", \"wheel\", \"bun\")",
+  "new": "(\"node\", \"bundle\", \"engine\", \"bun\")",
+  "note": "boot_install: the wheel pin dropped before install [re-anchored: #881's edits moved entry 1248's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        need = {\"wheel\": \"wheel\" in p and not (ready or hostinstall.wheel_ready)(p[\"wheel\"]),",
+  "new": "        need = {\"wheel\": False,",
+  "note": "boot: a host already there never gets its pinned wheel (ibid., 2) [re-anchored: #881's edits moved entry 1262's text (tests4's list); declared]"
  }
 ]

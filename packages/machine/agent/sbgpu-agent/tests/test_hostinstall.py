@@ -130,6 +130,7 @@ class InstallTest(unittest.TestCase):
         for i in (1, 4, 7):  # (each input a file inside the private work directory)
             self.assertTrue(argv[i].startswith(self.work + "/sbgpu-install-"), argv[i])
         self.assertEqual(os.readlink(self.link), os.path.join(self.prefix, "bin", "sagebrush-agent"))
+        self.assertTrue(hostinstall.bundle_current(self.pins["bundle"], prefix=self.prefix))  # (the mark: Codex on #883)
         self.assertEqual(self.left(), [])  # (the work directory removed)
         st = os.lstat(self.work)
         self.assertEqual(stat.S_IMODE(st.st_mode) & 0o077, 0)
@@ -1033,6 +1034,46 @@ class InstallWheelWiringTest(InstallTest):
         self.assertFalse(os.path.lexists(self.link))
 
 
+class BundleMarkTest(unittest.TestCase):
+    """The installed host's bundle mark (Codex final round on #883): written after the link, read by boot_install."""
+
+    def test_the_mark_names_the_bundle_and_only_that_one_is_current(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        pin = {"url": "https://x/b.tgz", "sha256": "ab" * 32}
+        self.assertFalse(hostinstall.bundle_current(pin, prefix=d))  # (no mark: an image's host, an older agent's)
+        hostinstall._write_bundle_mark(d, pin)
+        self.assertTrue(hostinstall.bundle_current(pin, prefix=d))
+        self.assertFalse(hostinstall.bundle_current(dict(pin, sha256="cd" * 32), prefix=d))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, hostinstall.BUNDLE_MARK)).st_mode), 0o644)
+        with open(os.path.join(d, hostinstall.BUNDLE_MARK), "w") as f:
+            f.write("not json")
+        self.assertFalse(hostinstall.bundle_current(pin, prefix=d))
+
+class InstallBunWiringTest(InstallTest):
+    """install(): a pinned bun is installed within the install step, after the host (and with the host already there
+    too); no pin, no bun."""
+
+    def test_bun_is_installed_only_when_pinned_in_both_paths(self):
+        seen = []
+        real = hostinstall.install_bun
+        hostinstall.install_bun = lambda pin, work, **kw: seen.append(pin)
+        try:
+            self.install()
+            self.assertEqual(seen, [])
+            self.pins["bun"] = {"version": "1.4.5", "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip", "sha256": "ab" * 32}
+            timings, reports = self.install()
+            self.assertEqual(seen, [self.pins["bun"]])
+            self.assertEqual(reports[-1]["step"], "install")  # (no new step word)
+            self.assertTrue(os.path.lexists(self.link))
+            seen.clear()
+            os.unlink(self.link)
+            self.install(host=False, get=lambda *a: 1 / 0)
+            self.assertEqual(seen, [self.pins["bun"]])
+            self.assertFalse(os.path.lexists(self.link))
+        finally:
+            hostinstall.install_bun = real
+
 class EnvironmentProblemTest(unittest.TestCase):
     """hostinstall.environment_problem: what the provider's stock image lacks for a GPU pod, as one fixed word."""
 
@@ -1114,3 +1155,183 @@ class EnvironmentProblemTest(unittest.TestCase):
         self.assertEqual(hostinstall.InstallError("preflight", "preflight", "torch").setup()["detail"], "torch")
         self.assertIsNone(hostinstall.InstallError("preflight", "preflight", "/etc/passwd").setup()["detail"])
         self.assertIsNone(hostinstall.InstallError("preflight", "no_space", "torch").setup()["detail"])
+
+
+class BunTest(unittest.TestCase):
+    """bun for the host's terminal (v0.4.3, SEC Dec 9): the pinned zip's one binary, read by our own zip reader,
+    installed at bun_dir/bun only after its version is checked; each refusal leaves no bun behind."""
+    VERSION = "1.4.5"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = os.path.join(self.tmp, "work")
+        os.mkdir(self.work, 0o700)
+        self.bun_dir = os.path.join(self.tmp, "opt-bun", "bin")
+        self.bun = os.path.join(self.bun_dir, "bun")
+
+    def script(self, version=None):
+        return ("#!/bin/sh\necho %s\n" % (version or self.VERSION)).encode()
+
+    def zip_bytes(self, entries):
+        """entries: [(name, data or None for a directory, mode)], stored or deflated by size."""
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name, data, mode in entries:
+                i = zipfile.ZipInfo(name, (2026, 12, 9, 0, 0, 0))
+                i.create_system = 3
+                i.external_attr = mode << 16
+                if data is None:
+                    z.writestr(i, b"")
+                else:
+                    i.compress_type = zipfile.ZIP_DEFLATED
+                    z.writestr(i, data)
+        return buf.getvalue()
+
+    def good_entries(self, data=None):
+        return [("bun-linux-x64/", None, 0o40755), ("bun-linux-x64/bun", data or self.script(), 0o100755)]
+
+    def install(self, blob, sha=None, run=None):
+        def get(url, dest, cap):
+            with open(dest, "wb") as f:
+                f.write(blob)
+            return hashlib.sha256(blob).hexdigest()
+        pin = {"version": self.VERSION, "url": "https://x/bun.zip", "sha256": sha or hashlib.sha256(blob).hexdigest()}
+        return hostinstall.install_bun(pin, self.work, get=get, sleep=lambda s: None, euid=lambda: os.geteuid(),
+                                       bun_dir=self.bun_dir, **({"run": run} if run else {}))
+
+    def refused(self, blob, detail=None, **kw):
+        with self.assertRaises(hostinstall.InstallError) as e:
+            self.install(blob, **kw)
+        self.assertFalse(os.path.lexists(self.bun))
+        self.assertEqual([n for n in os.listdir(self.bun_dir) if n.startswith(".bun.")] if os.path.isdir(self.bun_dir) else [], [])
+        return e.exception
+
+    def test_a_good_zip_installs_bun_after_its_version_check(self):
+        seen = []
+        real = hostinstall.run_group
+
+        def run(argv, **k):
+            seen.append((argv[1:], k["env"], k["cwd"], k["timeout"]))
+            self.assertFalse(os.path.lexists(self.bun))  # (checked before it is renamed into place)
+            return real(argv, **k)
+        self.install(self.zip_bytes(self.good_entries()), run=run)
+        self.assertEqual(stat.S_IMODE(os.stat(self.bun).st_mode), 0o755)
+        self.assertEqual(seen, [(["--version"], {}, "/", hostinstall.BUN_CHECK_TIMEOUT_S)])
+        # (the directory entry after the file, too)
+        os.unlink(self.bun)
+        self.install(self.zip_bytes(self.good_entries()[::-1]))
+        self.assertTrue(os.path.isfile(self.bun))
+
+    def test_the_directories_made_are_0755_whatever_the_umask(self):
+        # (tests4 on #881: under umask 002 (Ubuntu's default user umask; a root shell can have it too) makedirs made
+        #  the parent 0775 and the writable check then refused a good install; under a restrictive umask (077) a
+        #  plain mkdir makes 0700, which nobody can enter: the version check as nobody, and the host, would fail)
+        for mask in (0o002, 0o077):
+            shutil.rmtree(os.path.dirname(self.bun_dir), True)
+            old = os.umask(mask)
+            try:
+                self.install(self.zip_bytes(self.good_entries()))
+            finally:
+                os.umask(old)
+            self.assertTrue(os.path.isfile(self.bun), oct(mask))
+            for d in (os.path.dirname(self.bun_dir), self.bun_dir):
+                self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o755, (oct(mask), d))
+
+    def test_a_wrong_sha_is_refused_before_the_zip_is_read(self):
+        e = self.refused(self.zip_bytes(self.good_entries()), sha="0" * 64)
+        self.assertEqual(e.error, "hash_mismatch")
+
+    def test_each_off_shape_zip_is_refused_whole(self):
+        s = self.script()
+        cases = {
+            "an extra entry": self.good_entries() + [("bun-linux-x64/README", b"x", 0o100644)],
+            "a symlink entry": [("bun-linux-x64/", None, 0o40755), ("bun-linux-x64/bun", b"/bin/sh", 0o120777)],
+            "a traversal name": [("bun-linux-x64/", None, 0o40755), ("bun-linux-x64/../bun", s, 0o100755)],
+            "another name": [("bun-linux-x64/", None, 0o40755), ("bun/bun", s, 0o100755)],
+            "no directory entry": [("bun-linux-x64/bun", s, 0o100755)],
+            "the directory as a file": [("bun-linux-x64/", None, 0o100644), ("bun-linux-x64/bun", s, 0o100755)],
+            "a duplicate entry": self.good_entries() + [("bun-linux-x64/bun", s, 0o100755)],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                e = self.refused(self.zip_bytes(entries))
+                self.assertEqual((e.error, e.detail), ("install_failed", "unsafe_member"), name)
+
+    def test_an_oversized_entry_is_refused_while_it_inflates(self):
+        blob = self.zip_bytes(self.good_entries(b"\0" * (300 << 10)))
+        with mock.patch.object(hostinstall, "BUN_MAX_BYTES", 256 << 10), \
+                mock.patch.object(hostinstall.bun_from_zip, "__defaults__", (256 << 10,)):
+            e = self.refused(blob)
+        self.assertEqual(e.detail, "unsafe_member")
+
+    def test_a_local_header_that_disagrees_is_refused(self):
+        blob = bytearray(self.zip_bytes(self.good_entries()))
+        i = blob.index(b"PK\x03\x04bun-linux-x64/bun"[:4], blob.index(b"bun-linux-x64/bun") - 30)
+        j = blob.index(b"bun-linux-x64/bun", i)
+        blob[j + len("bun-linux-x64/")] = ord("x")  # (the local name now "bun-linux-x64/xun")
+        self.assertEqual(self.refused(bytes(blob)).detail, "unsafe_member")
+
+    def test_a_corrupt_deflate_stream_or_crc_is_refused(self):
+        blob = bytearray(self.zip_bytes(self.good_entries(b"A" * 4096)))
+        k = blob.index(b"bun-linux-x64/bun") + len("bun-linux-x64/bun") + 4
+        blob[k] ^= 0xFF
+        self.assertEqual(self.refused(bytes(blob)).detail, "unsafe_member")
+
+    def zip_with(self, data, field, value):
+        """A good zip whose file entry's `field` ("crc" or "usize") says `value`, in the central directory and the
+        local header alike."""
+        import struct
+        blob = bytearray(self.zip_bytes(self.good_entries(data)))
+        off = {"crc": (16, 14), "usize": (24, 22)}[field]
+        c = blob.index(b"PK\x01\x02", blob.index(b"PK\x01\x02") + 4)  # (the file's central entry: the second)
+        struct.pack_into("<I", blob, c + off[0], value)
+        loc = blob.index(b"PK\x03\x04bun-linux-x64/bun"[:4], blob.index(b"bun-linux-x64/bun") - 30)
+        struct.pack_into("<I", blob, loc + off[1], value)
+        return bytes(blob)
+
+    def test_a_wrong_crc_on_an_intact_stream_is_refused(self):
+        self.assertEqual(self.refused(self.zip_with(b"A" * 4096, "crc", 0x12345678)).detail, "unsafe_member")
+
+    def test_a_local_uncompressed_size_of_zero_is_refused_even_with_bit_3(self):
+        # (Codex on #881: with bit 3 only the local crc and compressed size may be 0; the uncompressed size must agree)
+        import struct
+        blob = bytearray(self.zip_bytes(self.good_entries()))
+        loc = blob.index(b"PK\x03\x04bun-linux-x64/bun"[:4], blob.index(b"bun-linux-x64/bun") - 30)
+        struct.pack_into("<H", blob, loc + 6, struct.unpack_from("<H", blob, loc + 6)[0] | 0x08)  # (local flags: bit 3)
+        c = blob.index(b"PK\x01\x02", blob.index(b"PK\x01\x02") + 4)
+        struct.pack_into("<H", blob, c + 8, struct.unpack_from("<H", blob, c + 8)[0] | 0x08)  # (central flags: bit 3)
+        good = bytes(blob)
+        self.install(good)  # (bit 3 with the sizes agreeing: taken)
+        os.unlink(self.bun)
+        struct.pack_into("<I", blob, loc + 22, 0)  # (the local uncompressed size: 0)
+        self.assertEqual(self.refused(bytes(blob)).detail, "unsafe_member")
+
+    def test_a_lying_size_never_inflates_past_the_cap(self):
+        # (the header claims a small file; the stream inflates far past the cap: refused, and never more than the
+        #  cap written while it inflates)
+        blob = self.zip_with(b"\0" * (4 << 20), "usize", 1000)
+        written = [0]
+
+        class Out:
+            def write(self, b):
+                written[0] += len(b)
+        path = os.path.join(self.tmp, "lying.zip")
+        with open(path, "wb") as f:
+            f.write(blob)
+        with self.assertRaises(hostinstall.ZipRefused):
+            hostinstall.bun_from_zip(path, Out(), cap=64 << 10)
+        self.assertLessEqual(written[0], (64 << 10) + 1)
+
+    def test_a_version_mismatch_leaves_no_bun(self):
+        e = self.refused(self.zip_bytes(self.good_entries(self.script("1.3.14"))))
+        self.assertEqual((e.error, e.detail), ("install_failed", None))
+
+    def test_a_group_or_world_writable_directory_is_refused(self):
+        os.makedirs(self.bun_dir)
+        os.chmod(self.bun_dir, 0o777)
+        self.refused(self.zip_bytes(self.good_entries()))
+
+
+from unittest import mock  # noqa: E402

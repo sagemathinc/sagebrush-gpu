@@ -20,6 +20,7 @@ The stop (the host's save and its deadline) is the next part; until then the lif
 ends any member service."""
 
 import contextlib
+import functools
 import hashlib
 import ipaddress
 import json
@@ -29,6 +30,7 @@ import re
 import secrets
 import select
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -158,14 +160,52 @@ def kernel_config(venv=None, environ=None, isdir=os.path.isdir, load=None, ready
     return {"kernel_cmd": [os.path.join(venv, "bin", "python"), "-c", KERNEL_START], "kernel_env": env}
 
 
-def write_host_json(member, state_dir=STATE_DIR, kernel=kernel_config):
+WAY_IN_MAX_CANDIDATES = 16  # (@sbgpu/api WAY_IN_MAX_CANDIDATES)
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+WAY_IN_ADDR = re.compile(r"wss://(%s(?:\.%s)*)(?::([1-9][0-9]{0,4}))?" % (_LABEL, _LABEL))
+
+
+def way_in_candidates(value):
+    """Enroll's `candidates` as host.json takes them (SEC on #844): only a list of at most WAY_IN_MAX_CANDIDATES
+    entries, each exactly {"kind": "url", "addr": "wss://<host>[:port]"}, with a lowercase DNS name of at most 253
+    characters, a port of 1-65535, and no path, query, userinfo or fragment.  Anything else in any one entry drops
+    the whole field: []."""
+    if not isinstance(value, list) or len(value) > WAY_IN_MAX_CANDIDATES:
+        return []
+    out = []
+    for c in value:
+        if not isinstance(c, dict) or set(c) != {"kind", "addr"} or c["kind"] != "url" or not isinstance(c["addr"], str):
+            return []
+        m = WAY_IN_ADDR.fullmatch(c["addr"])
+        if m is None or len(m.group(1)) > 253 or (m.group(2) is not None and int(m.group(2)) > 65535):
+            return []
+        out.append({"kind": "url", "addr": c["addr"]})
+    return out
+
+
+def bun_config(bun=hostinstall.BUN):
+    """host.json's terminal_bun when the install put bun there (a regular executable file, not a link): the host's
+    terminal runs its helper with that exact path, never one found on PATH (SEC, Dec 9).  {} otherwise."""
+    try:
+        st = os.lstat(bun)
+    except OSError:
+        return {}
+    return {"terminal_bun": bun} if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 else {}
+
+
+def write_host_json(member, state_dir=STATE_DIR, kernel=kernel_config, bun=bun_config, candidates=()):
     """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
-    state directory the member's, 0700.  With the pod's sagebrush wheel installed, the kernel fields too."""
+    state directory the member's, 0700.  With the pod's sagebrush wheel installed, the kernel fields too; with bun
+    installed, terminal_bun; with ways in that control vouched for (way_in_candidates), "candidates", which the host
+    signs and publishes."""
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chown(state_dir, member.uid, member.gid)
     os.chmod(state_dir, 0o700)
     cfg = {"listen": LISTEN, "backup_exclude": BACKUP_EXCLUDE, "local_link": LOCAL_LINK % member.name}
+    if candidates:
+        cfg["candidates"] = [dict(c) for c in candidates]
     cfg.update(kernel())
+    cfg.update(bun())
     _write_atomic(os.path.join(state_dir, "host.json"), json.dumps(cfg).encode(), 0o600, member.uid, member.gid)
 
 
@@ -232,14 +272,27 @@ def quiesce_pairings():
             reaped.append(True)
 
 
+HOST_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")  # (the service's rule, pair.mjs NAME ^[a-z0-9-]{1,32}$, with a
+#  leading letter or digit too, so the value can never read as a flag to the CLI)
+
+
+def host_name(value):
+    """Enroll's `hostName` (the card's machine name, built by control from the machine row) when it is exactly the
+    service's name rule, else None: the pairing then names the host by its hostname, as before."""
+    return value if isinstance(value, str) and HOST_NAME.fullmatch(value) else None
+
+
 def pair(member, fleet, report, popen=owned.Popen, switch=True, clock=time.monotonic, now_ms=None,
-         deadline_s=PAIR_DEADLINE_S, motd=write_motd, agent=AGENT):
+         deadline_s=PAIR_DEADLINE_S, motd=write_motd, agent=AGENT, name=None):
     """Pair the host with the member's fleet.  `report(code, fingerprint, expires_at)` relays a code;
     `report(paired=True)` reports the host paired.  True once paired; False if the command ended without pairing or
-    its deadline passed (its whole process group is then killed).  Its stdout is read until it exits."""
+    its deadline passed (its whole process group is then killed).  Its stdout is read until it exits.  `name` (checked
+    by host_name) is the name the pairing and the host's certificate carry, so the card and "Runs on:" agree."""
     now_ms = now_ms or (lambda: int(time.time() * 1000))
     argv = [agent, "host", "--user", "pair", "--no-tty", "--fleet", fleet["fingerprint"],
             "--service", fleet["serviceOrigin"]]
+    if host_name(name) is not None:
+        argv += ["--name", name]
     try:
         proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **as_host(member, switch))
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -953,7 +1006,13 @@ def _usable(path):
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None):
+def bun_installed(bun=hostinstall.BUN):
+    """Whether the install's bun is there (the same rule as host.json's terminal_bun: a regular executable file)."""
+    return bool(bun_config(bun))
+
+
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None,
+                 bun_ready=None, current=None):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
@@ -972,13 +1031,24 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
         raise failed
     host = not exists(AGENT)
     if not host:
+        # (a host that is there but not from the pinned bundle (no mark, or another) is installed over: Codex final
+        #  round on #883, an older host refuses the newer host.json keys)
+        try:
+            host = not (current or hostinstall.bundle_current)((load or pins.load)()["bundle"])
+        except (pins.PinError, OSError, KeyError):
+            pass  # (the pins themselves: the paths below report them)
+    need = {"wheel": True, "bun": True}  # (with the host to install, every pinned piece goes)
+    if not host:
         # (the host is there; a v3 pin's wheel is still installed unless the venv already holds it: an earlier start
-        #  whose wheel failed after the host's link, or an image with the host (Codex final round at bb69072, 2))
+        #  whose wheel failed after the host's link, or an image with the host (Codex final round at bb69072, 2)); and a
+        #  pinned bun unless it is installed (Codex final round on #881, 1)
         try:
             p = (load or pins.load)()
         except (pins.PinError, OSError):
             return None
-        if "wheel" not in p or (ready or hostinstall.wheel_ready)(p["wheel"]):
+        need = {"wheel": "wheel" in p and not (ready or hostinstall.wheel_ready)(p["wheel"]),
+                "bun": "bun" in p and not (bun_ready or bun_installed)()}
+        if not (need["wheel"] or need["bun"]):
             return None
     to_control = hooks.get("setup") or (lambda setup: None)
     flush = hooks.get("setup_flush") or (lambda: None)
@@ -995,7 +1065,8 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
         raise hostinstall.InstallError("preflight", "preflight")
     get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
     try:
-        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine", "wheel") if k in p}, report=report,
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine", "wheel", "bun")
+                                                    if k in p and need.get(k, True)}, report=report,
                                                    get=get, stopping=stopping,
                                                    **({} if host else {"host": False}))
     except hostinstall.InstallError as e:
@@ -1043,6 +1114,11 @@ def host_lifecycle(control, enrolled, lifecycle=None):
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
                                                        enrolled.get("fleet"), hooks=hooks, restored=restored,
+                                                       host_json=functools.partial(
+                                                           write_host_json,
+                                                           candidates=way_in_candidates(enrolled.get("candidates"))),
+                                                       do_pair=functools.partial(
+                                                           pair, name=host_name(enrolled.get("hostName"))),
                                                        restore_credential=restore_credential_writer(
                                                            control, enrolled["incarnation"])))
     try:

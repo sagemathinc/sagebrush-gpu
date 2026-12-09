@@ -3,7 +3,7 @@ name: rehearsal-podcheck
 # rehearsal-podcheck -> Run workflow), it signs DEV's harness account in, starts ONE machine on DEV with the cheapest
 # offer, watches its boot-time install (the agent host and the pinned sagebrush wheel) to its end, and always stops it,
 # confirms its pod gone (control's own provider check), deletes it and reports its cost (control's ledger) in the run
-# summary. The money cap is control's: the harness account's own allocation is USD 1.00 (scripts/dev-deploy.sh, step
+# summary. The money cap is control's: the harness account's own allocation is USD 2.00 (scripts/dev-deploy.sh, step
 # 6d) and the run refuses to start if it reads above that; the offer's price times the run's planned minutes must fit
 # in it too, and the start passes that price as maxPricePerHour. The secret is in env: on the sign-in step only and
 # reaches scripts/podcheck.py on stdin; the session cookie lives in a 0600 file under $RUNNER_TEMP, never printed or

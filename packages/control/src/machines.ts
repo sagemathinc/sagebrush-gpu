@@ -114,6 +114,8 @@ export interface Row extends StopRow {
   pairing_expires_ms: number | null;
   pairing_host_fingerprint: string | null;
   paired_ms: number | null;
+  paired_host_fingerprint: string | null;
+  paired_host_ms: number | null;
 }
 
 // (the team folder, 0050: the member's live team with a repository, when the launch saves it; the lease; the agent's report)
@@ -142,6 +144,8 @@ ${spent ? `(SELECT COALESCE(SUM(e.provider_cost), 0) FROM ledger_entries e WHERE
        (SELECT p.expires_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_expires_ms,
        (SELECT p.host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS pairing_host_fingerprint,
        (SELECT p.paired_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_ms,
+       (SELECT p.paired_host_fingerprint FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_host_fingerprint,
+       (SELECT p.paired_host_ms FROM machine_pairings p WHERE p.machine_id = m.id AND p.incarnation = m.incarnation) AS paired_host_ms,
        l.ssh_host, l.ssh_port,` : ""}
        l.mode AS launch_mode, l.outcome, l.terminate_reason, l.setup_required, l.first_running_ms, l.first_active_ms, l.max_end_ms, l.terminated_ms,
        (l.outcome = 'enrolled') AS enrolled,
@@ -322,6 +326,7 @@ export function machineView(r: Row, own: boolean, nowMs: number, showSsh: boolea
         : null,
     paired: r.paired_ms !== null,
     hostName: hostNameFor(r.id),
+    hostId: own && r.paired_ms !== null && r.paired_host_fingerprint !== null && r.paired_host_ms === r.paired_ms && (r.state === "starting" || r.state === "running" || r.state === "saving") ? r.paired_host_fingerprint : null,
     // (recorded at first running from the provider's report; shown only while the machine runs with its agent
     // enrolled, as the terminal is: a stopped pod's published port may be another pod's by then)
     sshEndpoint: showSsh && r.state === "running" && r.enrolled === 1 && r.ssh_host !== null && r.ssh_port !== null ? { host: r.ssh_host, port: r.ssh_port } : null,

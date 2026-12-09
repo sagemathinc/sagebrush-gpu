@@ -14,9 +14,12 @@ from sbgpu_agent import pins  # noqa: E402
 class PinsTest(unittest.TestCase):
     def test_the_shipped_pins_load(self):
         p = pins.load()
-        self.assertEqual(set(p), {"node", "agent", "bundle", "engine", "wheel"})
-        # (v3: the pod's sagebrush wheel, a release asset of sagebrush's own repository)
-        self.assertTrue(p["wheel"]["url"].startswith("https://github.com/sagemathinc/sagebrush/releases/download/"))
+        self.assertEqual(set(p), {"node", "agent", "bundle", "engine", "wheel", "bun"})
+        # (the pod host's terminal: bun's official zip, exactly its version's URL (SEC, Dec 9))
+        self.assertEqual(p["bun"]["url"], "https://github.com/oven-sh/bun/releases/download/bun-v%s/bun-linux-x64.zip" % p["bun"]["version"])
+        # (v3: the pod's sagebrush wheel, the released 0.10.8 from PyPI's file host (one of pins.WHEEL_URL_PREFIXES; a
+        #  dev build would be a release asset of sagebrush's own repository instead); its sha256 is the authority)
+        self.assertTrue(p["wheel"]["url"].startswith("https://files.pythonhosted.org/packages/"))
         self.assertTrue(p["agent"]["url"].startswith("https://github.com/sagemathinc/sagebrush-agent/releases/download/"))
         # (the pod's bundle is the SDK-free one, named explicitly: sec2's W1)
         self.assertTrue(p["bundle"]["url"].endswith("/sagebrush-agent-pod-bundle-linux-x64.tgz"))
@@ -116,7 +119,7 @@ class WheelPinTest(unittest.TestCase):
         self.assertTrue(out["wheel"]["url"].endswith(self.NAME))
         v2 = json.load(open(pins.PATH))
         v2["v"] = 2
-        del v2["wheel"]
+        del v2["wheel"], v2["bun"]
         self.assertNotIn("wheel", pins.check(v2))  # (v2: no wheel, no Python kernel)
 
     def test_anything_but_an_exact_wheel_pin_is_refused(self):
@@ -144,4 +147,34 @@ class WheelPinTest(unittest.TestCase):
         o = self.v3()
         del o["wheel"]
         with self.assertRaises(pins.PinError, msg="v3 without its wheel"):
+            pins.check(o)
+
+
+class BunPinTest(unittest.TestCase):
+    # (v0.4.3, SEC Dec 9: bun for the host's terminal, an optional v3 piece: the official zip, its URL exactly the one
+    #  its version names, a plain version, a sha256)
+    def good(self):
+        return json.load(open(pins.PATH))
+
+    def test_bun_is_optional_and_checked_exactly(self):
+        o = self.good()
+        self.assertEqual(pins.check(o)["bun"], o["bun"])
+        del o["bun"]
+        self.assertNotIn("bun", pins.check(o))  # (v3 without bun: as before)
+        v = self.good()["bun"]["version"]
+        for name, change in (
+                ("another URL", {"url": "https://github.com/oven-sh/bun/releases/download/bun-v%s/bun-linux-aarch64.zip" % v}),
+                ("a mirror", {"url": "https://example.com/bun-v%s/bun-linux-x64.zip" % v}),
+                ("a version off the URL", {"version": "1.4.4"}),
+                ("a canary version", {"version": "1.4.5-canary.1", "url": pins.BUN_URL.format(v="1.4.5-canary.1")}),
+                ("a malformed sha", {"sha256": "A" * 64}),
+                ("an extra key", {"size": 1})):
+            o = self.good()
+            o["bun"] = dict(o["bun"], **change)
+            with self.subTest(name), self.assertRaises(pins.PinError):
+                pins.check(o)
+        o = self.good()
+        o["v"] = 2
+        del o["wheel"]
+        with self.assertRaises(pins.PinError):  # (bun only with v3)
             pins.check(o)

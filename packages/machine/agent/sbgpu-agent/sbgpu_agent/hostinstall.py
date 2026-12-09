@@ -20,6 +20,7 @@ import shutil
 import signal
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 from sbgpu_agent import owned
 
@@ -50,11 +52,20 @@ TORCH_TIMEOUT_S = 120
 PIECES = (("node", "fetch_node", "node.tar.xz"), ("bundle", "fetch_agent", "bundle.tgz"),
           ("engine", "fetch_engine", "engine"))
 MAX_BYTES = {"node": 64 << 20, "bundle": 512 << 20, "engine": 64 << 20,  # (each well above its size today)
-             "wheel": 256 << 20}
+             "wheel": 256 << 20, "bun": 96 << 20}
+# (bun, for the host's terminal (SEC, Dec 9): the pinned zip's one binary, installed root-owned at BUN, its version
+#  checked as nobody; host.json's terminal_bun names BUN, so nothing depends on PATH)
+BUN_DIR = "/opt/bun/bin"
+BUN = BUN_DIR + "/bun"
+BUN_ZIP_DIR = "bun-linux-x64/"
+BUN_ZIP_ENTRY = "bun-linux-x64/bun"
+BUN_MAX_BYTES = 128 << 20  # (uncompressed, enforced while inflating; bun 1.4.5 is 102.4 MiB)
+BUN_CHECK_TIMEOUT_S = 30
 # (the pod's Python package: the pinned sagebrush wheel in a venv the CPython kernel child runs from (the Open-in-Sagebrush
 #  plan; sec2's S1-S4). Root-owned: it keeps our pin intact per start, not the pod from its member (William, Dec 2))
 VENV = "/opt/sb-venv"
 WHEEL_MODULE = "sagebrush.remote.fd"  # (the kernel child the host runs: host.kernel_config's kernel_cmd)
+BUNDLE_MARK = ".sbgpu-bundle.json"  # (under PREFIX: the sha256 of the bundle the installed host came from (Codex final round on #883))
 WHEEL_MARK = "sb-wheel.json"  # (in the venv: the pin it was installed from, so a start uses only its own pin's venv)
 CUDA_LIB = "/usr/local/cuda/lib64"  # (the image's CUDA libraries, when it has them: the kernel's LD_LIBRARY_PATH too)
 NOBODY = 65534  # (the import check's user when the install runs as root: the wheel's own code, never as root)
@@ -321,6 +332,8 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
             if "wheel" in pins:
                 install_wheel(pins["wheel"], work, get=get, run=run, which=which, sleep=sleep, stopping=stopping,
                               venv=venv, euid=euid)
+            if "bun" in pins:
+                install_bun(pins["bun"], work, get=get, run=run, sleep=sleep, stopping=stopping, euid=euid)
             timings["install"] = round(clock() - t[0], 3)
             return timings
         x = os.path.join(work, "x")
@@ -358,6 +371,7 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
         try:
             os.symlink(launcher, tmp)
             os.replace(tmp, link)
+            _write_bundle_mark(prefix, pins["bundle"])  # (after the link: a mark always names an installed host)
         except OSError:
             raise InstallError("install", "install_failed")
         if "wheel" in pins:  # (a v3 pin: the Python package, within the install step and its failure words)
@@ -365,6 +379,10 @@ def install(pins, report=lambda setup: None, prefix=PREFIX, work_parent=WORK_PAR
                 raise Stopped()
             install_wheel(pins["wheel"], work, get=get, run=run, which=which, sleep=sleep, stopping=stopping, venv=venv,
                           euid=euid)
+        if "bun" in pins:  # (the host's terminal: within the install step and its failure words)
+            if stopping is not None and stopping():
+                raise Stopped()
+            install_bun(pins["bun"], work, get=get, run=run, sleep=sleep, stopping=stopping, euid=euid)
         timings["install"] = round(clock() - t[0], 3)
         return timings
     finally:
@@ -386,6 +404,165 @@ def _fetch_checked(get, pin, dest, cap, step, sleep):
         raise InstallError(step, "fetch_failed")
     if got != pin["sha256"]:
         raise InstallError(step, "hash_mismatch")
+
+
+class ZipRefused(ValueError):
+    """The bun zip is off its one allowed shape: the whole piece is refused."""
+
+
+def _zip_entries(f, size):
+    """The zip's central directory, ({name: (flags, method, crc, csize, usize, local offset, mode)}, its offset): one end record
+    (no zip64, one disk, no comment), the directory right before it, its entries all made on Unix, unencrypted, flags
+    only bit 3 (sizes after the data) and bit 11 (UTF-8 names), methods stored or deflate, names unique."""
+    tail_len = min(size, 22)
+    f.seek(size - tail_len)
+    end = f.read(tail_len)
+    if len(end) != 22:
+        raise ZipRefused("no end record")
+    sig, disk, cd_disk, n_here, n, cd_size, cd_off, comment = struct.unpack("<IHHHHIIH", end)
+    if sig != 0x06054B50 or disk or cd_disk or n_here != n or comment or cd_off + cd_size != size - 22:
+        raise ZipRefused("end record")
+    f.seek(cd_off)
+    cd = f.read(cd_size)
+    if len(cd) != cd_size:
+        raise ZipRefused("central directory")
+    out, o = {}, 0
+    for _ in range(n):
+        if o + 46 > len(cd):
+            raise ZipRefused("central directory")
+        (sig, made, _need, flags, method, _t, _d, crc, csize, usize, nlen, elen, clen, _dsk, _ia, ea,
+         lho) = struct.unpack("<IHHHHHHIIIHHHHHII", cd[o:o + 46])
+        try:
+            name = cd[o + 46:o + 46 + nlen].decode("ascii")
+        except UnicodeDecodeError:
+            raise ZipRefused("name")
+        o += 46 + nlen + elen + clen
+        if sig != 0x02014B50 or made >> 8 != 3 or flags & ~0x0808 or method not in (0, 8) or name in out:
+            raise ZipRefused("entry")
+        out[name] = (flags, method, crc, csize, usize, lho, ea >> 16)
+    if o != len(cd):
+        raise ZipRefused("central directory")
+    return out, cd_off
+
+
+def _local_data(f, name, entry, limit):
+    """The offset of an entry's data, after its local header, which must agree with the central directory: the
+    same name, flags and method, and the same crc and sizes (with bit 3, the crc and compressed size may be 0 there,
+    their values coming after the data; the uncompressed size must still be the central one).  The data must end by `limit` (the central directory)."""
+    flags, method, crc, csize, usize, lho, _ = entry
+    f.seek(lho)
+    h = f.read(30)
+    if len(h) != 30:
+        raise ZipRefused("local header")
+    sig, _need, lflags, lmethod, _t, _d, lcrc, lcsize, lusize, nlen, elen = struct.unpack("<IHHHHHIIIHH", h)
+    if sig != 0x04034B50 or f.read(nlen) != name.encode("ascii") or lflags != flags or lmethod != method:
+        raise ZipRefused("local header")
+    loose = (0,) if flags & 0x08 else ()  # (bit 3: the crc and compressed size may be 0 here; the size never: Codex on #881)
+    if lcrc not in (crc,) + loose or lcsize not in (csize,) + loose or lusize != usize:
+        raise ZipRefused("local header")
+    start = lho + 30 + nlen + elen
+    if start + csize > limit:
+        raise ZipRefused("local header")
+    return start
+
+
+def bun_from_zip(path, out, cap=BUN_MAX_BYTES):
+    try:
+        _bun_from_zip(path, out, cap)
+    except (zlib.error, struct.error) as e:
+        raise ZipRefused("malformed: %s" % type(e).__name__)
+
+
+def _bun_from_zip(path, out, cap):
+    """The one bun binary out of the pinned zip into the open file `out` (SEC, Dec 9; read here, no unzip tool):
+    exactly two entries, BUN_ZIP_DIR (a directory, size 0, skipped) and BUN_ZIP_ENTRY (a regular file, no link bits,
+    at most `cap` bytes, inflated with that cap enforced as it goes and its crc checked), in either order.  Anything
+    else is ZipRefused."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        entries, limit = _zip_entries(f, size)
+        if set(entries) != {BUN_ZIP_DIR, BUN_ZIP_ENTRY}:
+            raise ZipRefused("entries")
+        d = entries[BUN_ZIP_DIR]
+        if not stat.S_ISDIR(d[6]) or d[3] or d[4]:
+            raise ZipRefused("directory entry")
+        e = entries[BUN_ZIP_ENTRY]
+        if stat.S_IFMT(e[6]) != stat.S_IFREG or e[4] > cap:
+            raise ZipRefused("file entry")
+        _local_data(f, BUN_ZIP_DIR, d, limit)
+        f.seek(_local_data(f, BUN_ZIP_ENTRY, e, limit))
+        z = zlib.decompressobj(-15) if e[1] == 8 else None
+        left, n, crc = e[3], 0, 0
+        while left:
+            chunk = f.read(min(CHUNK, left))
+            if not chunk:
+                raise ZipRefused("short data")
+            left -= len(chunk)
+            data = z.decompress(chunk, cap + 1 - n) if z else chunk
+            if z is not None and z.unconsumed_tail:
+                raise ZipRefused("over the cap")
+            n += len(data)
+            if n > cap:
+                raise ZipRefused("over the cap")
+            crc = zlib.crc32(data, crc)
+            out.write(data)
+        if z is not None:
+            rest = z.flush()
+            n += len(rest)
+            crc = zlib.crc32(rest, crc)
+            out.write(rest)
+            if not z.eof or z.unused_data:
+                raise ZipRefused("deflate stream")
+        if n != e[4] or n > cap or crc != e[2]:
+            raise ZipRefused("size or crc")
+
+
+def install_bun(pin, work, get=fetch, run=run_group, sleep=time.sleep, stopping=None, euid=os.geteuid, bun_dir=BUN_DIR):
+    """bun for the host's terminal (SEC, Dec 9): the pinned zip into the root-only work directory, its sha256 checked
+    before it is read (_fetch_checked); its one binary into a new temporary file in `bun_dir`, fsynced, 0755 and
+    root-owned; `<it> --version` run as nobody with an empty environment from /, under a timeout, which must print
+    exactly the pinned version; only then renamed to bun.  Any failure leaves no new bun behind and is the install's
+    failure word."""
+    zp = os.path.join(work, "bun.zip")
+    _fetch_checked(get, pin, zp, MAX_BYTES["bun"], "install", sleep)
+    root = euid() == 0
+    tmp = None
+    try:
+        for d in (os.path.dirname(bun_dir), bun_dir):
+            # (each level we make gets exactly 0755, whatever the umask (tests4 on #881: umask 002 made 0775); one that
+            #  is already there is left as it is, and checked)
+            try:
+                os.mkdir(d, 0o755)
+                os.chmod(d, 0o755)
+            except FileExistsError:
+                pass
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or (root and st.st_uid != 0) or st.st_mode & 0o022:
+                raise InstallError("install", "install_failed")
+        tmp = os.path.join(bun_dir, ".bun.%d.tmp" % os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700)
+        with os.fdopen(fd, "wb") as out:
+            bun_from_zip(zp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        if root:
+            os.chown(tmp, 0, 0)
+        os.chmod(tmp, 0o755)
+        if stopping is not None and stopping():
+            raise Stopped()
+        r = run([tmp, "--version"], env={}, timeout=BUN_CHECK_TIMEOUT_S, stopping=stopping,
+                user=NOBODY if root else None, cwd="/")
+        if r.returncode != 0 or r.stdout.strip() != pin["version"].encode("ascii"):
+            raise InstallError("install", "install_failed")
+        os.replace(tmp, os.path.join(bun_dir, "bun"))
+        tmp = None
+    except ZipRefused:
+        raise InstallError("install", "install_failed", "unsafe_member")
+    except (OSError, subprocess.SubprocessError, zlib.error, struct.error):
+        raise InstallError("install", "install_failed")
+    finally:
+        if tmp is not None:
+            _unlink(tmp)
 
 
 def install_wheel(pin, work, get=fetch, run=run_group, which=shutil.which, sleep=time.sleep, stopping=None, venv=VENV,
@@ -513,6 +690,31 @@ def _write_mark(new, pin):
     with open(os.path.join(new, WHEEL_MARK), "w") as f:
         json.dump({"version": pin["version"], "sha256": pin["sha256"]}, f)
     os.chmod(os.path.join(new, WHEEL_MARK), 0o644)
+
+
+def _write_bundle_mark(prefix, pin):
+    """The bundle pin the host under `prefix` was installed from, written atomically (0644)."""
+    path = os.path.join(prefix, BUNDLE_MARK)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump({"sha256": pin["sha256"]}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def bundle_current(pin, prefix=PREFIX):
+    """Whether the host under `prefix` came from this bundle pin (its BUNDLE_MARK names the same sha256).
+    A host with no mark (an image's own, an older agent's) or another one is not current: boot_install installs the
+    pinned host over it, so a host.json key the pinned host knows never reaches an older host (Codex final round on
+    #883: the old host refuses unknown keys)."""
+    try:
+        with open(os.path.join(prefix, BUNDLE_MARK)) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(m, dict) and m.get("sha256") == pin["sha256"]
 
 
 def wheel_ready(pin, venv=VENV):

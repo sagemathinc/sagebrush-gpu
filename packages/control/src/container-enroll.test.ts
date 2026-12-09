@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, HOST_LISTENER_PORT, WAY_IN_MAX_CANDIDATES, isId, newId, verifyToken, type Key } from "@sbgpu/api";
+import { AGENT_SSH_DIAGNOSTIC_MAX, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, HOST_LISTENER_PORT, WAY_IN_MAX_CANDIDATES, isId, newId, verifyToken, type Key } from "@sbgpu/api";
 import { ProviderError, RUNPOD_CONTAINER_PORTS, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 /** A pod name as control builds it here (installation "test", incarnation 1); anything else is kept as given (a name that is not ours). */
@@ -10,7 +10,7 @@ const podName = (machineId: string) => (isId("machine", machineId) ? machineName
 import { stmt } from "./db.ts";
 import { CONNECT_WINDOW_MS, launchContainer, recordContainerId, recordContainerIntent, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { CREATE_DEADLINE_MS } from "./vm.ts";
-import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic, wayInCandidates } from "./enroll.ts";
+import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic, parseSshDiagnostic, wayInCandidates } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { ORIGIN, T0, addMember, world, type World, signIn, nextIncarnation } from "./testing/world.ts";
@@ -1329,6 +1329,30 @@ test("abort: an unexplained PID 1 is named by its binary contents' sha256 and a 
   const l = await launched();
   assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: drift })).status, 200);
   assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe /usr/sbin/docker-init [base docker-init, sha256 ${sha}], others 1, exes /usr/sbin/docker-init)`]);
+});
+
+test("abort: the ssh check's diagnostic is taken only in its closed form and only with ssh-access, and alerted (SEC, Dec 9)", async () => {
+  const s = { sshd: false, port22: false, keys_root: 1, keys_other: 0, mount_root: 0, mount_other: 0, unreadable: false };
+  const good = { ssh: s };
+  assert.deepEqual(parseSshDiagnostic(good), good);
+  assert.deepEqual(parseSshDiagnostic({ ssh: { ...s, keys_other: AGENT_SSH_DIAGNOSTIC_MAX, sshd: true } }), { ssh: { ...s, keys_other: AGENT_SSH_DIAGNOSTIC_MAX, sshd: true } });
+  const bad: unknown[] = [
+    null, [], s, { ssh: s, extra: 1 }, { ssh: null }, { ssh: { ...s, extra: 1 } }, (({ unreadable, ...r }) => ({ ssh: r }))(s),
+    { ssh: { ...s, sshd: 1 } }, { ssh: { ...s, port22: "false" } }, { ssh: { ...s, unreadable: null } },
+    { ssh: { ...s, keys_root: -1 } }, { ssh: { ...s, keys_other: AGENT_SSH_DIAGNOSTIC_MAX + 1 } }, { ssh: { ...s, mount_root: 1.5 } },
+    { ssh: { ...s, mount_other: "0" } }, { ssh: { ...s, keys_root: "/root" } },
+  ];
+  for (const d of bad) assert.equal(parseSshDiagnostic(d), null, JSON.stringify(d));
+  // (each form only with its own reason: the ssh form with another reason, or the processes form with ssh-access, is dropped)
+  const l = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "ssh-access", diagnostic: good })).status, 200);
+  assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: ssh-access (ssh: sshd false, port22 false, keys root 1 other 0, mount root 0 other 0, unreadable false)`]);
+  const l2 = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l2.tokenSha256)!, reason: "extra-process", diagnostic: good })).status, 200);
+  assert.equal(aborts().at(-1), `container-abort: launch ${l2.machineId}/1 (pod ${l2.pid}) was aborted by its agent: extra-process`);
+  const l3 = await launched();
+  assert.equal((await abort({ bootToken: tokens.get(l3.tokenSha256)!, reason: "ssh-access", diagnostic: { pid1: true, pid1_exe: "unknown", others: 0, exes: [] } })).status, 200);
+  assert.equal(aborts().at(-1), `container-abort: launch ${l3.machineId}/1 (pod ${l3.pid}) was aborted by its agent: ssh-access`);
 });
 
 test("enroll: way-in candidates come from the launch record only, RunPod's proxy URL for a plain pod id, nothing else", () => {

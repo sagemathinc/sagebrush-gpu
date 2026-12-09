@@ -18,7 +18,7 @@
 // token still pending (no window yet) gets it from that read, when the pod is seen running.
 
 import { takeTeamLeaseStmts } from "./team-save.ts";
-import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_DIAGNOSTIC_PID1_BASE, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport, HOST_LISTENER_PORT, hostNameFor, type WayInCandidate } from "@sbgpu/api";
+import { AGENT_ABORT_REASONS, AGENT_DIAGNOSTIC_EXES, AGENT_DIAGNOSTIC_MAX_EXES, AGENT_DIAGNOSTIC_MAX_OTHERS, AGENT_DIAGNOSTIC_PID1_BASE, AGENT_PID1_INIT_EXE, AGENT_ERADICATION_CHECKS, type AgentAbortDiagnostic, AGENT_SSH_DIAGNOSTIC_MAX, type AgentSshDiagnostic, DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isBootTokenShape, mergePolicy, parseGateReport, signToken, toIso, type AgentClaims, type AgentEnrollResponse, type ProjectPolicy, type VmGateReport, HOST_LISTENER_PORT, hostNameFor, type WayInCandidate } from "@sbgpu/api";
 import type { AppDeps, Ctx, Handlers } from "./app.ts";
 import type { Db, Stmt } from "./db.ts";
 import { hostOf } from "./host.ts";
@@ -463,20 +463,40 @@ export function parseAbortDiagnostic(x: unknown): AgentAbortDiagnostic | null {
  * An abort's body in its exact shape: the boot token, a reason word (outside the closed list it is "other"), and an
  * optional diagnostic (dropped, never refused, when off its shape).
  */
-function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABORT_REASONS)[number]; diagnostic: AgentAbortDiagnostic | null } | null {
+function parseAbort(b: unknown): { bootToken: string; reason: (typeof AGENT_ABORT_REASONS)[number]; diagnostic: AgentAbortDiagnostic | AgentSshDiagnostic | null } | null {
   if (!plain(b)) return null;
   const o = b;
   const keys = Object.keys(o);
   if (!Object.hasOwn(o, "bootToken") || !Object.hasOwn(o, "reason") || !keys.every((k) => k === "bootToken" || k === "reason" || k === "diagnostic")) return null;
   if (!isBootTokenShape(o.bootToken)) return null;
   const reason = AGENT_ABORT_REASONS.find((x) => x === o.reason) ?? "other";
-  return { bootToken: o.bootToken, reason, diagnostic: Object.hasOwn(o, "diagnostic") ? parseAbortDiagnostic(o.diagnostic) : null };
+  const diagnostic = !Object.hasOwn(o, "diagnostic") ? null : reason === "ssh-access" ? parseSshDiagnostic(o.diagnostic) : parseAbortDiagnostic(o.diagnostic);
+  return { bootToken: o.bootToken, reason, diagnostic };
+}
+
+/**
+ * The ssh check's diagnostic (SEC, Dec 9) in its exact shape, taken only with reason "ssh-access": {ssh: {sshd, port22,
+ * keys_root, keys_other, mount_root, mount_other, unreadable}}, booleans and counts 0..AGENT_SSH_DIAGNOSTIC_MAX; null,
+ * the whole of it dropped, for anything off that shape. It never refuses the abort itself.
+ */
+export function parseSshDiagnostic(x: unknown): AgentSshDiagnostic | null {
+  if (!plain(x) || Object.keys(x).length !== 1 || !Object.hasOwn(x, "ssh") || !plain(x.ssh)) return null;
+  const s = x.ssh;
+  const bools = ["sshd", "port22", "unreadable"] as const;
+  const counts = ["keys_root", "keys_other", "mount_root", "mount_other"] as const;
+  if (Object.keys(s).length !== bools.length + counts.length) return null;
+  if (!bools.every((k) => Object.hasOwn(s, k) && typeof s[k] === "boolean")) return null;
+  if (!counts.every((k) => Object.hasOwn(s, k) && Number.isSafeInteger(s[k]) && (s[k] as number) >= 0 && (s[k] as number) <= AGENT_SSH_DIAGNOSTIC_MAX)) return null;
+  return { ssh: { sshd: s.sshd as boolean, port22: s.port22 as boolean, keys_root: s.keys_root as number, keys_other: s.keys_other as number,
+    mount_root: s.mount_root as number, mount_other: s.mount_other as number, unreadable: s.unreadable as boolean } };
 }
 
 /** A diagnostic as alert text: only its parsed, closed-form values. */
-const diagnosticText = (d: AgentAbortDiagnostic | null) =>
+const diagnosticText = (d: AgentAbortDiagnostic | AgentSshDiagnostic | null) =>
   d === null
     ? ""
+    : "ssh" in d
+    ? ` (ssh: sshd ${d.ssh.sshd}, port22 ${d.ssh.port22}, keys root ${d.ssh.keys_root} other ${d.ssh.keys_other}, mount root ${d.ssh.mount_root} other ${d.ssh.mount_other}, unreadable ${d.ssh.unreadable})`
     : ` (pid1 ${d.pid1}, pid1_exe ${d.pid1_exe}${d.pid1_exe_base !== undefined ? ` [base ${d.pid1_exe_base}, sha256 ${d.pid1_exe_sha256}]` : ""}, others ${d.others}, exes ${d.exes.length > 0 ? d.exes.join(",") : "none"})`;
 
 /**

@@ -20,9 +20,9 @@ async function boot(root: HTMLElement): Promise<void> {
 
   if (SBGPU_MOCK && params.get("mock") === "1") {
     const { seedDemo } = await import("../mock/seed.ts");
-    const { RESTORE_SECONDS } = await import("../mock/backend.ts");
+    const { PAIR_SECONDS, RESTORE_SECONDS } = await import("../mock/backend.ts");
     const { mockFetch } = await import("../mock/fetch.ts");
-    const demo = seedDemo({ restoreSeconds: RESTORE_SECONDS });
+    const demo = seedDemo({ restoreSeconds: RESTORE_SECONDS, pairSeconds: PAIR_SECONDS });
     fetchFn = mockFetch(demo.backend);
     now = () => demo.backend.now();
     const account = (label: string, email: string): DemoAccount => ({
