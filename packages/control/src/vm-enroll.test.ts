@@ -205,6 +205,8 @@ test("enroll: one batch (token used, launch enrolled and final, machine running,
       hostMachineId: null,
       fleet: null,
       sshPublicKeys: [],
+      // (a VM has no provider proxy way in: none)
+      candidates: [],
     },
   );
   assert.deepEqual([w.alerts, vm.terminated], [[], []]);

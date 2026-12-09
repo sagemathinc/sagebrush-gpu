@@ -1,8 +1,8 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, isId, newId, verifyToken, type Key } from "@sbgpu/api";
-import { ProviderError, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
+import { DEFAULT_POLICY, ENROLL_RETRY_AFTER_SECONDS, HOST_LISTENER_PORT, WAY_IN_MAX_CANDIDATES, isId, newId, verifyToken, type Key } from "@sbgpu/api";
+import { ProviderError, RUNPOD_CONTAINER_PORTS, type LaunchSpec, type ProviderMachineStatus } from "@sbgpu/providers";
 import { machineName, nameFields } from "@sbgpu/providers";
 /** A pod name as control builds it here (installation "test", incarnation 1); anything else is kept as given (a name that is not ours). */
 const podName = (machineId: string) => (isId("machine", machineId) ? machineName("test", machineId, 1) : machineId);
@@ -10,7 +10,7 @@ const podName = (machineId: string) => (isId("machine", machineId) ? machineName
 import { stmt } from "./db.ts";
 import { CONNECT_WINDOW_MS, launchContainer, recordContainerId, recordContainerIntent, runContainerWatchdog, type ContainerEnv, type ContainerProvider } from "./container.ts";
 import { CREATE_DEADLINE_MS } from "./vm.ts";
-import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic } from "./enroll.ts";
+import { ABORT_TRIES, ERADICATION_CHECKS, HEARTBEAT_SECONDS, parseAbortDiagnostic, wayInCandidates } from "./enroll.ts";
 import { HEARTBEAT_LOST_MS } from "./heartbeat.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
 import { ORIGIN, T0, addMember, world, type World, signIn, nextIncarnation } from "./testing/world.ts";
@@ -236,6 +236,8 @@ test("enrolled: a pending token gets its window from enroll's own read; one batc
   );
   assert.deepEqual([r.out.machineId, r.out.incarnation, r.out.heartbeatSeconds, r.out.maxSessionEndsAt], [l.machineId, 1, HEARTBEAT_SECONDS, new Date(T0 + 5000 + life).toISOString()]);
   assert.deepEqual([r.out.hostMachineId, r.out.fleet, r.out.sshPublicKeys], [null, { fingerprint: "SHA256:me", serviceOrigin: "https://fleet.example.com" }, [key]]);
+  // (the pod's way in, from the launch record: RunPod's proxy URL for the host's listener)
+  assert.deepEqual(r.out.candidates, [{ kind: "url", addr: `wss://${l.pid}-7780.proxy.runpod.net` }]);
   const v = await verifyToken(r.out.agentToken as string, new Map([["k1", KP.publicKey]]), "agent", Math.floor((T0 + 6000) / 1000));
   assert.ok(v.ok && v.claims.mch === l.machineId && v.claims.inc === 1 && v.claims.kind === "agent", JSON.stringify(v));
   assert.deepEqual(rp.terminated, []);
@@ -1325,5 +1327,16 @@ test("abort: an unexplained PID 1 is named by its binary contents' sha256 and a 
   const l = await launched();
   assert.equal((await abort({ bootToken: tokens.get(l.tokenSha256)!, reason: "extra-process", diagnostic: drift })).status, 200);
   assert.deepEqual(aborts(), [`container-abort: launch ${l.machineId}/1 (pod ${l.pid}) was aborted by its agent: extra-process (pid1 false, pid1_exe /usr/sbin/docker-init [base docker-init, sha256 ${sha}], others 1, exes /usr/sbin/docker-init)`]);
+});
+
+test("enroll: way-in candidates come from the launch record only, RunPod's proxy URL for a plain pod id, nothing else", () => {
+  assert.deepEqual(wayInCandidates("runpod", "sz3g008q5nehiw"), [{ kind: "url", addr: "wss://sz3g008q5nehiw-7780.proxy.runpod.net" }]);
+  // (a pod id control can't vouch for as a DNS label part gives none, never a URL built from it)
+  for (const id of [null, "", "Sz3g", "a.b", "a-b", "a/b", "a@b", "a b", "x".repeat(33), "pod1?x=1", "pod1#f"]) assert.deepEqual(wayInCandidates("runpod", id), [], String(id));
+  assert.deepEqual(wayInCandidates("vast", "123"), []);
+  assert.deepEqual(wayInCandidates("shadeform", "abc"), []);
+  // (the port is the host's listener, which RunPod's create body exposes as http)
+  assert.ok(RUNPOD_CONTAINER_PORTS.includes(`${HOST_LISTENER_PORT}/http`));
+  assert.ok(wayInCandidates("runpod", "p").length <= WAY_IN_MAX_CANDIDATES);
 });
 

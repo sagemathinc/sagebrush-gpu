@@ -739,7 +739,23 @@ export interface AgentEnrollResponse {
   fleet: Fleet | null;
   /** The member's SSH public keys for ~/.ssh/authorized_keys (host.ts), as of this enroll. */
   sshPublicKeys: string[];
+  /**
+   * The host's ways in that only control can know (the provider's URL for this pod), for host.json's "candidates":
+   * built by control from the launch record, never from the request; empty where the provider gives none (VM mode, or a
+   * pod id control can't vouch for). The agent copies them only when every entry has exactly this shape.
+   */
+  candidates: WayInCandidate[];
 }
+
+/** One way in to a host: a wss URL, host and port only (no path, query, userinfo or fragment). */
+export interface WayInCandidate {
+  kind: "url";
+  addr: string;
+}
+/** At most this many candidates in an enroll answer (the agent's bound too). */
+export const WAY_IN_MAX_CANDIDATES = 16;
+/** The host's one listener's port on a container machine (the agent's host.json LISTEN, RunPod's "7780/http"). */
+export const HOST_LISTENER_PORT = 7780;
 
 export const AGENT_COMMAND_OPS = ["save", "stop", "stop-after-save", "revoke"] as const;
 export type AgentCommandOp = (typeof AGENT_COMMAND_OPS)[number];

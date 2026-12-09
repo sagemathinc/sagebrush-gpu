@@ -15088,5 +15088,23 @@
   "old": "    if (x.pid1 !== false) return null; // (the agent as PID 1 has nothing to name: Codex on #828)\n",
   "new": "",
   "note": "abort: naming taken with pid1 true (Codex, #828)"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "if (provider !== \"runpod\" || providerMachineId === null",
+  "new": "if (providerMachineId === null",
+  "note": "way-in: a RunPod URL built for another provider's machine"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "const RUNPOD_POD_ID = /^[a-z0-9]{1,32}$/;",
+  "new": "const RUNPOD_POD_ID = /^[a-z0-9.\\/@?#-]{1,32}$/;",
+  "note": "way-in: a pod id that could reshape the URL is put into it"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "    candidates: wayInCandidates(r.provider, r.provider_machine_id),",
+  "new": "    candidates: [],",
+  "note": "way-in: the enroll answer never carries the pod's proxy URL"
  }
 ]
