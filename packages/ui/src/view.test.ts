@@ -37,6 +37,7 @@ export function machine(over: Partial<Machine> = {}): Machine {
     error: null,
     pairing: null,
     paired: false,
+    hostName: null,
     hostId: null,
     sshEndpoint: null,
     ...over,

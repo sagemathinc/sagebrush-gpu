@@ -15109,6 +15109,18 @@
  },
  {
   "file": "src/enroll.ts",
+  "old": "    hostName: hostNameFor(r.machine_id),",
+  "new": "    hostName: null,",
+  "note": "enroll: no host name"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "    hostName: hostNameFor(r.id),",
+  "new": "    hostName: null,",
+  "note": "view: no host name"
+ },
+ {
+  "file": "src/enroll.ts",
   "old": "reason === \"ssh-access\" ? parseSshDiagnostic(o.diagnostic) : parseAbortDiagnostic(o.diagnostic)",
   "new": "parseSshDiagnostic(o.diagnostic) ?? parseAbortDiagnostic(o.diagnostic)",
   "note": "abort: the ssh form taken with any reason (SEC, Dec 9)"

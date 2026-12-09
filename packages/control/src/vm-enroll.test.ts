@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { VM_GATE_WORDS, newId, verifyToken, type Key } from "@sbgpu/api";
+import { VM_GATE_WORDS, hostNameFor, newId, verifyToken, type Key } from "@sbgpu/api";
 import type { Db } from "./db.ts";
 import { stmt } from "./db.ts";
 import { loadAgentSigner, type AgentSigner } from "./signer.ts";
@@ -205,6 +205,7 @@ test("enroll: one batch (token used, launch enrolled and final, machine running,
       hostMachineId: null,
       fleet: null,
       sshPublicKeys: [],
+      hostName: hostNameFor(l.machineId),
       // (a VM has no provider proxy way in: none)
       candidates: [],
     },

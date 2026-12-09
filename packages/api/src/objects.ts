@@ -14,6 +14,7 @@ import type {
   TeamId,
   UserId,
 } from "./ids.ts";
+import { isId } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
 import type { Fleet, MachinePairing } from "./host.ts";
 import type { CountryCode, GpuTypeId, ProviderId, SshEndpoint, StockLevel } from "./providers.ts";
@@ -536,6 +537,8 @@ export interface Machine {
   pairing: MachinePairing | null;
   /** True once the agent reports the pod paired, for this incarnation. */
   paired: boolean;
+  /** The name its host takes in the member's fleet (hostNameFor): the card shows this same string. */
+  hostName: string | null;
   /**
    * The paired host's id in the member's fleet (its host key fingerprint, as the host reported it with its code), for
    * the hosts page's link to this one host: only once paired at this incarnation, while the machine runs, and only to
@@ -769,6 +772,12 @@ export interface AgentEnrollResponse {
   /** The member's SSH public keys for ~/.ssh/authorized_keys (host.ts), as of this enroll. */
   sshPublicKeys: string[];
   /**
+   * The host's name in the member's fleet (`sagebrush-agent host --user pair --name`), the same string the GPU card shows
+   * (Machine.hostName): built by control from the machine id, never from the request; null if it can't fit
+   * HOST_NAME_PATTERN, and then the host's own hostname default applies.
+   */
+  hostName: string | null;
+  /**
    * The host's ways in that only control can know (the provider's URL for this pod), for host.json's "candidates":
    * built by control from the launch record, never from the request; empty where the provider gives none (VM mode, or a
    * pod id control can't vouch for). The agent copies them only when every entry has exactly this shape.
@@ -785,6 +794,22 @@ export interface WayInCandidate {
 export const WAY_IN_MAX_CANDIDATES = 16;
 /** The host's one listener's port on a container machine (the agent's host.json LISTEN, RunPod's "7780/http"). */
 export const HOST_LISTENER_PORT = 7780;
+
+/**
+ * A fleet host name the agent passes to `--name`: pair.mjs's NAME rule (^[a-z0-9-]{1,32}$) with a leading letter or
+ * digit, so it never reads as a flag. The agent's copy is pinned to this one by its contract test.
+ */
+export const HOST_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * A machine's host name: "gpu-" and the first 8 characters of its id's random part (ids are lowercase base32); null
+ * for anything that isn't a well-formed machine id (isId: the prefix, the length, the alphabet; Codex on #880).
+ */
+export function hostNameFor(machineId: string): string | null {
+  if (!isId("machine", machineId)) return null;
+  // ("gpu-" and 8 lowercase letters or digits always fits HOST_NAME_PATTERN: the test pins it)
+  return `gpu-${machineId.slice(machineId.indexOf("_") + 1, machineId.indexOf("_") + 9)}`;
+}
 
 export const AGENT_COMMAND_OPS = ["save", "stop", "stop-after-save", "revoke"] as const;
 export type AgentCommandOp = (typeof AGENT_COMMAND_OPS)[number];

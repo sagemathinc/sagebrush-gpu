@@ -3,7 +3,7 @@
 // idempotence and races, stop-all, and 0038. Mock-only: nothing calls a provider.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { entrySplit, newId, priceSplit, type Machine } from "@sbgpu/api";
+import { entrySplit, hostNameFor, newId, priceSplit, type Machine } from "@sbgpu/api";
 import { stmt, type SqlValue } from "./db.ts";
 import { closeAccrual, openAccrual } from "./ledger.ts";
 import { SAVE_DEADLINE_BATCH, SAVE_DEADLINE_TICK_MS, endSavingStmts, finalSaveDeadline, runSaveDeadlines } from "./commands.ts";
@@ -113,7 +113,7 @@ test("view: a running machine as the contract shows it: price, spent, times, sav
     save: { state: "saving", lastSavedAt: new Date(T0 + 30_000).toISOString(), progress: { bytesDone: 5, bytesTotal: 10 }, error: null, snapshotId: null },
     spent: { providerCost: 33333, margin: 10000, total: 43333 }, createdAt: new Date(T0).toISOString(), startedAt: new Date(T0 + 1000).toISOString(),
     stoppedAt: null, maxSessionEndsAt: new Date(T0 + 3_600_000).toISOString(), terminalAvailable: true, jupyterAvailable: false, error: null,
-    pairing: null, paired: false, hostId: null, sshEndpoint: null,
+    pairing: null, paired: false, hostId: null, hostName: hostNameFor(id), sshEndpoint: null,
   });
   // one not yet enrolled offers no terminal; a legacy one (no admitted rate) not yet accruing shows no price
   const b = await machine(a.memberId, "creating", { legacy: true });

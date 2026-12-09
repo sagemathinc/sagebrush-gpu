@@ -238,6 +238,8 @@ test("enrolled: a pending token gets its window from enroll's own read; one batc
   assert.deepEqual([r.out.hostMachineId, r.out.fleet, r.out.sshPublicKeys], [null, { fingerprint: "SHA256:me", serviceOrigin: "https://fleet.example.com" }, [key]]);
   // (the pod's way in, from the launch record: RunPod's proxy URL for the host's listener)
   assert.deepEqual(r.out.candidates, [{ kind: "url", addr: `wss://${l.pid}-7780.proxy.runpod.net` }]);
+  // (the host's fleet name, from the machine id: the card shows the same string)
+  assert.equal(r.out.hostName, `gpu-${l.machineId.slice(4, 12)}`);
   const v = await verifyToken(r.out.agentToken as string, new Map([["k1", KP.publicKey]]), "agent", Math.floor((T0 + 6000) / 1000));
   assert.ok(v.ok && v.claims.mch === l.machineId && v.claims.inc === 1 && v.claims.kind === "agent", JSON.stringify(v));
   assert.deepEqual(rp.terminated, []);
