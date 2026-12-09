@@ -247,6 +247,8 @@ interface MachineRec {
   restoreEnd?: number | null;
   /** While its host waits for the member's approval: when the demo approves it, ms. */
   pairEnd?: number | null;
+  /** the host key fingerprint its host shows with the code (the hostId once paired) */
+  hostFp?: string | null;
 }
 
 /** One snapshot of an area, as the gateway keeps its manifest; `current` comes from the area's head. */
@@ -985,39 +987,50 @@ export class MockBackend {
   #setState(rec: MachineRec, to: MachineState): void {
     if (!canTransition(rec.m.state, to)) throw new ApiFail("invalidState", `machine is ${rec.m.state}, cannot become ${to}`);
     rec.m.state = to;
+    // (the host's id only while it runs, as control serves it)
+    if (to !== "running") rec.m.hostId = null;
     // (a pairing is per incarnation: it ends with the machine's run, and a code is never served once it stops)
     if (to !== "running" && to !== "saving") {
       rec.m.pairing = null;
       rec.m.paired = false;
       rec.pairEnd = null;
+      rec.hostFp = null;
     }
   }
 
   /** The machine is ready: its host shows a pairing code until the member approves it (or pairs at once, pairSeconds 0). */
   #beginPairing(rec: MachineRec, t: number): void {
-    if (this.#pairSeconds <= 0) {
-      rec.m.paired = true;
-      rec.m.pairing = null;
-      return;
-    }
     const n = ++this.#pairCounter;
+    // (a host key fingerprint as the agent prints one: lowercase base32 in dash groups)
+    const b32 = "abcdefghijklmnopqrstuvwxyz234567";
+    rec.hostFp = Array.from({ length: 5 }, (_, g) => Array.from({ length: 4 }, (_, i) => b32[(n * 11 + g * 7 + i * 3 + rec.m.id.charCodeAt(rec.m.id.length - 1 - g)) % 32]).join("")).join("-");
+    if (this.#pairSeconds <= 0) return this.#paired(rec);
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const pick = (k: number) => Array.from({ length: 4 }, (_, i) => alphabet[(n * 7 + k * 13 + i * 5) % alphabet.length]).join("");
     rec.m.paired = false;
     rec.m.pairing = {
       code: `${pick(1)}-${pick(2)}`,
       expiresAt: toIso(t + PAIR_CODE_SECONDS * 1000),
-      hostFingerprint: `SHA256:mockhost${String(n).padStart(4, "0")}${rec.m.id.slice(-6)}`,
+      hostFingerprint: rec.hostFp,
       attestation: null,
     };
     rec.pairEnd = t + this.#pairSeconds * 1000;
   }
 
-  /** A machine as one caller sees it: the pairing code only to the machine's own member, as control serves it. */
+  /** The member approved the host's code: paired, and the host's id is its fingerprint. */
+  #paired(rec: MachineRec): void {
+    rec.m.pairing = null;
+    rec.m.paired = true;
+    rec.m.hostId = rec.m.state === "running" ? (rec.hostFp ?? null) : null;
+    rec.pairEnd = null;
+  }
+
+  /** A machine as one caller sees it: the pairing code and the host's id only to the machine's own member, as control
+   *  serves them. */
   #asSeenBy(m: Machine, memberId: string | undefined): Machine {
     // (an expired code is never served, whatever the state: control serves a code only unexpired, Codex r2 on #856)
     if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > this.#now)) return { ...m, pairing: null };
-    return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;
+    return (m.pairing != null || m.hostId != null) && memberId !== m.memberId ? { ...m, pairing: null, hostId: null } : m;
   }
 
   /** Every route's machine, as its caller sees it (get, start, stop, restart, save alike). */
@@ -1029,9 +1042,7 @@ export class MockBackend {
   approvePairing(machineId: string): void {
     const rec = this.#machine(machineId);
     if (rec.m.pairing == null || !(Date.parse(rec.m.pairing.expiresAt) > this.#now)) throw new Error("no live pairing code to approve");
-    rec.m.pairing = null;
-    rec.m.paired = true;
-    rec.pairEnd = null;
+    this.#paired(rec);
   }
 
   #placeAndBoot(rec: MachineRec, offer: PricedOffer): void {
@@ -1298,9 +1309,7 @@ export class MockBackend {
         }
         if (rec.pairEnd != null && t >= rec.pairEnd) {
           // (the demo's member approves the code in Sagebrush)
-          m.pairing = null;
-          m.paired = true;
-          rec.pairEnd = null;
+          this.#paired(rec);
         }
         if (m.save.state === "saving") this.#advanceSave(rec);
         if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);

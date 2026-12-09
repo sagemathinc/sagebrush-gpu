@@ -4314,5 +4314,29 @@
   "old": "${m.state === \"saving\" ? \"Saving your files before stopping\" : \"Saving your files\"}",
   "new": "${\"Saving your files\"}",
   "note": "a stop's save not said as one"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) return",
+  "new": "  if (m.hostId != null) return",
+  "note": "a host id in any form goes into the link"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,31}$/;",
+  "new": "export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,}$/;",
+  "note": "no bound on a host id's length"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (to !== \"running\") rec.m.hostId = null;",
+  "new": "",
+  "note": "the host id served while the machine saves"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "? { ...m, pairing: null, hostId: null } : m;",
+  "new": "? { ...m, pairing: null } : m;",
+  "note": "staff see the host's id"
  }
 ]

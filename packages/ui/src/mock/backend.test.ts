@@ -1285,15 +1285,18 @@ test("pairing (demo on): once ready the host shows a code until it's approved; a
   assert.match(m.pairing?.code ?? "", /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
   assert.equal(m.pairing?.expiresAt, new Date(Date.parse(m.startedAt!) + PAIR_CODE_SECONDS * 1000).toISOString());
   assert.equal(m.pairing?.attestation, null, "the hand-typed flow (Dec 12)");
+  assert.match(m.pairing?.hostFingerprint ?? "", /^[a-z2-7]{4}(-[a-z2-7]{4}){4}$/, "a fingerprint as the agent prints one");
+  assert.equal(m.hostId, null, "no host id before it's paired");
+  const fp = m.pairing!.hostFingerprint;
   d.backend.advance(PAIR_SECONDS * 1000);
   m = await c.call("getMachine", { params: { machineId: m.id } });
-  assert.deepEqual([m.pairing, m.paired], [null, true], "approved");
+  assert.deepEqual([m.pairing, m.paired, m.hostId], [null, true, fp], "approved: the host's id is the fingerprint it showed");
   m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
-  assert.deepEqual([m.state, m.paired], ["saving", true], "still this incarnation while it saves");
+  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, null], "still this incarnation while it saves; the host id only while it runs");
   d.backend.advance(60_000);
   m = await c.call("getMachine", { params: { machineId: m.id } });
   assert.notEqual(m.state, "running");
-  assert.deepEqual([m.pairing, m.paired], [null, false], "a pairing is per incarnation");
+  assert.deepEqual([m.pairing, m.paired, m.hostId], [null, false, null], "a pairing is per incarnation");
 });
 
 test("pairing: the code goes only to the machine's own member; staff see the machine without it", async () => {
@@ -1307,6 +1310,13 @@ test("pairing: the code goes only to the machine's own member; staff see the mac
   assert.deepEqual([seen.pairing, seen.paired], [null, false]);
   const listed = (await ta.call("listMachines", { params: { projectId: d.projectId }, query: { all: "1" } })).items.find((x) => x.id === m.id);
   assert.equal(listed?.pairing, null);
+  d.backend.approvePairing(m.id);
+  const staffSee = await ta.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([staffSee.paired, staffSee.hostId], [true, null], "staff see it paired, without the host's id");
+  assert.equal((await ta.call("listMachines", { params: { projectId: d.projectId }, query: { all: "1" } })).items.find((x) => x.id === m.id)?.hostId, null);
+  // (one signed-in account at a time in the mock: the member again)
+  const mine = await (await d.as(d.emails.member)).call("getMachine", { params: { machineId: m.id } });
+  assert.ok(mine.hostId, "the member sees the host's id");
 });
 
 test("pairing (Codex r1 on #856): stop and save answer staff without the member's code, as get and list do", async () => {
@@ -1372,4 +1382,5 @@ test("pairing: approvePairing ends the wait at once; the default mock pairs at o
   plain.backend.advance(90_000);
   n = await p.call("getMachine", { params: { machineId: n.id } });
   assert.deepEqual([n.pairing, n.paired], [null, true]);
+  assert.match(n.hostId ?? "", /^[a-z2-7]{4}(-[a-z2-7]{4}){4}$/, "paired at once, with its host's id");
 });

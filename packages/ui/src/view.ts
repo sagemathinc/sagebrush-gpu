@@ -357,13 +357,18 @@ export function pairingView(m: Machine, nowMs: number, last: MachinePairing | nu
 
 export const PAIRING_EXPIRED_TEXT = "This code has expired. If no new code appears here, stop the machine and start it again.";
 
+/** A host id as Sagebrush's fleet page names a host in its URL: a key fingerprint in lowercase base32, in dash groups
+ *  of four. Control passes the host's own text through, so anything else isn't linked to. */
+export const HOST_ID_PATTERN = /^[a-z2-7]{4}(?:-[a-z2-7]{4}){1,31}$/;
+
 /**
- * Where the member opens this machine in Sagebrush: the hosts page of Sagebrush's fleet view (the machine is an ordinary
- * agent host there). Offered only once it's paired and running; null without a configured Sagebrush origin. Until
- * control names the host (its fingerprint), it opens the list of the member's hosts.
+ * Where the member opens this machine in Sagebrush: its own host on Sagebrush's fleet page (the machine is an ordinary
+ * agent host there), or the list of the member's hosts while control doesn't name it (or names it in a form the page
+ * doesn't take). Offered only once it's paired and running; null without a configured Sagebrush origin.
  */
 export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN): string | null {
   if (origin === "" || !m.paired || m.state !== "running") return null;
+  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId)) return `${origin}/agents/fleet/#fp/${encodeURIComponent(m.hostId)}`;
   return `${origin}/agents/fleet/#hosts`;
 }
 

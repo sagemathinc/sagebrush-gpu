@@ -26,6 +26,7 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   await t.store.refresh();
   const m = t.store.machines.value[0]!;
   assert.ok(m.pairing && !m.paired);
+  const fp = m.pairing.hostFingerprint;
   assert.equal(isChanging(m), true, "the card polls fast while the code waits");
   let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
@@ -52,7 +53,7 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   const open = page.q<HTMLAnchorElement>("li.machine a.button");
   assert.ok(open);
   assert.equal(open.textContent, "Open in Sagebrush");
-  assert.equal(open.getAttribute("href"), "https://sagebrush.invalid/agents/fleet/#hosts");
+  assert.equal(open.getAttribute("href"), `https://sagebrush.invalid/agents/fleet/#fp/${fp}`, "this machine's own host on the fleet page");
   assert.equal(open.getAttribute("rel"), "noopener noreferrer");
   assert.equal(isChanging(t.store.machines.value[0]!), false);
   page.unmount();
