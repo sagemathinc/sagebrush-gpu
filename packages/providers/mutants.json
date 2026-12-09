@@ -6057,13 +6057,13 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (f.maxDownloadUsdPerTb !== null && !(bwDown <= f.maxDownloadUsdPerTb)) return null;",
+  "old": "  if (!(bwDown <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;\n",
   "new": "",
   "note": "vast filters: download $/TB cap ignored"
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "      hostFilters = checkHostFilters(spec.hostFilters ?? DEFAULT_HOST_FILTERS);",
+  "old": "      hostFilters = checkHostFilters(spec.hostFilters === undefined ? DEFAULT_HOST_FILTERS : spec.hostFilters);",
   "new": "      hostFilters = spec.hostFilters ?? DEFAULT_HOST_FILTERS;",
   "note": "vast filters: a launch's bad filters not refused"
  },
@@ -6072,5 +6072,35 @@
   "old": "reliability: { gte: Math.max(MIN_RELIABILITY, f.minReliability) },",
   "new": "reliability: { gte: f.minReliability },",
   "note": "vast search: the 0.98 floor not asked for"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "  if (!(bwUp <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;\n",
+  "new": "",
+  "note": "vast bandwidth: no upload ceiling (SEC H1)"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
+  "new": "(f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
+  "note": "vast bandwidth: a filter lifts the download ceiling"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
+  "new": "(f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
+  "note": "vast bandwidth: a filter lifts the upload ceiling"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "export const MAX_BANDWIDTH_USD_PER_TB = 100;",
+  "new": "export const MAX_BANDWIDTH_USD_PER_TB = 101;",
+  "note": "vast bandwidth: the ceiling one dollar higher"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "    const f = checkHostFilters(query.hostFilters === undefined ? DEFAULT_HOST_FILTERS : query.hostFilters);",
+  "new": "    const f = checkHostFilters(query.hostFilters ?? DEFAULT_HOST_FILTERS);",
+  "note": "vast filters: an explicit null set taken as the defaults"
  }
 ]

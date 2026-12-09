@@ -55,6 +55,14 @@ export const OFFER_DISK_GB = 50;
 /** Hosts below this reliability score are never offered, whatever the filters ask. */
 export const MIN_RELIABILITY = 0.98;
 
+/**
+ * The most any host may bill per TB of container traffic, down or up, whatever the filters say (they can only go
+ * lower): Vast's hosts set their own prices, billed to the account outside the hourly price. From real offers
+ * (Dec 8): the median datacenter host bills about $27/TB down and $31/TB up, the most seen $40 and $55; this is
+ * about 3x the median (SEC H1 on #847).
+ */
+export const MAX_BANDWIDTH_USD_PER_TB = 100;
+
 /** Vast's hosting_type: 1 is a datacenter host, 0 an individual ("community") one; anything else is neither. */
 export function vastHostTier(hostingType: unknown): HostTier | null {
   return hostingType === 1 ? "datacenter" : hostingType === 0 ? "community" : null;
@@ -62,11 +70,13 @@ export function vastHostTier(hostingType: unknown): HostTier | null {
 
 /** Host filters in their exact shape (else a RangeError): known tiers, at least one, no repeats; finite, non-negative floors. */
 export function checkHostFilters(f: HostFilters): HostFilters {
+  if (!isObject(f)) throw new RangeError("bad host filters");
+  const capOk = (c: unknown) => c === null || (typeof c === "number" && Number.isFinite(c) && c >= 0);
   const ok =
     Array.isArray(f.tiers) && f.tiers.length >= 1 && f.tiers.every((t) => (HOST_TIERS as readonly string[]).includes(t)) && new Set(f.tiers).size === f.tiers.length &&
     [f.minInetDownMbps, f.minInetUpMbps].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0) &&
     typeof f.minReliability === "number" && Number.isFinite(f.minReliability) && f.minReliability >= 0 && f.minReliability <= 1 &&
-    (f.maxDownloadUsdPerTb === null || (typeof f.maxDownloadUsdPerTb === "number" && Number.isFinite(f.maxDownloadUsdPerTb) && f.maxDownloadUsdPerTb >= 0));
+    capOk(f.maxDownloadUsdPerTb) && capOk(f.maxUploadUsdPerTb);
   if (!ok) throw new RangeError("bad host filters");
   return f;
 }
@@ -332,7 +342,9 @@ function usableOffer(o: unknown, gpuCount: number, f: HostFilters): { askId: num
   // (bandwidth is billed per host: a price we can't read is no offer)
   const bwDown = o["internet_down_cost_per_tb"], bwUp = o["internet_up_cost_per_tb"];
   if (typeof bwDown !== "number" || !Number.isFinite(bwDown) || !(bwDown >= 0) || typeof bwUp !== "number" || !Number.isFinite(bwUp) || !(bwUp >= 0)) return null;
-  if (f.maxDownloadUsdPerTb !== null && !(bwDown <= f.maxDownloadUsdPerTb)) return null;
+  // (the ceiling holds whatever the filters say; a filter can only go lower)
+  if (!(bwDown <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;
+  if (!(bwUp <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;
   if (typeof usd !== "number" || !Number.isFinite(usd) || !(usd > 0)) return null;
   return { askId, gpuType, dataCenter, country, usdPerHour: usd, hostTier: tier, bandwidthUsdPerTb: { down: bwDown, up: bwUp } };
 }
@@ -538,7 +550,8 @@ export class VastAdapter implements ProviderAdapter {
   /** Current offers: the cheapest usable one per GPU type and host machine, priced with OFFER_DISK_GB of disk. */
   async listOffers(query: OfferQuery): Promise<Offer[]> {
     if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
-    const f = checkHostFilters(query.hostFilters ?? DEFAULT_HOST_FILTERS);
+    // (absent: the defaults; present, null included, it must be a well-formed set)
+    const f = checkHostFilters(query.hostFilters === undefined ? DEFAULT_HOST_FILTERS : query.hostFilters);
     const found = await this.#search(this.searchBody(query.gpuCount, OFFER_DISK_GB, undefined, f), query.gpuCount, f);
     const observedAt = this.#observedAt();
     const best = new Map<string, Offer>();
@@ -613,7 +626,7 @@ export class VastAdapter implements ProviderAdapter {
     // (the host rules the chosen machine must still meet now: a bad set is a refused spec, before any request)
     let hostFilters: HostFilters;
     try {
-      hostFilters = checkHostFilters(spec.hostFilters ?? DEFAULT_HOST_FILTERS);
+      hostFilters = checkHostFilters(spec.hostFilters === undefined ? DEFAULT_HOST_FILTERS : spec.hostFilters);
     } catch {
       throw new ProviderError("vast", "invalid_request", "Vast: bad host filters");
     }

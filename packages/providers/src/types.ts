@@ -122,16 +122,19 @@ export interface HostFilters {
   minInetDownMbps: number;
   minInetUpMbps: number;
   minReliability: number;
+  /** The most a host may bill per TB downloaded / uploaded (null: only the adapter's own ceiling). */
   maxDownloadUsdPerTb: number | null;
+  maxUploadUsdPerTb: number | null;
 }
 
-/** Datacenter hosts only, at least 0.98 reliable, no speed floor or bandwidth cap: what a launch gets unless told otherwise. */
+/** Datacenter hosts only, at least 0.98 reliable, no speed floor, bandwidth only under the adapter's ceiling: what a launch gets unless told otherwise. */
 export const DEFAULT_HOST_FILTERS: Readonly<HostFilters> = Object.freeze({
   tiers: Object.freeze(["datacenter"] as HostTier[]),
   minInetDownMbps: 0,
   minInetUpMbps: 0,
   minReliability: 0.98,
   maxDownloadUsdPerTb: null,
+  maxUploadUsdPerTb: null,
 });
 
 export interface ProviderAdapter {
