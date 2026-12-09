@@ -15214,5 +15214,11 @@
   "old": "BETWEEN 0 AND 9007199254740991);",
   "new": "BETWEEN 0 AND 9007199254740991);\nUPDATE machine_pairings SET paired_host_ms = paired_ms WHERE paired_host_fingerprint IS NOT NULL;",
   "note": "0058: a pre-0058 id backfilled as current"
+ },
+ {
+  "file": "src/enroll.ts",
+  "old": "reason === \"ssh-access\" ? parseSshDiagnostic(o.diagnostic) : parseAbortDiagnostic(o.diagnostic);",
+  "new": "reason === \"ssh-access\" ? parseSshDiagnostic(o.diagnostic) : null;",
+  "note": "abort: the diagnostic never alerted [re-anchored: #881's edits moved entry 2613's text (tests4's list); declared]"
  }
 ]
