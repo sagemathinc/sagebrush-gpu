@@ -17,8 +17,9 @@ class PinsTest(unittest.TestCase):
         self.assertEqual(set(p), {"node", "agent", "bundle", "engine", "wheel", "bun"})
         # (the pod host's terminal: bun's official zip, exactly its version's URL (SEC, Dec 9))
         self.assertEqual(p["bun"]["url"], "https://github.com/oven-sh/bun/releases/download/bun-v%s/bun-linux-x64.zip" % p["bun"]["version"])
-        # (v3: the pod's sagebrush wheel, a release asset of sagebrush's own repository)
-        self.assertTrue(p["wheel"]["url"].startswith("https://github.com/sagemathinc/sagebrush/releases/download/"))
+        # (v3: the pod's sagebrush wheel, the released 0.10.8 from PyPI's file host (one of pins.WHEEL_URL_PREFIXES; a
+        #  dev build would be a release asset of sagebrush's own repository instead); its sha256 is the authority)
+        self.assertTrue(p["wheel"]["url"].startswith("https://files.pythonhosted.org/packages/"))
         self.assertTrue(p["agent"]["url"].startswith("https://github.com/sagemathinc/sagebrush-agent/releases/download/"))
         # (the pod's bundle is the SDK-free one, named explicitly: sec2's W1)
         self.assertTrue(p["bundle"]["url"].endswith("/sagebrush-agent-pod-bundle-linux-x64.tgz"))

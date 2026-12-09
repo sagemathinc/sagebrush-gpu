@@ -672,6 +672,23 @@ class StartTest(unittest.TestCase):
                                    dict(ENROLLED, fleet=None))
         self.assertEqual(life.hooks, {})
 
+    def test_host_lifecycle_writes_control_s_candidates_only_when_well_formed(self):
+        # (v0.4.3, SEC on #844: enroll's candidates reach host.json through way_in_candidates; a bad list, none)
+        from sbgpu_agent import host
+        ok = [{"kind": "url", "addr": "wss://abc123-7780.proxy.runpod.net"}]
+        for given, want in ((ok, ok), (ok + [{"kind": "url", "addr": "wss://x.example/p"}], []), (None, [])):
+            seen = {}
+            real_launcher = host.launcher
+
+            def launcher(*a, **k):
+                seen["host_json"] = k["host_json"]
+                return real_launcher(*a, **k)
+            with mock.patch.object(host, "launcher", launcher):
+                host.host_lifecycle(Control("https://control.example.com", lambda *a: (200, b"{}")),
+                                    dict(ENROLLED, fleet=None, candidates=given))
+            self.assertIs(seen["host_json"].func, host.write_host_json)
+            self.assertEqual(seen["host_json"].keywords, {"candidates": want}, given)
+
     def test_host_lifecycle_names_the_host_by_control_s_host_name_only_when_it_fits(self):
         # (v0.4.3: enroll's hostName reaches pair's --name through host_name; anything off the rule, none)
         from sbgpu_agent import host
