@@ -28,8 +28,9 @@ export const HARNESS_ORIGIN = "https://gpu-dev.sagebrush.space";
 export const HARNESS_INSTALLATION = "gpudev";
 export const HARNESS_SESSION_TTL_MS = 60 * 60_000;
 export const HARNESS_SIGNINS_PER_HOUR = 10;
-/** The most the account's one allocation may hold: the DEV bootstrap's $1.00 (scripts/dev-deploy.sh, step 6d). */
-export const HARNESS_MAX_ALLOCATION = 1_000_000;
+/** The most the account's one allocation may hold: the DEV bootstrap's $2.00 (scripts/dev-deploy.sh, step 6d; raised from
+ * $1.00 for the held rehearsal pod, the coordinator Dec 9). */
+export const HARNESS_MAX_ALLOCATION = 2_000_000;
 /** A secret of at least 256 bits as base64url (43 characters), at most 128. */
 const SECRET = /^[A-Za-z0-9_-]{43,128}$/;
 const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
