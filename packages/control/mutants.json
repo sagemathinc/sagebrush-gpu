@@ -15214,5 +15214,11 @@
   "old": "BETWEEN 0 AND 9007199254740991);",
   "new": "BETWEEN 0 AND 9007199254740991);\nUPDATE machine_pairings SET paired_host_ms = paired_ms WHERE paired_host_fingerprint IS NOT NULL;",
   "note": "0058: a pre-0058 id backfilled as current"
+ },
+ {
+  "file": "src/harness.ts",
+  "old": "export const HARNESS_MAX_ALLOCATION = 2_000_000;",
+  "new": "export const HARNESS_MAX_ALLOCATION = 2_000_001;",
+  "note": "harness: a cap above the bootstrap's $2.00"
  }
 ]

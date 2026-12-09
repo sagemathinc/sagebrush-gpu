@@ -5,10 +5,12 @@ gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
 
   signin   The harness secret on stdin (never argv, never printed) -> POST /v1/auth/harness?run=<run id>. The session
            cookie goes to a 0600 file under $RUNNER_TEMP/podcheck, never printed or uploaded.
-  run      Refuses unless the harness account's own allocation reads at most USD 1.00 (P3: control's allocation hard
-           stop is the cap) and the cheapest offer's total price times PLAN_MINUTES fits in it too; starts ONE machine
-           (maxPricePerHour = that offer's price), records its id, and polls it (state words only) until its start
-           passes the install (running, startStage past "installing"), fails, or PLAN_MINUTES pass.
+  run      Refuses unless the harness account's own allocation reads at most USD 2.00 (P3: control's allocation hard
+           stop is the cap) and the cheapest offer's total price for every minute the run may keep the machine fits in
+           it too; starts ONE machine (maxPricePerHour = that offer's price), records its id, and polls it (state words
+           only) until its start passes the install (running, startStage past "installing"), fails, or PLAN_MINUTES pass.
+           With --hold-minutes N (1 to HOLD_MAX, rehearsal-podhold.yml only; 0 by default), it then keeps the machine
+           up N more minutes for a person to test against, polling it, and fails if it leaves running meanwhile.
   cleanup  Always (if: always()). Stops the machine it started (by id, P5), waits until control reads it stopped or
            failed (control marks a launch terminated only once the provider confirms the pod gone), then DELETEs it
            (retried while control's settle answers invalidState) and reads it back as 404. If the machine never reads
@@ -27,11 +29,16 @@ COOKIE = "__Host-sbgpu_session"
 # (DEV's Cloudflare edge refuses urllib's default Python-urllib/x.y with its own 403, "error code: 1010", before the
 # Worker sees the request; the first dispatch, Dec 7, was refused there)
 USER_AGENT = "sbgpu-podcheck/1"
-CAP = 1_000_000  # (USD 1.00 in control's micros)
+CAP = 2_000_000  # (USD 2.00 in control's micros: the harness allocation, control's HARNESS_MAX_ALLOCATION)
 PLAN_MINUTES = 25  # (the install's budget from the start)
 STOP_MINUTES = 25  # (stop -> stopped or failed, a final save included)
 DELETE_MINUTES = 10  # (control's settle after a launch ends is 5 minutes)
-BILLED_MINUTES = PLAN_MINUTES + STOP_MINUTES  # (the most a run can keep the machine: the offer must fit in CAP for it)
+HOLD_MAX = 40  # (the most --hold-minutes may ask: the workflow's run step times out at PLAN_MINUTES + HOLD_MAX + 5)
+
+
+def billed_minutes(hold):
+    """The most a run can keep the machine (the install, the hold, the stop): the offer must fit in CAP for all of it."""
+    return PLAN_MINUTES + hold + STOP_MINUTES
 POLL_S = 15
 SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43,128}")
 ID_RE = re.compile(r"mch_[0-9a-z]{20}")
@@ -88,8 +95,10 @@ def http(method, path, body=None, cookie=None, auth=None):
 
 
 class Driver:
-    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=say, state_dir=None):
-        self.t, self.sleep, self.clock, self.out = transport, sleep, clock, out
+    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=say, state_dir=None, hold=0):
+        if not (isinstance(hold, int) and not isinstance(hold, bool) and 0 <= hold <= HOLD_MAX):
+            raise Fail(f"hold: {hold!r} is not 0 to {HOLD_MAX} minutes")
+        self.t, self.sleep, self.clock, self.out, self.hold = transport, sleep, clock, out, hold
         self.dir = state_dir or os.path.join(os.environ.get("RUNNER_TEMP") or "/nonexistent", "podcheck")
         self.summary = []
 
@@ -159,7 +168,7 @@ class Driver:
             raise Fail("allocation: not found")
         amount, remaining = meters[0].get("amount"), meters[0].get("remaining")
         if not isinstance(amount, int) or amount > CAP:
-            raise Fail(f"allocation: {usd(amount)} is above the USD 1.00 cap: refused (P3)")
+            raise Fail(f"allocation: {usd(amount)} is above the USD 2.00 cap: refused (P3)")
         self.out(f"allocation: {usd(amount)}, remaining {usd(remaining)}")
         status, _, quote = self.call("POST", f"/v1/projects/{PROJECT}/quote", {})
         offers = (quote or {}).get("offers") or []
@@ -167,8 +176,9 @@ class Driver:
             raise Fail(f"quote: HTTP {status} {self.code(quote)}, {len(offers)} offer(s){self.why(quote)}")
         offer = offers[0]
         price = (offer.get("pricePerHour") or {}).get("total")
-        if not isinstance(price, int) or price <= 0 or price * BILLED_MINUTES > CAP * 60:
-            raise Fail(f"quote: the cheapest offer {usd(price)}/h for {BILLED_MINUTES} min exceeds USD 1.00: refused")
+        billed = billed_minutes(self.hold)
+        if not isinstance(price, int) or price <= 0 or price * billed > CAP * 60:
+            raise Fail(f"quote: the cheapest offer {usd(price)}/h for {billed} min exceeds USD 2.00: refused")
         self.out(f"offer: {offer.get('gpuType')} x{offer.get('gpuCount')} at {usd(price)}/h")
         # (the marker before the start: if its answer is lost, cleanup still finds the machine it may have made, Q1)
         self._write("started", "1")
@@ -194,10 +204,28 @@ class Driver:
             if m.get("state") == "running" and m.get("startStage") in PAST_INSTALL:
                 self.out(f"install: PASS (state=running, stage={m.get('startStage')})")
                 self.summary.append(f"install: **PASS** (running, stage `{m.get('startStage')}`)")
+                self._hold(mid)
                 return
             if self.clock() >= deadline:
                 raise Fail(f"install: FAIL, no result within {PLAN_MINUTES} min (state={now[0]} stage={now[1]})")
             self.sleep(POLL_S)
+
+    def _hold(self, mid):
+        """Keep machine `mid` up self.hold minutes (none by default), polling it; fail if it leaves running meanwhile.
+        The cleanup step stops and deletes it either way."""
+        if not self.hold:
+            return
+        self.out(f"hold: machine {mid} kept up {self.hold} min, then stopped and deleted")
+        deadline = self.clock() + self.hold * 60
+        while self.clock() < deadline:
+            self.sleep(POLL_S)
+            status, _, m = self.call("GET", f"/v1/machines/{mid}")
+            if status != 200 or not isinstance(m, dict):
+                raise Fail(f"hold: machine {mid}: HTTP {status} {self.code(m)}")
+            if m.get("state") != "running":
+                raise Fail(f"hold: machine {mid} left running (state={m.get('state')} failure={m.get('startFailure')})")
+        self.out(f"hold: {self.hold} min passed, machine {mid} still running")
+        self.summary.append(f"hold: {self.hold} min, still running at its end")
 
     def cleanup(self):
         mid = self._read("machine")
@@ -285,18 +313,21 @@ def usd(micros):
 
 
 def main(argv, stdin=sys.stdin, transport=http):
-    d = Driver(transport=transport)
+    hold = 0
+    if len(argv) == 3 and argv[:2] == ["run", "--hold-minutes"] and re.fullmatch(r"[1-9][0-9]?", argv[2]) and int(argv[2]) <= HOLD_MAX:
+        argv, hold = ["run"], int(argv[2])
+    if argv not in (["signin"], ["run"], ["cleanup"]):
+        print(f"usage: podcheck.py signin|run [--hold-minutes 1..{HOLD_MAX}]|cleanup", file=sys.stderr)
+        return 2
+    d = Driver(transport=transport, hold=hold)
     rc = 0
     try:
         if argv == ["signin"]:
             d.signin(stdin.read().strip(), os.environ.get("RUN_ID", ""))
         elif argv == ["run"]:
             d.run()
-        elif argv == ["cleanup"]:
-            d.cleanup()
         else:
-            print("usage: podcheck.py signin|run|cleanup", file=sys.stderr)
-            return 2
+            d.cleanup()
     except Fail as e:
         say(f"podcheck: FAIL: {e}")
         d.summary.append(f"**FAIL**: {e}")
