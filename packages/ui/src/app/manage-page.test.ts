@@ -156,6 +156,31 @@ test("invite: a live preview, a budget check, and the people list grows", async 
   page.unmount();
 });
 
+test("Codex r2 on #885: the staff table promises a save only when one will happen", async () => {
+  const t = await controllable(EMAILS.manager, {}, { restoreSeconds: 600 });
+  const memberId = [...t.demo.backend.members.values()].find((m) => m.email === EMAILS.manager)!.id;
+  await t.store.client.call("setMemberAllocation", { params: { projectId: t.demo.projectId, memberId }, body: { amount: 10_000_000 } });
+  const started = await t.store.client.call("startMachine", { params: { projectId: t.demo.projectId }, body: { gpuType: "L4" } });
+  // (a home to restore: running, restoring)
+  const rec = t.demo.backend.machines.get(started.id)!;
+  t.demo.backend.advance(90_000);
+  let page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
+  await settle();
+  const restoring = rec.m.state === "running" && rec.m.startStage != null;
+  if (restoring) {
+    assert.ok(page.button("Stop"), "restoring: Stop");
+    assert.equal(page.button("Save & stop") == null, true);
+  }
+  page.unmount();
+  t.demo.backend.advance(700_000);
+  page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
+  await settle();
+  assert.equal(rec.m.startStage, null);
+  assert.ok(page.button("Save & stop"), "ready: Save & stop");
+  assert.ok(restoring, "(the run did restore first)");
+  page.unmount();
+});
+
 test("Stop all asks first, then stops every running machine", async () => {
   const t = await controllable(EMAILS.manager);
   const memberId = [...t.demo.backend.members.values()].find((m) => m.email === EMAILS.manager)!.id;
@@ -164,13 +189,13 @@ test("Stop all asks first, then stops every running machine", async () => {
   const page = mountApp(win, t.store, `/p/${t.demo.projectId}/manage`, new FakeTimers());
   await settle();
   assert.match(page.text(), /Running now 1/);
-  assert.match(page.text(), /Machines \(1\) Member GPU State Price Cost so far manager@example\.org 1× L4 runpod Starting/);
+  assert.match(page.text(), /Machines \(1\) Member GPU State Price Cost so far manager@example\.org 1× L4 runpod Finding a GPU…/);
   const asked: string[] = [];
   (win as unknown as { confirm: (m: string) => boolean }).confirm = (m: string) => (asked.push(m), false);
   page.button("Stop all machines")!.click();
   await settle();
   assert.deepEqual(asked, ["Stop all 1 running machine? Each saves its workspace first."]);
-  assert.match(page.text(), /Starting/);
+  assert.match(page.text(), /Finding a GPU…/);
   (win as unknown as { confirm: (m: string) => boolean }).confirm = () => true;
   page.button("Stop all machines")!.click();
   await settle();
@@ -268,7 +293,7 @@ test("an assistant with machines running can Stop them (saving first), and chang
   page.qa<HTMLButtonElement>("table.machines button")[0]!.click();
   await settle();
   assert.ok(t.log.some((x) => /^POST \/v1\/machines\/mch_\w+\/stop$/.test(x)));
-  assert.match(page.text(), /Saving before stop/);
+  assert.match(page.text(), /Saving, then stopping/);
   page.unmount();
 });
 

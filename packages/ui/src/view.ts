@@ -19,9 +19,11 @@ export function machineStateLabel(m: Machine): string {
     case "starting":
       return "Starting";
     case "running":
+      // (its host waits for the member to approve it in Sagebrush Keys: the start's last stage, as the simulation shows it)
+      if (!m.paired && m.pairing != null) return "Waiting for you";
       return m.save.state === "saving" ? "Running, saving" : "Running";
     case "saving":
-      return "Saving before stop";
+      return "Saving, then stopping";
     case "stopping":
       return "Stopping";
     case "stopped":
@@ -34,12 +36,12 @@ export function machineStateLabel(m: Machine): string {
 }
 
 const START_STAGE_LABELS: { readonly [K in NonNullable<Machine["startStage"]> | "none"]: string | null } = {
-  provisioning: "Starting: finding a GPU",
-  booting: "Starting up",
+  provisioning: "Finding a GPU…",
+  booting: "Starting up…",
   // (the agent host installing at boot, alongside the restore: 0049, Codex 8 on #300)
-  installing: "Installing",
+  installing: "Installing…",
   awaiting_key: "Waiting for your device",
-  restoring: "Restoring your files",
+  restoring: "Restoring your files…",
   none: null,
 };
 
@@ -216,6 +218,11 @@ export interface MachineActions {
 }
 
 /** Which buttons a machine shows. The server still decides; these avoid offering what it would refuse. */
+/** A running machine whose home is ready: not installing, restoring, awaiting the device, or after a failed restore. */
+export function machineReady(m: Machine): boolean {
+  return m.state === "running" && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
+}
+
 export function machineActions(m: Machine): MachineActions {
   const running = m.state === "running";
   // (a final save held after it failed or ran past its deadline takes a retry: "Save now" while it's kept, whatever the last heartbeat
@@ -223,7 +230,7 @@ export function machineActions(m: Machine): MachineActions {
   const held = m.state === "saving" && m.saveHeldUntil != null;
   // (not ready while the host installs, the home is restoring, awaits the device, or its restore failed: no Save now, which would
   // save a partial home over the member's last good snapshot)
-  const ready = running && !restoreInProgress(m) && !restoreFailed(m) && m.startStage !== "installing";
+  const ready = machineReady(m);
   return {
     save: (ready && m.save.state !== "saving") || held,
     // (a start that never came up has already been ended: nothing to stop)
@@ -234,6 +241,15 @@ export function machineActions(m: Machine): MachineActions {
 }
 
 /** Whole percent of a save, 0..100; null when no save is in progress or its total isn't known yet. */
+/** A save's bytes as the simulation says them: "1.2 GB of 3.4 GB uploaded (only what changed)"; null without totals. */
+export function saveBytesText(m: Machine): string | null {
+  const p = m.save.progress;
+  if (m.save.state !== "saving" || p == null) return null;
+  // (the agent reports the bytes uploaded before it knows the total: Codex r1 on #885)
+  if (p.bytesTotal == null) return `${formatBytes(p.bytesDone)} uploaded (only what changed)`;
+  return `${formatBytes(Math.min(p.bytesDone, p.bytesTotal))} of ${formatBytes(p.bytesTotal)} uploaded (only what changed)`;
+}
+
 export function savePercent(m: Machine): number | null {
   const p = m.save.progress;
   // (a restore's progress isn't a save's: Codex 5 on #252)
@@ -348,14 +364,25 @@ export function pairingView(m: Machine, nowMs: number, last: MachinePairing | nu
 
 export const PAIRING_EXPIRED_TEXT = "This code has expired. If no new code appears here, stop the machine and start it again.";
 
+/** A host id as Sagebrush's fleet pages name a host in a link: its key fingerprint, five groups of four base32
+ *  characters joined by dashes. Control passes the host's own text through, so anything else isn't linked to. */
+export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4}$/;
+
 /**
- * Where the member opens this machine in Sagebrush: the hosts page of Sagebrush's fleet view (the machine is an ordinary
- * agent host there). Offered only once it's paired and running; null without a configured Sagebrush origin. Until
- * control names the host (its fingerprint), it opens the list of the member's hosts.
+ * Where the member opens this machine in Sagebrush, as the simulation's card does: once it's paired and running,
+ * "Open notebook" (Sagebrush's notebook running on this host) and "Terminal" (a shell on it), each straight to this host
+ * by its fingerprint. While control doesn't name the host (or names it in another form), the list of the member's hosts
+ * instead. Null before that, or without a configured Sagebrush origin. The fingerprint is only a lookup hint there:
+ * the site opens only a host whose verified certificate has it.
  */
-export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN): string | null {
+export function sagebrushLinks(m: Machine, origin: string = SAGEBRUSH_ORIGIN): { notebook: string; terminal: string } | { hosts: string } | null {
   if (origin === "" || !m.paired || m.state !== "running") return null;
-  return `${origin}/agents/fleet/#hosts`;
+  // (the direct actions only once the home is ready: not while it installs or restores, Codex r1 on #885)
+  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {
+    const fp = encodeURIComponent(m.hostId);
+    return { notebook: `${origin}/?host=${fp}`, terminal: `${origin}/agents/fleet/#terminal/${fp}` };
+  }
+  return { hosts: `${origin}/agents/fleet/#hosts` };
 }
 
 /** The Sagebrush keys page, where the member types the pairing code and approves the machine (never with the code in

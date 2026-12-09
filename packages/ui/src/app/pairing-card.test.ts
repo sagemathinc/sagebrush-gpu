@@ -26,22 +26,46 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   await t.store.refresh();
   const m = t.store.machines.value[0]!;
   assert.ok(m.pairing && !m.paired);
+  const fp = m.pairing.hostFingerprint;
   assert.equal(isChanging(m), true, "the card polls fast while the code waits");
   let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   const text = page.text();
-  assert.match(text, /Add this machine to Sagebrush: open Sagebrush Keys and type this code under Pair a machine\./);
+  assert.match(text, /Add this machine to Sagebrush: paste this code in Sagebrush Keys, under Pair a machine\./);
   assert.ok(text.includes(m.pairing.code));
   assert.ok(text.includes(m.pairing.hostFingerprint));
   assert.match(text, /Expires in 10 min\./);
-  const approve = page.q<HTMLAnchorElement>("div.pairing a");
+  const approve = page.q<HTMLAnchorElement>("div.pairing a.button");
   assert.ok(approve);
+  assert.equal(approve.textContent, "Copy code and open Sagebrush Keys");
   assert.equal(approve.getAttribute("href"), "https://keys.invalid/fleet/", "the keys page, with no code in the URL");
   assert.equal(approve.getAttribute("href")!.includes(m.pairing.code), false);
   assert.equal(approve.getAttribute("target"), "_blank");
   assert.equal(approve.getAttribute("rel"), "noopener noreferrer");
+  // (one click copies the code and opens Keys, where the person pastes it; "Copy code" copies only. The test keeps
+  //  the link from navigating, and records what reaches the clipboard)
+  const copied: string[] = [];
+  const clipboard = { writeText: async (t: string) => { copied.push(t); } };
+  // (the card reads the global navigator: Node's own here, under happy-dom's window)
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: clipboard });
+  page.root.addEventListener("click", (e: { preventDefault(): void }) => e.preventDefault(), true);
+  approve.click();
+  await settle();
+  const copyButton = page.button("Copy code") ?? page.button("Copied");
+  assert.ok(copyButton);
+  assert.equal(copyButton.textContent, "Copied", "said once copied");
+  copyButton.click();
+  await settle();
+  assert.deepEqual(copied, [m.pairing.code, m.pairing.code]);
+  // (Codex r1 on #885: a browser that refuses the copy says so, and how to go on)
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async () => { throw Object.assign(new Error("denied"), { name: "NotAllowedError" }); } } });
+  approve.click();
+  await settle();
+  assert.match(page.text(), /This browser didn't copy it: select the code above and copy it, or type it in Sagebrush Keys\./);
+  assert.ok(page.button("Copy code"), "not Copied");
+  Reflect.deleteProperty(globalThis.navigator, "clipboard");
   // (compared as a boolean: a failing assert would print the whole happy-dom element graph)
-  assert.equal(page.q("a.button") == null, true, "no Open in Sagebrush before it's paired");
+  assert.equal(page.q(".actions a.button") == null, true, "no Open notebook before it's paired");
   page.unmount();
 
   t.demo.backend.advance(PAIR_SECONDS * 1000);
@@ -49,11 +73,13 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   assert.doesNotMatch(page.text(), /type this code/);
-  const open = page.q<HTMLAnchorElement>("li.machine a.button");
-  assert.ok(open);
-  assert.equal(open.textContent, "Open in Sagebrush");
-  assert.equal(open.getAttribute("href"), "https://sagebrush.invalid/agents/fleet/#hosts");
-  assert.equal(open.getAttribute("rel"), "noopener noreferrer");
+  // (the simulation's card: Open notebook and Terminal, each straight to this machine's host in Sagebrush)
+  const links = page.qa<HTMLAnchorElement>("li.machine .actions a.button");
+  assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]), [
+    ["Open notebook", `https://sagebrush.invalid/?host=${fp}`, "_blank", "noopener noreferrer"],
+    ["Terminal", `https://sagebrush.invalid/agents/fleet/#terminal/${fp}`, "_blank", "noopener noreferrer"],
+  ]);
+  assert.doesNotMatch(page.text(), /Open in Sagebrush/);
   assert.equal(isChanging(t.store.machines.value[0]!), false);
   page.unmount();
 });

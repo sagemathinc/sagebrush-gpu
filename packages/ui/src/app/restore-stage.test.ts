@@ -23,8 +23,8 @@ test("restoring: the card shows the percent and offers Stop only; once the home 
   t.demo.backend.advance(90_000 + (RESTORE_SECONDS * 1000) / 4);
   let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
-  assert.match(page.text(), /1× L4 Restoring your files .*Restoring your files… 25%/);
-  assert.doesNotMatch(page.text(), /Saving workspace/);
+  assert.match(page.text(), /1× L4 Restoring your files… .*Restoring your files… 25%/);
+  assert.doesNotMatch(page.text(), /Saving your files/);
   // (a real progress bar with the percent, not just text: Codex backlog on #304)
   const bar = page.q<HTMLProgressElement>("li.machine progress");
   assert.ok(bar);
@@ -71,7 +71,7 @@ test("Start again after a failed restore: the new start shows its own stage, not
   await t.store.restart(id);
   const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
-  assert.match(page.text(), /Starting: finding a GPU/);
+  assert.match(page.text(), /Finding a GPU…/);
   assert.doesNotMatch(page.text(), /couldn't be restored/);
   assert.doesNotMatch(page.text(), /Not ready/);
   page.unmount();

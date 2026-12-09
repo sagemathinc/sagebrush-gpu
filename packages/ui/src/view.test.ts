@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, keysPairUrl, pairingView, PAIRING_EXPIRED_TEXT, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, keysPairUrl, pairingView, PAIRING_EXPIRED_TEXT, saveBytesText, sagebrushLinks, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -76,9 +76,9 @@ test("every machine state, stop reason and refusal has its own text", () => {
   const states = MACHINE_STATES.map((state) => machineStateLabel(machine({ state })));
   assert.equal(new Set(states).size, MACHINE_STATES.length);
   assert.equal(machineStateLabel(machine({ save: { ...machine().save, state: "saving" } })), "Running, saving");
-  assert.equal(machineStateLabel(machine({ state: "saving" })), "Saving before stop");
+  assert.equal(machineStateLabel(machine({ state: "saving" })), "Saving, then stopping");
   // (the agent host still installing at boot, 0049: Codex 8 on #300)
-  assert.equal(machineStateLabel(machine({ startStage: "installing", terminalAvailable: false, jupyterAvailable: false })), "Installing");
+  assert.equal(machineStateLabel(machine({ startStage: "installing", terminalAvailable: false, jupyterAvailable: false })), "Installing…");
   const reasons = STOP_REASONS.map((r) => stopReasonText(r, COURSE));
   assert.equal(new Set(reasons).size, STOP_REASONS.length);
   assert.equal(stopReasonText("manager", COURSE), "Stopped by an instructor.");
@@ -293,13 +293,13 @@ test("how long the allocation lasts at an all-in price: whole hours from 10, ten
 test("G13r: the start stage labels the card, and a machine isn't ready while its home restores or awaits the device", () => {
   const on = (m: Machine) => Object.entries(machineActions(m)).filter(([, v]) => v).map(([k]) => k);
   const starting = machine({ state: "starting", terminalAvailable: false, jupyterAvailable: false });
-  assert.equal(machineStateLabel({ ...starting, startStage: "provisioning" }), "Starting: finding a GPU");
-  assert.equal(machineStateLabel({ ...starting, startStage: "booting" }), "Starting up");
+  assert.equal(machineStateLabel({ ...starting, startStage: "provisioning" }), "Finding a GPU…");
+  assert.equal(machineStateLabel({ ...starting, startStage: "booting" }), "Starting up…");
   assert.equal(machineStateLabel({ ...starting, startStage: null }), "Starting");
   // (the restore runs after enroll, so the machine is usually running: the stage still says it isn't ready)
   const restoring = machine({ startStage: "restoring", restorePercent: 42, save: { ...machine().save, state: "restoring", progress: { bytesDone: 42, bytesTotal: 100 } } });
   const waiting = machine({ startStage: "awaiting_key", save: { ...machine().save, state: "awaiting_key" } });
-  assert.equal(machineStateLabel(restoring), "Restoring your files");
+  assert.equal(machineStateLabel(restoring), "Restoring your files…");
   assert.equal(machineStateLabel(waiting), "Waiting for your device");
   // no Save now (it would save a partial home over the last snapshot): Stop only
   assert.deepEqual(on(restoring), ["stop"]);
@@ -338,7 +338,7 @@ test("G13r (cx3 on #304): a new incarnation that is starting never shows the pre
   // (the server's response for incarnation 2: starting, finding a GPU, with the old save status still attached)
   const starting = machine({ state: "starting", startStage: "provisioning", incarnation: 2, terminalAvailable: false, jupyterAvailable: false, save: stale });
   assert.equal(restoreView(starting), null);
-  assert.equal(machineStateLabel(starting), "Starting: finding a GPU");
+  assert.equal(machineStateLabel(starting), "Finding a GPU…");
   assert.equal(restoreView({ ...starting, startStage: null }), null);
   // (running and restoring again: the new restore shows, not the old failure)
   assert.equal(restoreView({ ...starting, state: "running", startStage: "restoring", restorePercent: 10 })?.warn, false);
@@ -366,12 +366,37 @@ test("pairingView: the host's code while it waits for the member's approval; not
 
 test("the Sagebrush links: the hosts page once paired and running; none without a configured origin", () => {
   const o = "https://dev.sagebrush.space";
-  assert.equal(sagebrushHostsUrl(machine({ paired: true }), o), "https://dev.sagebrush.space/agents/fleet/#hosts");
-  assert.equal(sagebrushHostsUrl(machine({ paired: false }), o), null, "not paired yet");
-  for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushHostsUrl(machine({ paired: true, state }), o), null, state);
-  assert.equal(sagebrushHostsUrl(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
+  const hosts = { hosts: "https://dev.sagebrush.space/agents/fleet/#hosts" };
+  assert.deepEqual(sagebrushLinks(machine({ paired: true }), o), hosts, "no host id: the list of hosts");
+  // (the simulation's card: Open notebook and Terminal, straight to this host by its fingerprint, as the card shows it)
+  for (const id of ["qo3o-oxd5-6oho-e3ak-ocue", "QO3O-OXD5-6OHO-E3AK-OCUE"])
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: id }), o), { notebook: `https://dev.sagebrush.space/?host=${id}`, terminal: `https://dev.sagebrush.space/agents/fleet/#terminal/${id}` }, id);
+  // (the host's own text, passed through by control: only the 5x4 form is linked to, anything else is the list)
+  for (const id of ["qo3o-oxd5#x", "qo3o-oxd5-6oho-e3ak-ocu", "qo3o-oxd5-6oho-e3ak", "qo3o-oxd5-6oho-e3ak-ocue-abcd", "qo3o-oxd1-6oho-e3ak-ocue", "a&b=c", "qo3o-oxd5/../x", "SHA256:abc", "", "qo3o-oxd5-6oho-e3ak-ocue-", " qo3o-oxd5-6oho-e3ak-ocue"])
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: id }), o), hosts, JSON.stringify(id));
+  assert.equal(sagebrushLinks(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue", state: "saving" }), o), null, "not while it saves");
+  // (Codex r1 on #885: the direct actions only once the home is ready; until then, the hosts list)
+  for (const startStage of ["restoring", "installing", "awaiting_key"] as const)
+    assert.deepEqual(sagebrushLinks(machine({ paired: true, hostId: "qo3o-oxd5-6oho-e3ak-ocue", startStage }), o), hosts, startStage);
+  assert.equal(sagebrushLinks(machine({ paired: false }), o), null, "not paired yet");
+  for (const state of ["starting", "saving", "stopping", "stopped", "failed"] as const) assert.equal(sagebrushLinks(machine({ paired: true, state }), o), null, state);
+  assert.equal(sagebrushLinks(machine({ paired: true }), ""), null, "no Sagebrush origin configured");
   assert.equal(keysPairUrl("https://keys-dev.sagebrush.space"), "https://keys-dev.sagebrush.space/fleet/", "the code is typed on the keys page");
   assert.equal(keysPairUrl(""), null);
   // (the build's default in tests and the mock: a reserved name that never resolves)
   assert.equal(keysPairUrl(), "https://keys.invalid/fleet/");
+});
+
+test("the simulation's words (Dec 12): a host waiting for approval is the start's last stage, 'Waiting for you'; a save says its bytes", () => {
+  const pairing = { code: "K7QX-2M4P", expiresAt: "2027-02-01T09:11:30.000Z", hostFingerprint: "qo3o-oxd5-6oho-e3ak-ocue", attestation: null };
+  assert.equal(machineStateLabel(machine({ pairing })), "Waiting for you");
+  assert.equal(machineStateLabel(machine({ pairing, paired: true })), "Running", "approved");
+  assert.equal(machineStateLabel(machine()), "Running", "no code served (the default, or not the member's)");
+  const saving = machine({ save: { ...machine().save, state: "saving", progress: { bytesDone: 1_500_000, bytesTotal: 3_000_000 } } });
+  assert.equal(saveBytesText(saving), `${formatBytes(1_500_000)} of ${formatBytes(3_000_000)} uploaded (only what changed)`);
+  // (the pinned agent reports bytes before it knows the total: Codex r1 on #885)
+  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: { bytesDone: 5_242_880, bytesTotal: null } } }), `${formatBytes(5_242_880)} uploaded (only what changed)`, "no total yet: the bytes so far");
+  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: null } }), null, "no progress yet");
+  assert.equal(saveBytesText({ ...saving, save: { ...saving.save, progress: { bytesDone: 9_000_000, bytesTotal: 3_000_000 } } }), `${formatBytes(3_000_000)} of ${formatBytes(3_000_000)} uploaded (only what changed)`, "never past the total");
+  assert.equal(saveBytesText(machine()), null, "not saving");
 });
