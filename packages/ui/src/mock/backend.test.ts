@@ -4,12 +4,12 @@ import { isId, isPriceSplit, addSplits, type Machine } from "@sbgpu/api";
 import { ApiError, createClient, type Client } from "../client.ts";
 import { mockFetch } from "./fetch.ts";
 import { demoOffers, seedDemo, type Demo } from "./seed.ts";
-import { MAX_TEAMS_PER_PROJECT, MEMBERS_PAGE, MockBackend, PAGE_SIZE, RESTORE_SECONDS, SAVE_BYTES } from "./backend.ts";
+import { MAX_TEAMS_PER_PROJECT, MEMBERS_PAGE, MockBackend, PAGE_SIZE, PAIR_CODE_SECONDS, PAIR_SECONDS, RESTORE_SECONDS, SAVE_BYTES } from "./backend.ts";
 
 const MIN = 60_000;
 
-function setup(restoreSeconds = 0): Demo & { as: (email: string) => Promise<Client> } {
-  const demo = seedDemo({ restoreSeconds });
+function setup(restoreSeconds = 0, pairSeconds = 0): Demo & { as: (email: string) => Promise<Client> } {
+  const demo = seedDemo({ restoreSeconds, pairSeconds });
   const client = createClient({ fetch: mockFetch(demo.backend) });
   return {
     ...demo,
@@ -1271,4 +1271,134 @@ test("G13r (cx3 on #304): Start again after a failed restore begins a new incarn
   demo.backend.advance(60_000);
   m = await c.call("restartMachine", { params: { machineId: m.id }, body: {} });
   assert.deepEqual([m.state, m.incarnation, m.startStage, m.save.state, m.save.error], ["starting", 2, "provisioning", "idle", null]);
+});
+
+test("pairing (demo on): once ready the host shows a code until it's approved; a stop ends it", async () => {
+  const d = setup(0, PAIR_SECONDS);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  assert.deepEqual([m.pairing, m.paired], [null, false], "no code while starting");
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.equal(m.state, "running");
+  assert.equal(m.paired, false);
+  assert.match(m.pairing?.code ?? "", /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal(m.pairing?.expiresAt, new Date(Date.parse(m.startedAt!) + PAIR_CODE_SECONDS * 1000).toISOString());
+  assert.equal(m.pairing?.attestation, null, "the hand-typed flow (Dec 12)");
+  assert.match(m.pairing?.hostFingerprint ?? "", /^[a-z2-7]{4}(-[a-z2-7]{4}){4}$/, "a fingerprint as the agent prints one");
+  assert.equal(m.hostId, null, "no host id before it's paired");
+  const fp = m.pairing!.hostFingerprint;
+  d.backend.advance(PAIR_SECONDS * 1000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.pairing, m.paired, m.hostId], [null, true, fp], "approved: the host's id is the fingerprint it showed");
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, fp], "still this incarnation while it saves, the host id too (as control serves it)");
+  d.backend.advance(60_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.notEqual(m.state, "running");
+  assert.deepEqual([m.pairing, m.paired, m.hostId], [null, false, null], "a pairing is per incarnation");
+});
+
+test("pairing: the code goes only to the machine's own member; staff see the machine without it", async () => {
+  const d = setup(0, PAIR_SECONDS);
+  const c = await d.as(d.emails.member);
+  const m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  assert.ok((await c.call("getMachine", { params: { machineId: m.id } })).pairing);
+  const ta = await d.as(d.emails.assistant);
+  const seen = await ta.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([seen.pairing, seen.paired], [null, false]);
+  const listed = (await ta.call("listMachines", { params: { projectId: d.projectId }, query: { all: "1" } })).items.find((x) => x.id === m.id);
+  assert.equal(listed?.pairing, null);
+  d.backend.approvePairing(m.id);
+  const staffSee = await ta.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([staffSee.paired, staffSee.hostId], [true, null], "staff see it paired, without the host's id");
+  assert.equal((await ta.call("listMachines", { params: { projectId: d.projectId }, query: { all: "1" } })).items.find((x) => x.id === m.id)?.hostId, null);
+  // (one signed-in account at a time in the mock: the member again)
+  const mine = await (await d.as(d.emails.member)).call("getMachine", { params: { machineId: m.id } });
+  assert.ok(mine.hostId, "the member sees the host's id");
+});
+
+test("pairing (Codex r1 on #856): stop and save answer staff without the member's code, as get and list do", async () => {
+  // (approval later than both calls: the code is live throughout)
+  const d = setup(0, PAIR_CODE_SECONDS - 60);
+  const c = await d.as(d.emails.member);
+  const m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  assert.ok((await c.call("getMachine", { params: { machineId: m.id } })).pairing);
+  const ta = await d.as(d.emails.assistant);
+  const saved = await ta.call("saveMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([saved.state, saved.pairing], ["running", null], "save");
+  d.backend.advance(60_000);
+  const stopped = await ta.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([stopped.state, stopped.pairing], ["saving", null], "stop");
+});
+
+test("pairing: the code is served until it expires, never after; an expired code can't be approved", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS + 1);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const expiresAt = Date.parse(m.pairing!.expiresAt);
+  d.backend.advance(expiresAt - d.backend.now() - 1000);
+  assert.ok((await c.call("getMachine", { params: { machineId: m.id } })).pairing, "a second before");
+  d.backend.advance(1000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.state, m.pairing, m.paired], ["running", null, false], "at its expiry: no code, not paired");
+  assert.throws(() => d.backend.approvePairing(m.id), /no live pairing code/);
+  // (the demo's approval was due a second after the expiry: an expired code is never approved later)
+  d.backend.advance(5000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.paired, m.hostId], [false, null], "past the demo's approval time: still not paired");
+});
+
+test("pairing (Codex r2 on #856): an expired code isn't served while the machine saves either", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS + 60);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const expiresAt = Date.parse(m.pairing!.expiresAt);
+  // (a save the member starts a second before the expiry: the machine then reads "saving" past it)
+  d.backend.advance(expiresAt - d.backend.now() - 1000);
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.equal(m.state, "saving");
+  assert.ok(m.pairing, "a second before its expiry, still served");
+  d.backend.advance(2000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  if (m.state === "saving") assert.equal(m.pairing, null, "saving, past the expiry: no code");
+  const listed = (await c.call("listMachines", { params: { projectId: d.projectId }, query: {} })).items.find((x) => x.id === m.id);
+  assert.equal(listed?.pairing, null);
+});
+
+test("pairing (Codex r2 on #885): a code approved during the final save gives the host's id, as control does", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS - 60);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const fp = m.pairing!.hostFingerprint;
+  m = await c.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.equal(m.state, "saving");
+  d.backend.approvePairing(m.id);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.state, m.paired, m.hostId], ["saving", true, fp]);
+});
+
+test("pairing: approvePairing ends the wait at once; the default mock pairs at once with no code", async () => {
+  const d = setup(0, PAIR_SECONDS);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  d.backend.approvePairing(m.id);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.pairing, m.paired], [null, true]);
+  const plain = setup();
+  const p = await plain.as(plain.emails.member);
+  let n = await startL4(p, plain.projectId);
+  plain.backend.advance(90_000);
+  n = await p.call("getMachine", { params: { machineId: n.id } });
+  assert.deepEqual([n.pairing, n.paired], [null, true]);
+  assert.match(n.hostId ?? "", /^[a-z2-7]{4}(-[a-z2-7]{4}){4}$/, "paired at once, with its host's id");
 });

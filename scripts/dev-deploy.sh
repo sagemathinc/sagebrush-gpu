@@ -98,9 +98,10 @@ DEV_R2_BUCKET=sagebrush-gpu-dev           # the DEV bucket (it exists; never cre
 INSTALLATION=gpudev                       # SBGPU_INSTALLATION: 4 to 8 of [a-z0-9]; names this deployment's pods
 MACHINE_DOMAIN=machines-dev.sagebrush.space   # machine relay host (not routed yet: no machine runs in this deploy)
 PAIR_AUD=https://dev.sagebrush.space      # PAIR_ATTESTATION_AUD: the DEV fleet service's origin, the pair attestations' verifier
+KEYS_ORIGIN=https://keys-dev.sagebrush.space   # the DEV Sagebrush keys page's origin: the card links there to type a pairing code
 WRANGLER_VERSION=4.170.0
 # (GPU_D1: the SEC-carried gpu-d1 bundle, vendored as scripts/gpu-d1; r10: DEV checks the deployed main commit, no fixed pin)
-GPU_D1_SUMS_SHA=63a4e349fc92b8738dc3a7d2226f4d6c106ccff971392cba446906d2e01d3884   # SEC-carried (DEV only; r10: no fixed pin)
+GPU_D1_SUMS_SHA=ca299e35feb6b475cf401743845436532d0d8b47f44a77077acd8e29b923c40e   # SEC-carried (DEV only; r10: no fixed pin)
 SECRETS="${DEV_SECRETS_DIR:-/run/secrets/cocalc}"   # (an override for tests only)
 CF_TOKEN_FILE="${DEV_CF_TOKEN_FILE:-$SECRETS/cloudflare-gpu-dev}"   # the saved DEV deploy token (an override for tests only)
 LOGS="$HOME/sagebrush-gpu-deploy-logs"
@@ -428,8 +429,8 @@ if [ "$PREBUILT" = 1 ]; then
 else
   # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
   act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
-  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
+  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars; its Sagebrush links, the DEV Sagebrush origin)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" SAGEBRUSH_ORIGIN="$PAIR_AUD" SAGEBRUSH_KEYS_ORIGIN="$KEYS_ORIGIN" pnpm --dir packages/ui run build --require-links || die "UI build"
   [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 fi
 

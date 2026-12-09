@@ -119,3 +119,6 @@ details.settings textarea { width: 100%; font-family: ui-monospace, monospace; }
 .saves-areas { display: grid; gap: 1rem; }
 .save-with-name { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 td.nowrap { white-space: nowrap; }
+.pairing { margin: 0.5rem 0; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 0.375rem; }
+.pairing-code code { font-size: 1.5rem; letter-spacing: 0.1em; }
+.pairing-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

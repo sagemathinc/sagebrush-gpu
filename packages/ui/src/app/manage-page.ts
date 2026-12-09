@@ -10,7 +10,7 @@ import { capitalize, plural } from "../labels.ts";
 import { bulkPlan, csvFilename, filterRows, invitePreview, memberRows, sortRows, teamRows, type MemberRow, type SortKey } from "../manage.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, parseUsd } from "../money.ts";
-import { formatBytes, machineStateLabel, storageLevel } from "../view.ts";
+import { formatBytes, machineReady, machineStateLabel, storageLevel } from "../view.ts";
 import { Link, PauseBanner, useProjectLoad, type Nav } from "./components.ts";
 import { html } from "./html.ts";
 import type { PollTimers } from "./polling.ts";
@@ -278,7 +278,7 @@ function AllMachines({ store }: { store: Store }): VNode {
               <td>${machineStateLabel(m)}</td>
               <td class="small">${formatPriceSplit(m.pricePerHour.providerCost, m.pricePerHour.margin, store.billingMode.value)}</td>
               <td>${formatUsd(m.spent.total)}</td>
-              <td>${stoppable(m) ? html`<button class="secondary" disabled=${store.isBusy(`stop:${m.id}`)} onClick=${() => store.stop(m.id)}>Stop</button>` : null}</td>
+              <td>${stoppable(m) ? html`<button class="secondary" disabled=${store.isBusy(`stop:${m.id}`)} onClick=${() => store.stop(m.id)}>${machineReady(m) ? "Save & stop" : "Stop"}</button>` : null}</td>
             </tr>`,
           )}</tbody>
         </table>`}

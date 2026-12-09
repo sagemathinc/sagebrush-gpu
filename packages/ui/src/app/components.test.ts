@@ -10,6 +10,7 @@ import { App, GpuRow, html, MachineCard, MeterCard, ProjectPage, type Nav } from
 import { GENERIC_LABELS } from "../labels.ts";
 import { Store } from "./store.ts";
 import { signInAs } from "./testkit.ts";
+import { formatBytes } from "../view.ts";
 
 const MIN = 60_000;
 
@@ -115,7 +116,7 @@ test("a running machine: actions, cost, and the reserve on the meter", async () 
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
   assert.match(t, /1× L4 Running runpod · EU-SE-1 · provider \$0\.48\/h \+ service \$0\.14\/h = \$0\.62\/h/);
   assert.match(t, /Cost so far: \$0\.31 · started 28 min ago/);
-  assert.match(t, /Save now Save with a name… Stop/);
+  assert.match(t, /Save now Save with a name… Save & stop/);
   assert.doesNotMatch(t, /Open Jupyter|Open terminal/); // the GPU UI opens neither (the machine is an ordinary Sagebrush host)
   assert.match(t, /Held for the final save \$0\.11/); // reserveCharge: 11 ledger minutes
   assert.match(t, /Now: provider \$0\.48\/h \+ service \$0\.14\/h = \$0\.62\/h\. About 1 d 15 h left at \$0\.62\/h\./);
@@ -131,8 +132,8 @@ test("saving and stopped machines say what is happening and why", async () => {
   demo.backend.advance(3000);
   await store.refresh();
   let t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Saving before stop/);
-  assert.match(t, /Saving workspace: 50%/);
+  assert.match(t, /Saving, then stopping/);
+  assert.match(t, /Saving your files before stopping: 50%/);
   assert.match(t, /You stopped it\./);
   assert.doesNotMatch(t, /Save now/);
   demo.backend.advance(MIN);
@@ -216,8 +217,26 @@ test("save now hides Save now and keeps Stop", async () => {
   demo.backend.advance(90_000);
   await store.save(store.machines.value[0]?.id as string);
   const t = text(renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`));
-  assert.match(t, /Running, saving .* Saving workspace: 0% .* Stop/);
+  assert.match(t, /Running, saving .* Saving your files: 0% .* Save & stop/);
   assert.doesNotMatch(t, /Save now/);
+});
+
+test("Codex r1 on #885: a save the agent reports without a total yet shows its bytes and an indeterminate bar; with a total, its bytes line too", async () => {
+  const { demo, store } = await memberStore();
+  await store.start("L4");
+  demo.backend.advance(90_000);
+  const id = store.machines.value[0]?.id as string;
+  await store.save(id);
+  const rec = demo.backend.machines.get(id)!;
+  rec.m.save = { ...rec.m.save, state: "saving", progress: { bytesDone: 5_242_880, bytesTotal: null } };
+  await store.refresh();
+  let html1 = renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`);
+  assert.match(text(html1), new RegExp(`Saving your files ${formatBytes(5_242_880).replace(".", "\\.")} uploaded \\(only what changed\\)`));
+  assert.match(html1, /<progress max="100"><\/progress>/, "an indeterminate bar (no value)");
+  rec.m.save = { ...rec.m.save, progress: { bytesDone: 1_000_000, bytesTotal: 4_000_000 } };
+  await store.refresh();
+  html1 = renderToString(html`<${ProjectPage} store=${store} projectId=${store.projectId.value} />`);
+  assert.match(text(html1), new RegExp(`Saving your files: 25% .*${formatBytes(1_000_000).replace(".", "\\.")} of ${formatBytes(4_000_000).replace(".", "\\.")} uploaded`));
 });
 
 test("an assistant's page names their role", async () => {

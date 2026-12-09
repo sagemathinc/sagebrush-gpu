@@ -156,8 +156,8 @@
  },
  {
   "file": "src/mock/backend.ts",
-  "old": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\" && (all || m.memberId === me?.id));",
-  "new": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\");"
+  "old": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\" && (all || m.memberId === me?.id))",
+  "new": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\")"
  },
  {
   "file": "src/mock/backend.ts",
@@ -701,8 +701,8 @@
  },
  {
   "file": "src/app/components.ts",
-  "old": "? html`<p><label>Saving workspace: ${pct}%",
-  "new": "? html`<p><label>Saving: ${pct}%"
+  "old": "\"Saving your files\"}${pct != null ? html`: ${pct}% <progress",
+  "new": "\"Saving your files\"}${pct != null ? html`: % <progress"
  },
  {
   "file": "src/app/components.ts",
@@ -4197,8 +4197,206 @@
  },
  {
   "file": "src/view.ts",
-  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
-  "new": "  if (p == null || p.bytesTotal == null) return null;",
+  "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;\n  if (p.bytesTotal <= 0) return 100;",
+  "new": "  if (p == null || p.bytesTotal == null) return null;\n  if (p.bytesTotal <= 0) return 100;",
   "note": "a restore labelled as a save"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const p = m.pairing ?? (m.state === \"running\" ? last : null);",
+  "new": "  const p = m.pairing ?? last;",
+  "note": "a stopped machine's last code still shown"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const expired = m.pairing == null || !(leftMs > 0);",
+  "new": "  const expired = !(leftMs > 0);",
+  "note": "a code control no longer serves shown live"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const expired = m.pairing == null || !(leftMs > 0);",
+  "new": "  const expired = m.pairing == null || leftMs < 0;",
+  "note": "an expiry at exactly now isn't expired"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const left = Math.ceil(leftMs / 1000);",
+  "new": "  const left = Math.floor(leftMs / 1000);",
+  "note": "a live code's last second shown as 0 s"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  if (m.pairing != null) lastCode.current = { run: m.startedAt, pairing: m.pairing };",
+  "new": "  if (false) lastCode.current = { run: m.startedAt, pairing: m.pairing };",
+  "note": "the card forgets the code it showed"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "    const t = setTimeout(() => setTick((n) => n + 1), 1000);",
+  "new": "    const t = setTimeout(() => {}, 1000);",
+  "note": "the countdown waits for a poll"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "      return this.#seenBy(rec.m, user);\n    },\n\n    restartMachine",
+  "new": "      return rec.m;\n    },\n\n    restartMachine",
+  "note": "stop answers staff with the member's code"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "        if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > t)) {",
+  "new": "        if (false) {",
+  "note": "the mock serves an expired code"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (origin === \"\" || !m.paired || m.state !== \"running\") return null;",
+  "new": "  if (origin === \"\" || !m.paired) return null;",
+  "note": "Open in Sagebrush on a stopped machine"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (origin === \"\" || !m.paired || m.state !== \"running\") return null;",
+  "new": "  if (origin === \"\" || m.state !== \"running\") return null;",
+  "note": "Open in Sagebrush before pairing"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    return (m.pairing != null || m.hostId != null) && memberId !== m.memberId ? { ...m, pairing: null, hostId: null } : m;",
+  "new": "    return m;",
+  "note": "staff see the member's code"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (to !== \"running\" && to !== \"saving\") {",
+  "new": "    if (to === \"deleted\") {",
+  "note": "a pairing outlives the incarnation"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "    || (m.pairing != null && !m.paired);",
+  "new": "    ;",
+  "note": "no fast poll while the code waits"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  return origin === \"\" ? null : `${origin}/fleet/`;",
+  "new": "  return `${origin}/fleet/`;",
+  "note": "a keys link with no configured origin"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  const approveUrl = keysPairUrl();",
+  "new": "  const approveUrl = sagebrushHostsUrl(m);",
+  "note": "the code typed on the wrong page"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > this.#now)) return { ...m, pairing: null };\n",
+  "new": "",
+  "note": "an expired code served while the machine saves"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "      if (!m.paired && m.pairing != null) return \"Waiting for you\";",
+  "new": "",
+  "note": "a host waiting for approval shown as Running"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  return `${formatBytes(Math.min(p.bytesDone, p.bytesTotal))} of",
+  "new": "  return `${formatBytes(p.bytesDone)} of",
+  "note": "a save's bytes past its total"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "${m.state === \"saving\" ? \"Saving your files before stopping\" : \"Saving your files\"}",
+  "new": "${\"Saving your files\"}",
+  "note": "a stop's save not said as one"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (to !== \"running\" && to !== \"saving\" && to !== \"starting\") rec.m.hostId = null;\n",
+  "new": "    rec.m.hostId = null;\n",
+  "note": "the host id dropped while the machine saves"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "? { ...m, pairing: null, hostId: null } : m;",
+  "new": "? { ...m, pairing: null } : m;",
+  "note": "staff see the host's id"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.hostId != null && HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {",
+  "new": "  if (m.hostId != null && machineReady(m)) {",
+  "note": "a host id in any form goes into the links"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4}$/;",
+  "new": "export const HOST_ID_PATTERN = /^[A-Za-z2-7]{4}(?:-[A-Za-z2-7]{4}){4,}$/;",
+  "note": "more than five groups linked"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "${links && \"notebook\" in links",
+  "new": "${links && false",
+  "note": "the card's Open notebook and Terminal gone"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "target=\"_blank\" rel=\"noopener noreferrer\" onClick=${() => copyCode(pairing.code)}>Copy code and open Sagebrush Keys</a>",
+  "new": "target=\"_blank\" rel=\"noopener noreferrer\">Copy code and open Sagebrush Keys</a>",
+  "note": "opening Keys doesn't copy the code"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "      void navigator.clipboard.writeText(code).then(() => setCopied({ code, ok: true }), failed);",
+  "new": "      void navigator.clipboard.writeText(code).then(() => {}, failed);",
+  "note": "no Copied once copied"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (p.bytesTotal == null) return `${formatBytes(p.bytesDone)} uploaded (only what changed)`;\n",
+  "new": "  if (p.bytesTotal == null) return null;\n",
+  "note": "a save without a total says nothing"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "HOST_ID_PATTERN.test(m.hostId) && machineReady(m)) {",
+  "new": "HOST_ID_PATTERN.test(m.hostId)) {",
+  "note": "direct actions while the home restores"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": ">${machineReady(m) ? \"Save & stop\" : \"Stop\"}</button>",
+  "new": ">Save & stop</button>",
+  "note": "Save & stop promised while restoring"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": ": html` <progress max=\"100\"></progress>`}",
+  "new": ": null}",
+  "note": "no bar before the total is known"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "    const failed = () => setCopied({ code, ok: false });",
+  "new": "    const failed = () => {};",
+  "note": "a refused copy said nothing"
+ },
+ {
+  "file": "src/app/manage-page.ts",
+  "old": ">${machineReady(m) ? \"Save & stop\" : \"Stop\"}</button>",
+  "new": ">Save & stop</button>",
+  "note": "the staff table promises a save while restoring"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    rec.m.hostId = rec.m.state === \"running\" || rec.m.state === \"saving\" ? (rec.hostFp ?? null) : null;",
+  "new": "    rec.m.hostId = rec.m.state === \"running\" ? (rec.hostFp ?? null) : null;",
+  "note": "no host id when approved during the final save"
  }
 ]
