@@ -449,3 +449,27 @@ test("hostId after a code written by an older Worker (deploy skew, which leaves 
   assert.equal(await view(), "key-B");
 });
 
+test("hostId after an older Worker wrote both a new code and its paired (deploy skew): no host id, never the previous host's, until a pairing this Worker records (Codex on #885)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const view = async () => ((await call(w, "GET", `/v1/machines/${m.id}`, { cookie: a.cookie })).json as unknown as Machine).hostId;
+  await pair(m.token, codeBody({ hostFingerprint: "key-A" }));
+  w.clock.t += 1000;
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-A");
+  // (the previous Worker's own upserts: its new code for key-B, then its paired, neither touching 0057's or 0058's columns)
+  w.clock.t += 1000;
+  await w.db.batch([stmt(`UPDATE machine_pairings SET code = 'WX12-YZ34', host_fingerprint = 'key-B', expires_ms = ?, paired_ms = NULL, updated_ms = ? WHERE machine_id = ? AND incarnation = 1`, w.clock.t + 600_000, w.clock.t, m.id)]);
+  w.clock.t += 1000;
+  await w.db.batch([stmt(`UPDATE machine_pairings SET code = NULL, host_fingerprint = NULL, expires_ms = NULL, paired_ms = ?, updated_ms = ? WHERE machine_id = ? AND incarnation = 1`, w.clock.t, w.clock.t, m.id)]);
+  assert.equal(await view(), null, "key-B is lost to this Worker: no id, so the card falls back to the hosts list");
+  // (a resend through this Worker can't recover it either: still none, never key-A)
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), null);
+  // (the next code and pairing this Worker records show its host)
+  w.clock.t += 1000;
+  await pair(m.token, codeBody({ hostFingerprint: "key-C" }));
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal(await view(), "key-C");
+});
+

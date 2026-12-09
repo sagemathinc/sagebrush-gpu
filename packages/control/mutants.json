@@ -15127,7 +15127,7 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\") ? r.paired_host_fingerprint : null,",
+  "old": "r.paired_host_ms === r.paired_ms && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\") ? r.paired_host_fingerprint : null,",
   "new": "r.paired_host_fingerprint !== null ? r.paired_host_fingerprint : null,",
   "note": "hostId: shown for a stopped machine"
  },
@@ -15145,14 +15145,14 @@
  },
  {
   "file": "src/machines.ts",
-  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
-  "new": "r.paired_host_fingerprint !== null && (r.state === \"running\" || r.state === \"saving\")",
+  "old": "r.paired_host_ms === r.paired_ms && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_ms === r.paired_ms && (r.state === \"running\" || r.state === \"saving\")",
   "note": "hostId: hidden while starting"
  },
  {
   "file": "src/machines.ts",
-  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
-  "new": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\")",
+  "old": "r.paired_host_ms === r.paired_ms && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\")",
+  "new": "r.paired_host_ms === r.paired_ms && (r.state === \"starting\" || r.state === \"running\")",
   "note": "hostId: hidden while saving"
  },
  {
@@ -15160,5 +15160,23 @@
   "old": "COALESCE(machine_pairings.host_fingerprint, machine_pairings.paired_host_fingerprint)",
   "new": "COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint)",
   "note": "hostId: the first paired host kept over the latest code's (Codex on #862)"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": " && r.paired_host_ms === r.paired_ms && (",
+  "new": " && (",
+  "note": "hostId: an id an older Worker never saw shown (Codex on #885)"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "             WHEN machine_pairings.host_fingerprint IS NOT NULL THEN COALESCE(machine_pairings.paired_ms, excluded.paired_ms)\n",
+  "new": "",
+  "note": "0058: the id's time never taken at pairing"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "             ELSE machine_pairings.paired_host_ms END,",
+  "new": "             ELSE excluded.paired_ms END,",
+  "note": "0058: a resend refreshes a stale id's time"
  }
 ]
