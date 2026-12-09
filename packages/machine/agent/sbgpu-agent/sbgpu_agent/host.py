@@ -980,7 +980,13 @@ def _usable(path):
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None):
+def bun_installed(bun=hostinstall.BUN):
+    """Whether the install's bun is there (the same rule as host.json's terminal_bun: a regular executable file)."""
+    return bool(bun_config(bun))
+
+
+def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopping=lambda: False, ready=None, envcheck=None,
+                 bun_ready=None):
     """The host installed at boot from a provider's stock image (William, Dec 4; plan step c wired): the life cycle's
     first step, after enroll and before the member exists (sec2's B4).  An image that already holds the host (today's
     CI image) installs nothing and reports no `setup`.  Otherwise hostinstall installs Node, the pod bundle and its
@@ -998,14 +1004,18 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
         (hooks.get("setup_flush") or (lambda: None))()
         raise failed
     host = not exists(AGENT)
+    need = {"wheel": True, "bun": True}  # (with the host to install, every pinned piece goes)
     if not host:
         # (the host is there; a v3 pin's wheel is still installed unless the venv already holds it: an earlier start
-        #  whose wheel failed after the host's link, or an image with the host (Codex final round at bb69072, 2))
+        #  whose wheel failed after the host's link, or an image with the host (Codex final round at bb69072, 2)); and a
+        #  pinned bun unless it is installed (Codex final round on #881, 1)
         try:
             p = (load or pins.load)()
         except (pins.PinError, OSError):
             return None
-        if "wheel" not in p or (ready or hostinstall.wheel_ready)(p["wheel"]):
+        need = {"wheel": "wheel" in p and not (ready or hostinstall.wheel_ready)(p["wheel"]),
+                "bun": "bun" in p and not (bun_ready or bun_installed)()}
+        if not (need["wheel"] or need["bun"]):
             return None
     to_control = hooks.get("setup") or (lambda setup: None)
     flush = hooks.get("setup_flush") or (lambda: None)
@@ -1022,7 +1032,8 @@ def boot_install(hooks, exists=_usable, install=None, load=None, err=None, stopp
         raise hostinstall.InstallError("preflight", "preflight")
     get = lambda url, dest, cap: hostinstall.fetch(url, dest, cap, stopping=stopping)  # noqa: E731
     try:
-        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine", "wheel") if k in p}, report=report,
+        timings = (install or hostinstall.install)({k: p[k] for k in ("node", "bundle", "engine", "wheel", "bun")
+                                                    if k in p and need.get(k, True)}, report=report,
                                                    get=get, stopping=stopping,
                                                    **({} if host else {"host": False}))
     except hostinstall.InstallError as e:

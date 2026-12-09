@@ -326,6 +326,18 @@ class SshTest(unittest.TestCase):
                 self.home("/" + n + "/x", n)
             self.assertIs(self.ssh(), True)
 
+    def test_vm_mode_keeps_the_strict_walk(self):
+        # (Codex final round on #881, 2: run_checks in VM mode (container=False) applied the container-only usrmerge
+        #  rule; the ssh check and its diagnostic now take the mode)
+        self.merged()
+        self.home("/bin", "sync")
+        with self.owned():
+            report, reason = eradication.run_checks(proc=self.fs.proc, root=self.fs.root, pid=1, container=False)
+            self.assertEqual(report["checks"][3], {"name": "ssh", "ok": False})
+            self.assertEqual(eradication.ssh_diagnostic(self.fs.proc, self.fs.root, 1, container=False)["ssh"]["keys_other"], 1)
+            report, reason = eradication.run_checks(proc=self.fs.proc, root=self.fs.root, pid=1, container=True)
+            self.assertEqual(report["checks"][3], {"name": "ssh", "ok": True})
+
     def test_without_the_container_flag_nothing_is_loosened(self):
         self.merged()
         self.home("/bin", "sync")

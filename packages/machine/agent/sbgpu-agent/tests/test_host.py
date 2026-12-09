@@ -1166,6 +1166,38 @@ class BootInstallTest(unittest.TestCase):
                                             ready=lambda pin: self.fail("no wheel pinned")))
         self.assertEqual(got, [])
 
+    def test_the_bun_pin_reaches_the_install_on_every_boot_path(self):
+        # (Codex final round on #881, 1: boot_install forwarded only node, bundle, engine and wheel, and with the host
+        #  there it skipped the install whenever the wheel was ready, so the pinned bun was never installed)
+        bun = {"version": "1.4.5", "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+               "sha256": "ab" * 32}
+        wheel = {"version": "0.10.7", "url": "https://files.pythonhosted.org/packages/ab/x.whl", "sha256": "ab" * 32}
+        pinned = dict(self.PINS, wheel=wheel, bun=bun)
+        got = []
+
+        def install(p, report, get=None, stopping=None, host=True):
+            got.append((sorted(p), host))
+            return {"install": 1.0}
+        # (a fresh image: every pinned piece, bun included)
+        host.boot_install({}, exists=lambda p: False, install=install, load=lambda: pinned)
+        self.assertEqual(got, [(["bun", "bundle", "engine", "node", "wheel"], True)])
+        there = lambda p: p == host.AGENT  # noqa: E731
+        # (the host there, the wheel ready, bun absent: bun alone is installed)
+        got.clear()
+        self.assertIsNotNone(host.boot_install({}, exists=there, install=install, load=lambda: pinned,
+                                               ready=lambda pin: True, bun_ready=lambda: False))
+        self.assertEqual(got, [(["bun", "bundle", "engine", "node"], False)])
+        # (the host there, the wheel not ready, bun there: the wheel alone)
+        got.clear()
+        host.boot_install({}, exists=there, install=install, load=lambda: pinned, ready=lambda pin: False,
+                          bun_ready=lambda: True)
+        self.assertEqual(got, [(["bundle", "engine", "node", "wheel"], False)])
+        # (everything there: nothing installed)
+        got.clear()
+        self.assertIsNone(host.boot_install({}, exists=there, install=install, load=lambda: pinned,
+                                            ready=lambda pin: True, bun_ready=lambda: True))
+        self.assertEqual(got, [])
+
     def test_the_install_hands_its_stop_to_every_download(self):
         # (tests4 at 7e43e92: boot_install's downloads hear the same stop as its steps)
         got = []

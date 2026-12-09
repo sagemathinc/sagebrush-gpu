@@ -815,7 +815,7 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
             if "processes" in failed:
                 diagnostic = eradication.processes_diagnostic(proc, me)
             elif reason == "ssh-access":
-                diagnostic = eradication.ssh_diagnostic(proc, prefix, me)
+                diagnostic = eradication.ssh_diagnostic(proc, prefix, me, container=boot["mode"] == "container")
             else:
                 diagnostic = None
         except Exception:

@@ -1277,6 +1277,20 @@ class BunTest(unittest.TestCase):
     def test_a_wrong_crc_on_an_intact_stream_is_refused(self):
         self.assertEqual(self.refused(self.zip_with(b"A" * 4096, "crc", 0x12345678)).detail, "unsafe_member")
 
+    def test_a_local_uncompressed_size_of_zero_is_refused_even_with_bit_3(self):
+        # (Codex on #881: with bit 3 only the local crc and compressed size may be 0; the uncompressed size must agree)
+        import struct
+        blob = bytearray(self.zip_bytes(self.good_entries()))
+        loc = blob.index(b"PK\x03\x04bun-linux-x64/bun"[:4], blob.index(b"bun-linux-x64/bun") - 30)
+        struct.pack_into("<H", blob, loc + 6, struct.unpack_from("<H", blob, loc + 6)[0] | 0x08)  # (local flags: bit 3)
+        c = blob.index(b"PK\x01\x02", blob.index(b"PK\x01\x02") + 4)
+        struct.pack_into("<H", blob, c + 8, struct.unpack_from("<H", blob, c + 8)[0] | 0x08)  # (central flags: bit 3)
+        good = bytes(blob)
+        self.install(good)  # (bit 3 with the sizes agreeing: taken)
+        os.unlink(self.bun)
+        struct.pack_into("<I", blob, loc + 22, 0)  # (the local uncompressed size: 0)
+        self.assertEqual(self.refused(bytes(blob)).detail, "unsafe_member")
+
     def test_a_lying_size_never_inflates_past_the_cap(self):
         # (the header claims a small file; the stream inflates far past the cap: refused, and never more than the
         #  cap written while it inflates)

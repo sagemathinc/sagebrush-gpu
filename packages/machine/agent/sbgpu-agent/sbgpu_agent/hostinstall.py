@@ -446,7 +446,7 @@ def _zip_entries(f, size):
 def _local_data(f, name, entry, limit):
     """The offset of an entry's data, after its local header, which must agree with the central directory: the
     same name, flags and method, and the same crc and sizes (with bit 3, the crc and compressed size may be 0 there,
-    their values coming after the data).  The data must end by `limit` (the central directory)."""
+    their values coming after the data; the uncompressed size must still be the central one).  The data must end by `limit` (the central directory)."""
     flags, method, crc, csize, usize, lho, _ = entry
     f.seek(lho)
     h = f.read(30)
@@ -455,8 +455,8 @@ def _local_data(f, name, entry, limit):
     sig, _need, lflags, lmethod, _t, _d, lcrc, lcsize, lusize, nlen, elen = struct.unpack("<IHHHHHIIIHH", h)
     if sig != 0x04034B50 or f.read(nlen) != name.encode("ascii") or lflags != flags or lmethod != method:
         raise ZipRefused("local header")
-    loose = (0,) if flags & 0x08 else ()
-    if lcrc not in (crc,) + loose or lcsize not in (csize,) + loose or lusize not in (usize,) + loose:
+    loose = (0,) if flags & 0x08 else ()  # (bit 3: the crc and compressed size may be 0 here; the size never: Codex on #881)
+    if lcrc not in (crc,) + loose or lcsize not in (csize,) + loose or lusize != usize:
         raise ZipRefused("local header")
     start = lho + 30 + nlen + elen
     if start + csize > limit:

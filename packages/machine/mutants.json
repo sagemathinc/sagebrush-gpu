@@ -8188,5 +8188,29 @@
   "old": "                os.mkdir(d, 0o755)\n                os.chmod(d, 0o755)\n",
   "new": "                os.mkdir(d, 0o755)\n",
   "note": "bun: the made directories left to the umask (tests4 on #881: 0775 under umask 002)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "(\"node\", \"bundle\", \"engine\", \"wheel\", \"bun\")",
+  "new": "(\"node\", \"bundle\", \"engine\", \"wheel\")",
+  "note": "boot: the bun pin never reaches the install (Codex final round on #881, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "\"bun\": \"bun\" in p and not (bun_ready or bun_installed)()}",
+  "new": "\"bun\": False}",
+  "note": "boot: with the host there, a missing bun not installed (Codex final round on #881, 1)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "        \"ssh\": lambda: check_ssh(proc, root, pid, container),",
+  "new": "        \"ssh\": lambda: check_ssh(proc, root, pid),",
+  "note": "ssh: VM mode takes the container-only usrmerge rule (Codex final round on #881, 2)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/hostinstall.py",
+  "old": "lusize != usize:",
+  "new": "lusize not in (usize,) + loose:",
+  "note": "bun zip: a local uncompressed size of 0 taken with bit 3 (Codex on #881)"
  }
 ]
