@@ -6,11 +6,13 @@ gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
   signin   The harness secret on stdin (never argv, never printed) -> POST /v1/auth/harness?run=<run id>. The session
            cookie goes to a 0600 file under $RUNNER_TEMP/podcheck, never printed or uploaded.
   run      Refuses unless the harness account's own allocation reads at most USD 2.00 (P3: control's allocation hard
-           stop is the cap) and the cheapest offer's total price for every minute the run may keep the machine fits in
-           it too; starts ONE machine (maxPricePerHour = that offer's price), records its id, and polls it (state words
+           stop is the cap) and the cheapest offer's total price for every minute the run may keep the machine, plus
+           the hard stop's margin, fits in what's left of it; starts ONE machine (maxPricePerHour = that offer's price), records its id, and polls it (state words
            only) until its start passes the install (running, startStage past "installing"), fails, or PLAN_MINUTES pass.
            With --hold-minutes N (1 to HOLD_MAX, rehearsal-podhold.yml only; 0 by default), it then keeps the machine
-           up N more minutes for a person to test against, polling it, and fails if it leaves running meanwhile.
+           up for a person to test against, polling it, and fails if it leaves running meanwhile. The hold is
+           min(N, the session's minutes left - CLEANUP_RESERVE_MINUTES), so the cleanup's worst case always fits inside
+           the 60-minute harness session; under HOLD_MIN it's refused, before the start when it can be.
   cleanup  Always (if: always()). Stops the machine it started (by id, P5), waits until control reads it stopped or
            failed (control marks a launch terminated only once the provider confirms the pod gone), then DELETEs it
            (retried while control's settle answers invalidState) and reads it back as 404. If the machine never reads
@@ -21,7 +23,7 @@ gone by control, the machine deleted and its cost reported. SEC's P1-P5 (Dec 7):
 
 Prints only HTTP statuses, error codes, state words, the machine id and amounts. Exits non-zero on any failure.
 The HTTP transport is injectable (scripts/test-rehearsal-podcheck.py runs every path against a fake one)."""
-import json, os, re, sys, time, urllib.error, urllib.request
+import calendar, json, os, re, sys, time, urllib.error, urllib.request
 
 ORIGIN = "https://gpu-dev.sagebrush.space"
 PROJECT = "prj_dev00000000000000001"  # (DEV's class project: the harness account's one membership)
@@ -34,6 +36,15 @@ PLAN_MINUTES = 25  # (the install's budget from the start)
 STOP_MINUTES = 25  # (stop -> stopped or failed, a final save included)
 DELETE_MINUTES = 10  # (control's settle after a launch ends is 5 minutes)
 HOLD_MAX = 40  # (the most --hold-minutes may ask: the workflow's run step times out at PLAN_MINUTES + HOLD_MAX + 5)
+# (control's hard stop keeps a margin of unspent money while a machine runs (ledger.ts findHardStops: the unbilled
+# window plus its check, safety and final-save reserve periods), so the plan must leave this many minutes' worth spare
+# in the allocation's remaining balance, or the hard stop could end the hold early; Codex round 1 on #920)
+HARD_STOP_MARGIN_MINUTES = 15
+# (a held run fits inside the harness session (control's HARNESS_SESSION_TTL_MS, 60 min, not refreshed): the hold ends
+# with CLEANUP_RESERVE_MINUTES of the session left for the worst-case stop and delete, so the cleanup never gets a 401;
+# under HOLD_MIN, it's refused. The coordinator's ruling on Codex round 1 of #920, option (B))
+CLEANUP_RESERVE_MINUTES = STOP_MINUTES + DELETE_MINUTES + 5
+HOLD_MIN = 15
 
 
 def billed_minutes(hold):
@@ -95,10 +106,10 @@ def http(method, path, body=None, cookie=None, auth=None):
 
 
 class Driver:
-    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=say, state_dir=None, hold=0):
+    def __init__(self, transport=http, sleep=time.sleep, clock=time.monotonic, out=say, state_dir=None, hold=0, wall=time.time):
         if not (isinstance(hold, int) and not isinstance(hold, bool) and 0 <= hold <= HOLD_MAX):
             raise Fail(f"hold: {hold!r} is not 0 to {HOLD_MAX} minutes")
-        self.t, self.sleep, self.clock, self.out, self.hold = transport, sleep, clock, out, hold
+        self.t, self.sleep, self.clock, self.out, self.hold, self.wall = transport, sleep, clock, out, hold, wall
         self.dir = state_dir or os.path.join(os.environ.get("RUNNER_TEMP") or "/nonexistent", "podcheck")
         self.summary = []
 
@@ -132,12 +143,36 @@ class Driver:
             raise Fail("signin: HARNESS_SECRET missing or malformed (not shown)")
         if not re.fullmatch(r"[0-9]{1,20}", run_id or ""):
             raise Fail("signin: bad run id")
-        status, headers, _ = self.t("POST", f"/v1/auth/harness?run={run_id}", body={}, auth=secret)
+        status, headers, body = self.t("POST", f"/v1/auth/harness?run={run_id}", body={}, auth=secret)
         self.out(f"signin: HTTP {status}")
         m = re.search(rf"(?:^|[;,]\s*){re.escape(COOKIE)}=([A-Za-z0-9_-]+)", headers.get("set-cookie", ""))
         if status != 200 or not m:
             raise Fail("signin: refused" if status != 200 else "signin: no session cookie")
         self._write("cookie", m.group(1))
+        # (the session's own end, control's word: a held run sizes its hold by it)
+        exp = (body or {}).get("expiresAt") if isinstance(body, dict) else None
+        try:
+            self._write("expires", str(calendar.timegm(time.strptime(exp[:19], "%Y-%m-%dT%H:%M:%S"))))
+        except (TypeError, ValueError):
+            self.out("signin: no expiresAt (a held run will refuse)")
+
+    def _session_minutes_left(self):
+        """Whole minutes until the session's expiresAt (from sign-in), or None if unknown."""
+        exp = self._read("expires")
+        if exp is None or not re.fullmatch(r"[0-9]{1,12}", exp):
+            return None
+        return int((int(exp) - self.wall()) // 60)
+
+    def _hold_minutes(self):
+        """The hold that fits: min(the asked hold, the session's minutes left - CLEANUP_RESERVE_MINUTES); Fail under HOLD_MIN."""
+        left = self._session_minutes_left()
+        if left is None:
+            raise Fail("hold: the session's expiresAt is unknown: refused")
+        hold = min(self.hold, left - CLEANUP_RESERVE_MINUTES)
+        if hold < HOLD_MIN:
+            raise Fail(f"hold: {hold} min fits the session ({left} min left, {CLEANUP_RESERVE_MINUTES} kept for the cleanup), "
+                       f"under {HOLD_MIN}: refused")
+        return hold
 
     @staticmethod
     def why(quote):
@@ -169,6 +204,8 @@ class Driver:
         amount, remaining = meters[0].get("amount"), meters[0].get("remaining")
         if not isinstance(amount, int) or amount > CAP:
             raise Fail(f"allocation: {usd(amount)} is above the USD 2.00 cap: refused (P3)")
+        if not isinstance(remaining, int) or remaining < 0 or remaining > amount:
+            raise Fail(f"allocation: remaining {usd(remaining)} unreadable: refused (P3)")
         self.out(f"allocation: {usd(amount)}, remaining {usd(remaining)}")
         status, _, quote = self.call("POST", f"/v1/projects/{PROJECT}/quote", {})
         offers = (quote or {}).get("offers") or []
@@ -179,7 +216,14 @@ class Driver:
         billed = billed_minutes(self.hold)
         if not isinstance(price, int) or price <= 0 or price * billed > CAP * 60:
             raise Fail(f"quote: the cheapest offer {usd(price)}/h for {billed} min exceeds USD 2.00: refused")
+        # (and what's left of the allocation must pay for all of it, plus the hard stop's margin: a held run on a
+        # partly spent allocation would otherwise start and be hard-stopped mid-hold; Codex round 1 on #920)
+        if price * (billed + HARD_STOP_MARGIN_MINUTES) > remaining * 60:
+            raise Fail(f"quote: the cheapest offer {usd(price)}/h for {billed} min plus a {HARD_STOP_MARGIN_MINUTES}-min hard-stop "
+                       f"margin exceeds the {usd(remaining)} remaining: refused")
         self.out(f"offer: {offer.get('gpuType')} x{offer.get('gpuCount')} at {usd(price)}/h")
+        if self.hold:
+            self.out(f"hold: up to {self._hold_minutes()} min fits the session (asked {self.hold})")
         # (the marker before the start: if its answer is lost, cleanup still finds the machine it may have made, Q1)
         self._write("started", "1")
         status, _, m = self.call("POST", f"/v1/projects/{PROJECT}/machines",
@@ -201,6 +245,9 @@ class Driver:
                 last = now
             if m.get("state") == "failed":
                 raise Fail(f"install: FAIL, the start failed ({m.get('startFailure')})")
+            # (a pass read after the install's budget is a timeout, never the start of a hold: Codex on #920)
+            if self.clock() >= deadline:
+                raise Fail(f"install: FAIL, no result within {PLAN_MINUTES} min (state={now[0]} stage={now[1]})")
             if m.get("state") == "running" and m.get("startStage") in PAST_INSTALL:
                 self.out(f"install: PASS (state=running, stage={m.get('startStage')})")
                 self.summary.append(f"install: **PASS** (running, stage `{m.get('startStage')}`)")
@@ -215,8 +262,9 @@ class Driver:
         The cleanup step stops and deletes it either way."""
         if not self.hold:
             return
-        self.out(f"hold: machine {mid} kept up {self.hold} min, then stopped and deleted")
-        deadline = self.clock() + self.hold * 60
+        hold = self._hold_minutes()
+        self.out(f"hold: machine {mid} kept up {hold} min (asked {self.hold}), then stopped and deleted")
+        deadline = self.clock() + hold * 60
         while self.clock() < deadline:
             self.sleep(POLL_S)
             status, _, m = self.call("GET", f"/v1/machines/{mid}")
@@ -224,8 +272,8 @@ class Driver:
                 raise Fail(f"hold: machine {mid}: HTTP {status} {self.code(m)}")
             if m.get("state") != "running":
                 raise Fail(f"hold: machine {mid} left running (state={m.get('state')} failure={m.get('startFailure')})")
-        self.out(f"hold: {self.hold} min passed, machine {mid} still running")
-        self.summary.append(f"hold: {self.hold} min, still running at its end")
+        self.out(f"hold: {hold} min passed, machine {mid} still running")
+        self.summary.append(f"hold: {hold} min, still running at its end")
 
     def cleanup(self):
         mid = self._read("machine")
@@ -261,7 +309,7 @@ class Driver:
             if self._read("cookie"):
                 status, _, _ = self.call("POST", "/v1/auth/sign-out", {})
                 self.out(f"sign-out: HTTP {status}")
-            for name in ("cookie", "machine", "started"):
+            for name in ("cookie", "machine", "started", "expires"):
                 try:
                     os.unlink(self._path(name))
                 except FileNotFoundError:

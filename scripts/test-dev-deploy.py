@@ -577,7 +577,8 @@ def harness_bootstrap_problems(src):
             db.close()
         # (the raise only fits in the budget's room: a $1.00 harness row in a project whose budget is otherwise full stays
         # $1.00, with no error; with room it's raised to $2.00; another address's $1.00 row is never raised)
-        for budget, want in [(2_500_000, [("mbr_h", 1_000_000), ("mbr_s", 1_000_000)]), (10_000_000, [("mbr_h", 2_000_000), ("mbr_s", 1_000_000)])]:
+        for budget, want in [(2_500_000, [("mbr_h", 1_000_000), ("mbr_s", 1_000_000)]), (3_000_000, [("mbr_h", 2_000_000), ("mbr_s", 1_000_000)]),
+                             (10_000_000, [("mbr_h", 2_000_000), ("mbr_s", 1_000_000)])]:
             db = sqlite3.connect(":memory:")
             db.execute("PRAGMA foreign_keys = ON")
             for f in migrations:
@@ -1085,6 +1086,7 @@ def main():
         ("the raise removed", ""),
         ("the raise without the budget's room", rais.replace("\n  AND (SELECT COALESCE(SUM(amount), 0) FROM allocations WHERE project_id = {q(prj)}) - amount + {alloc} <= (SELECT budget FROM projects WHERE id = {q(prj)});", ";")),
         ("the raise for any address", rais.replace(" AND email = {q(email)} AND status = 'active'", " AND status = 'active'")),
+        ("the raise refused at exact room", rais.replace(" + {alloc} <= (SELECT budget", " + {alloc} < (SELECT budget")),
     ]:
         mutated = src.replace(rais, new)
         try:

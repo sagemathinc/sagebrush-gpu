@@ -811,7 +811,7 @@ EOF
     HAVE_MBR=$(wrangler d1 execute "$DBNAME" --remote --json --config "$(basename "$GEN")" --command "SELECT COUNT(*) AS n FROM members WHERE project_id = '$DEV_PROJECT_ID' AND email = 'harness@dev.invalid' AND status = 'active'" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])') || die "reading the harness account's class membership"
     if [ "$HAVE_MBR" = 1 ]; then
-      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$2.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, an earlier allocation lowered to \$2.00 at most, and an earlier smaller one raised to \$2.00 when the budget has room (unchanged if already there)"
+      echo "  harness: HARNESS_SECRET put (not shown); account harness@dev.invalid, a member of $DEV_PROJECT_ID with \$2.00, or \$0 if the project's budget was full; an earlier invitation for the address linked, an earlier allocation lowered to \$2.00 at most, and an earlier smaller one raised to \$2.00 when the budget has room, else kept at its earlier amount (unchanged if already there)"
     else
       echo "  harness: HARNESS_SECRET put (not shown); NO class access: harness@dev.invalid's membership in $DEV_PROJECT_ID was removed (kept removed; restore it by hand, scripts/DEV-DEPLOY-RUNBOOK.md)"
     fi
