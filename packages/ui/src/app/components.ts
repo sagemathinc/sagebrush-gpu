@@ -251,6 +251,14 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
   // (the countdown moves on its own, a failed poll or not: a render each second while a live code shows)
   const [, setTick] = useState(0);
   const counting = pairing != null && !pairing.expired;
+  // (the code last copied, for the button's "Copied"; a browser without the clipboard API or permission says nothing,
+  //  and the code stays on screen to type)
+  const [copied, setCopied] = useState<string | null>(null);
+  const copyCode = (code: string) => {
+    try {
+      void navigator.clipboard?.writeText(code).then(() => setCopied(code), () => {});
+    } catch { /* (no clipboard here: the code is on screen) */ }
+  };
   useEffect(() => {
     if (!counting) return;
     const t = setTimeout(() => setTick((n) => n + 1), 1000);
@@ -278,10 +286,16 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
       ? html`<div class="pairing" role="status">
           ${pairing.expired
             ? html`<p>Add this machine to Sagebrush: its pairing code has expired.</p>`
-            : html`<p>Add this machine to Sagebrush: ${approveUrl
-                ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush Keys</a>`
-                : "open Sagebrush Keys"} and type this code under Pair a machine.</p>
-              <p class="pairing-code"><code>${pairing.code}</code></p>`}
+            : html`<p>Add this machine to Sagebrush: paste this code in Sagebrush Keys, under Pair a machine.</p>
+              <p class="pairing-code"><code>${pairing.code}</code></p>
+              <p class="pairing-actions">
+                ${approveUrl
+                  // (a link, so the browser opens Keys itself, never a blocked popup; the click copies the code first.
+                  //  The code is never in the URL: Keys refuses an unattested prefilled code by design)
+                  ? html`<a class="button" href=${approveUrl} target="_blank" rel="noopener noreferrer" onClick=${() => copyCode(pairing.code)}>Copy code and open Sagebrush Keys</a> `
+                  : null}
+                <button class="secondary small" onClick=${() => copyCode(pairing.code)}>${copied === pairing.code ? "Copied" : "Copy code"}</button>
+              </p>`}
           <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires}${pairing.expired ? null : html` Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code>`}</p>
         </div>`
       : null}

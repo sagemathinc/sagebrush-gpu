@@ -4344,5 +4344,17 @@
   "old": "${links && \"notebook\" in links",
   "new": "${links && false",
   "note": "the card's Open notebook and Terminal gone"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "target=\"_blank\" rel=\"noopener noreferrer\" onClick=${() => copyCode(pairing.code)}>Copy code and open Sagebrush Keys</a>",
+  "new": "target=\"_blank\" rel=\"noopener noreferrer\">Copy code and open Sagebrush Keys</a>",
+  "note": "opening Keys doesn't copy the code"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "      void navigator.clipboard?.writeText(code).then(() => setCopied(code), () => {});",
+  "new": "      void navigator.clipboard?.writeText(code);",
+  "note": "no Copied once copied"
  }
 ]

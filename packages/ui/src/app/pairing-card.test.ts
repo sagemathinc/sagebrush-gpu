@@ -31,18 +31,35 @@ test("pairing: the card shows the code, its expiry and the fingerprint, and link
   let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
   await settle();
   const text = page.text();
-  assert.match(text, /Add this machine to Sagebrush: open Sagebrush Keys and type this code under Pair a machine\./);
+  assert.match(text, /Add this machine to Sagebrush: paste this code in Sagebrush Keys, under Pair a machine\./);
   assert.ok(text.includes(m.pairing.code));
   assert.ok(text.includes(m.pairing.hostFingerprint));
   assert.match(text, /Expires in 10 min\./);
-  const approve = page.q<HTMLAnchorElement>("div.pairing a");
+  const approve = page.q<HTMLAnchorElement>("div.pairing a.button");
   assert.ok(approve);
+  assert.equal(approve.textContent, "Copy code and open Sagebrush Keys");
   assert.equal(approve.getAttribute("href"), "https://keys.invalid/fleet/", "the keys page, with no code in the URL");
   assert.equal(approve.getAttribute("href")!.includes(m.pairing.code), false);
   assert.equal(approve.getAttribute("target"), "_blank");
   assert.equal(approve.getAttribute("rel"), "noopener noreferrer");
+  // (one click copies the code and opens Keys, where the person pastes it; "Copy code" copies only. The test keeps
+  //  the link from navigating, and records what reaches the clipboard)
+  const copied: string[] = [];
+  const clipboard = { writeText: async (t: string) => { copied.push(t); } };
+  // (the card reads the global navigator: Node's own here, under happy-dom's window)
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: clipboard });
+  page.root.addEventListener("click", (e: { preventDefault(): void }) => e.preventDefault(), true);
+  approve.click();
+  await settle();
+  const copyButton = page.button("Copy code") ?? page.button("Copied");
+  assert.ok(copyButton);
+  assert.equal(copyButton.textContent, "Copied", "said once copied");
+  copyButton.click();
+  await settle();
+  assert.deepEqual(copied, [m.pairing.code, m.pairing.code]);
+  Reflect.deleteProperty(globalThis.navigator, "clipboard");
   // (compared as a boolean: a failing assert would print the whole happy-dom element graph)
-  assert.equal(page.q("a.button") == null, true, "no Open in Sagebrush before it's paired");
+  assert.equal(page.q(".actions a.button") == null, true, "no Open notebook before it's paired");
   page.unmount();
 
   t.demo.backend.advance(PAIR_SECONDS * 1000);
