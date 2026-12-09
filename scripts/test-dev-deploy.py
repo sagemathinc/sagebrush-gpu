@@ -111,9 +111,24 @@ def problems(text):
                 p.append(f"the deploy job builds nothing: {t}")
             if "dev-deploy.sh" in t and "--ci --prebuilt" not in t:
                 p.append(f"the deploy job runs dev-deploy.sh --ci --prebuilt: {t}")
+        # (the build settings on the step that builds the UI itself, not merely somewhere in the job)
+        ui = []
+        if "- name: Build the UI" in b:
+            for t in b[b.index("- name: Build the UI") + 1:]:
+                if t.startswith("- "):
+                    break
+                ui.append(t)
+        if not any(t == "run: pnpm --dir packages/ui run build --require-links" for t in ui):
+            p.append("the build job has a step \"Build the UI\" that runs pnpm --dir packages/ui run build --require-links (the card's links checked in the bundle)")
         dd = re.search(r"^MACHINE_DOMAIN=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
-        if not dd or f"MACHINE_DOMAIN: {dd.group(1)}" not in b:
+        if not dd or f"MACHINE_DOMAIN: {dd.group(1)}" not in ui:
             p.append("the UI build's MACHINE_DOMAIN must be dev-deploy.sh's")
+        pa = re.search(r"^PAIR_AUD=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
+        if not pa or f"SAGEBRUSH_ORIGIN: {pa.group(1)}" not in ui:
+            p.append("the UI build's SAGEBRUSH_ORIGIN must be dev-deploy.sh's PAIR_AUD (the DEV Sagebrush origin)")
+        ko = re.search(r"^KEYS_ORIGIN=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
+        if not ko or f"SAGEBRUSH_KEYS_ORIGIN: {ko.group(1)}" not in ui:
+            p.append("the UI build's SAGEBRUSH_KEYS_ORIGIN must be dev-deploy.sh's KEYS_ORIGIN (the DEV keys page's origin)")
     # actions pinned
     for _, _, s in lines:
         if s.startswith(("uses:", "- uses:")) and not SHA40.search(s):
@@ -167,6 +182,15 @@ def mutants(text):
     sub("deploy without --prebuilt", "bash scripts/dev-deploy.sh --ci --prebuilt\n", "bash scripts/dev-deploy.sh --ci\n")
     sub("deploy not after build", "    needs: build\n", "")
     sub("another MACHINE_DOMAIN", "MACHINE_DOMAIN: machines-dev.sagebrush.space", "MACHINE_DOMAIN: machines.sagebrush.space")
+    sub("another SAGEBRUSH_ORIGIN", "SAGEBRUSH_ORIGIN: https://dev.sagebrush.space", "SAGEBRUSH_ORIGIN: https://sagebrush.space")
+    sub("the UI build without --require-links", "run: pnpm --dir packages/ui run build --require-links\n", "run: pnpm --dir packages/ui run build\n")
+    sub("another SAGEBRUSH_KEYS_ORIGIN", "SAGEBRUSH_KEYS_ORIGIN: https://keys-dev.sagebrush.space", "SAGEBRUSH_KEYS_ORIGIN: https://keys.sagebrush.space")
+    sub("no SAGEBRUSH_KEYS_ORIGIN", "          SAGEBRUSH_KEYS_ORIGIN: https://keys-dev.sagebrush.space\n", "")
+    # (Codex r1 on #856: the setting on another step of the job: the UI build gets none)
+    sub("SAGEBRUSH_ORIGIN on the upload step", "          SAGEBRUSH_ORIGIN: https://dev.sagebrush.space\n          SAGEBRUSH_KEYS_ORIGIN: https://keys-dev.sagebrush.space\n        run: pnpm --dir packages/ui run build --require-links\n      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        with:\n",
+        "          SAGEBRUSH_KEYS_ORIGIN: https://keys-dev.sagebrush.space\n        run: pnpm --dir packages/ui run build --require-links\n      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        env:\n          SAGEBRUSH_ORIGIN: https://dev.sagebrush.space\n        with:\n")
+    sub("no MACHINE_DOMAIN on the UI build", "          MACHINE_DOMAIN: machines-dev.sagebrush.space\n          SAGEBRUSH_ORIGIN",
+        "          SAGEBRUSH_ORIGIN"),
     sub("cancel in progress", "cancel-in-progress: false", "cancel-in-progress: true")
     sub("write permissions", "  contents: read\n", "  contents: write\n")
     return m

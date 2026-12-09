@@ -1,0 +1,90 @@
+// Dec 12 path: the GPU card shows the host's pairing code until the member approves it in Sagebrush, then opens it there.
+
+import { after, afterEach, before, test } from "node:test";
+import assert from "node:assert/strict";
+import type { Window } from "happy-dom";
+import { PAIR_CODE_SECONDS, PAIR_SECONDS } from "../mock/backend.ts";
+import { PAIRING_EXPIRED_TEXT } from "../view.ts";
+import { installDom, mountApp, settle, unmountAll } from "./domkit.ts";
+import { controllable, FakeTimers } from "./testkit.ts";
+import { isChanging } from "./store.ts";
+
+let win: Window;
+before(() => {
+  win = installDom();
+});
+afterEach(() => unmountAll());
+after(async () => {
+  await win.happyDOM.close();
+});
+
+test("pairing: the card shows the code, its expiry and the fingerprint, and links to Sagebrush's hosts page; then Open in Sagebrush", async () => {
+  const t = await controllable(undefined, {}, { pairSeconds: PAIR_SECONDS });
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  t.demo.backend.advance(90_000);
+  await t.store.refresh();
+  const m = t.store.machines.value[0]!;
+  assert.ok(m.pairing && !m.paired);
+  assert.equal(isChanging(m), true, "the card polls fast while the code waits");
+  let page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  const text = page.text();
+  assert.match(text, /Add this machine to Sagebrush: open Sagebrush Keys and type this code under Pair a machine\./);
+  assert.ok(text.includes(m.pairing.code));
+  assert.ok(text.includes(m.pairing.hostFingerprint));
+  assert.match(text, /Expires in 10 min\./);
+  const approve = page.q<HTMLAnchorElement>("div.pairing a");
+  assert.ok(approve);
+  assert.equal(approve.getAttribute("href"), "https://keys.invalid/fleet/", "the keys page, with no code in the URL");
+  assert.equal(approve.getAttribute("href")!.includes(m.pairing.code), false);
+  assert.equal(approve.getAttribute("target"), "_blank");
+  assert.equal(approve.getAttribute("rel"), "noopener noreferrer");
+  // (compared as a boolean: a failing assert would print the whole happy-dom element graph)
+  assert.equal(page.q("a.button") == null, true, "no Open in Sagebrush before it's paired");
+  page.unmount();
+
+  t.demo.backend.advance(PAIR_SECONDS * 1000);
+  await t.store.refresh();
+  page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.doesNotMatch(page.text(), /type this code/);
+  const open = page.q<HTMLAnchorElement>("li.machine a.button");
+  assert.ok(open);
+  assert.equal(open.textContent, "Open in Sagebrush");
+  assert.equal(open.getAttribute("href"), "https://sagebrush.invalid/agents/fleet/#hosts");
+  assert.equal(open.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(isChanging(t.store.machines.value[0]!), false);
+  page.unmount();
+});
+
+test("pairing (Codex r1 on #856): the countdown moves without a poll, and a code served no more is shown expired, without asking to type it", async () => {
+  const t = await controllable(undefined, {}, { pairSeconds: PAIR_CODE_SECONDS + 60 });
+  await t.store.openProject(t.demo.projectId);
+  assert.equal(await t.store.start("L4"), true);
+  t.demo.backend.advance(90_000);
+  await t.store.refresh();
+  const m = t.store.machines.value[0]!;
+  const left = Math.ceil((Date.parse(m.pairing!.expiresAt) - t.demo.backend.now()) / 1000);
+  const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.match(page.text(), /Expires in 10 min\./);
+  // (the clock moves to 30 s before the expiry with no poll at all: the card's own second tick shows it)
+  t.demo.backend.advance((left - 30) * 1000);
+  await new Promise((r) => setTimeout(r, 1100));
+  await settle();
+  assert.match(page.text(), /Expires in 30 s\./);
+  // (past the expiry, control serves no code: the card keeps the one it had, expired)
+  t.demo.backend.advance(31_000);
+  await t.store.refresh();
+  await settle();
+  const after = t.store.machines.value[0]!;
+  assert.deepEqual([after.pairing, after.paired], [null, false]);
+  const text = page.text();
+  assert.match(text, /its pairing code has expired/);
+  assert.ok(text.includes(PAIRING_EXPIRED_TEXT));
+  assert.doesNotMatch(text, /type this code/);
+  assert.equal(page.q("p.pairing-code") == null, true, "the code itself isn't offered to type");
+  assert.equal(isChanging(after), false, "no fast poll for a code that's gone");
+  page.unmount();
+});

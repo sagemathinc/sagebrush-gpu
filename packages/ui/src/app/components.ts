@@ -2,14 +2,14 @@
 // build step. Decisions live in view.ts and store.ts; these only lay them out.
 
 import type { ComponentChildren, VNode } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { SavesSection, SaveWithName } from "./saves-section.ts";
 import { html } from "./html.ts";
-import type { BillingMode, Machine, PriceListItem, ProjectLabels, Quote, SignInOutcome, SpendMeter } from "@sbgpu/api";
+import type { BillingMode, Machine, MachinePairing, PriceListItem, ProjectLabels, Quote, SignInOutcome, SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pauseView, refusalText, restoreView, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, keysPairUrl, sagebrushHostsUrl, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -243,6 +243,21 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
   const actions = machineActions(m);
   const pct = savePercent(m);
   const restore = restoreView(m);
+  // (the code last served for this run of the machine: once control stops serving it unapproved, it expired)
+  const lastCode = useRef<{ run: string | null; pairing: MachinePairing } | null>(null);
+  if (m.pairing != null) lastCode.current = { run: m.startedAt, pairing: m.pairing };
+  const last = lastCode.current?.run === m.startedAt ? lastCode.current.pairing : null;
+  const pairing = pairingView(m, store.now(), last);
+  // (the countdown moves on its own, a failed poll or not: a render each second while a live code shows)
+  const [, setTick] = useState(0);
+  const counting = pairing != null && !pairing.expired;
+  useEffect(() => {
+    if (!counting) return;
+    const t = setTimeout(() => setTick((n) => n + 1), 1000);
+    return () => clearTimeout(t);
+  });
+  const approveUrl = keysPairUrl();
+  const openUrl = sagebrushHostsUrl(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
   const remove = () => {
     if (window.confirm("Delete this machine? Your saved workspace is kept.")) void store.remove(m.id);
@@ -259,6 +274,17 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
           ? html`<label>${restore.text} <progress max="100" value=${restore.percent}>${restore.percent}%</progress></label>`
           : restore.text}</p>`
       : null}
+    ${pairing
+      ? html`<div class="pairing" role="status">
+          ${pairing.expired
+            ? html`<p>Add this machine to Sagebrush: its pairing code has expired.</p>`
+            : html`<p>Add this machine to Sagebrush: ${approveUrl
+                ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush Keys</a>`
+                : "open Sagebrush Keys"} and type this code under Pair a machine.</p>
+              <p class="pairing-code"><code>${pairing.code}</code></p>`}
+          <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires}${pairing.expired ? null : html` Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code>`}</p>
+        </div>`
+      : null}
     ${pct != null
       ? html`<p><label>Saving workspace: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label></p>`
       : m.save.lastSavedAt
@@ -274,6 +300,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
     ${m.error ? html`<p class="warn small">${m.error}</p>` : null}
     <div class="actions">
+      ${openUrl ? html`<a class="button" href=${openUrl} target="_blank" rel="noopener noreferrer">Open in Sagebrush</a>` : null}
       ${actions.save ? html`<button class="secondary" onClick=${() => store.save(m.id)} disabled=${busy("save")}>Save now</button>` : null}
       ${actions.save ? html`<${SaveWithName} store=${store} machineId=${m.id} />` : null}
       ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Stop</button>` : null}

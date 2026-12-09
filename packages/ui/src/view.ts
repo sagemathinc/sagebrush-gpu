@@ -1,11 +1,12 @@
 // What the screens show and allow, as pure functions of API objects, so the decisions
 // are tested without a DOM. Components only lay these out.
 
-import type { BillingMode, ErrorCode, Machine, Micros, ProjectLabels, ProviderId, ProviderPause, QuoteRefusal, SpendMeter, StartFailure, StopReason } from "@sbgpu/api";
+import type { BillingMode, ErrorCode, Machine, MachinePairing, Micros, ProjectLabels, ProviderId, ProviderPause, QuoteRefusal, SpendMeter, StartFailure, StopReason } from "@sbgpu/api";
 import { withArticle } from "./labels.ts";
 import { computeMeter, formatDuration, type MeterBand } from "./meter.ts";
 import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
+import { KEYS_ORIGIN, SAGEBRUSH_ORIGIN } from "./config.ts";
 
 export function machineStateLabel(m: Machine): string {
   // (a start that isn't ready yet says where it is, whatever the machine state: the restore runs while it's running)
@@ -319,4 +320,46 @@ export function ago(iso: string, nowMs: number): string {
   const seconds = Math.floor((nowMs - Date.parse(iso)) / 1000);
   if (!(seconds >= 60)) return "just now";
   return `${formatDuration(seconds)} ago`;
+}
+
+// ---------------------------------------------------------------- the machine as a Sagebrush host
+
+/**
+ * The host's pairing code while it waits for the member to approve it in Sagebrush (the Dec 12 path: the member types
+ * the code there). Null once paired, or when there's no code to speak of (another member's machine, or past the
+ * incarnation). `last` is the code the card saw before for this run of the machine: control stops serving a code once
+ * it expires, and the card then says it expired instead of dropping it unsaid.
+ */
+export function pairingView(m: Machine, nowMs: number, last: MachinePairing | null = null): { code: string; fingerprint: string; expires: string; expired: boolean } | null {
+  if (m.paired) return null;
+  const p = m.pairing ?? (m.state === "running" ? last : null);
+  if (p == null) return null;
+  const leftMs = Date.parse(p.expiresAt) - nowMs;
+  // (expired only once its time is reached, or once control no longer serves it)
+  const expired = m.pairing == null || !(leftMs > 0);
+  const left = Math.ceil(leftMs / 1000);
+  return {
+    code: p.code,
+    fingerprint: p.hostFingerprint,
+    expired,
+    expires: expired ? PAIRING_EXPIRED_TEXT : `Expires in ${left >= 60 ? formatDuration(left) : `${left} s`}.`,
+  };
+}
+
+export const PAIRING_EXPIRED_TEXT = "This code has expired. If no new code appears here, stop the machine and start it again.";
+
+/**
+ * Where the member opens this machine in Sagebrush: the hosts page of Sagebrush's fleet view (the machine is an ordinary
+ * agent host there). Offered only once it's paired and running; null without a configured Sagebrush origin. Until
+ * control names the host (its fingerprint), it opens the list of the member's hosts.
+ */
+export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN): string | null {
+  if (origin === "" || !m.paired || m.state !== "running") return null;
+  return `${origin}/agents/fleet/#hosts`;
+}
+
+/** The Sagebrush keys page, where the member types the pairing code and approves the machine (never with the code in
+ *  the URL: an unattested prefilled code is refused there by design); null without a configured origin. */
+export function keysPairUrl(origin: string = KEYS_ORIGIN): string | null {
+  return origin === "" ? null : `${origin}/fleet/`;
 }
