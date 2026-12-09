@@ -12,6 +12,7 @@ import {
   instanceStatus,
   MAX_ARGS,
   MAX_BANDWIDTH_USD_PER_TB,
+  usdPerTbToMicrosPerGb,
   MAX_COMMAND_CHARS,
   MAX_ENV,
   MAX_IMAGE_CHARS,
@@ -28,6 +29,7 @@ import {
   RECOVERY_WAITS_MS,
 } from "./adapter.ts";
 import { DEFAULT_HOST_FILTERS } from "../types.ts";
+import type { HostTier } from "@sbgpu/api";
 import { gpuFromVast, gpuToVast, VAST_GPUS, vastCountry, vastDataCenter, vastFilterName, vastMachineId } from "./catalog.ts";
 
 const KEY = "test-key-not-a-real-key";
@@ -336,6 +338,8 @@ test("offers: one search with every hard rule, each checked again on the reply",
     rented: { eq: false },
     datacenter: { eq: true },
     reliability: { gte: 0.98 },
+    internet_down_cost_per_tb: { lte: MAX_BANDWIDTH_USD_PER_TB },
+    internet_up_cost_per_tb: { lte: MAX_BANDWIDTH_USD_PER_TB },
     num_gpus: { eq: 1 },
     gpu_name: { in: Object.keys(VAST_GPUS).map(vastFilterName) },
     allocated_storage: OFFER_DISK_GB,
@@ -412,6 +416,10 @@ test("offers: host filters choose tiers, speed floors, reliability and a downloa
   // (the 0.98 floor holds whatever the filters ask)
   const r = adapter([ok({ offers: [offer({ reliability: 0.97 })] })]);
   assert.deepEqual(await r.a.listOffers({ gpuCount: 1, hostFilters: { tiers: ["datacenter"], ...none } }), []);
+  // a community-only launch takes a verified community offer: the create is sent for it
+  const cl = adapter([ok({ offers: [offer({ hosting_type: 0 })] })]);
+  await cl.a.launch({ ...SPEC, hostFilters: { tiers: ["community"], ...none } }).catch(() => {});
+  assert.equal(cl.calls.filter((x) => /\/asks\/9001\/?$/.test(x.url) && x.init.method === "PUT").length, 1, "the create for the community offer");
   // a launch is held to its spec's filters (the default: datacenter only) on the machine's offer as it is now
   const l = adapter([ok({ offers: [offer({ hosting_type: 0 })] })]);
   await assert.rejects(l.a.launch(SPEC), (e: unknown) => e instanceof ProviderError && e.kind === "no_capacity");
@@ -430,14 +438,11 @@ test("offers: bandwidth prices under a hard ceiling in both directions, whatever
   assert.equal(MAX_BANDWIDTH_USD_PER_TB, 100);
   const C = MAX_BANDWIDTH_USD_PER_TB;
   const lists = async (o: Record<string, unknown>, f?: HostFilters) => (await adapter([ok({ offers: [o] })]).a.listOffers({ gpuCount: 1, ...(f ? { hostFilters: f } : {}) })).length;
+  // (a launch takes the offer when it sends the create for it: that's what is counted, whatever happens after)
   const launches = async (o: Record<string, unknown>, f?: HostFilters) => {
     const l = adapter([ok({ offers: [o] })]);
-    try {
-      await l.a.launch({ ...SPEC, ...(f ? { hostFilters: f } : {}) });
-    } catch (e) {
-      if (e instanceof ProviderError && e.kind === "no_capacity") return 0;
-    }
-    return 1;
+    await l.a.launch({ ...SPEC, ...(f ? { hostFilters: f } : {}) }).catch(() => {});
+    return l.calls.filter((x) => /\/asks\/[0-9]+\/?$/.test(x.url) && x.init.method === "PUT").length;
   };
   // at the ceiling passes, a cent over fails, for download and for upload, by default
   for (const [o, want] of [[at(C, C), 1], [at(C + 0.01, 1), 0], [at(1, C + 0.01), 0], [at(5000, 1), 0], [at(1, 5000), 0]] as const) {
@@ -454,6 +459,49 @@ test("offers: bandwidth prices under a hard ceiling in both directions, whatever
     assert.equal(await lists(o, low), want, JSON.stringify(o));
     assert.equal(await launches(o, low), want, JSON.stringify(o));
   }
+});
+
+test("offers: the bandwidth caps go into the search; filters are read once at the call; sparse tiers refused; exact half-up micros (Codex on #847)", async () => {
+  // (the caps in the search, so ineligible hosts can't fill the reply's limit)
+  const c = adapter([ok({ offers: [offer()] })]);
+  await c.a.listOffers({ gpuCount: 1, hostFilters: { ...DEFAULT_HOST_FILTERS, maxDownloadUsdPerTb: 20, maxUploadUsdPerTb: 30 } });
+  const b = JSON.parse(c.calls[0]!.init.body!);
+  assert.deepEqual([b.internet_down_cost_per_tb, b.internet_up_cost_per_tb], [{ lte: 20 }, { lte: 30 }]);
+  // (a filter above the ceiling asks for the ceiling)
+  const h = adapter([ok({ offers: [offer()] })]);
+  await h.a.listOffers({ gpuCount: 1, hostFilters: { ...DEFAULT_HOST_FILTERS, maxDownloadUsdPerTb: 1e9, maxUploadUsdPerTb: null } });
+  const hb = JSON.parse(h.calls[0]!.init.body!);
+  assert.deepEqual([hb.internet_down_cost_per_tb, hb.internet_up_cost_per_tb], [{ lte: 100 }, { lte: 100 }]);
+  // the launch's search too
+  const l = adapter([ok({ offers: [offer()] })]);
+  await l.a.launch({ ...SPEC, hostFilters: { ...DEFAULT_HOST_FILTERS, maxDownloadUsdPerTb: 20, maxUploadUsdPerTb: 30 } }).catch(() => {});
+  const lb = JSON.parse(l.calls.find((x) => x.url.endsWith("/bundles/"))!.init.body!);
+  assert.deepEqual([lb.internet_down_cost_per_tb, lb.internet_up_cost_per_tb], [{ lte: 20 }, { lte: 30 }]);
+  // filters read once: the caller changing its object after the call changes nothing (a community reply stays refused)
+  const tiers: HostTier[] = ["datacenter"];
+  const f: HostFilters = { ...DEFAULT_HOST_FILTERS, tiers };
+  const later = adapter([ok({ offers: [offer({ hosting_type: 0 })] })]);
+  const pending = later.a.listOffers({ gpuCount: 1, hostFilters: f });
+  tiers[0] = "community";
+  assert.deepEqual(await pending, []);
+  assert.equal(JSON.parse(later.calls[0]!.init.body!).datacenter.eq, true, "the search asked for the tiers as they were");
+  const tiers2: HostTier[] = ["datacenter"];
+  const ll = adapter([ok({ offers: [offer({ hosting_type: 0 })] })]);
+  const lp = ll.a.launch({ ...SPEC, hostFilters: { ...DEFAULT_HOST_FILTERS, tiers: tiers2 } });
+  tiers2[0] = "community";
+  await assert.rejects(lp, (e: unknown) => e instanceof ProviderError && e.kind === "no_capacity");
+  assert.equal(ll.calls.filter((x) => /\/asks\//.test(x.url)).length, 0, "no create");
+  // sparse tiers: refused, list and launch, before any request (the account-key preflight included)
+  for (const t of [Array(1), [, "datacenter"], ["datacenter", ,]] as unknown as HostTier[][]) {
+    const z = adapter([ok({ offers: [offer()] })]);
+    await assert.rejects(z.a.listOffers({ gpuCount: 1, hostFilters: { ...DEFAULT_HOST_FILTERS, tiers: t } }), RangeError);
+    await assert.rejects(z.a.launch({ ...SPEC, hostFilters: { ...DEFAULT_HOST_FILTERS, tiers: t } }), (e: unknown) => e instanceof ProviderError && e.kind === "invalid_request");
+    assert.deepEqual([z.calls.length, z.keyCalls.length], [0, 0], "no request, no preflight");
+  }
+  // exact half-up on the decimal value
+  assert.deepEqual([usdPerTbToMicrosPerGb(2.0035), usdPerTbToMicrosPerGb(2.0034), usdPerTbToMicrosPerGb(2.0036), usdPerTbToMicrosPerGb(12), usdPerTbToMicrosPerGb(0)], [2004, 2003, 2004, 12_000, 0]);
+  const r = adapter([ok({ offers: [offer({ internet_down_cost_per_tb: 2.0035, internet_up_cost_per_tb: 2.0035 })] })]);
+  assert.deepEqual((await r.a.listOffers({ gpuCount: 1 }))[0]!.bandwidthCostPerGb, { down: 2004, up: 2004 });
 });
 
 test("retainedChars counts every kept text field", () => {

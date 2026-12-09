@@ -63,6 +63,16 @@ export const MIN_RELIABILITY = 0.98;
  */
 export const MAX_BANDWIDTH_USD_PER_TB = 100;
 
+/** A bandwidth cap in force: the filter's, never above the ceiling. */
+function bandwidthCap(filter: number | null): number {
+  return Math.min(MAX_BANDWIDTH_USD_PER_TB, filter ?? MAX_BANDWIDTH_USD_PER_TB);
+}
+
+/** $/TB as micros per GB ($1/TB = 1000 micros/GB), rounded half up on the decimal value, not its binary nearest. */
+export function usdPerTbToMicrosPerGb(usdPerTb: number): number {
+  return Math.round(Number((usdPerTb * 1000).toPrecision(15)));
+}
+
 /** Vast's hosting_type: 1 is a datacenter host, 0 an individual ("community") one; anything else is neither. */
 export function vastHostTier(hostingType: unknown): HostTier | null {
   return hostingType === 1 ? "datacenter" : hostingType === 0 ? "community" : null;
@@ -71,14 +81,26 @@ export function vastHostTier(hostingType: unknown): HostTier | null {
 /** Host filters in their exact shape (else a RangeError): known tiers, at least one, no repeats; finite, non-negative floors. */
 export function checkHostFilters(f: HostFilters): HostFilters {
   if (!isObject(f)) throw new RangeError("bad host filters");
+  // (read once, into a copy: a caller changing its object after the call changes nothing here; a sparse array's holes
+  // are read as values, so `Array(1)` is refused, not skipped)
+  const tiers: unknown[] = [];
+  if (Array.isArray(f.tiers)) for (let i = 0; i < f.tiers.length; i++) tiers.push(f.tiers[i]);
+  const g: HostFilters = Object.freeze({
+    tiers: Object.freeze(tiers as HostTier[]),
+    minInetDownMbps: f.minInetDownMbps,
+    minInetUpMbps: f.minInetUpMbps,
+    minReliability: f.minReliability,
+    maxDownloadUsdPerTb: f.maxDownloadUsdPerTb,
+    maxUploadUsdPerTb: f.maxUploadUsdPerTb,
+  });
   const capOk = (c: unknown) => c === null || (typeof c === "number" && Number.isFinite(c) && c >= 0);
   const ok =
-    Array.isArray(f.tiers) && f.tiers.length >= 1 && f.tiers.every((t) => (HOST_TIERS as readonly string[]).includes(t)) && new Set(f.tiers).size === f.tiers.length &&
-    [f.minInetDownMbps, f.minInetUpMbps].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0) &&
-    typeof f.minReliability === "number" && Number.isFinite(f.minReliability) && f.minReliability >= 0 && f.minReliability <= 1 &&
-    capOk(f.maxDownloadUsdPerTb) && capOk(f.maxUploadUsdPerTb);
+    Array.isArray(f.tiers) && g.tiers.length >= 1 && g.tiers.every((t) => (HOST_TIERS as readonly unknown[]).includes(t)) && new Set(g.tiers).size === g.tiers.length &&
+    [g.minInetDownMbps, g.minInetUpMbps].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0) &&
+    typeof g.minReliability === "number" && Number.isFinite(g.minReliability) && g.minReliability >= 0 && g.minReliability <= 1 &&
+    capOk(g.maxDownloadUsdPerTb) && capOk(g.maxUploadUsdPerTb);
   if (!ok) throw new RangeError("bad host filters");
-  return f;
+  return g;
 }
 
 export interface VastOptions {
@@ -343,8 +365,8 @@ function usableOffer(o: unknown, gpuCount: number, f: HostFilters): { askId: num
   const bwDown = o["internet_down_cost_per_tb"], bwUp = o["internet_up_cost_per_tb"];
   if (typeof bwDown !== "number" || !Number.isFinite(bwDown) || !(bwDown >= 0) || typeof bwUp !== "number" || !Number.isFinite(bwUp) || !(bwUp >= 0)) return null;
   // (the ceiling holds whatever the filters say; a filter can only go lower)
-  if (!(bwDown <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;
-  if (!(bwUp <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;
+  if (!(bwDown <= bandwidthCap(f.maxDownloadUsdPerTb))) return null;
+  if (!(bwUp <= bandwidthCap(f.maxUploadUsdPerTb))) return null;
   if (typeof usd !== "number" || !Number.isFinite(usd) || !(usd > 0)) return null;
   return { askId, gpuType, dataCenter, country, usdPerHour: usd, hostTier: tier, bandwidthUsdPerTb: { down: bwDown, up: bwUp } };
 }
@@ -532,6 +554,9 @@ export class VastAdapter implements ProviderAdapter {
       reliability: { gte: Math.max(MIN_RELIABILITY, f.minReliability) },
       ...(f.minInetDownMbps > 0 ? { inet_down: { gte: f.minInetDownMbps } } : {}),
       ...(f.minInetUpMbps > 0 ? { inet_up: { gte: f.minInetUpMbps } } : {}),
+      // (the bandwidth caps asked for too, so ineligible hosts don't fill the reply's limit; still checked on each reply)
+      internet_down_cost_per_tb: { lte: bandwidthCap(f.maxDownloadUsdPerTb) },
+      internet_up_cost_per_tb: { lte: bandwidthCap(f.maxUploadUsdPerTb) },
       num_gpus: { eq: gpuCount },
       gpu_name: only === undefined ? { in: Object.keys(VAST_GPUS).map(vastFilterName) } : { eq: vastFilterName(only.gpuName) },
       ...(only === undefined ? {} : { machine_id: { eq: only.machineId } }),
@@ -573,7 +598,7 @@ export class VastAdapter implements ProviderAdapter {
         observedAt,
         hostTier: o.hostTier,
         // ($/TB is micros/GB x 1000: $1/TB = 1000 micros per GB)
-        bandwidthCostPerGb: { down: Math.round(o.bandwidthUsdPerTb.down * 1000), up: Math.round(o.bandwidthUsdPerTb.up * 1000) },
+        bandwidthCostPerGb: { down: usdPerTbToMicrosPerGb(o.bandwidthUsdPerTb.down), up: usdPerTbToMicrosPerGb(o.bandwidthUsdPerTb.up) },
       });
     }
     return [...best.values()];

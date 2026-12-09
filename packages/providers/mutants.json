@@ -6057,7 +6057,7 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "  if (!(bwDown <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;\n",
+  "old": "  if (!(bwDown <= bandwidthCap(f.maxDownloadUsdPerTb))) return null;\n",
   "new": "",
   "note": "vast filters: download $/TB cap ignored"
  },
@@ -6075,21 +6075,15 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "  if (!(bwUp <= Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB))) return null;\n",
+  "old": "  if (!(bwUp <= bandwidthCap(f.maxUploadUsdPerTb))) return null;\n",
   "new": "",
   "note": "vast bandwidth: no upload ceiling (SEC H1)"
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
-  "new": "(f.maxDownloadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
-  "note": "vast bandwidth: a filter lifts the download ceiling"
- },
- {
-  "file": "src/vast/adapter.ts",
-  "old": "Math.min(MAX_BANDWIDTH_USD_PER_TB, f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
-  "new": "(f.maxUploadUsdPerTb ?? MAX_BANDWIDTH_USD_PER_TB)",
-  "note": "vast bandwidth: a filter lifts the upload ceiling"
+  "old": "  return Math.min(MAX_BANDWIDTH_USD_PER_TB, filter ?? MAX_BANDWIDTH_USD_PER_TB);",
+  "new": "  return filter ?? MAX_BANDWIDTH_USD_PER_TB;",
+  "note": "vast bandwidth: a filter lifts the ceiling"
  },
  {
   "file": "src/vast/adapter.ts",
@@ -6102,5 +6096,35 @@
   "old": "    const f = checkHostFilters(query.hostFilters === undefined ? DEFAULT_HOST_FILTERS : query.hostFilters);",
   "new": "    const f = checkHostFilters(query.hostFilters ?? DEFAULT_HOST_FILTERS);",
   "note": "vast filters: an explicit null set taken as the defaults"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      internet_down_cost_per_tb: { lte: bandwidthCap(f.maxDownloadUsdPerTb) },\n",
+  "new": "",
+  "note": "vast search: the download cap not asked for (Codex on #847)"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      internet_up_cost_per_tb: { lte: bandwidthCap(f.maxUploadUsdPerTb) },\n",
+  "new": "",
+  "note": "vast search: the upload cap not asked for"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "  return g;",
+  "new": "  return f;",
+  "note": "vast filters: the caller's object used, not the copy (Codex on #847)"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "g.tiers.length >= 1 && g.tiers.every(",
+  "new": "f.tiers.length >= 1 && f.tiers.every(",
+  "note": "vast filters: sparse tiers skipped by every()"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "  return Math.round(Number((usdPerTb * 1000).toPrecision(15)));",
+  "new": "  return Math.round(usdPerTb * 1000);",
+  "note": "vast micros: binary rounding (Codex on #847)"
  }
 ]
