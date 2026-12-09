@@ -169,7 +169,7 @@ test("paired with no code before it (the host restarted on its own pod) is recor
   const first = w.clock.t;
   w.clock.t += 5000;
   assert.deepEqual(await pair(m.token, { incarnation: 1, paired: true }), { status: 200, json: { ok: true } }, "a resend");
-  assert.deepEqual((await w.db.all<Record<string, unknown>>(`SELECT code, paired_ms FROM machine_pairings WHERE machine_id = ?`, [m.id])).map((r) => ({ ...r })), [{ code: null, paired_ms: first }]);
+  assert.deepEqual((await w.db.all<Record<string, unknown>>(`SELECT code, paired_host_fingerprint, paired_ms FROM machine_pairings WHERE machine_id = ?`, [m.id])).map((r) => ({ ...r })), [{ code: null, paired_host_fingerprint: null, paired_ms: first }]);
   // (a new code after paired unpairs it; paired after that is a new time)
   assert.equal((await pair(m.token, codeBody())).status, 200);
   assert.equal((await pair(m.token, { incarnation: 1, paired: true })).status, 200);
@@ -199,9 +199,30 @@ test("C1: the pairing code is shown to the machine's own member only; staff see 
     assert.deepEqual([v.pairing, v.paired], [null, false], "staff: the view");
     assert.deepEqual((await list(r.cookie, true)).pairing, null, "staff: every machine");
   }
+  // (no host id before paired)
+  assert.equal((await view(s.cookie)).hostId, null);
   await pair(m.token, { incarnation: 1, paired: true });
   assert.deepEqual([(await view(s.cookie)).pairing, (await view(s.cookie)).paired, (await view(roles[1]!.cookie)).paired], [null, true, true]);
-  // (stopped: no code, whoever asks)
+  // (paired: the host key the code was shown with is the host's id, to its own member only, in the view and the list)
+  assert.equal((await view(s.cookie)).hostId, "host:fp");
+  assert.equal((await list(s.cookie)).hostId, "host:fp");
+  for (const r of roles) assert.deepEqual([(await view(r.cookie)).hostId, (await list(r.cookie, true)).hostId], [null, null], "staff");
+  // (a resend of paired keeps it)
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal((await view(s.cookie)).hostId, "host:fp");
+  // (a new code unpairs: no host id until paired again, and the stored one is cleared, not kept for later)
+  await pair(m.token, codeBody({ hostFingerprint: "host:other" }));
+  assert.equal((await view(s.cookie)).hostId, null);
+  assert.deepEqual((await w.db.all<{ f: string | null }>(`SELECT paired_host_fingerprint AS f FROM machine_pairings WHERE machine_id = ?`, [m.id]))[0]!.f, null);
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal((await view(s.cookie)).hostId, "host:other", "the new code's host");
+  await pair(m.token, codeBody());
+  await pair(m.token, { incarnation: 1, paired: true });
+  assert.equal((await view(s.cookie)).hostId, "host:fp");
+  // (stopped: no code and no host id, whoever asks)
+  await w.db.batch([stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, m.id)]);
+  assert.deepEqual([(await view(s.cookie)).pairing, (await view(s.cookie)).hostId], [null, null]);
+  await w.db.batch([stmt(`UPDATE machines SET state = 'running' WHERE id = ?`, m.id)]);
   await pair(m.token, codeBody());
   await w.db.batch([stmt(`UPDATE machines SET state = 'stopped' WHERE id = ?`, m.id)]);
   assert.equal((await view(s.cookie)).pairing, null);
@@ -367,3 +388,14 @@ test("P1': the member's own pairing carries control's pair attestation (code, ho
   assert.deepEqual([(await view(s.cookie)).pairing!.code, (await view(s.cookie)).pairing!.attestation], ["AB12-CD34", null]);
   assert.equal(isMachinePairing((await view(s.cookie)).pairing), true);
 });
+
+test("0057: a paired host id is stored only in 0041's fingerprint shape (printable ASCII, no space, 1-128 bytes)", async () => {
+  const a = await person(w, "a@example.com", "member");
+  const m = await machine(a.memberId);
+  const put = (f: string) => w.db.batch([stmt(`INSERT INTO machine_pairings (machine_id, incarnation, paired_ms, updated_ms, paired_host_fingerprint) VALUES (?, 1, ?, ?, ?)
+    ON CONFLICT (machine_id, incarnation) DO UPDATE SET paired_host_fingerprint = excluded.paired_host_fingerprint`, m.id, T0, T0, f)]);
+  await put("SHA256:abc");
+  for (const bad of ["", "a b", "a\tb", "x".repeat(129), "é", "a\u0000b"]) await assert.rejects(put(bad), /CHECK constraint failed/, JSON.stringify(bad));
+  await put("x".repeat(128));
+});
+

@@ -106,12 +106,15 @@ export const HOST_HANDLERS: Handlers = {
     // launch: as the agent token itself admits it, read again at the write)
     const out = await db.batch([
       stmt(
-        `INSERT INTO machine_pairings (machine_id, incarnation, code, host_fingerprint, expires_ms, paired_ms, updated_ms)
-         SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+        `INSERT INTO machine_pairings (machine_id, incarnation, code, host_fingerprint, expires_ms, paired_ms, updated_ms, paired_host_fingerprint)
+         SELECT ?, ?, ?, ?, ?, ?, ?, NULL WHERE EXISTS (
            SELECT 1 FROM machines m JOIN launches v ON v.machine_id = m.id AND v.incarnation = m.incarnation AND v.outcome = 'enrolled'
            WHERE m.id = ? AND m.incarnation = ? AND m.state IN ('starting', 'running', 'saving'))
          ON CONFLICT (machine_id, incarnation) DO UPDATE SET code = excluded.code, host_fingerprint = excluded.host_fingerprint,
            expires_ms = excluded.expires_ms, updated_ms = excluded.updated_ms,
+           -- (paired keeps the host key its code was shown with, as the paired host id, and a resend keeps that; a new code clears it.
+           -- The right side reads the row as it was, before this update)
+           paired_host_fingerprint = CASE WHEN excluded.code IS NULL THEN COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint) ELSE NULL END,
            -- (paired again keeps the first time: a resend after a lost answer changes nothing)
            paired_ms = CASE WHEN excluded.paired_ms IS NULL THEN NULL ELSE COALESCE(machine_pairings.paired_ms, excluded.paired_ms) END`,
         c.mch, c.inc, code, fingerprint, expires, code === null ? t : null, t, c.mch, c.inc,

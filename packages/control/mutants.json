@@ -15058,5 +15058,35 @@
   "old": "    candidates: wayInCandidates(r.provider, r.provider_machine_id),",
   "new": "    candidates: [],",
   "note": "way-in: the enroll answer never carries the pod's proxy URL"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint) ELSE NULL END",
+  "new": "machine_pairings.host_fingerprint ELSE NULL END",
+  "note": "hostId: a resend of paired loses the host id"
+ },
+ {
+  "file": "src/host.ts",
+  "old": "THEN COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint) ELSE NULL END",
+  "new": "THEN COALESCE(machine_pairings.paired_host_fingerprint, machine_pairings.host_fingerprint) ELSE machine_pairings.paired_host_fingerprint END",
+  "note": "hostId: a new code keeps the old host id"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "hostId: own && r.paired_ms !== null",
+  "new": "hostId: r.paired_ms !== null",
+  "note": "hostId: shown to staff"
+ },
+ {
+  "file": "src/machines.ts",
+  "old": "r.paired_host_fingerprint !== null && (r.state === \"starting\" || r.state === \"running\" || r.state === \"saving\") ? r.paired_host_fingerprint : null,",
+  "new": "r.paired_host_fingerprint !== null ? r.paired_host_fingerprint : null,",
+  "note": "hostId: shown for a stopped machine"
+ },
+ {
+  "file": "migrations/0057_paired_host.sql",
+  "old": "AND paired_host_fingerprint NOT GLOB '*[^!-~]*'",
+  "new": "AND 1",
+  "note": "0057: a fingerprint with a non-printable or space taken"
  }
 ]
