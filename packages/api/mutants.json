@@ -2460,5 +2460,11 @@
   "old": "const body = /^[a-z]+_([a-z0-9]{8})/.exec(machineId)?.[1];",
   "new": "const body = /([a-z0-9]{8})/.exec(machineId)?.[1];",
   "note": "hostNameFor: any id shape taken"
+ },
+ {
+  "file": "src/objects.ts",
+  "old": "  if (!isId(\"machine\", machineId)) return null;\n",
+  "new": "",
+  "note": "hostNameFor: a malformed id named (Codex on #880)"
  }
 ]

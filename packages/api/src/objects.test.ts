@@ -238,6 +238,8 @@ test("hostNameFor: gpu- and the id's first 8 characters, always HOST_NAME_PATTER
     assert.ok(HOST_NAME_PATTERN.test(n), n);
   }
   for (const bad of ["", "mch_", "mch_abc", "MCH_abcdefgh", "mch_ABCDEFGH", "mch-abcdefgh", "_abcdefgh", "mch_abc-efgh"]) assert.equal(hostNameFor(bad), null, bad);
+  // (Codex on #880: a short id, another kind's id, and a character outside the id alphabet are null, not gpu-01234567)
+  for (const bad of ["mch_01234567", "prj_0123456789abcdefghjk", "mch_0123456789abcdefghji"]) assert.equal(hostNameFor(bad), null, bad);
   // the pattern: pair.mjs's NAME rule with a leading letter or digit (never a flag)
   for (const ok of ["a", "0", "gpu-abc", "a".repeat(32)]) assert.ok(HOST_NAME_PATTERN.test(ok), ok);
   for (const no of ["", "-x", "--x", "A", "a_b", "a.b", "a".repeat(33), "a b", "a\n"]) assert.equal(HOST_NAME_PATTERN.test(no), false, no);

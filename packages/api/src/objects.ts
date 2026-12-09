@@ -14,6 +14,7 @@ import type {
   TeamId,
   UserId,
 } from "./ids.ts";
+import { isId } from "./ids.ts";
 import type { IsoTime } from "./time.ts";
 import type { Fleet, MachinePairing } from "./host.ts";
 import type { CountryCode, GpuTypeId, ProviderId, SshEndpoint, StockLevel } from "./providers.ts";
@@ -800,11 +801,14 @@ export const HOST_LISTENER_PORT = 7780;
  */
 export const HOST_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-/** A machine's host name: "gpu-" and the first 8 characters of its id's random part (ids are lowercase base32). */
+/**
+ * A machine's host name: "gpu-" and the first 8 characters of its id's random part (ids are lowercase base32); null
+ * for anything that isn't a well-formed machine id (isId: the prefix, the length, the alphabet; Codex on #880).
+ */
 export function hostNameFor(machineId: string): string | null {
-  const body = /^[a-z]+_([a-z0-9]{8})/.exec(machineId)?.[1];
+  if (!isId("machine", machineId)) return null;
   // ("gpu-" and 8 lowercase letters or digits always fits HOST_NAME_PATTERN: the test pins it)
-  return body === undefined ? null : `gpu-${body}`;
+  return `gpu-${machineId.slice(machineId.indexOf("_") + 1, machineId.indexOf("_") + 9)}`;
 }
 
 export const AGENT_COMMAND_OPS = ["save", "stop", "stop-after-save", "revoke"] as const;
