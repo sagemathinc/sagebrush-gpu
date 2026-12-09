@@ -6,6 +6,7 @@ import { withArticle } from "./labels.ts";
 import { computeMeter, formatDuration, type MeterBand } from "./meter.ts";
 import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
+import { SAGEBRUSH_ORIGIN } from "./config.ts";
 
 export function machineStateLabel(m: Machine): string {
   // (a start that isn't ready yet says where it is, whatever the machine state: the restore runs while it's running)
@@ -319,4 +320,37 @@ export function ago(iso: string, nowMs: number): string {
   const seconds = Math.floor((nowMs - Date.parse(iso)) / 1000);
   if (!(seconds >= 60)) return "just now";
   return `${formatDuration(seconds)} ago`;
+}
+
+// ---------------------------------------------------------------- the machine as a Sagebrush host
+
+/**
+ * The host's pairing code while it waits for the member to approve it in Sagebrush (the Dec 12 path: the member types
+ * the code there). Null once paired, or when control serves none (another member's machine, or past the incarnation).
+ */
+export function pairingView(m: Machine, nowMs: number): { code: string; fingerprint: string; expires: string; expired: boolean } | null {
+  if (m.paired || m.pairing == null) return null;
+  const left = Math.floor((Date.parse(m.pairing.expiresAt) - nowMs) / 1000);
+  const expired = !(left > 0);
+  return {
+    code: m.pairing.code,
+    fingerprint: m.pairing.hostFingerprint,
+    expired,
+    expires: expired ? "This code has expired; the machine will show a new one." : `Expires in ${left >= 60 ? formatDuration(left) : `${left} s`}.`,
+  };
+}
+
+/**
+ * Where the member opens this machine in Sagebrush: the hosts page of Sagebrush's fleet view (the machine is an ordinary
+ * agent host there). Offered only once it's paired and running; null without a configured Sagebrush origin. Until
+ * control names the host (its fingerprint), it opens the list of the member's hosts.
+ */
+export function sagebrushHostsUrl(m: Machine, origin: string = SAGEBRUSH_ORIGIN): string | null {
+  if (origin === "" || !m.paired || m.state !== "running") return null;
+  return `${origin}/agents/fleet/#hosts`;
+}
+
+/** Sagebrush's hosts page, where a pairing code is typed; null without a configured origin. */
+export function sagebrushApproveUrl(origin: string = SAGEBRUSH_ORIGIN): string | null {
+  return origin === "" ? null : `${origin}/agents/fleet/#hosts`;
 }

@@ -81,7 +81,9 @@ export function isChanging(m: Machine): boolean {
   // (a running machine whose home is still restoring or awaiting the device is changing too (G13r): the card shows
   //  the stages and the percent, and enables Save now once it's ready)
   return m.state === "starting" || m.state === "saving" || m.state === "stopping" || m.save.state === "saving"
-    || m.startStage != null || m.save.state === "restoring" || m.save.state === "awaiting_key";
+    || m.startStage != null || m.save.state === "restoring" || m.save.state === "awaiting_key"
+    // (and while its host waits for the member's approval: the card moves on soon after the code is typed in Sagebrush)
+    || (m.pairing != null && !m.paired);
 }
 
 export class Store {

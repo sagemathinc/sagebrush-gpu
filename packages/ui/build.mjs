@@ -12,6 +12,13 @@ if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(ma
   console.error(`build.mjs: set MACHINE_DOMAIN to the machines' domain (e.g. MACHINE_DOMAIN=machines.example.org); got "${machineDomain}"`);
   process.exit(1);
 }
+// Sagebrush's own origin (its hosts page, where a GPU machine is approved and opened): optional. Unset, the card says
+// where to go in words and links nowhere; the mock build uses the test default. Exactly an https origin when set.
+const sagebrushOrigin = mock ? "https://sagebrush.invalid" : process.env.SAGEBRUSH_ORIGIN ?? "";
+if (sagebrushOrigin !== "" && !/^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(sagebrushOrigin)) {
+  console.error(`build.mjs: SAGEBRUSH_ORIGIN must be an https origin with no path (e.g. https://sagebrush.space); got "${sagebrushOrigin}"`);
+  process.exit(1);
+}
 const here = new URL(".", import.meta.url).pathname;
 const outdir = `${here}dist/${mock ? "web-mock" : "web"}`;
 
@@ -29,7 +36,7 @@ await build({
   // The production map points at sources without embedding them (the mock's text stays out).
   sourcesContent: mock,
   target: "es2022",
-  define: { SBGPU_MOCK: String(mock), SBGPU_MACHINE_DOMAIN: JSON.stringify(machineDomain) },
+  define: { SBGPU_MOCK: String(mock), SBGPU_MACHINE_DOMAIN: JSON.stringify(machineDomain), SBGPU_SAGEBRUSH_ORIGIN: JSON.stringify(sagebrushOrigin) },
   logLevel: "warning",
 });
 for (const file of ["index.html", "styles.css"]) await copyFile(`${here}web/${file}`, `${outdir}/${file}`);

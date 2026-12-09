@@ -121,6 +121,10 @@ export const PROVIDER_STOP_SECONDS = 15;
 export const SAVE_BYTES = 120 * 1024 * 1024;
 /** The demo's restore after boot (G13r): the machine runs but isn't ready meanwhile. The default mock has none. */
 export const RESTORE_SECONDS = 20;
+/** The demo's pairing: once ready, the host shows a code this long before the member's approval arrives. The default mock pairs at once. */
+export const PAIR_SECONDS = 30;
+/** A pairing code lives this long (control clamps it to 10 minutes, G4). */
+export const PAIR_CODE_SECONDS = 10 * 60;
 export const SAVE_BYTES_PER_SECOND = 20 * 1024 * 1024;
 /** Lists page like the control plane's: 200 items, then a cursor. */
 export const MEMBERS_PAGE = 200;
@@ -241,6 +245,8 @@ interface MachineRec {
   keyPin?: { id: string; version: number };
   /** While its home restores after boot: when the restore ends, ms. */
   restoreEnd?: number | null;
+  /** While its host waits for the member's approval: when the demo approves it, ms. */
+  pairEnd?: number | null;
 }
 
 /** One snapshot of an area, as the gateway keeps its manifest; `current` comes from the area's head. */
@@ -288,12 +294,19 @@ export interface MockBackendOptions {
   startMs?: number;
   /** After boot, the member's home restores for this many seconds (running, not ready); 0 (the default): none. */
   restoreSeconds?: number;
+  /**
+   * Once ready, the host waits this many seconds for the member to approve its pairing code in Sagebrush, then counts as
+   * paired (or at once with approvePairing); 0 (the default): paired at once, no code shown.
+   */
+  pairSeconds?: number;
 }
 
 export class MockBackend {
   #now: number;
   readonly #restoreSeconds: number;
+  readonly #pairSeconds: number;
   #idCounter = 0;
+  #pairCounter = 0;
   readonly users = new Map<string, User>();
   readonly orgs = new Map<string, Organization>();
   readonly orgRoles: OrgRoleRec[] = [];
@@ -340,6 +353,7 @@ export class MockBackend {
     }
     this.#now = start;
     this.#restoreSeconds = options.restoreSeconds ?? 0;
+    this.#pairSeconds = options.pairSeconds ?? 0;
   }
 
   /** The providers this mock takes keys for. */
@@ -971,6 +985,46 @@ export class MockBackend {
   #setState(rec: MachineRec, to: MachineState): void {
     if (!canTransition(rec.m.state, to)) throw new ApiFail("invalidState", `machine is ${rec.m.state}, cannot become ${to}`);
     rec.m.state = to;
+    // (a pairing is per incarnation: it ends with the machine's run, and a code is never served once it stops)
+    if (to !== "running" && to !== "saving") {
+      rec.m.pairing = null;
+      rec.m.paired = false;
+      rec.pairEnd = null;
+    }
+  }
+
+  /** The machine is ready: its host shows a pairing code until the member approves it (or pairs at once, pairSeconds 0). */
+  #beginPairing(rec: MachineRec, t: number): void {
+    if (this.#pairSeconds <= 0) {
+      rec.m.paired = true;
+      rec.m.pairing = null;
+      return;
+    }
+    const n = ++this.#pairCounter;
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const pick = (k: number) => Array.from({ length: 4 }, (_, i) => alphabet[(n * 7 + k * 13 + i * 5) % alphabet.length]).join("");
+    rec.m.paired = false;
+    rec.m.pairing = {
+      code: `${pick(1)}-${pick(2)}`,
+      expiresAt: toIso(t + PAIR_CODE_SECONDS * 1000),
+      hostFingerprint: `SHA256:mockhost${String(n).padStart(4, "0")}${rec.m.id.slice(-6)}`,
+      attestation: null,
+    };
+    rec.pairEnd = t + this.#pairSeconds * 1000;
+  }
+
+  /** A machine as one caller sees it: the pairing code only to the machine's own member, as control serves it. */
+  #asSeenBy(m: Machine, memberId: string | undefined): Machine {
+    return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;
+  }
+
+  /** Test hook: the member approved the host's code in Sagebrush. */
+  approvePairing(machineId: string): void {
+    const rec = this.#machine(machineId);
+    if (rec.m.pairing == null) throw new Error("no pairing to approve");
+    rec.m.pairing = null;
+    rec.m.paired = true;
+    rec.pairEnd = null;
   }
 
   #placeAndBoot(rec: MachineRec, offer: PricedOffer): void {
@@ -1213,6 +1267,7 @@ export class MockBackend {
           this.#clearStart(rec);
           m.terminalAvailable = true;
           m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
+          this.#beginPairing(rec, t);
         }
       } else if (m.state === "running" && m.startStage === "restoring" && rec.restoreEnd != null) {
         const left = rec.restoreEnd - t;
@@ -1220,6 +1275,7 @@ export class MockBackend {
           this.#clearStart(rec);
           m.terminalAvailable = true;
           m.jupyterAvailable = false; // (never: control's JUPYTER_PATH is off, Codex 1 on #531)
+          this.#beginPairing(rec, t);
         } else {
           const span = this.#restoreSeconds * 1000;
           const done = Math.floor(((span - left) * SAVE_BYTES) / span);
@@ -1228,6 +1284,12 @@ export class MockBackend {
         }
         if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);
       } else if (m.state === "running") {
+        if (rec.pairEnd != null && t >= rec.pairEnd) {
+          // (the demo's member approves the code in Sagebrush)
+          m.pairing = null;
+          m.paired = true;
+          rec.pairEnd = null;
+        }
         if (m.save.state === "saving") this.#advanceSave(rec);
         if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);
       } else if (m.state === "saving") {
@@ -1735,7 +1797,8 @@ export class MockBackend {
       const me = this.#callerMember(params.projectId, (user as User).id);
       const items = [...this.machines.values()]
         .map((r) => r.m)
-        .filter((m) => m.projectId === params.projectId && m.state !== "deleted" && (all || m.memberId === me?.id));
+        .filter((m) => m.projectId === params.projectId && m.state !== "deleted" && (all || m.memberId === me?.id))
+        .map((m) => this.#asSeenBy(m, me?.id));
       return pageOf(items, query.cursor);
     },
 
@@ -1814,7 +1877,10 @@ export class MockBackend {
       return { stopping };
     },
 
-    getMachine: ({ params }) => this.#machine(params.machineId).m,
+    getMachine: ({ params, user }) => {
+      const m = this.#machine(params.machineId).m;
+      return this.#asSeenBy(m, user == null ? undefined : this.#callerMember(m.projectId, user.id)?.id);
+    },
 
     stopMachine: ({ params, body, user }) => {
       const rec = this.#machine(params.machineId);

@@ -9,7 +9,7 @@ import type { BillingMode, Machine, PriceListItem, ProjectLabels, Quote, SignInO
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
-import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pauseView, refusalText, restoreView, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
+import { ago, hoursOnAllocation, machineActions, machineStateLabel, meterView, pairingView, pauseView, refusalText, restoreView, sagebrushApproveUrl, sagebrushHostsUrl, savePercent, startFailureText, stopReasonText, storageWarning } from "../view.ts";
 import type { Store } from "./store.ts";
 import { parseRoute, routePath, type Route } from "./router.ts";
 import { startPolling, type PollTimers } from "./polling.ts";
@@ -243,6 +243,9 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
   const actions = machineActions(m);
   const pct = savePercent(m);
   const restore = restoreView(m);
+  const pairing = pairingView(m, now);
+  const approveUrl = sagebrushApproveUrl();
+  const openUrl = sagebrushHostsUrl(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
   const remove = () => {
     if (window.confirm("Delete this machine? Your saved workspace is kept.")) void store.remove(m.id);
@@ -259,6 +262,15 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
           ? html`<label>${restore.text} <progress max="100" value=${restore.percent}>${restore.percent}%</progress></label>`
           : restore.text}</p>`
       : null}
+    ${pairing
+      ? html`<div class="pairing" role="status">
+          <p>Add this machine to Sagebrush: ${approveUrl
+            ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush's hosts page</a>`
+            : "open Sagebrush's hosts page"} and type this code.</p>
+          <p class="pairing-code"><code>${pairing.code}</code></p>
+          <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires} Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code></p>
+        </div>`
+      : null}
     ${pct != null
       ? html`<p><label>Saving workspace: ${pct}% <progress max="100" value=${pct}>${pct}%</progress></label></p>`
       : m.save.lastSavedAt
@@ -274,6 +286,7 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
     ${m.startFailure ? html`<p class="warn small">${startFailureText(m, store.billingMode.value)}</p>` : null}
     ${m.error ? html`<p class="warn small">${m.error}</p>` : null}
     <div class="actions">
+      ${openUrl ? html`<a class="button" href=${openUrl} target="_blank" rel="noopener noreferrer">Open in Sagebrush</a>` : null}
       ${actions.save ? html`<button class="secondary" onClick=${() => store.save(m.id)} disabled=${busy("save")}>Save now</button>` : null}
       ${actions.save ? html`<${SaveWithName} store=${store} machineId=${m.id} />` : null}
       ${actions.stop ? html`<button class="secondary" onClick=${() => store.stop(m.id)} disabled=${busy("stop")}>Stop</button>` : null}

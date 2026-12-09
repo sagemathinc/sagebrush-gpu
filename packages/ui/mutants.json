@@ -4200,5 +4200,47 @@
   "old": "  if (m.save.state !== \"saving\" || p == null || p.bytesTotal == null) return null;",
   "new": "  if (p == null || p.bytesTotal == null) return null;",
   "note": "a restore labelled as a save"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (m.paired || m.pairing == null) return null;",
+  "new": "  if (m.pairing == null) return null;",
+  "note": "the code stays after pairing"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const expired = !(left > 0);",
+  "new": "  const expired = left < 0;",
+  "note": "an expiry at exactly now isn't expired"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (origin === \"\" || !m.paired || m.state !== \"running\") return null;",
+  "new": "  if (origin === \"\" || !m.paired) return null;",
+  "note": "Open in Sagebrush on a stopped machine"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  if (origin === \"\" || !m.paired || m.state !== \"running\") return null;",
+  "new": "  if (origin === \"\" || m.state !== \"running\") return null;",
+  "note": "Open in Sagebrush before pairing"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;",
+  "new": "    return m;",
+  "note": "staff see the member's code"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "    if (to !== \"running\" && to !== \"saving\") {",
+  "new": "    if (to === \"deleted\") {",
+  "note": "a pairing outlives the incarnation"
+ },
+ {
+  "file": "src/app/store.ts",
+  "old": "    || (m.pairing != null && !m.paired);",
+  "new": "    ;",
+  "note": "no fast poll while the code waits"
  }
 ]

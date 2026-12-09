@@ -428,8 +428,8 @@ if [ "$PREBUILT" = 1 ]; then
 else
   # (third-party npm code runs here: the Cloudflare token and account are removed from its environment)
   act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile || die "pnpm install"
-  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars)
-  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" pnpm --dir packages/ui run build || die "UI build"
+  # (the UI's machine links use the same MACHINE_DOMAIN as the Worker's vars; its Sagebrush links, the DEV Sagebrush origin)
+  act env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID MACHINE_DOMAIN="$MACHINE_DOMAIN" SAGEBRUSH_ORIGIN="$PAIR_AUD" pnpm --dir packages/ui run build || die "UI build"
   [ "$DRY" = 1 ] || [ -f packages/ui/dist/web/index.html ] || die "the UI build left no dist/web/index.html"
 fi
 

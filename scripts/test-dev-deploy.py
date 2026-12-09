@@ -114,6 +114,9 @@ def problems(text):
         dd = re.search(r"^MACHINE_DOMAIN=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
         if not dd or f"MACHINE_DOMAIN: {dd.group(1)}" not in b:
             p.append("the UI build's MACHINE_DOMAIN must be dev-deploy.sh's")
+        pa = re.search(r"^PAIR_AUD=(\S+)", open(os.path.join(ROOT, "scripts", "dev-deploy.sh")).read(), re.M)
+        if not pa or f"SAGEBRUSH_ORIGIN: {pa.group(1)}" not in b:
+            p.append("the UI build's SAGEBRUSH_ORIGIN must be dev-deploy.sh's PAIR_AUD (the DEV Sagebrush origin)")
     # actions pinned
     for _, _, s in lines:
         if s.startswith(("uses:", "- uses:")) and not SHA40.search(s):
@@ -167,6 +170,7 @@ def mutants(text):
     sub("deploy without --prebuilt", "bash scripts/dev-deploy.sh --ci --prebuilt\n", "bash scripts/dev-deploy.sh --ci\n")
     sub("deploy not after build", "    needs: build\n", "")
     sub("another MACHINE_DOMAIN", "MACHINE_DOMAIN: machines-dev.sagebrush.space", "MACHINE_DOMAIN: machines.sagebrush.space")
+    sub("another SAGEBRUSH_ORIGIN", "SAGEBRUSH_ORIGIN: https://dev.sagebrush.space", "SAGEBRUSH_ORIGIN: https://sagebrush.space")
     sub("cancel in progress", "cancel-in-progress: false", "cancel-in-progress: true")
     sub("write permissions", "  contents: read\n", "  contents: write\n")
     return m
