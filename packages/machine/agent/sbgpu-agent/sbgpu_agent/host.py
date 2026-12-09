@@ -160,6 +160,29 @@ def kernel_config(venv=None, environ=None, isdir=os.path.isdir, load=None, ready
     return {"kernel_cmd": [os.path.join(venv, "bin", "python"), "-c", KERNEL_START], "kernel_env": env}
 
 
+WAY_IN_MAX_CANDIDATES = 16  # (@sbgpu/api WAY_IN_MAX_CANDIDATES)
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+WAY_IN_ADDR = re.compile(r"wss://(%s(?:\.%s)*)(?::([1-9][0-9]{0,4}))?" % (_LABEL, _LABEL))
+
+
+def way_in_candidates(value):
+    """Enroll's `candidates` as host.json takes them (SEC on #844): only a list of at most WAY_IN_MAX_CANDIDATES
+    entries, each exactly {"kind": "url", "addr": "wss://<host>[:port]"}, with a lowercase DNS name of at most 253
+    characters, a port of 1-65535, and no path, query, userinfo or fragment.  Anything else in any one entry drops
+    the whole field: []."""
+    if not isinstance(value, list) or len(value) > WAY_IN_MAX_CANDIDATES:
+        return []
+    out = []
+    for c in value:
+        if not isinstance(c, dict) or set(c) != {"kind", "addr"} or c["kind"] != "url" or not isinstance(c["addr"], str):
+            return []
+        m = WAY_IN_ADDR.fullmatch(c["addr"])
+        if m is None or len(m.group(1)) > 253 or (m.group(2) is not None and int(m.group(2)) > 65535):
+            return []
+        out.append({"kind": "url", "addr": c["addr"]})
+    return out
+
+
 def bun_config(bun=hostinstall.BUN):
     """host.json's terminal_bun when the install put bun there (a regular executable file, not a link): the host's
     terminal runs its helper with that exact path, never one found on PATH (SEC, Dec 9).  {} otherwise."""
@@ -170,14 +193,17 @@ def bun_config(bun=hostinstall.BUN):
     return {"terminal_bun": bun} if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 else {}
 
 
-def write_host_json(member, state_dir=STATE_DIR, kernel=kernel_config, bun=bun_config):
+def write_host_json(member, state_dir=STATE_DIR, kernel=kernel_config, bun=bun_config, candidates=()):
     """host.json, fresh at each start, the member's and theirs alone (0600), as the host's reader requires; the
     state directory the member's, 0700.  With the pod's sagebrush wheel installed, the kernel fields too; with bun
-    installed, terminal_bun."""
+    installed, terminal_bun; with ways in that control vouched for (way_in_candidates), "candidates", which the host
+    signs and publishes."""
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chown(state_dir, member.uid, member.gid)
     os.chmod(state_dir, 0o700)
     cfg = {"listen": LISTEN, "backup_exclude": BACKUP_EXCLUDE, "local_link": LOCAL_LINK % member.name}
+    if candidates:
+        cfg["candidates"] = [dict(c) for c in candidates]
     cfg.update(kernel())
     cfg.update(bun())
     _write_atomic(os.path.join(state_dir, "host.json"), json.dumps(cfg).encode(), 0o600, member.uid, member.gid)
@@ -1081,6 +1107,9 @@ def host_lifecycle(control, enrolled, lifecycle=None):
                                                            last_final=last_final),
                                     provision=launcher(control, enrolled["incarnation"], enrolled["machineId"],
                                                        enrolled.get("fleet"), hooks=hooks, restored=restored,
+                                                       host_json=functools.partial(
+                                                           write_host_json,
+                                                           candidates=way_in_candidates(enrolled.get("candidates"))),
                                                        do_pair=functools.partial(
                                                            pair, name=host_name(enrolled.get("hostName"))),
                                                        restore_credential=restore_credential_writer(

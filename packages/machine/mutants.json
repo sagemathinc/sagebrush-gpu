@@ -8212,5 +8212,59 @@
   "old": "lusize != usize:",
   "new": "lusize not in (usize,) + loose:",
   "note": "bun zip: a local uncompressed size of 0 taken with bit 3 (Codex on #881)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if not isinstance(value, list) or len(value) > WAY_IN_MAX_CANDIDATES:\n",
+  "new": "    if not isinstance(value, list):\n",
+  "note": "way-in: more than WAY_IN_MAX_CANDIDATES taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or set(c) != {\"kind\", \"addr\"} or",
+  "new": " or",
+  "note": "way-in: an entry with other keys taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or c[\"kind\"] != \"url\" or",
+  "new": " or",
+  "note": "way-in: an entry of another kind taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "        m = WAY_IN_ADDR.fullmatch(c[\"addr\"])\n",
+  "new": "        m = WAY_IN_ADDR.match(c[\"addr\"])\n",
+  "note": "way-in: an address with a path, query or fragment after the host taken (SEC on #844)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or len(m.group(1)) > 253 or",
+  "new": " or",
+  "note": "way-in: a host name past 253 characters taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": " or (m.group(2) is not None and int(m.group(2)) > 65535)",
+  "new": " or False",
+  "note": "way-in: a port past 65535 taken"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "            return []\n        out.append(",
+  "new": "            continue\n        out.append(",
+  "note": "way-in: a bad entry dropped alone, the rest kept (SEC: the whole field is ignored)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "    if candidates:\n        cfg[\"candidates\"] = [dict(c) for c in candidates]\n",
+  "new": "",
+  "note": "way-in: host.json never carries the candidates"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/host.py",
+  "old": "candidates=way_in_candidates(enrolled.get(\"candidates\"))",
+  "new": "candidates=enrolled.get(\"candidates\") or []",
+  "note": "way-in: enroll's candidates written to host.json unchecked (SEC on #844)"
  }
 ]
