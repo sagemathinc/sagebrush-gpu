@@ -163,6 +163,17 @@ class Driver:
             return None
         return int((int(exp) - self.wall()) // 60)
 
+    def _install_seconds(self):
+        """How long the install may be waited for: PLAN_MINUTES, cut so that CLEANUP_RESERVE_MINUTES of the session are
+        left when it ends (a known session only); Fail if that leaves under a minute (before anything is created)."""
+        exp = self._read("expires")
+        if exp is None or not re.fullmatch(r"[0-9]{1,12}", exp):
+            return PLAN_MINUTES * 60
+        s = min(PLAN_MINUTES * 60, int(exp) - self.wall() - CLEANUP_RESERVE_MINUTES * 60)
+        if s < 60:
+            raise Fail(f"install: under a minute of the session is left for it after the cleanup's {CLEANUP_RESERVE_MINUTES}-min reserve: refused")
+        return s
+
     def _hold_minutes(self):
         """The hold that fits: min(the asked hold, the session's minutes left - CLEANUP_RESERVE_MINUTES); Fail under HOLD_MIN."""
         left = self._session_minutes_left()
@@ -204,8 +215,9 @@ class Driver:
         amount, remaining = meters[0].get("amount"), meters[0].get("remaining")
         if not isinstance(amount, int) or amount > CAP:
             raise Fail(f"allocation: {usd(amount)} is above the USD 2.00 cap: refused (P3)")
-        if not isinstance(remaining, int) or remaining < 0 or remaining > amount:
-            raise Fail(f"allocation: remaining {usd(remaining)} unreadable: refused (P3)")
+        # (an integer, nothing else; a credit can put it above the amount, and a negative one fails the fit below)
+        if not isinstance(remaining, int) or isinstance(remaining, bool):
+            raise Fail("allocation: remaining unreadable: refused (P3)")
         self.out(f"allocation: {usd(amount)}, remaining {usd(remaining)}")
         status, _, quote = self.call("POST", f"/v1/projects/{PROJECT}/quote", {})
         offers = (quote or {}).get("offers") or []
@@ -213,7 +225,9 @@ class Driver:
             raise Fail(f"quote: HTTP {status} {self.code(quote)}, {len(offers)} offer(s){self.why(quote)}")
         offer = offers[0]
         price = (offer.get("pricePerHour") or {}).get("total")
-        billed = billed_minutes(self.hold)
+        # (the hold the session can actually run, not the one asked: it's what gets priced; Codex round 1 on #935)
+        hold = self._hold_minutes() if self.hold else 0
+        billed = billed_minutes(hold)
         if not isinstance(price, int) or price <= 0 or price * billed > CAP * 60:
             raise Fail(f"quote: the cheapest offer {usd(price)}/h for {billed} min exceeds USD 2.00: refused")
         # (and what's left of the allocation must pay for all of it, plus the hard stop's margin: a held run on a
@@ -223,7 +237,9 @@ class Driver:
                        f"margin exceeds the {usd(remaining)} remaining: refused")
         self.out(f"offer: {offer.get('gpuType')} x{offer.get('gpuCount')} at {usd(price)}/h")
         if self.hold:
-            self.out(f"hold: up to {self._hold_minutes()} min fits the session (asked {self.hold})")
+            self.out(f"hold: up to {hold} min fits the session (asked {self.hold})")
+        # (the install's wait ends early enough to leave the cleanup its reserve inside the session, held or not)
+        install_s = self._install_seconds()
         # (the marker before the start: if its answer is lost, cleanup still finds the machine it may have made, Q1)
         self._write("started", "1")
         status, _, m = self.call("POST", f"/v1/projects/{PROJECT}/machines",
@@ -234,7 +250,7 @@ class Driver:
         self._write("machine", mid)
         self.out(f"start: HTTP 200, machine {mid}")
         self.summary.append(f"machine `{mid}`: {offer.get('gpuType')} at {usd(price)}/h")
-        deadline, last = self.clock() + PLAN_MINUTES * 60, None
+        deadline, last = self.clock() + install_s, None
         while True:
             status, _, m = self.call("GET", f"/v1/machines/{mid}")
             if status != 200:

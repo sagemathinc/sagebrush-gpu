@@ -134,6 +134,9 @@ class FakeDev:
             return self.signin_status, hdr, {"ok": True, "expiresAt": exp} if self.signin_status == 200 else {"error": {"code": "forbidden"}}
         if cookie != COOKIE_VALUE:
             return 401, {}, {"error": {"code": "unauthorized"}}
+        # (the session ends at sign-in + session_s, as control's does: every request after it is 401)
+        if getattr(self, "now", None) is not None and self.now() >= self.session_s:
+            return 401, {}, {"error": {"code": "unauthorized"}}
         if (method, path) == ("GET", "/v1/me"):
             return 200, {}, {"projects": [{"projectId": PRJ, "role": "member", "memberId": "mbr_h"}]}
         if (method, path) == ("GET", f"/v1/projects/{PRJ}/spend"):
@@ -199,6 +202,7 @@ def scenario(mod, fake, steps=("signin", "run", "cleanup"), secret=SECRET, run_i
     d = tempfile.mkdtemp(prefix="podcheck-test-")
     out = []
     t = [0.0]
+    fake.now = lambda: t[0]
     mk = lambda: mod.Driver(transport=fake, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],  # noqa: E731
                             out=out.append, state_dir=os.path.join(d, "podcheck"), hold=hold, wall=lambda: WALL0 + t[0])
     res = {}
@@ -451,6 +455,34 @@ def driver_problems(src):
         res, _, _ = scenario(mod, fk, hold=30)
         if (res.get("run") == "ok") != ok or (not ok and fk.started != 0):
             p.append(f"{name}: {res}, {fk.started} started")
+    # (Codex round 1 on #935: a credit puts remaining above the amount, and a funded run starts; a malformed remaining
+    # is refused before any start; the balance prices the hold the session can run (20 min in a 60-min session), not
+    # the one asked: USD 1.20/h, USD 1.75 left: 25 + 20 + 25 + 15 = 85 min = USD 1.70, so it runs)
+    for name, kw, hold, ok in [("a USD 0.50 credit: USD 1.50 left of USD 1.00", dict(price=600_000, allocation=1_000_000, remaining=1_500_000, session_s=7200), 30, True),
+                               ("remaining as a string", dict(price=600_000, allocation=1_000_000, remaining="1900000", session_s=7200), 30, False),
+                               ("remaining as a bool", dict(price=600_000, allocation=1_000_000, remaining=True, session_s=7200), 0, False),
+                               ("USD 1.20/h, USD 1.75 left, a 60-min session", dict(price=1_200_000, allocation=2_000_000, remaining=1_750_000), 30, True)]:
+        fk = FakeDev(**kw)
+        res, out, _ = scenario(mod, fk, hold=hold)
+        if (res.get("run") == "ok") != ok or (not ok and fk.started != 0) or "crash" in str(res):
+            p.append(f"{name}: {res}, {fk.started} started")
+    # (the install's wait is cut to leave the cleanup its 40 min inside the session, held or not: a 54-min session, an
+    # install that never passes, a 24.5-min stop and a 5.25-min settle still end in a 404 before the session does)
+    class Slow(FakeDev):
+        def __call__(self, method, path, **k):
+            if method == "GET" and path == f"/v1/machines/{MID}" and not self.stopped and not self.deleted and self.now() < self.session_s:
+                return 200, {}, {"id": MID, "state": "running", "startStage": "installing", "startFailure": None}
+            return FakeDev.__call__(self, method, path, **k)
+    fk = Slow(price=100_000, allocation=2_000_000, session_s=54 * 60, stop_states=("stopping",) * 98 + ("stopped",),
+              delete_answers=((409, "invalidState"),) * 21 + ((200, None),))
+    res, out, _ = scenario(mod, fk)
+    if not res.get("run", "").startswith("fail: install: FAIL") or res.get("cleanup") != "ok" or not fk.deleted:
+        p.append(f"a slow install in a 54-min session: {res}, deleted {fk.deleted}")
+    # (a session with under a minute left after the reserve: refused before any start)
+    fk = FakeDev(price=100_000, allocation=2_000_000, session_s=40 * 60)
+    res, _, _ = scenario(mod, fk)
+    if not res.get("run", "").startswith("fail: install: under a minute") or fk.started != 0:
+        p.append(f"a 40-min session: {res}, {fk.started} started")
     # (a pass read after the install's budget is a timeout, never the start of a hold)
     class Late(FakeDev):
         def __call__(self, method, path, **k):
@@ -712,9 +744,13 @@ DMUT = [
     ("the hold not fitted to the session", "        hold = min(self.hold, left - CLEANUP_RESERVE_MINUTES)", "        hold = self.hold"),
     ("no cleanup reserve", "CLEANUP_RESERVE_MINUTES = STOP_MINUTES + DELETE_MINUTES + 5", "CLEANUP_RESERVE_MINUTES = 0"),
     ("a short hold accepted", "        if hold < HOLD_MIN:", "        if hold < 1:"),
-    ("no pre-start hold check (a machine made, then refused)", '            self.out(f"hold: up to {self._hold_minutes()} min fits the session (asked {self.hold})")', '            pass'),
+    ("no pre-start hold check (a machine made, then refused)", "        hold = self._hold_minutes() if self.hold else 0\n", "        hold = self.hold\n"),
     ("an unknown session end held anyway", '            return None\n        return int(', '            return 10**6\n        return int('),
     ("the CLI's hold dropped", 'argv, hold = ["run"], int(argv[2])', 'argv, hold = ["run"], 0'),
+    ("the install's wait not cut to the session", "        s = min(PLAN_MINUTES * 60, int(exp) - self.wall() - CLEANUP_RESERVE_MINUTES * 60)", "        s = PLAN_MINUTES * 60"),
+    ("the asked hold priced, not the one that fits", "        hold = self._hold_minutes() if self.hold else 0\n        billed = billed_minutes(hold)", "        hold = self._hold_minutes() if self.hold else 0\n        billed = billed_minutes(self.hold)"),
+    ("a credit refused", "        if not isinstance(remaining, int) or isinstance(remaining, bool):", "        if not isinstance(remaining, int) or isinstance(remaining, bool) or remaining > amount:"),
+    ("a malformed remaining let through", "        if not isinstance(remaining, int) or isinstance(remaining, bool):", "        if remaining is None:"),
     ("no balance check", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) > remaining * 60:", "        if False:"),
     ("no hard-stop margin", "HARD_STOP_MARGIN_MINUTES = 15", "HARD_STOP_MARGIN_MINUTES = 0"),
     ("the balance checked with >= (an exact fit refused)", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) > remaining * 60:", "        if price * (billed + HARD_STOP_MARGIN_MINUTES) >= remaining * 60:"),
