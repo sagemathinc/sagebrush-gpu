@@ -4,7 +4,7 @@
 // ProviderAdapter interface and LaunchSpec belong to this package: only the control plane
 // calls launch.
 
-import type { GpuTypeId, Micros, Offer, ProviderId, ProviderMachineStatus } from "@sbgpu/api";
+import type { GpuTypeId, HostTier, Micros, Offer, ProviderId, ProviderMachineStatus } from "@sbgpu/api";
 
 export type {
   CountryCode,
@@ -45,6 +45,8 @@ export interface LaunchSpec {
   launcher: readonly string[];
   /** The launch is undone (terminated) if the provider bills more than this. */
   maxProviderCostPerHour: Micros;
+  /** Host rules the chosen offer must still meet at launch (Vast); absent: DEFAULT_HOST_FILTERS. */
+  hostFilters?: HostFilters;
 }
 
 /**
@@ -106,7 +108,31 @@ export interface LaunchOptions {
 
 export interface OfferQuery {
   gpuCount: number;
+  /** Host rules for a provider that has host tiers (Vast); absent: DEFAULT_HOST_FILTERS. */
+  hostFilters?: HostFilters;
 }
+
+/**
+ * Host rules an offer must meet, checked in the provider's reply itself (never only asked for in a search):
+ * the allowed tiers (verified hosts only, in every tier), the least advertised network speed, the least
+ * reliability score, and the most a host may bill per TB downloaded (null: no cap).
+ */
+export interface HostFilters {
+  tiers: readonly HostTier[];
+  minInetDownMbps: number;
+  minInetUpMbps: number;
+  minReliability: number;
+  maxDownloadUsdPerTb: number | null;
+}
+
+/** Datacenter hosts only, at least 0.98 reliable, no speed floor or bandwidth cap: what a launch gets unless told otherwise. */
+export const DEFAULT_HOST_FILTERS: Readonly<HostFilters> = Object.freeze({
+  tiers: Object.freeze(["datacenter"] as HostTier[]),
+  minInetDownMbps: 0,
+  minInetUpMbps: 0,
+  minReliability: 0.98,
+  maxDownloadUsdPerTb: null,
+});
 
 export interface ProviderAdapter {
   readonly info: AdapterInfo;

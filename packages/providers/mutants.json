@@ -4097,7 +4097,7 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (typeof reliability !== \"number\" || !(reliability >= MIN_RELIABILITY)) return null;",
+  "old": "if (typeof reliability !== \"number\" || !(reliability >= MIN_RELIABILITY) || !(reliability >= f.minReliability)) return null;",
   "new": ""
  },
  {
@@ -4112,7 +4112,7 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "      datacenter: { eq: true },\n",
+  "old": "      ...dc,\n",
   "new": ""
  },
  {
@@ -4298,13 +4298,13 @@
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (o[\"datacenter\"] !== true) return null;",
+  "old": "if (tier === null || !f.tiers.includes(tier)) return null;",
   "new": ""
  },
  {
   "file": "src/vast/adapter.ts",
-  "old": "if (o[\"datacenter\"] !== true) return null;",
-  "new": "if (o[\"datacenter\"] === false) return null;"
+  "old": "const tier = vastHostTier(o[\"hosting_type\"]);",
+  "new": "const tier = vastHostTier(o[\"hosting_type\"]) ?? \"datacenter\";"
  },
  {
   "file": "src/vast/adapter.ts",
@@ -6030,5 +6030,47 @@
   "old": "/^(0x[0-9a-f]*|[0-9]+)$/i.test(l));",
   "new": "/^(0x[0-9a-f]*|[0-9]+)$/.test(l));",
   "note": "upper-case hex IPv4 parts pass (tests4)"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "return hostingType === 1 ? \"datacenter\" : hostingType === 0 ? \"community\" : null;",
+  "new": "return hostingType === 0 ? \"community\" : \"datacenter\";",
+  "note": "vast tier: anything not 0 taken as a datacenter host"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "if (tier === null || !f.tiers.includes(tier)) return null;",
+  "new": "if (tier === null) return null;",
+  "note": "vast tier: a community host offered under datacenter-only filters"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "|| !(reliability >= f.minReliability)) return null;",
+  "new": ") return null;",
+  "note": "vast filters: reliability floor ignored on the reply"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "if (typeof down !== \"number\" || !(down >= f.minInetDownMbps) || typeof up !== \"number\" || !(up >= f.minInetUpMbps)) return null;",
+  "new": "if (typeof down !== \"number\" || typeof up !== \"number\") return null;",
+  "note": "vast filters: speed floors ignored on the reply"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "if (f.maxDownloadUsdPerTb !== null && !(bwDown <= f.maxDownloadUsdPerTb)) return null;",
+  "new": "",
+  "note": "vast filters: download $/TB cap ignored"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "      hostFilters = checkHostFilters(spec.hostFilters ?? DEFAULT_HOST_FILTERS);",
+  "new": "      hostFilters = spec.hostFilters ?? DEFAULT_HOST_FILTERS;",
+  "note": "vast filters: a launch's bad filters not refused"
+ },
+ {
+  "file": "src/vast/adapter.ts",
+  "old": "reliability: { gte: Math.max(MIN_RELIABILITY, f.minReliability) },",
+  "new": "reliability: { gte: f.minReliability },",
+  "note": "vast search: the 0.98 floor not asked for"
  }
 ]

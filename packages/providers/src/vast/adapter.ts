@@ -22,6 +22,8 @@ import { failureName, isSuccess, readBody, retryAfterSeconds, type Fetch } from 
 import { nameFields, parseMachineName, sameMachineName, specNameMatches } from "../machine-name.ts";
 import { MAX_QUOTED_COST_PER_HOUR } from "../availability.ts";
 import { parseProviderJson, usdToMicros } from "../money.ts";
+import { DEFAULT_HOST_FILTERS, type HostFilters } from "../types.ts";
+import { HOST_TIERS, type HostTier } from "@sbgpu/api";
 import type {
   AdapterInfo,
   LaunchOptions,
@@ -50,8 +52,24 @@ export const MAX_PAGES = 100;
 const TIMEOUT_MS = 30_000;
 /** Offers are priced with this much disk (Vast's price includes storage). A launch prices its own. */
 export const OFFER_DISK_GB = 50;
-/** Hosts below this reliability score are never offered. */
+/** Hosts below this reliability score are never offered, whatever the filters ask. */
 export const MIN_RELIABILITY = 0.98;
+
+/** Vast's hosting_type: 1 is a datacenter host, 0 an individual ("community") one; anything else is neither. */
+export function vastHostTier(hostingType: unknown): HostTier | null {
+  return hostingType === 1 ? "datacenter" : hostingType === 0 ? "community" : null;
+}
+
+/** Host filters in their exact shape (else a RangeError): known tiers, at least one, no repeats; finite, non-negative floors. */
+export function checkHostFilters(f: HostFilters): HostFilters {
+  const ok =
+    Array.isArray(f.tiers) && f.tiers.length >= 1 && f.tiers.every((t) => (HOST_TIERS as readonly string[]).includes(t)) && new Set(f.tiers).size === f.tiers.length &&
+    [f.minInetDownMbps, f.minInetUpMbps].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0) &&
+    typeof f.minReliability === "number" && Number.isFinite(f.minReliability) && f.minReliability >= 0 && f.minReliability <= 1 &&
+    (f.maxDownloadUsdPerTb === null || (typeof f.maxDownloadUsdPerTb === "number" && Number.isFinite(f.maxDownloadUsdPerTb) && f.maxDownloadUsdPerTb >= 0));
+  if (!ok) throw new RangeError("bad host filters");
+  return f;
+}
 
 export interface VastOptions {
   /** From the control plane's secrets. Only ever sent in the Authorization header. */
@@ -294,7 +312,7 @@ function commandOf(args: unknown): string[] {
 }
 
 /** One usable offer from a search reply, or null: every rule the search filters on, checked again. */
-function usableOffer(o: unknown, gpuCount: number): { askId: number; gpuType: string; dataCenter: string; country: string; usdPerHour: number } | null {
+function usableOffer(o: unknown, gpuCount: number, f: HostFilters): { askId: number; gpuType: string; dataCenter: string; country: string; usdPerHour: number; hostTier: HostTier; bandwidthUsdPerTb: { down: number; up: number } } | null {
   if (!isObject(o)) return null;
   const askId = intId(o["id"]);
   const gpuType = typeof o["gpu_name"] === "string" ? gpuFromVast(o["gpu_name"], o["gpu_ram"]) : null;
@@ -304,13 +322,19 @@ function usableOffer(o: unknown, gpuCount: number): { askId: number; gpuType: st
   const reliability = o["reliability"];
   if (askId === null || gpuType === null || dataCenter === null || country === null) return null;
   if (o["num_gpus"] !== gpuCount || o["rentable"] !== true || o["rented"] !== false || o["is_bid"] !== false || o["verification"] !== "verified") return null;
-  // Datacenter hosting must be in the reply itself, not only asked for in the search: an offer
-  // without an exact `datacenter: true` is never usable (Vast documents the field as a search
-  // filter; whether replies carry it is a probe item, and until then no offer is usable).
-  if (o["datacenter"] !== true) return null;
-  if (typeof reliability !== "number" || !(reliability >= MIN_RELIABILITY)) return null;
+  // Who hosts it must be in the reply itself, not only asked for in the search. Vast's replies carry no
+  // `datacenter` field (the M0 probe, Dec 8): hosting_type is the evidence, 1 datacenter, 0 community.
+  const tier = vastHostTier(o["hosting_type"]);
+  if (tier === null || !f.tiers.includes(tier)) return null;
+  if (typeof reliability !== "number" || !(reliability >= MIN_RELIABILITY) || !(reliability >= f.minReliability)) return null;
+  const down = o["inet_down"], up = o["inet_up"];
+  if (typeof down !== "number" || !(down >= f.minInetDownMbps) || typeof up !== "number" || !(up >= f.minInetUpMbps)) return null;
+  // (bandwidth is billed per host: a price we can't read is no offer)
+  const bwDown = o["internet_down_cost_per_tb"], bwUp = o["internet_up_cost_per_tb"];
+  if (typeof bwDown !== "number" || !Number.isFinite(bwDown) || !(bwDown >= 0) || typeof bwUp !== "number" || !Number.isFinite(bwUp) || !(bwUp >= 0)) return null;
+  if (f.maxDownloadUsdPerTb !== null && !(bwDown <= f.maxDownloadUsdPerTb)) return null;
   if (typeof usd !== "number" || !Number.isFinite(usd) || !(usd > 0)) return null;
-  return { askId, gpuType, dataCenter, country, usdPerHour: usd };
+  return { askId, gpuType, dataCenter, country, usdPerHour: usd, hostTier: tier, bandwidthUsdPerTb: { down: bwDown, up: bwUp } };
 }
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
@@ -483,15 +507,19 @@ export class VastAdapter implements ProviderAdapter {
   }
 
   /** The search body: every hard rule as a filter (and each is checked again on the reply). */
-  searchBody(gpuCount: number, diskGb: number, only?: { gpuName: string; machineId: number }): Record<string, unknown> {
+  searchBody(gpuCount: number, diskGb: number, only?: { gpuName: string; machineId: number }, f: HostFilters = DEFAULT_HOST_FILTERS): Record<string, unknown> {
+    // (the tiers as Vast's datacenter filter: one tier asks for it; both leave it out. Every rule is checked again on the reply)
+    const dc = f.tiers.length === 1 ? { datacenter: { eq: f.tiers[0] === "datacenter" } } : {};
     return {
       limit: only === undefined ? 1000 : 10,
       type: "on-demand",
       verified: { eq: true },
       rentable: { eq: true },
       rented: { eq: false },
-      datacenter: { eq: true },
-      reliability: { gte: MIN_RELIABILITY },
+      ...dc,
+      reliability: { gte: Math.max(MIN_RELIABILITY, f.minReliability) },
+      ...(f.minInetDownMbps > 0 ? { inet_down: { gte: f.minInetDownMbps } } : {}),
+      ...(f.minInetUpMbps > 0 ? { inet_up: { gte: f.minInetUpMbps } } : {}),
       num_gpus: { eq: gpuCount },
       gpu_name: only === undefined ? { in: Object.keys(VAST_GPUS).map(vastFilterName) } : { eq: vastFilterName(only.gpuName) },
       ...(only === undefined ? {} : { machine_id: { eq: only.machineId } }),
@@ -500,17 +528,18 @@ export class VastAdapter implements ProviderAdapter {
     };
   }
 
-  async #search(body: Record<string, unknown>, gpuCount: number, shouldStop?: () => boolean) {
+  async #search(body: Record<string, unknown>, gpuCount: number, f: HostFilters, shouldStop?: () => boolean) {
     const json = await this.#call("POST", "/api/v0/bundles/", "offers", body, shouldStop);
     // The reference's example shows one object where its schema says an array: only an array is read.
     if (!isObject(json) || !Array.isArray(json["offers"])) throw new ProviderError("vast", "unknown", "Vast offer search reply is malformed");
-    return json["offers"].map((o) => usableOffer(o, gpuCount)).filter((o) => o !== null);
+    return json["offers"].map((o) => usableOffer(o, gpuCount, f)).filter((o) => o !== null);
   }
 
   /** Current offers: the cheapest usable one per GPU type and host machine, priced with OFFER_DISK_GB of disk. */
   async listOffers(query: OfferQuery): Promise<Offer[]> {
     if (!Number.isInteger(query.gpuCount) || query.gpuCount < 1) throw new RangeError("gpuCount must be a positive integer");
-    const found = await this.#search(this.searchBody(query.gpuCount, OFFER_DISK_GB), query.gpuCount);
+    const f = checkHostFilters(query.hostFilters ?? DEFAULT_HOST_FILTERS);
+    const found = await this.#search(this.searchBody(query.gpuCount, OFFER_DISK_GB, undefined, f), query.gpuCount, f);
     const observedAt = this.#observedAt();
     const best = new Map<string, Offer>();
     for (const o of found) {
@@ -529,6 +558,9 @@ export class VastAdapter implements ProviderAdapter {
         // One rentable offer on one machine: whether it lasts is a hint at best.
         stock: "unknown",
         observedAt,
+        hostTier: o.hostTier,
+        // ($/TB is micros/GB x 1000: $1/TB = 1000 micros per GB)
+        bandwidthCostPerGb: { down: Math.round(o.bandwidthUsdPerTb.down * 1000), up: Math.round(o.bandwidthUsdPerTb.up * 1000) },
       });
     }
     return [...best.values()];
@@ -578,6 +610,13 @@ export class VastAdapter implements ProviderAdapter {
 
   async launch(spec: LaunchSpec, opts: LaunchOptions = {}): Promise<LaunchResult> {
     const body = this.createBody(spec);
+    // (the host rules the chosen machine must still meet now: a bad set is a refused spec, before any request)
+    let hostFilters: HostFilters;
+    try {
+      hostFilters = checkHostFilters(spec.hostFilters ?? DEFAULT_HOST_FILTERS);
+    } catch {
+      throw new ProviderError("vast", "invalid_request", "Vast: bad host filters");
+    }
     const stop = opts.shouldStop;
     const machine = vastMachineId(spec.dataCenter)!;
     const gpuName = gpuToVast(spec.gpuType)!;
@@ -587,7 +626,7 @@ export class VastAdapter implements ProviderAdapter {
     // This machine's offer as it is now, priced with this launch's disk.
     let offers;
     try {
-      offers = await this.#search(this.searchBody(spec.gpuCount, spec.diskGb, { gpuName, machineId: machine }), spec.gpuCount, stop);
+      offers = await this.#search(this.searchBody(spec.gpuCount, spec.diskGb, { gpuName, machineId: machine }, hostFilters), spec.gpuCount, hostFilters, stop);
     } catch (e) {
       // Nothing was created by a search: an unknown outcome here is a plain failure.
       if (e instanceof ProviderError && e.kind === "outcome_unknown") throw new ProviderError("vast", "unknown", e.message, e.httpStatus);
