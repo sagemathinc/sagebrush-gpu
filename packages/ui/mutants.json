@@ -156,8 +156,8 @@
  },
  {
   "file": "src/mock/backend.ts",
-  "old": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\" && (all || m.memberId === me?.id));",
-  "new": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\");"
+  "old": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\" && (all || m.memberId === me?.id))",
+  "new": ".filter((m) => m.projectId === params.projectId && m.state !== \"deleted\")"
  },
  {
   "file": "src/mock/backend.ts",
@@ -4203,15 +4203,51 @@
  },
  {
   "file": "src/view.ts",
-  "old": "  if (m.paired || m.pairing == null) return null;",
-  "new": "  if (m.pairing == null) return null;",
-  "note": "the code stays after pairing"
+  "old": "  const p = m.pairing ?? (m.state === \"running\" ? last : null);",
+  "new": "  const p = m.pairing ?? last;",
+  "note": "a stopped machine's last code still shown"
  },
  {
   "file": "src/view.ts",
-  "old": "  const expired = !(left > 0);",
-  "new": "  const expired = left < 0;",
+  "old": "  const expired = m.pairing == null || !(leftMs > 0);",
+  "new": "  const expired = !(leftMs > 0);",
+  "note": "a code control no longer serves shown live"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const expired = m.pairing == null || !(leftMs > 0);",
+  "new": "  const expired = m.pairing == null || leftMs < 0;",
   "note": "an expiry at exactly now isn't expired"
+ },
+ {
+  "file": "src/view.ts",
+  "old": "  const left = Math.ceil(leftMs / 1000);",
+  "new": "  const left = Math.floor(leftMs / 1000);",
+  "note": "a live code's last second shown as 0 s"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  if (m.pairing != null) lastCode.current = { run: m.startedAt, pairing: m.pairing };",
+  "new": "  if (false) lastCode.current = { run: m.startedAt, pairing: m.pairing };",
+  "note": "the card forgets the code it showed"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "    const t = setTimeout(() => setTick((n) => n + 1), 1000);",
+  "new": "    const t = setTimeout(() => {}, 1000);",
+  "note": "the countdown waits for a poll"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "      return this.#seenBy(rec.m, user);\n    },\n\n    restartMachine",
+  "new": "      return rec.m;\n    },\n\n    restartMachine",
+  "note": "stop answers staff with the member's code"
+ },
+ {
+  "file": "src/mock/backend.ts",
+  "old": "        if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > t)) {",
+  "new": "        if (false) {",
+  "note": "the mock serves an expired code"
  },
  {
   "file": "src/view.ts",

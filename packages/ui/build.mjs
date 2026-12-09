@@ -15,8 +15,14 @@ if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(ma
 // Sagebrush's own origin (its hosts page, where a GPU machine is approved and opened): optional. Unset, the card says
 // where to go in words and links nowhere; the mock build uses the test default. Exactly an https origin when set.
 const sagebrushOrigin = mock ? "https://sagebrush.invalid" : process.env.SAGEBRUSH_ORIGIN ?? "";
-if (sagebrushOrigin !== "" && !/^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(sagebrushOrigin)) {
-  console.error(`build.mjs: SAGEBRUSH_ORIGIN must be an https origin with no path (e.g. https://sagebrush.space); got "${sagebrushOrigin}"`);
+// (exactly an https origin as URL serializes it, a host name with a letter in its last label (no IP), and the value
+//  itself is never echoed: a mistaken one could carry credentials)
+const isOrigin = (v) => {
+  if (!/^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v) || !/[a-z]/.test(v.slice(v.lastIndexOf(".") + 1))) return false;
+  try { return new URL(v).origin === v; } catch { return false; }
+};
+if (sagebrushOrigin !== "" && !isOrigin(sagebrushOrigin)) {
+  console.error("build.mjs: SAGEBRUSH_ORIGIN must be an https origin with no path, port or credentials (e.g. https://sagebrush.space)");
   process.exit(1);
 }
 const here = new URL(".", import.meta.url).pathname;

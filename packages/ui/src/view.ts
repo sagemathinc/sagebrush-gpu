@@ -1,7 +1,7 @@
 // What the screens show and allow, as pure functions of API objects, so the decisions
 // are tested without a DOM. Components only lay these out.
 
-import type { BillingMode, ErrorCode, Machine, Micros, ProjectLabels, ProviderId, ProviderPause, QuoteRefusal, SpendMeter, StartFailure, StopReason } from "@sbgpu/api";
+import type { BillingMode, ErrorCode, Machine, MachinePairing, Micros, ProjectLabels, ProviderId, ProviderPause, QuoteRefusal, SpendMeter, StartFailure, StopReason } from "@sbgpu/api";
 import { withArticle } from "./labels.ts";
 import { computeMeter, formatDuration, type MeterBand } from "./meter.ts";
 import { formatPriceSplit, formatRate, formatUsd } from "./money.ts";
@@ -326,19 +326,27 @@ export function ago(iso: string, nowMs: number): string {
 
 /**
  * The host's pairing code while it waits for the member to approve it in Sagebrush (the Dec 12 path: the member types
- * the code there). Null once paired, or when control serves none (another member's machine, or past the incarnation).
+ * the code there). Null once paired, or when there's no code to speak of (another member's machine, or past the
+ * incarnation). `last` is the code the card saw before for this run of the machine: control stops serving a code once
+ * it expires, and the card then says it expired instead of dropping it unsaid.
  */
-export function pairingView(m: Machine, nowMs: number): { code: string; fingerprint: string; expires: string; expired: boolean } | null {
-  if (m.paired || m.pairing == null) return null;
-  const left = Math.floor((Date.parse(m.pairing.expiresAt) - nowMs) / 1000);
-  const expired = !(left > 0);
+export function pairingView(m: Machine, nowMs: number, last: MachinePairing | null = null): { code: string; fingerprint: string; expires: string; expired: boolean } | null {
+  if (m.paired) return null;
+  const p = m.pairing ?? (m.state === "running" ? last : null);
+  if (p == null) return null;
+  const leftMs = Date.parse(p.expiresAt) - nowMs;
+  // (expired only once its time is reached, or once control no longer serves it)
+  const expired = m.pairing == null || !(leftMs > 0);
+  const left = Math.ceil(leftMs / 1000);
   return {
-    code: m.pairing.code,
-    fingerprint: m.pairing.hostFingerprint,
+    code: p.code,
+    fingerprint: p.hostFingerprint,
     expired,
-    expires: expired ? "This code has expired; the machine will show a new one." : `Expires in ${left >= 60 ? formatDuration(left) : `${left} s`}.`,
+    expires: expired ? PAIRING_EXPIRED_TEXT : `Expires in ${left >= 60 ? formatDuration(left) : `${left} s`}.`,
   };
 }
+
+export const PAIRING_EXPIRED_TEXT = "This code has expired. If no new code appears here, stop the machine and start it again.";
 
 /**
  * Where the member opens this machine in Sagebrush: the hosts page of Sagebrush's fleet view (the machine is an ordinary

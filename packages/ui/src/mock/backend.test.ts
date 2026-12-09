@@ -1309,6 +1309,36 @@ test("pairing: the code goes only to the machine's own member; staff see the mac
   assert.equal(listed?.pairing, null);
 });
 
+test("pairing (Codex r1 on #856): stop and save answer staff without the member's code, as get and list do", async () => {
+  // (approval later than both calls: the code is live throughout)
+  const d = setup(0, PAIR_CODE_SECONDS - 60);
+  const c = await d.as(d.emails.member);
+  const m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  assert.ok((await c.call("getMachine", { params: { machineId: m.id } })).pairing);
+  const ta = await d.as(d.emails.assistant);
+  const saved = await ta.call("saveMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([saved.state, saved.pairing], ["running", null], "save");
+  d.backend.advance(60_000);
+  const stopped = await ta.call("stopMachine", { params: { machineId: m.id }, body: {} });
+  assert.deepEqual([stopped.state, stopped.pairing], ["saving", null], "stop");
+});
+
+test("pairing: the code is served until it expires, never after; an expired code can't be approved", async () => {
+  const d = setup(0, PAIR_CODE_SECONDS + 1);
+  const c = await d.as(d.emails.member);
+  let m = await startL4(c, d.projectId);
+  d.backend.advance(90_000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  const expiresAt = Date.parse(m.pairing!.expiresAt);
+  d.backend.advance(expiresAt - d.backend.now() - 1000);
+  assert.ok((await c.call("getMachine", { params: { machineId: m.id } })).pairing, "a second before");
+  d.backend.advance(1000);
+  m = await c.call("getMachine", { params: { machineId: m.id } });
+  assert.deepEqual([m.state, m.pairing, m.paired], ["running", null, false], "at its expiry: no code, not paired");
+  assert.throws(() => d.backend.approvePairing(m.id), /no live pairing code/);
+});
+
 test("pairing: approvePairing ends the wait at once; the default mock pairs at once with no code", async () => {
   const d = setup(0, PAIR_SECONDS);
   const c = await d.as(d.emails.member);

@@ -2,10 +2,10 @@
 // build step. Decisions live in view.ts and store.ts; these only lay them out.
 
 import type { ComponentChildren, VNode } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { SavesSection, SaveWithName } from "./saves-section.ts";
 import { html } from "./html.ts";
-import type { BillingMode, Machine, PriceListItem, ProjectLabels, Quote, SignInOutcome, SpendMeter } from "@sbgpu/api";
+import type { BillingMode, Machine, MachinePairing, PriceListItem, ProjectLabels, Quote, SignInOutcome, SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, withArticle } from "../labels.ts";
 import { BILLING_WORDS } from "../billing.ts";
 import { formatPriceSplit, formatUsd, priceText } from "../money.ts";
@@ -243,7 +243,19 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
   const actions = machineActions(m);
   const pct = savePercent(m);
   const restore = restoreView(m);
-  const pairing = pairingView(m, now);
+  // (the code last served for this run of the machine: once control stops serving it unapproved, it expired)
+  const lastCode = useRef<{ run: string | null; pairing: MachinePairing } | null>(null);
+  if (m.pairing != null) lastCode.current = { run: m.startedAt, pairing: m.pairing };
+  const last = lastCode.current?.run === m.startedAt ? lastCode.current.pairing : null;
+  const pairing = pairingView(m, store.now(), last);
+  // (the countdown moves on its own, a failed poll or not: a render each second while a live code shows)
+  const [, setTick] = useState(0);
+  const counting = pairing != null && !pairing.expired;
+  useEffect(() => {
+    if (!counting) return;
+    const t = setTimeout(() => setTick((n) => n + 1), 1000);
+    return () => clearTimeout(t);
+  });
   const approveUrl = sagebrushApproveUrl();
   const openUrl = sagebrushHostsUrl(m);
   const busy = (kind: string) => store.isBusy(`${kind}:${m.id}`);
@@ -264,11 +276,13 @@ export function MachineCard({ store, machine: m, labels, now }: { store: Store; 
       : null}
     ${pairing
       ? html`<div class="pairing" role="status">
-          <p>Add this machine to Sagebrush: ${approveUrl
-            ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush's hosts page</a>`
-            : "open Sagebrush's hosts page"} and type this code.</p>
-          <p class="pairing-code"><code>${pairing.code}</code></p>
-          <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires} Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code></p>
+          ${pairing.expired
+            ? html`<p>Add this machine to Sagebrush: its pairing code has expired.</p>`
+            : html`<p>Add this machine to Sagebrush: ${approveUrl
+                ? html`open <a href=${approveUrl} target="_blank" rel="noopener noreferrer">Sagebrush's hosts page</a>`
+                : "open Sagebrush's hosts page"} and type this code.</p>
+              <p class="pairing-code"><code>${pairing.code}</code></p>`}
+          <p class=${pairing.expired ? "warn small" : "small muted"}>${pairing.expires}${pairing.expired ? null : html` Check that Sagebrush shows this machine's fingerprint: <code>${pairing.fingerprint}</code>`}</p>
         </div>`
       : null}
     ${pct != null

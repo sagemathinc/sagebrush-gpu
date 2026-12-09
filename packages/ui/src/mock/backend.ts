@@ -1018,10 +1018,15 @@ export class MockBackend {
     return m.pairing != null && memberId !== m.memberId ? { ...m, pairing: null } : m;
   }
 
+  /** Every route's machine, as its caller sees it (get, start, stop, restart, save alike). */
+  #seenBy(m: Machine, user: User | null | undefined): Machine {
+    return this.#asSeenBy(m, user == null ? undefined : this.#callerMember(m.projectId, user.id)?.id);
+  }
+
   /** Test hook: the member approved the host's code in Sagebrush. */
   approvePairing(machineId: string): void {
     const rec = this.#machine(machineId);
-    if (rec.m.pairing == null) throw new Error("no pairing to approve");
+    if (rec.m.pairing == null || !(Date.parse(rec.m.pairing.expiresAt) > this.#now)) throw new Error("no live pairing code to approve");
     rec.m.pairing = null;
     rec.m.paired = true;
     rec.pairEnd = null;
@@ -1284,6 +1289,11 @@ export class MockBackend {
         }
         if (m.maxSessionEndsAt != null && t >= Date.parse(m.maxSessionEndsAt)) this.#beginStop(rec, "maxSession", true);
       } else if (m.state === "running") {
+        // (control serves a code only until it expires, and approves none after)
+        if (m.pairing != null && !(Date.parse(m.pairing.expiresAt) > t)) {
+          m.pairing = null;
+          rec.pairEnd = null;
+        }
         if (rec.pairEnd != null && t >= rec.pairEnd) {
           // (the demo's member approves the code in Sagebrush)
           m.pairing = null;
@@ -1862,7 +1872,7 @@ export class MockBackend {
       if (keyRec?.id !== undefined && keyRec.version !== undefined) rec.keyPin = { id: keyRec.id, version: keyRec.version };
       this.#placeAndBoot(rec, offer);
       this.machines.set(rec.m.id, rec);
-      return rec.m;
+      return this.#seenBy(rec.m, user);
     },
 
     stopAllMachines: ({ params, body, user }) => {
@@ -1877,10 +1887,7 @@ export class MockBackend {
       return { stopping };
     },
 
-    getMachine: ({ params, user }) => {
-      const m = this.#machine(params.machineId).m;
-      return this.#asSeenBy(m, user == null ? undefined : this.#callerMember(m.projectId, user.id)?.id);
-    },
+    getMachine: ({ params, user }) => this.#seenBy(this.#machine(params.machineId).m, user),
 
     stopMachine: ({ params, body, user }) => {
       const rec = this.#machine(params.machineId);
@@ -1888,10 +1895,10 @@ export class MockBackend {
       if (!save) this.#requireRole(rec.m.projectId, user, "manager", "stopping without a save");
       const own = this.#callerMember(rec.m.projectId, (user as User).id)?.id === rec.m.memberId;
       this.#beginStop(rec, own ? "user" : "manager", save);
-      return rec.m;
+      return this.#seenBy(rec.m, user);
     },
 
-    restartMachine: ({ params }) => {
+    restartMachine: ({ params, user }) => {
       const rec = this.#machine(params.machineId);
       if (rec.m.state !== "stopped") throw new ApiFail("invalidState", `machine is ${rec.m.state}`);
       const project = this.#project(rec.m.projectId);
@@ -1914,10 +1921,10 @@ export class MockBackend {
         stoppedAt: null,
       });
       this.#placeAndBoot(rec, offer);
-      return rec.m;
+      return this.#seenBy(rec.m, user);
     },
 
-    saveMachine: ({ params, body }) => {
+    saveMachine: ({ params, body, user }) => {
       const rec = this.#machine(params.machineId);
       const req = parseSaveMachineRequest(body);
       if (req == null) snapRefuse(isPlainBody(body) && Object.hasOwn(body, "name") && Object.keys(body).length === 1 ? "badName" : "badRequest");
@@ -1933,7 +1940,7 @@ export class MockBackend {
       if (rec.m.save.state !== "saving") {
         rec.m.save = { ...rec.m.save, state: "saving", progress: { bytesDone: 0, bytesTotal: SAVE_BYTES }, error: null };
       }
-      return rec.m;
+      return this.#seenBy(rec.m, user);
     },
 
     deleteMachine: ({ params }) => {

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MACHINE_STATES, QUOTE_REFUSALS, STOP_REASONS, type Machine, type SpendMeter } from "@sbgpu/api";
 import { capitalize, GENERIC_LABELS, plural, resolveLabels, withArticle } from "./labels.ts";
-import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, pairingView, sagebrushApproveUrl, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
+import { ago, formatBytes, hoursOnAllocation, startRefusalText, machineActions, pairingView, PAIRING_EXPIRED_TEXT, sagebrushApproveUrl, sagebrushHostsUrl, machineStateLabel, meterView, pausedStartText, pauseView, refusalText, restoreView, savePercent, START_FAILURE_WORDS, startFailureText, STORAGE_NEAR_FRACTION, stopReasonText, storageLevel, storageWarning } from "./view.ts";
 
 const COURSE = resolveLabels({ project: "course", member: "student", manager: "instructor", assistant: "TA", team: "group" });
 
@@ -352,7 +352,15 @@ test("pairingView: the host's code while it waits for the member's approval; not
   assert.equal(pairingView(machine({ pairing }), Date.parse("2027-02-01T09:11:00.000Z"))?.expires, "Expires in 30 s.");
   const late = pairingView(machine({ pairing }), Date.parse("2027-02-01T09:11:30.000Z"));
   assert.equal(late?.expired, true);
-  assert.match(late?.expires ?? "", /expired; the machine will show a new one/);
+  assert.equal(late?.expires, PAIRING_EXPIRED_TEXT);
+  // (Codex r1 on #856: not expired until its time is reached, to the millisecond)
+  const close = pairingView(machine({ pairing }), Date.parse("2027-02-01T09:11:29.001Z"));
+  assert.deepEqual([close?.expired, close?.expires], [false, "Expires in 1 s."]);
+  // (Codex r1 on #856: control stops serving the code at its expiry; the card's last one is then shown expired)
+  const gone = pairingView(machine(), t, pairing);
+  assert.deepEqual([gone?.code, gone?.expired, gone?.expires], ["K7QX-2M4P", true, PAIRING_EXPIRED_TEXT], "served no more, unapproved: expired");
+  assert.equal(pairingView(machine({ paired: true }), t, pairing), null, "approved meanwhile: nothing");
+  for (const state of ["saving", "stopping", "stopped", "starting"] as const) assert.equal(pairingView(machine({ state }), t, pairing), null, state);
 });
 
 test("the Sagebrush links: the hosts page once paired and running; none without a configured origin", () => {
