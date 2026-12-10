@@ -1,0 +1,21 @@
+{
+  "provider": "runpod",
+  "consoleUrl": "https://console.runpod.io/user/settings",
+  "keyKind": "A new API key with the \"All\" permission",
+  "rows": [
+    {
+      "scope": "All",
+      "why": "Create, watch and delete your machines, and read GPU types and billing",
+      "routes": [
+        "GET /v2/catalog/gpus",
+        "POST /v2/pods",
+        "GET /v2/pods",
+        "GET /v2/pods/:id",
+        "DELETE /v2/pods/:id",
+        "GET /v2/billing/pods"
+      ]
+    }
+  ],
+  "avoid": ["Read Only"],
+  "note": "\"Read Only\" can't create or delete machines. This key can also manage Serverless endpoints: use a RunPod account (or team) that holds only Sagebrush machines."
+}

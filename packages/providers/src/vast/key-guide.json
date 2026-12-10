@@ -1,0 +1,40 @@
+{
+  "provider": "vast",
+  "consoleUrl": "https://cloud.vast.ai/manage-keys/",
+  "keyKind": "A new API key with custom permissions",
+  "rows": [
+    {
+      "scope": "misc",
+      "why": "Search offers",
+      "routes": [
+        "POST /api/v0/bundles/"
+      ]
+    },
+    {
+      "scope": "instance_write",
+      "why": "Create and delete your machines",
+      "routes": [
+        "PUT /api/v0/asks/:id/",
+        "DELETE /api/v0/instances/:id/"
+      ]
+    },
+    {
+      "scope": "instance_read",
+      "why": "See your machines' state, and check the key",
+      "routes": [
+        "GET /api/v0/instances/:id/",
+        "GET /api/v1/instances/",
+        "GET /api/v0/ssh/"
+      ]
+    }
+  ],
+  "avoid": [
+    "billing_write",
+    "user_write",
+    "team_read",
+    "team_write",
+    "machine_read",
+    "machine_write"
+  ],
+  "note": "Scopes from Vast's permissions docs (docs.vast.ai/api-reference/permissions-and-authorization). Checked Dec 10 2026 with a key holding exactly these three: every read above passed (including GET /api/v0/ssh/); create and delete need an instance and are confirmed by the live suite."
+}
