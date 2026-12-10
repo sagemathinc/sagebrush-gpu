@@ -336,8 +336,14 @@ export function MachineList({ store }: { store: Store }): VNode {
   const labels = store.labels.value;
   const now = store.now();
   const cut = store.truncated.value.has("machines");
+  const keysUrl = keysPairUrl();
   return html`<section>
     <h2>Your machines${cut ? ` (${machines.length}+)` : ""}</h2>
+    ${keysUrl
+      // (always visible, not only inside a waiting card: the one page that holds this browser's device key, where a
+      //  machine is paired. A plain link in a new tab, never a popup)
+      ? html`<p class="small keys-link"><a href=${keysUrl} target="_blank" rel="noopener noreferrer">Sagebrush Keys: your fleet and devices</a>. To add a machine, open Sagebrush Keys and type its code under Pair a machine.</p>`
+      : null}
     ${cut ? html`<p class="warn small">${`Showing your first ${machines.length} machines; you have more than one page load reads.`}</p>` : null}
     ${store.unavailable.value.has("machines")
       ? html`<p class="muted">Machine list: coming soon. It isn't available on this server yet.</p>`

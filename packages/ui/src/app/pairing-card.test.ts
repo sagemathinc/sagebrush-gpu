@@ -114,3 +114,30 @@ test("pairing (Codex r1 on #856): the countdown moves without a poll, and a code
   assert.equal(isChanging(after), false, "no fast poll for a code that's gone");
   page.unmount();
 });
+
+test("#946: the machines list always shows a plain link to Sagebrush Keys, the page where a machine is paired", async () => {
+  const t = await controllable();
+  await t.store.openProject(t.demo.projectId);
+  const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  // (no machine yet: the link is there before any code is)
+  const link = page.q<HTMLAnchorElement>("p.keys-link a");
+  assert.ok(link);
+  assert.deepEqual([link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")],
+    ["Sagebrush Keys: your fleet and devices", "https://keys.invalid/fleet/", "_blank", "noopener noreferrer"]);
+  assert.match(page.text(), /To add a machine, open Sagebrush Keys and type its code under Pair a machine\./);
+  // (Codex r1 on #947: right under the "Your machines" heading)
+  const heading = [...page.root.querySelectorAll("h2")].find((h) => (h.textContent ?? "").startsWith("Your machines"));
+  assert.ok(heading);
+  assert.equal(heading.nextElementSibling?.classList.contains("keys-link"), true, "the line right after the heading");
+  page.unmount();
+  // (and it stays once the list has machines, not only while it's empty)
+  assert.equal(await t.store.start("L4"), true);
+  t.demo.backend.advance(90_000);
+  await t.store.refresh();
+  const page2 = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.equal(page2.qa("li.machine").length, 1);
+  assert.equal(page2.q<HTMLAnchorElement>("p.keys-link a")?.getAttribute("href"), "https://keys.invalid/fleet/");
+  page2.unmount();
+});

@@ -4398,5 +4398,17 @@
   "old": "    rec.m.hostId = rec.m.state === \"running\" || rec.m.state === \"saving\" ? (rec.hostFp ?? null) : null;",
   "new": "    rec.m.hostId = rec.m.state === \"running\" ? (rec.hostFp ?? null) : null;",
   "note": "no host id when approved during the final save"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  const keysUrl = keysPairUrl();\n",
+  "new": "  const keysUrl = null;\n",
+  "note": "no Keys link on the machines list"
+ },
+ {
+  "file": "src/app/components.ts",
+  "old": "  const keysUrl = keysPairUrl();\n",
+  "new": "  const keysUrl = machines.length === 0 ? keysPairUrl() : null;\n",
+  "note": "the Keys link gone once the list has machines"
  }
 ]
