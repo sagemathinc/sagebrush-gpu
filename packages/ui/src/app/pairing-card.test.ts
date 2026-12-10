@@ -126,5 +126,18 @@ test("#946: the machines list always shows a plain link to Sagebrush Keys, the p
   assert.deepEqual([link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")],
     ["Sagebrush Keys: your fleet and devices", "https://keys.invalid/fleet/", "_blank", "noopener noreferrer"]);
   assert.match(page.text(), /To add a machine, open Sagebrush Keys and type its code under Pair a machine\./);
+  // (Codex r1 on #947: right under the "Your machines" heading)
+  const heading = [...page.root.querySelectorAll("h2")].find((h) => (h.textContent ?? "").startsWith("Your machines"));
+  assert.ok(heading);
+  assert.equal(heading.nextElementSibling?.classList.contains("keys-link"), true, "the line right after the heading");
   page.unmount();
+  // (and it stays once the list has machines, not only while it's empty)
+  assert.equal(await t.store.start("L4"), true);
+  t.demo.backend.advance(90_000);
+  await t.store.refresh();
+  const page2 = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  assert.equal(page2.qa("li.machine").length, 1);
+  assert.equal(page2.q<HTMLAnchorElement>("p.keys-link a")?.getAttribute("href"), "https://keys.invalid/fleet/");
+  page2.unmount();
 });
