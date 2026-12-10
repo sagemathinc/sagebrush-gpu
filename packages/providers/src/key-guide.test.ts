@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 /**
@@ -7,7 +7,16 @@ import { test } from "node:test";
  * shown next to the key field in onboarding. Each row's `routes` are in the plugin allowlist's form ("METHOD /path",
  * `:id` for an id segment, no query); the conformance suite checks that every allowlisted route has a row.
  */
-const PROVIDERS = ["vast", "runpod"] as const;
+const SRC = new URL("./", import.meta.url);
+/** Every provider folder that has a guide (found, not hand-listed, so a new provider's guide is tested as soon as it lands). */
+const PROVIDERS = readdirSync(SRC, { withFileTypes: true })
+  .filter((d) => d.isDirectory() && existsSync(new URL(`./${d.name}/key-guide.json`, SRC)))
+  .map((d) => d.name)
+  .sort();
+
+test("the guides found include Vast and RunPod", () => {
+  for (const p of ["runpod", "vast"]) assert.ok(PROVIDERS.includes(p), p);
+});
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) \/(?:[a-z0-9_.-]+|:id)(?:\/(?:[a-z0-9_.-]+|:id))*\/?$/;
 
 function load(provider: string): Record<string, unknown> {
@@ -42,6 +51,7 @@ for (const provider of PROVIDERS) {
     }
     const avoid = g["avoid"] as unknown[];
     assert.ok(Array.isArray(avoid));
+    assert.equal(new Set(avoid).size, avoid.length, "an avoid entry listed twice");
     for (const a of avoid) assert.ok(typeof a === "string" && !scopes.has(a), `${String(a)} both granted and avoided`);
   });
 }
