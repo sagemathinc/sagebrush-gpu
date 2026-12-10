@@ -114,3 +114,17 @@ test("pairing (Codex r1 on #856): the countdown moves without a poll, and a code
   assert.equal(isChanging(after), false, "no fast poll for a code that's gone");
   page.unmount();
 });
+
+test("#946: the machines list always shows a plain link to Sagebrush Keys, the page where a machine is paired", async () => {
+  const t = await controllable();
+  await t.store.openProject(t.demo.projectId);
+  const page = mountApp(win, t.store, `/p/${t.demo.projectId}`, new FakeTimers());
+  await settle();
+  // (no machine yet: the link is there before any code is)
+  const link = page.q<HTMLAnchorElement>("p.keys-link a");
+  assert.ok(link);
+  assert.deepEqual([link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")],
+    ["Sagebrush Keys: your fleet and devices", "https://keys.invalid/fleet/", "_blank", "noopener noreferrer"]);
+  assert.match(page.text(), /To add a machine, open Sagebrush Keys and type its code under Pair a machine\./);
+  page.unmount();
+});
