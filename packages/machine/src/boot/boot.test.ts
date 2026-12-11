@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server } from "node:https";
 import { tmpdir } from "node:os";
@@ -129,11 +129,9 @@ async function launch(opts: {
   prologueSalt?: string;
   /** PROBE ONLY: rows for the prologue's fake tcp table (default: nothing listens on 22). */
   netRows?: string[];
-  /** An earlier launch's prefix, to start again on the same "writable layer" (a restarted container). */
-  prefix?: string;
 }): Promise<Run> {
-  const prefix = opts.prefix ?? join(root, `p${++runs}`);
-  if (opts.prefix === undefined) mkdirSync(prefix);
+  const prefix = join(root, `p${++runs}`);
+  mkdirSync(prefix);
   const body = files.get(opts.path);
   let script = renderBootScript({
     agentUrl: `https://localhost:${port}${opts.path}`,
@@ -206,7 +204,7 @@ test("a good launch: the agent runs isolated, with only the allowlisted environm
   assert.equal(r.out.env.HOME, "/root");
   for (const v of Object.values(r.out.env)) assert.ok(!v.includes(KEY) && !v.includes(TOKEN));
   assert.deepEqual(r.out.boot, {
-    controlUrl: "https://control.example.com", mode: "container", provider: "runpod", bootToken: TOKEN, providerMachineId: "pod-abc123",
+    controlUrl: "https://control.example.com", mode: "container", bootToken: TOKEN, providerMachineId: "pod-abc123",
     agentSha256: sha(files.get("/good.tgz")!),
   });
   assert.equal(r.out.bootMode, "0o600");
@@ -290,71 +288,6 @@ test("a provider machine id with unexpected characters is dropped, not passed on
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.out?.boot.providerMachineId, "");
   }
-});
-
-const VAST = (s: string): string => s.replace("SBGPU_PROVIDER='runpod'", "SBGPU_PROVIDER='vast'");
-
-test("vast: the machine id is CONTAINER_ID and the key CONTAINER_API_KEY; RunPod's names are not read", async () => {
-  const r = await launch({ path: "/good.tgz", edit: VAST, env: { CONTAINER_ID: "31415926", CONTAINER_API_KEY: KEY, RUNPOD_POD_ID: "pod-abc123", CUDA_VERSION: "12.8.1" } });
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.out?.boot.provider, "vast");
-  assert.equal(r.out?.boot.providerMachineId, "31415926");
-  assert.deepEqual(Object.keys(r.out!.env).sort(), ["CUDA_VERSION", "HOME", "LANG", "PATH", "SBGPU_PREFIX"]);
-  for (const f of filesUnder(r.prefix)) assert.ok(!readFileSync(f).includes(KEY), f);
-  // (Vast's key in an allowlisted variable stops the launch; RunPod's key name means nothing to a vast launch)
-  assertRefused(await launch({ path: "/good.tgz", edit: VAST, env: { CONTAINER_API_KEY: KEY, CUDA_HOME: `/x${KEY}` } }), /holds the provider key/);
-  const rp = await launch({ path: "/good.tgz", edit: VAST, env: { RUNPOD_API_KEY: KEY, CUDA_HOME: `/x${KEY}` } });
-  assert.equal(rp.code, 0, rp.stderr);
-  // ... and a runpod launch neither reads CONTAINER_ID nor compares against CONTAINER_API_KEY.
-  const runpod = await launch({ path: "/good.tgz", env: { CONTAINER_ID: "31415926", CONTAINER_API_KEY: KEY, CUDA_HOME: `/x${KEY}` } });
-  assert.equal(runpod.code, 0, runpod.stderr);
-  assert.equal(runpod.out?.boot.providerMachineId, "");
-  assert.equal(runpod.out?.boot.provider, "runpod");
-});
-
-test("the script's provider table: an unknown, empty or missing provider is refused before any request", async () => {
-  const before = hits.get("/good.tgz") ?? 0;
-  for (const edit of [(s: string) => s.replace("SBGPU_PROVIDER='runpod'", "SBGPU_PROVIDER='shadeform'"),
-                      (s: string) => s.replace("SBGPU_PROVIDER='runpod'", "SBGPU_PROVIDER=''"),
-                      (s: string) => s.replace("SBGPU_PROVIDER='runpod'", "SBGPU_PROVIDER='runpod;x'"),
-                      (s: string) => s.replace("SBGPU_PROVIDER='runpod'\n", "")]) {
-    assertRefused(await launch({ path: "/good.tgz", edit }), /bad provider/);
-  }
-  assert.equal(hits.get("/good.tgz") ?? 0, before);
-});
-
-test("one boot per container: a restart on the same layer exits 2 before the token, with no request", async () => {
-  const first = await launch({ path: "/good.tgz" });
-  assert.equal(first.code, 0, first.stderr);
-  const marker = join(first.prefix, "var/lib/sbgpu/booted");
-  assert.equal(statSync(marker).size, 0);
-  assert.equal(statSync(marker).mode & 0o777, 0o600);
-  assert.equal(statSync(join(first.prefix, "var/lib/sbgpu")).mode & 0o777, 0o700);
-  rmSync(join(first.prefix, "out.json"));
-  const before = hits.get("/good.tgz") ?? 0;
-  // (a bad token too: the restart stops before the token is even looked at)
-  for (const env of [{}, { [BOOT_TOKEN_ENV]: "x" }]) {
-    const again = await launch({ path: "/good.tgz", prefix: first.prefix, env });
-    assertRefused(again, /restarted container/);
-    assert.doesNotMatch(again.stderr, /token/);
-  }
-  assert.equal(hits.get("/good.tgz") ?? 0, before, "a restart makes no request");
-  assert.ok(existsSync(marker), "the marker is never removed");
-});
-
-test("the boot marker: a link in its place, or a linked directory, stops the launch before any request", async () => {
-  const before = hits.get("/good.tgz") ?? 0;
-  const p1 = join(root, `p${++runs}`);
-  mkdirSync(join(p1, "var/lib/sbgpu"), { recursive: true });
-  symlinkSync(join(root, "nowhere"), join(p1, "var/lib/sbgpu/booted"));
-  assertRefused(await launch({ path: "/good.tgz", prefix: p1 }), /restarted container/);
-  const p2 = join(root, `p${++runs}`);
-  mkdirSync(join(p2, "var/lib"), { recursive: true });
-  const elsewhere = mkdtempSync(join(root, "elsewhere-"));
-  symlinkSync(elsewhere, join(p2, "var/lib/sbgpu"));
-  assertRefused(await launch({ path: "/good.tgz", prefix: p2 }), /marker's directory is a link/);
-  assert.deepEqual(readdirSync(elsewhere), []);
-  assert.equal(hits.get("/good.tgz") ?? 0, before);
 });
 
 test("an allowlisted variable holding the provider key stops the launch", async () => {
@@ -480,19 +413,6 @@ test("vm mode: the machine id and nonce, required there and refused elsewhere; t
     assert.throws(() => renderBootScript({ ...container, ...extra }), /vm mode only/);
   }
   assert.ok(!renderBootScript(container).includes("SBGPU_MACHINE_ID") && !renderBootScript(container).includes("SBGPU_NONCE"));
-});
-
-test("the provider: container mode renders it (runpod when omitted), from the table only; vm mode takes none", () => {
-  const { machineId: _m, nonce: _n, ...base } = BOOT_SCRIPT_VECTOR.values;
-  const container = { ...base, mode: "container" as const };
-  assert.match(renderBootScript(container), /^SBGPU_PROVIDER='runpod'$/m);
-  assert.match(renderBootScript({ ...container, provider: "runpod" }), /^SBGPU_PROVIDER='runpod'$/m);
-  assert.match(renderBootScript({ ...container, provider: "vast" }), /^SBGPU_PROVIDER='vast'$/m);
-  for (const bad of ["", "Vast", "vast ", "shadeform", "runpod'"]) {
-    assert.throws(() => renderBootScript({ ...container, provider: bad as never }), /unknown provider/, bad);
-  }
-  assert.throws(() => renderBootScript({ ...BOOT_SCRIPT_VECTOR.values, provider: "runpod" }), /container mode only/);
-  assert.ok(!renderBootScript(BOOT_SCRIPT_VECTOR.values).includes("SBGPU_PROVIDER="));
 });
 
 test("vm mode: the two protections come first, ahead of every value; container mode is unchanged", () => {

@@ -4,9 +4,6 @@ import { isId } from "@sbgpu/api";
 import { BOOTSTRAP_SH, PROBE_PROLOGUE_SH } from "./bootstrap-script.ts";
 
 export type BootMode = "container" | "vm";
-/** The providers the launcher's table knows (bootstrap.sh); any other value is refused here and by the script. */
-export const BOOT_PROVIDERS = Object.freeze(["runpod", "vast"] as const);
-export type BootProvider = (typeof BOOT_PROVIDERS)[number];
 
 export interface BootValues {
   /** https URL of the agent tarball. */
@@ -16,9 +13,6 @@ export interface BootValues {
   /** https URL of the control plane. */
   controlUrl: string;
   mode: BootMode;
-  /** Container mode only: whose names the launcher reads (its provider table: the machine-id and API-key variables).
-   * Omitted means "runpod", the first provider. */
-  provider?: BootProvider;
   /** VM mode only (and required there): the machine's id and the launch's nonce (22 base64url), public values the
    * launcher announces itself with (DESIGN.md section 1.6).  Never in container mode. */
   machineId?: string;
@@ -60,10 +54,8 @@ function check(v: BootValues): void {
   if (v.mode === "vm") {
     if (typeof v.machineId !== "string" || !isId("machine", v.machineId)) throw new Error("vm mode needs the machine's id");
     if (typeof v.nonce !== "string" || !NONCE_RE.test(v.nonce)) throw new Error("vm mode needs a nonce of 22 base64url");
-    if (v.provider !== undefined) throw new Error("a provider is for container mode only");
-  } else {
-    if (v.machineId !== undefined || v.nonce !== undefined) throw new Error("a machine id and nonce are for vm mode only");
-    if (v.provider !== undefined && !(BOOT_PROVIDERS as readonly string[]).includes(v.provider)) throw new Error("unknown provider");
+  } else if (v.machineId !== undefined || v.nonce !== undefined) {
+    throw new Error("a machine id and nonce are for vm mode only");
   }
 }
 
@@ -93,7 +85,6 @@ export function renderBootScript(v: BootValues, opts: { prefix?: string; body?: 
     `SBGPU_AGENT_SHA256='${v.agentSha256}'\n` +
     `SBGPU_CONTROL_URL='${v.controlUrl}'\n` +
     `SBGPU_MODE='${v.mode}'\n` +
-    (v.mode === "container" ? `SBGPU_PROVIDER='${v.provider ?? "runpod"}'\n` : "") +
     (v.mode === "vm" ? `SBGPU_MACHINE_ID='${v.machineId}'\nSBGPU_NONCE='${v.nonce}'\n` : "") +
     `SBGPU_PREFIX='${prefix}'\n` +
     (opts.body ?? BOOTSTRAP_SH)
@@ -124,7 +115,7 @@ export const BOOT_SCRIPT_VECTOR = Object.freeze({
     machineId: "mch_0123456789abcdefghjk",
     nonce: "AAAAAAAAAAAAAAAAAAAAAA",
   } as const),
-  sha256: "32d9e7e5735143452b337109c93910a94b63bcb2babe2a838983f7652f6f613f",
+  sha256: "e39ad49b2b79b6480e2f9d4645a9ca1722a0a5e83de7a6d7209207678f6f3c7c",
 });
 
 /** What a provider adapter launches with: the container's entrypoint (the launcher runs as PID 1), or a VM's

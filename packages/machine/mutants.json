@@ -8334,12 +8334,6 @@
   "note": "agent: files: profile.d ignored [re-anchored: the provider table's edits moved entry 32's text; declared]"
  },
  {
-  "file": "src/boot/boot.ts",
-  "old": "    if (v.machineId !== undefined || v.nonce !== undefined) throw new Error(\"a machine id and nonce are for vm mode only\");\n",
-  "new": "",
-  "note": "boot vector: container mode takes vm values [re-anchored: the provider table's edits moved entry 237's text; declared]"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
   "old": "    key_name = row[\"key_name\"]",
   "new": "    key_name = b\"RUNPOD_API_KEY\"",
@@ -8376,81 +8370,15 @@
   "note": "agent: the boot's checks ignore boot.json's provider"
  },
  {
-  "file": "src/boot/bootstrap.sh",
-  "old": "  vast) pmid_var=CONTAINER_ID key_var=CONTAINER_API_KEY ;;",
-  "new": "  vast) pmid_var=RUNPOD_POD_ID key_var=RUNPOD_API_KEY ;;",
-  "note": "launcher: Vast read with RunPod's names"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "  vast) pmid_var=CONTAINER_ID key_var=CONTAINER_API_KEY ;;",
-  "new": "  vast) pmid_var=CONTAINER_ID key_var=RUNPOD_API_KEY ;;",
-  "note": "launcher: Vast's key not compared"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "  runpod) pmid_var=RUNPOD_POD_ID key_var=RUNPOD_API_KEY ;;",
-  "new": "  runpod) pmid_var=CONTAINER_ID key_var=RUNPOD_API_KEY ;;",
-  "note": "launcher: RunPod's machine id from Vast's name"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "  *) fail \"bad provider\" ;;",
-  "new": "  *) pmid_var=RUNPOD_POD_ID key_var=RUNPOD_API_KEY ;;",
-  "note": "launcher: an unknown provider read as RunPod"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "\"provider\":\"$SBGPU_PROVIDER\",",
-  "new": "",
-  "note": "launcher: boot.json names no provider"
- },
- {
-  "file": "src/boot/boot.ts",
-  "old": "`SBGPU_PROVIDER='${v.provider ?? \"runpod\"}'\\n`",
-  "new": "`SBGPU_PROVIDER='runpod'\\n`",
-  "note": "boot: the provider not rendered"
- },
- {
-  "file": "src/boot/boot.ts",
-  "old": "if (v.provider !== undefined && !(BOOT_PROVIDERS as readonly string[]).includes(v.provider)) throw new Error(\"unknown provider\");",
-  "new": "",
-  "note": "boot: an unknown provider rendered"
- },
- {
-  "file": "src/boot/boot.ts",
-  "old": "    if (v.provider !== undefined) throw new Error(\"a provider is for container mode only\");\n",
-  "new": "",
-  "note": "boot: vm mode takes a provider"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "if ! ( set -C; : >\"$boot_dir/booted\" ) 2>/dev/null; then",
-  "new": "if ! ( : >\"$boot_dir/booted\" ) 2>/dev/null; then",
-  "note": "launcher: one boot: the marker made without O_EXCL"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "chmod 700 \"$boot_dir\" || fail",
-  "new": "chmod 755 \"$boot_dir\" || fail",
-  "note": "launcher: one boot: the marker's directory 0755"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "if [ -L \"$boot_dir\" ]; then fail \"the boot marker's directory is a link\"; fi",
-  "new": "",
-  "note": "launcher: one boot: a linked marker directory followed"
- },
- {
-  "file": "src/boot/bootstrap.sh",
-  "old": "boot_dir=\"$SBGPU_PREFIX/var/lib/sbgpu\"\n",
-  "new": "boot_dir=\"$SBGPU_PREFIX/var/lib/sbgpu\"\nrm -f \"$boot_dir/booted\"\n",
-  "note": "launcher: one boot: the marker removed at start (a restart re-runs the boot)"
- },
- {
   "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
   "old": "    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
   "new": "    gpu_info(run_gpu)\n    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
   "note": "agent: nvidia-smi runs before the eradication checks (sec2, Dec 10: the C3 parent-0 process)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "new": "    subprocess.run([\"true\"])\n    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "note": "agent: a child process made before the eradication checks (Codex backlog on #962: the order test must see any spawn)"
  }
 ]

@@ -1990,9 +1990,12 @@ class StartTest(unittest.TestCase):
 
     def test_no_subprocess_before_the_checks_return(self):
         # (container mode: the eradication checks see the container as the launcher left it; nothing the agent runs,
-        #  nvidia-smi included, may exist before they return (sec2, Dec 10: the C3 parent-0 process, unexplained))
+        #  nvidia-smi included, may exist before they return (sec2, Dec 10: the C3 parent-0 process, unexplained).
+        #  Every way to make a process is watched: subprocess's _fork_exec (which owned.Popen and owned.run go through
+        #  too), os.fork, os.posix_spawn(p) and os.system (Codex and sec2 on #962))
+        import subprocess
         events = []
-        real_checks, real_popen = eradication.run_checks, main.subprocess.Popen
+        real_checks = eradication.run_checks
 
         def checks(*a, **k):
             events.append("checks")
@@ -2001,19 +2004,28 @@ class StartTest(unittest.TestCase):
             finally:
                 events.append("checked")
 
-        class Popen(real_popen):
-            def __init__(self, *a, **k):
-                events.append("popen")
-                super().__init__(*a, **k)
+        def watch(name, real):
+            def spy(*a, **k):
+                events.append(name)
+                return real(*a, **k)
+            return spy
 
         def gpu(*a, **k):
             events.append("gpu")
             return no_gpu(*a, **k)
+        spies = [mock.patch.object(eradication, "run_checks", checks),
+                 mock.patch.object(subprocess, "_fork_exec", watch("spawn", subprocess._fork_exec)),
+                 mock.patch.object(os, "fork", watch("spawn", os.fork)),
+                 mock.patch.object(os, "posix_spawn", watch("spawn", os.posix_spawn)),
+                 mock.patch.object(os, "posix_spawnp", watch("spawn", os.posix_spawnp)),
+                 mock.patch.object(os, "system", watch("spawn", os.system))]
         for enroll in ((200, ENROLLED), (403, {})):
             events.clear()
             self.fs.boot()
             control = FakeControl({"/v1/agent/enroll": [enroll], "/v1/agent/heartbeat": [(200, {"commands": []})]})
-            with mock.patch.object(eradication, "run_checks", checks), mock.patch("subprocess.Popen", Popen):
+            with contextlib.ExitStack() as stack:
+                for s_ in spies:
+                    stack.enter_context(s_)
                 self.start(control, max_beats=1, run_gpu=gpu)
             self.assertEqual(events[:2], ["checks", "checked"], (enroll, events))
             self.assertIn("gpu", events, enroll)
@@ -2021,9 +2033,22 @@ class StartTest(unittest.TestCase):
         events.clear()
         self.fs.boot()
         self.fs.write("/etc/rp_environment", b"")
-        with mock.patch.object(eradication, "run_checks", checks), mock.patch("subprocess.Popen", Popen):
+        with contextlib.ExitStack() as stack:
+            for s_ in spies:
+                stack.enter_context(s_)
             self.start(FakeControl({"/v1/agent/abort": [(200, {})]}), run_gpu=gpu)
         self.assertEqual(events, ["checks", "checked"])
+
+    def test_the_order_test_sees_the_agents_own_process_wrapper(self):
+        # (Codex backlog on #962: a child made through owned.run before the checks must be seen as a spawn)
+        import subprocess
+        for name, mod in (("_fork_exec", subprocess), ("posix_spawn", os)):
+            seen, real = [], getattr(mod, name)
+            with mock.patch.object(mod, name, lambda *a, **k: seen.append(1) or real(*a, **k)):
+                owned.run(["true"])
+            if seen:
+                break
+        self.assertEqual(seen, [1])  # (whichever way this Python spawns, the spy sees it)
 
     def test_vast_boot_checks_vasts_key_name(self):
         self.fs.boot(provider="vast")

@@ -3,7 +3,6 @@
 #   SBGPU_AGENT_SHA256  its sha256, 64 lowercase hex, pinned per launch
 #   SBGPU_CONTROL_URL   https URL of the control plane
 #   SBGPU_MODE          container | vm
-#   SBGPU_PROVIDER      runpod | vast: which provider's names this launch reads (the table below); container mode
 #   SBGPU_PREFIX        a path prefix for tests; empty on a real machine
 # The provider's environment carries only SBGPU_BOOT_TOKEN.
 #
@@ -33,33 +32,10 @@ case "$SBGPU_CONTROL_URL" in
   https://*) ;;
   *) fail "the control URL must be https" ;;
 esac
-# The provider's names, from a fixed table (sec2, Dec 9: the launch names only the provider; an unknown one fails):
-# the variable holding the provider's id for this machine, and the one holding its API key.
-case "${SBGPU_PROVIDER-}" in
-  runpod) pmid_var=RUNPOD_POD_ID key_var=RUNPOD_API_KEY ;;
-  vast) pmid_var=CONTAINER_ID key_var=CONTAINER_API_KEY ;;
-  *) fail "bad provider" ;;
-esac
 if [ "${#SBGPU_AGENT_SHA256}" -ne 64 ]; then fail "bad pinned sha256"; fi
 case "$SBGPU_AGENT_SHA256" in
   *[!0-9a-f]*) fail "bad pinned sha256" ;;
 esac
-
-# One boot per container, before the token is touched (sec2, Dec 10; only the rendered values' checks, which read
-# nothing, come first): Vast restarts a container whose command exits, with
-# the same environment (so the same, spent, boot token) and the same writable layer.  The marker is created with
-# O_CREAT|O_EXCL (the shell's noclobber), 0600 by the umask, in a 0700 directory; if it is already there this is a
-# restart, which stops here before the token is read, logged or sent.  The marker is never removed.  (Defense in
-# depth only: control terminates the instance on abort, tokenReused and missed heartbeats.)
-boot_dir="$SBGPU_PREFIX/var/lib/sbgpu"
-if [ -L "$boot_dir" ]; then fail "the boot marker's directory is a link"; fi
-mkdir -p "$boot_dir" || fail "can't make the boot marker's directory"
-chmod 700 "$boot_dir" || fail "can't chmod the boot marker's directory"
-if [ -L "$boot_dir" ] || [ ! -d "$boot_dir" ]; then fail "the boot marker's directory isn't a directory"; fi
-if ! ( set -C; : >"$boot_dir/booted" ) 2>/dev/null; then
-  if [ -e "$boot_dir/booted" ] || [ -L "$boot_dir/booted" ]; then fail "restarted container"; fi
-  fail "can't write the boot marker"
-fi
 
 # The boot token: 32 random bytes, base64url without padding (43 characters).
 token="${SBGPU_BOOT_TOKEN-}"
@@ -69,7 +45,7 @@ case "$token" in
 esac
 
 # The provider's id for this machine, a cross-check at enroll only (DESIGN.md section 2).
-eval "pmid=\${$pmid_var-}"
+pmid="${RUNPOD_POD_ID-}"
 if [ "${#pmid}" -gt 64 ]; then pmid=""; fi
 case "$pmid" in
   *[!A-Za-z0-9-]*) pmid="" ;;
@@ -153,13 +129,13 @@ rm -f "$tgz"
 
 # What the agent needs to enroll.  Every value here was checked above to need no JSON escaping.
 cat >"$run/boot.json" <<EOF || fail "can't write boot.json"
-{"controlUrl":"$SBGPU_CONTROL_URL","mode":"$SBGPU_MODE","provider":"$SBGPU_PROVIDER","bootToken":"$token","providerMachineId":"$pmid","agentSha256":"$SBGPU_AGENT_SHA256"}
+{"controlUrl":"$SBGPU_CONTROL_URL","mode":"$SBGPU_MODE","bootToken":"$token","providerMachineId":"$pmid","agentSha256":"$SBGPU_AGENT_SHA256"}
 EOF
 chmod 600 "$run/boot.json" || fail "can't chmod boot.json"
 
 # The agent's environment, built from nothing (section 1.4): fixed values, then a few names copied when present.
 # No copied value may contain the provider's API key.  The key is compared here, in memory, and never written.
-eval "key=\${$key_var-}"
+key="${RUNPOD_API_KEY-}"
 set -- "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "HOME=/root" "LANG=C.UTF-8" \
   "SBGPU_PREFIX=$SBGPU_PREFIX"
 for name in LD_LIBRARY_PATH CUDA_HOME CUDA_VERSION NVIDIA_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES NVIDIA_DRIVER_CAPABILITIES \
