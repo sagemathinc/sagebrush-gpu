@@ -95,6 +95,11 @@ def read_boot(prefix):
             raise BootError("boot.json lacks " + key)
     if boot["mode"] not in ("container", "vm"):
         raise BootError("bad mode")
+    # (the provider, from the launcher's own table; absent from an older launcher's boot.json, which is RunPod's.  A
+    #  value off the agent's table fails here, before anything is sent: sec2, Dec 9)
+    boot.setdefault("provider", eradication.DEFAULT_PROVIDER)
+    if not isinstance(boot["provider"], str) or boot["provider"] not in eradication.PROVIDERS:
+        raise BootError("unknown provider")
     return boot
 
 
@@ -805,7 +810,8 @@ def start(prefix, transport=None, proc="/proc", pid=None, run_gpu=owned.run, max
     except (OSError, ValueError, BootError):
         return EXIT_REFUSED
     control = Control(boot["controlUrl"], transport) if transport else Control(boot["controlUrl"])
-    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot["mode"] == "container")
+    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot["mode"] == "container",
+                                           provider=boot["provider"])
     if reason is not None:
         # (the processes check's closed-form diagnostic, report only: SEC D1-D5; or, when the abort is the ssh check's,
         #  that check's (SEC, Dec 9: sub-check, home class, counts))

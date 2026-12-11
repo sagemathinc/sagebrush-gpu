@@ -31,9 +31,15 @@ ENV_COPY_ALLOWLIST = (
     "PYTORCH_VERSION",
     "TZ",
 )
-KEY_NAME = b"RUNPOD_API_KEY"
-# Files that must not exist at all (RunPod's start script dumps the whole environment there).
-FORBIDDEN_FILES = ("/etc/rp_environment",)
+# The providers, each by its API key's variable name and the files that must not exist at all, from this fixed table
+# only (sec2, Dec 9: boot.json names only the provider; an unknown one fails closed, at read_boot).  RunPod's start
+# script dumps the whole environment into /etc/rp_environment.  Vast's key is CONTAINER_API_KEY (instance-scoped:
+# gpu1's K5-K7); its files come from the C3 args-mode probe.
+PROVIDERS = {
+    "runpod": {"key_name": b"RUNPOD_API_KEY", "forbidden": ("/etc/rp_environment",)},
+    "vast": {"key_name": b"CONTAINER_API_KEY", "forbidden": ()},
+}
+DEFAULT_PROVIDER = "runpod"  # (boot.json from a launcher older than the provider table names none: RunPod's)
 # Files (and directories of files) that may exist but must not mention the key.
 SCANNED_FILES = ("/etc/environment", "/root/.bashrc", "/root/.profile", "/etc/bash.bashrc", "/etc/profile")
 SCANNED_DIRS = ("/etc/profile.d",)
@@ -182,7 +188,7 @@ def check_processes(proc, pid, container):
     return _pid1_unchanged(proc)
 
 
-def _scan(path):
+def _scan(path, key_name):
     """True when the file is absent, or present, readable, small enough and without the key's name."""
     try:
         with open(path, "rb") as f:
@@ -191,15 +197,17 @@ def _scan(path):
         return True
     if len(data) > SCAN_MAX:
         return False
-    return KEY_NAME not in data
+    return key_name not in data
 
 
-def check_files(root):
-    for path in FORBIDDEN_FILES:
+def check_files(root, provider=DEFAULT_PROVIDER):
+    row = PROVIDERS[provider]  # (a KeyError, for a provider off the table, is a failed check)
+    key_name = row["key_name"]
+    for path in row["forbidden"]:
         if os.path.lexists(root + path):
             return False
     for path in SCANNED_FILES:
-        if not _scan(root + path):
+        if not _scan(root + path, key_name):
             return False
     for d in SCANNED_DIRS:
         try:
@@ -208,7 +216,7 @@ def check_files(root):
             continue
         for name in entries:
             p = root + d + "/" + name
-            if os.path.isfile(p) and not _scan(p):
+            if os.path.isfile(p) and not _scan(p, key_name):
                 return False
     return True
 
@@ -380,7 +388,7 @@ def abort_line(report, reason, diagnostic=None):
     return "SBGPU-AGENT " + json.dumps(out, separators=(",", ":"))
 
 
-def run_checks(proc="/proc", root="", pid=None, container=True):
+def run_checks(proc="/proc", root="", pid=None, container=True, provider=DEFAULT_PROVIDER):
     """Every check, each one failing closed on any error.  Returns (report, reason): report is the enroll's
     `eradication` field, and reason is None when everything passed, else the first failed check's REASONS entry."""
     pid = os.getpid() if pid is None else pid
@@ -388,7 +396,7 @@ def run_checks(proc="/proc", root="", pid=None, container=True):
     fns = {
         "env": lambda: check_env(proc, pid),
         "processes": lambda: check_processes(proc, pid, container),
-        "files": lambda: check_files(root),
+        "files": lambda: check_files(root, provider),
         "ssh": lambda: check_ssh(proc, root, pid, container),
     }
     results = []
