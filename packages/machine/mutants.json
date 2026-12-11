@@ -8320,5 +8320,65 @@
   "old": "        need = {\"wheel\": \"wheel\" in p and not (ready or hostinstall.wheel_ready)(p[\"wheel\"]),",
   "new": "        need = {\"wheel\": False,",
   "note": "boot: a host already there never gets its pinned wheel (ibid., 2) [re-anchored: #881's edits moved entry 1262's text (tests4's list); declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "return key_name not in data",
+  "new": "return True",
+  "note": "agent: files: key name ignored [re-anchored: the provider table's edits moved entry 31's text; declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "if os.path.isfile(p) and not _scan(p, key_name):",
+  "new": "if False:",
+  "note": "agent: files: profile.d ignored [re-anchored: the provider table's edits moved entry 32's text; declared]"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    key_name = row[\"key_name\"]",
+  "new": "    key_name = b\"RUNPOD_API_KEY\"",
+  "note": "agent: files: every provider scanned for RunPod's key name"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "\"files\": lambda: check_files(root, provider),",
+  "new": "\"files\": lambda: check_files(root),",
+  "note": "agent: run_checks drops the provider (RunPod's row always)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/eradication.py",
+  "old": "    \"vast\": {\"key_name\": b\"CONTAINER_API_KEY\", \"forbidden\": ()},\n",
+  "new": "",
+  "note": "agent: Vast off the table"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    if not isinstance(boot[\"provider\"], str) or boot[\"provider\"] not in eradication.PROVIDERS:",
+  "new": "    if False:",
+  "note": "agent: boot.json's provider unchecked"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    boot.setdefault(\"provider\", eradication.DEFAULT_PROVIDER)",
+  "new": "    boot.setdefault(\"provider\", \"vast\")",
+  "note": "agent: an old launcher's boot.json read as Vast's"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "provider=boot[\"provider\"])",
+  "new": "provider=\"runpod\")",
+  "note": "agent: the boot's checks ignore boot.json's provider"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "new": "    gpu_info(run_gpu)\n    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "note": "agent: nvidia-smi runs before the eradication checks (sec2, Dec 10: the C3 parent-0 process)"
+ },
+ {
+  "file": "agent/sbgpu-agent/sbgpu_agent/main.py",
+  "old": "    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "new": "    subprocess.run([\"true\"])\n    report, reason = eradication.run_checks(proc=proc, root=prefix, pid=pid, container=boot[\"mode\"] == \"container\",\n",
+  "note": "agent: a child process made before the eradication checks (Codex backlog on #962: the order test must see any spawn)"
  }
 ]

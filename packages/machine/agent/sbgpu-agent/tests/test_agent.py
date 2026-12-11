@@ -90,9 +90,9 @@ class EradicationTest(unittest.TestCase):
         if self.fs:
             self.fs.close()
 
-    def checks(self, fs, pid=1, container=True):
+    def checks(self, fs, pid=1, container=True, **kw):
         self.fs = fs
-        return eradication.run_checks(proc=fs.proc, root=fs.root, pid=pid, container=container)
+        return eradication.run_checks(proc=fs.proc, root=fs.root, pid=pid, container=container, **kw)
 
     def test_clean(self):
         report, reason = self.checks(Fs(environ=clean_environ(["CUDA_VERSION", "TZ"])))
@@ -139,6 +139,37 @@ class EradicationTest(unittest.TestCase):
             fs.write(path, b"export RUNPOD_API_KEY=rpa_x\n")
             self.assertEqual(self.checks(fs)[1], "key-file", path)
             fs.close()
+            self.fs = None
+
+    def test_provider_table(self):
+        # (exactly two rows, each a key name and its forbidden files; the default is RunPod's)
+        self.assertEqual(sorted(eradication.PROVIDERS), ["runpod", "vast"])
+        self.assertEqual(eradication.PROVIDERS["runpod"], {"key_name": b"RUNPOD_API_KEY", "forbidden": ("/etc/rp_environment",)})
+        self.assertEqual(eradication.PROVIDERS["vast"], {"key_name": b"CONTAINER_API_KEY", "forbidden": ()})
+        self.assertEqual(eradication.DEFAULT_PROVIDER, "runpod")
+
+    def test_vast_key_name_in_scanned_files(self):
+        for path in eradication.SCANNED_FILES + ("/etc/profile.d/vast.sh",):
+            fs = Fs()
+            fs.write(path, b"export CONTAINER_API_KEY=x\n")
+            self.assertEqual(self.checks(fs, provider="vast")[1], "key-file", path)
+            # (RunPod's row doesn't know Vast's name)
+            self.assertIsNone(eradication.run_checks(proc=fs.proc, root=fs.root, pid=1, provider="runpod")[1], path)
+            fs.close()
+            self.fs = None
+
+    def test_vast_row_ignores_runpod_names(self):
+        fs = Fs()
+        fs.write("/etc/environment", b"RUNPOD_API_KEY=x\n")
+        self.assertIsNone(self.checks(fs, provider="vast")[1])
+        self.assertEqual(eradication.run_checks(proc=fs.proc, root=fs.root, pid=1)[1], "key-file")  # (the default: RunPod)
+
+    def test_provider_off_the_table_fails_the_files_check(self):
+        for provider in ("shadeform", "", None, "Vast"):
+            report, reason = self.checks(Fs(), provider=provider)
+            self.assertEqual(reason, "key-file", provider)
+            self.assertEqual(report["checks"][2], {"name": "files", "ok": False})
+            self.fs.close()
             self.fs = None
 
     def test_scanned_files_without_the_key_pass(self):
@@ -516,7 +547,8 @@ class StartTest(unittest.TestCase):
             await asyncio.sleep(0.01)
         kw.setdefault("stop_everything", lambda: self.stops.append(1) or [])
         kw.setdefault("lifecycle", None)  # (no real user or daemon in tests; the life cycle has rows of its own)
-        return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1, run_gpu=no_gpu,
+        kw.setdefault("run_gpu", no_gpu)
+        return main.start(self.fs.root, transport=control, proc=self.fs.proc, pid=1,
                           sleep=self.sleeps.append, cwd=self.fs.root, relay_sleep=no_sleep, **kw)
 
     def test_container_start_hands_the_member_life_cycle_control_and_the_enroll_answer(self):
@@ -1936,6 +1968,94 @@ class StartTest(unittest.TestCase):
         with self.assertRaises(main.BootError):
             main.read_boot(self.fs.root)
         self.assertFalse(os.path.exists(path))
+
+    def test_boot_json_provider(self):
+        # (absent: RunPod's, from a launcher older than the table; on the table: kept; anything else: refused, and removed)
+        self.fs.boot()
+        self.assertEqual(main.read_boot(self.fs.root)["provider"], "runpod")
+        for p in ("runpod", "vast"):
+            self.fs.boot(provider=p)
+            self.assertEqual(main.read_boot(self.fs.root)["provider"], p)
+        for bad in ("shadeform", "", "VAST", None, 1, ["vast"]):
+            self.fs.boot(provider=bad)
+            with self.assertRaises(main.BootError, msg=repr(bad)):
+                main.read_boot(self.fs.root)
+            self.assertFalse(os.path.exists(self.fs.root + "/run/sbgpu/boot.json"))
+
+    def test_unknown_provider_never_enrolls(self):
+        self.fs.boot(provider="shadeform")
+        control = FakeControl({})
+        self.assertEqual(self.start(control), 3)
+        self.assertEqual(control.calls, [])
+
+    def test_no_subprocess_before_the_checks_return(self):
+        # (container mode: the eradication checks see the container as the launcher left it; nothing the agent runs,
+        #  nvidia-smi included, may exist before they return (sec2, Dec 10: the C3 parent-0 process, unexplained).
+        #  Every way to make a process is watched: subprocess's _fork_exec (which owned.Popen and owned.run go through
+        #  too), os.fork, os.posix_spawn(p) and os.system (Codex and sec2 on #962))
+        import subprocess
+        events = []
+        real_checks = eradication.run_checks
+
+        def checks(*a, **k):
+            events.append("checks")
+            try:
+                return real_checks(*a, **k)
+            finally:
+                events.append("checked")
+
+        def watch(name, real):
+            def spy(*a, **k):
+                events.append(name)
+                return real(*a, **k)
+            return spy
+
+        def gpu(*a, **k):
+            events.append("gpu")
+            return no_gpu(*a, **k)
+        spies = [mock.patch.object(eradication, "run_checks", checks),
+                 mock.patch.object(subprocess, "_fork_exec", watch("spawn", subprocess._fork_exec)),
+                 mock.patch.object(os, "fork", watch("spawn", os.fork)),
+                 mock.patch.object(os, "posix_spawn", watch("spawn", os.posix_spawn)),
+                 mock.patch.object(os, "posix_spawnp", watch("spawn", os.posix_spawnp)),
+                 mock.patch.object(os, "system", watch("spawn", os.system))]
+        for enroll in ((200, ENROLLED), (403, {})):
+            events.clear()
+            self.fs.boot()
+            control = FakeControl({"/v1/agent/enroll": [enroll], "/v1/agent/heartbeat": [(200, {"commands": []})]})
+            with contextlib.ExitStack() as stack:
+                for s_ in spies:
+                    stack.enter_context(s_)
+                self.start(control, max_beats=1, run_gpu=gpu)
+            self.assertEqual(events[:2], ["checks", "checked"], (enroll, events))
+            self.assertIn("gpu", events, enroll)
+        # (and a failed check runs nothing at all)
+        events.clear()
+        self.fs.boot()
+        self.fs.write("/etc/rp_environment", b"")
+        with contextlib.ExitStack() as stack:
+            for s_ in spies:
+                stack.enter_context(s_)
+            self.start(FakeControl({"/v1/agent/abort": [(200, {})]}), run_gpu=gpu)
+        self.assertEqual(events, ["checks", "checked"])
+
+    def test_the_order_test_sees_the_agents_own_process_wrapper(self):
+        # (Codex backlog on #962: a child made through owned.run before the checks must be seen as a spawn)
+        import subprocess
+        for name, mod in (("_fork_exec", subprocess), ("posix_spawn", os)):
+            seen, real = [], getattr(mod, name)
+            with mock.patch.object(mod, name, lambda *a, **k: seen.append(1) or real(*a, **k)):
+                owned.run(["true"])
+            if seen:
+                break
+        self.assertEqual(seen, [1])  # (whichever way this Python spawns, the spy sees it)
+
+    def test_vast_boot_checks_vasts_key_name(self):
+        self.fs.boot(provider="vast")
+        self.fs.write("/etc/environment", b"CONTAINER_API_KEY=x\n")
+        control = FakeControl({"/v1/agent/abort": [(200, {})]})
+        self.assertEqual(self.start(control), 3)
+        self.assertEqual(control.calls, [("/v1/agent/abort", control.calls[0][1], {"bootToken": TOKEN, "reason": "key-file"})])
 
     def test_empty_provider_machine_id_is_sent_as_null(self):
         self.fs.boot(providerMachineId="")
